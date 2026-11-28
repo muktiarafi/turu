@@ -159,6 +159,22 @@ pub fn tick(player: &mut Player) {
             .is_none_or(|last| now.duration_since(last) >= LOG_EVERY)
         {
             log_memory(&mut watch.log, now);
+            // With `--perf-log`: what the game holds, beside the process's memory: the loaded
+            // SWFs and their data, the URLs holding the most, the GC objects (the desktop's
+            // headless `memory:` and `memory biggest:` lines), to tell a pile-up from the
+            // game's own growth.
+            if std::env::var_os("TURU_PERF_LOG").is_some() {
+                tracing::info!(
+                    target: "ruffle_aqw_perf",
+                    "game memory: {}",
+                    player.aqw_memory_report()
+                );
+                tracing::info!(
+                    target: "ruffle_aqw_perf",
+                    "memory biggest: {}",
+                    player.aqw_movie_sizes(8)
+                );
+            }
         }
         if now.duration_since(watch.last_sweep) >= SWEEP_EVERY {
             watch.last_sweep = now;

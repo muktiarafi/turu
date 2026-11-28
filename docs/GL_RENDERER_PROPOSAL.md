@@ -722,6 +722,16 @@ without it in a control run (297 -> 489 MB), with the gear the game loads as pla
 (981 SWFs against 356): ~0.45 and ~0.54 MB per SWF loaded. Not the render thread's; whether the
 players' gear is let go of in a busy town is a question of its own.
 
+That question, profiled with heapprofd for 10 minutes in a busy battleon (docs/DIAGNOSTICS.md,
+"Memory"): of ~114 MB the heap kept, the largest single part (~25 MB) was shape records parsed
+for drawing (`GraphicShared::shape`), kept for as long as the movie lives. They are now let go of
+with the tessellations (`evict_unused`: not drawn for 300 s) and parsed again when drawn. A
+second profile (234 SWFs loaded): 4,035 parses let go of in five sweeps, the parses kept 20 MB
+(all of shapes drawn in the last 5 minutes: the players on screen), the heap still growing ~92 MB
+(+96 before). A small part, not the growth: the rest is each new piece of gear's own (its display
+objects, SWF data, sprite definitions, AVM2 classes, textures), and only 68 of 275 gear SWFs were
+freed. The lever left is freeing gear nobody on the map wears.
+
 Found on the way: two lost devices in a GL start's first minute count as unfinished starts for
 step 1's fallback (`gl_guard`), so Automatic then tries Vulkan first. Left so: a GPU lost twice
 right after starting on GL is a reason to try Vulkan.

@@ -58,6 +58,13 @@ mimalloc (the memory line's commit then reads ~0), which heap profilers see: on 
 `MallocStackLogging=1`, then `malloc_history <pid> -allBySize` (live memory by call stack) or
 `-callTree -invert`; on Linux `heaptrack`. Use a debug build, which has the symbols.
 
+On Android, `--perf-log` adds `game memory:` (the desktop's `memory:` game part: SWFs loaded and
+freed, shape tags parsed, GC objects) and `memory biggest:` after each `Memory:` line. What holds
+the native heap: perfetto's heapprofd on the slot's process (`com.muktiarafi.turu:c1`, sampling
+every 64 KB, 10 minutes), the release library's frames named from `llvm-nm` of
+`target/aarch64-linux-android/release/libturu_android.so` (heapprofd reports them in
+`base.apk`, where the library loads from). Keep the trace somewhere a restart doesn't clear.
+
 ## The player's switches
 
 Clips that stand still are skipped by Mugetsu 2.0.0's lean walks, which Turu turns on as
