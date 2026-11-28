@@ -64,6 +64,9 @@ the native heap: perfetto's heapprofd on the slot's process (`com.muktiarafi.tur
 every 64 KB, 10 minutes), the release library's frames named from `llvm-nm` of
 `target/aarch64-linux-android/release/libturu_android.so` (heapprofd reports them in
 `base.apk`, where the library loads from). Keep the trace somewhere a restart doesn't clear.
+`--env TURU_RETAIN_URL=<part of a URL>` adds, every 3rd reading, a `memory census:` and what
+keeps up to 6 loaded movies of those URLs alive besides their own library
+(`Player::log_movie_retention`: the libraries are set aside for the walk, as their test does).
 
 ## The player's switches
 

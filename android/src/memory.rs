@@ -174,6 +174,19 @@ pub fn tick(player: &mut Player) {
                     "memory biggest: {}",
                     player.aqw_movie_sizes(8)
                 );
+                tracing::info!(
+                    target: "ruffle_aqw_perf",
+                    "memory census: {}",
+                    player.aqw_movie_census(8)
+                );
+            }
+            // `--env TURU_RETAIN_URL=<part of a URL>`: every 3rd reading, what keeps loaded
+            // movies of those URLs alive (the desktop's headless line; walks the whole heap: a
+            // short pause).
+            if let Ok(part) = std::env::var("TURU_RETAIN_URL")
+                && watch.log.readings.is_multiple_of(3)
+            {
+                player.log_movie_retention(&part, 6);
             }
         }
         if now.duration_since(watch.last_sweep) >= SWEEP_EVERY {

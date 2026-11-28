@@ -732,6 +732,16 @@ second profile (234 SWFs loaded): 4,035 parses let go of in five sweeps, the par
 objects, SWF data, sprite definitions, AVM2 classes, textures), and only 68 of 275 gear SWFs were
 freed. The lever left is freeing gear nobody on the map wears.
 
+That lever, built: a retention trace (`--env TURU_RETAIN_URL=gamefiles/items/`) showed 13 of 18
+gear SWFs held by the map's shared domain (AQW's `World.loaderD`: a clip's function, its domain,
+the domain's scripts, each script's SWF), the rest by clips on screen. AQW's client (decompiled)
+always loads another player's gear before looking its class up, so a gear SWF in a shared domain
+is now tested without the domain's hold and, if nothing else uses it, its definitions leave the
+domain and it is freed (STATUS.md, "Differences from VibeSkua"). A third profile, 10 minutes in a
+busy battleon: 217 SWFs loaded, the heap +15 MB (474 -> 489, flat at ~450-520 MB for 15
+minutes; +92 MB and climbing before), 420 KB kept per SWF loaded against 577 (89 MB sampled
+against 128), 516 gear SWFs freed in 25 minutes.
+
 Found on the way: two lost devices in a GL start's first minute count as unfinished starts for
 step 1's fallback (`gl_guard`), so Automatic then tries Vulkan first. Left so: a GPU lost twice
 right after starting on GL is a reason to try Vulkan.

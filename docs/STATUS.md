@@ -269,7 +269,15 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   Measured with the bound lowered to 16, Battleon twice then an empty room: 83 live SWFs before,
   14 after (heap 118 -> 104 MB), the longest step at a cycle's end unchanged. Your own armour
   keeps the domain it was loaded into (its clips are on stage), so the gear of that map's crowd
-  can stay while you wear it; Flash keeps a domain alive the same way.
+  can stay while you wear it; Flash keeps a domain alive the same way. Staying in a busy town,
+  every player's gear stayed too: the domain holds each SWF's scripts, and any gear on screen
+  keeps the domain (~180 gear SWFs after 6 minutes, the heap +92 MB in 10). ruffle-aqw now tests
+  gear SWFs (`gamefiles/items/`) in a shared domain without the domain's hold, and removes the
+  definitions of those nothing else uses before freeing them (`Domain::aqw_skip_movies`; AQW
+  loads another player's gear again before using it, read in its client). Measured on a phone in
+  a busy battleon (2026-11-28): 516 gear SWFs freed in 25 minutes, the heap flat at ~450-520 MB
+  (+15 MB in 10 minutes, 217 SWFs loaded). Monsters, class SWFs and skill effects are made again
+  from classes loaded once, so they stay as they were.
   The allocator (mimalloc v3) kept ~170 MB resident beyond the live Rust heap, which its own
   purging never returned: purging at once (`MIMALLOC_PURGE_DELAY=0`) changed nothing, but a
   forced `mi_collect(true)` once a minute cut RSS from ~340 to ~250 MB at ~4 ms a call (debug
@@ -1166,6 +1174,12 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Other players' gear is freed while you stay in the map** (2026-11-28, ruffle-aqw's
+  `Library::sweep_movie_libraries`): Flash keeps every class loaded into AQW's map domain
+  (`World.loaderD`) until the next map, so a busy town's gear piled up (~0.45 MB a SWF in Ruffle).
+  A gear SWF (`gamefiles/items/`) nobody wears any more is now freed with its classes; AQW loads
+  it again when the next player wearing it comes (from Turu's file cache). Monsters, class SWFs
+  and skill effects are kept as in Flash.
 - **A relogin waits for the login screen before it logs in** (2026-11-27,
   `servers::log_out_and_in`): VibeSkua's `Relogin` calls `login` right after
   `gotoAndPlay("Login")`, which takes effect on the client's next frame (half a second later
