@@ -904,7 +904,9 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 - `RUFFLE_GL_LEVERS=none` (or a list of `fbo`, `state`, `current`, `recycle`): the levers on;
   unset, `fbo` and `state` (the replay's skipping). `none` for A/B runs and when GL misdraws.
   `current` (G5b: the GL context kept current through a frame) and `recycle` (G5c: command
-  buffers reused) are off unless named: no gain measured on a phone (ANGLE over Vulkan).
+  buffers reused) are off unless named: no gain measured on a phone (ANGLE over Vulkan). G6's
+  `upload` (staging copies replayed as uploads) gained nothing either and isn't in this build:
+  ruffle-aqw's branch `gl-g6-upload` (docs/GL_RENDERER_PROPOSAL.md, G5).
 - `RUFFLE_GL_AB=<lever>,<seconds>`: one lever flipped in every other window, each switch logged
   (`GL A/B: ...`): an A/B run in one session, in the same room (a new session lands in another).
 - `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).

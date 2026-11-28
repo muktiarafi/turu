@@ -502,13 +502,42 @@ which `GL_DrawElementsInstanced` (+`BaseVertex`) 22%, **`GL_CopyBufferSubData` 1
 `GL_CopyTexSubImage2D` 3.5%; Ruffle's `draw_commands` 11%; `Player::tick` (the game's scripts)
 10%. wgpu-core's `finish` runs on the rayon threads, hardly on the engine thread.
 
-So the replay's cost is the driver's, and the buffer copies are the lead: ~31,000
+So the replay's cost is the driver's, and the buffer copies looked like the lead: ~31,000
 `glCopyBufferSubData` a second (~2,500 a picture, from `write_buffer`'s staging copies and
-Ruffle's staging belt), 62% of their time from the batches `finish_all` submits. On ANGLE a copy
-is a Vulkan transfer, which likely ends the render pass around it. Next: count where the copies
-come from, and try writing small uniforms with `glBufferSubData` straight from the CPU (no
-staging buffer, no GPU copy), or fewer, larger copies, behind a lever and measured with
-`RUFFLE_GL_AB`. Ahead of G2c, whose FBO attachments don't show in this profile.
+Ruffle's staging belt), 62% of their time from the batches `finish_all` submits.
+
+**G6: uploads instead of copies (lever `upload`, built 2026-11-28, measured, not kept).** The
+code is on ruffle-aqw's branch `gl-g6-upload` (`2d98702b8`, off `gl-g5`), not in `gl-g5`: it
+gained nothing here, and it changes buffer mapping, buffer creation and three of the replay's
+copy paths, which every wgpu update would have to carry. Try it from there on a native driver.
+On GLES 3.2 with buffer storage a staging buffer is a real GL buffer, mapped persistently, so
+every upload reaches its destination as a GPU copy (on ANGLE, a Vulkan transfer). With `upload`
+on, a write-only staging buffer is mapped in CPU memory instead (`aqw::map_on_cpu`), and a
+copy from it is replayed as `glBufferSubData` into the destination (or a texture upload) from
+that memory, the path GLES 3.0's emulated buffers already take. It's decided at each mapping,
+not when the buffer is made, because a staging belt keeps its chunks all session but maps them
+again every frame: that keeps an A/B in one session honest.
+
+- **A trap, found the hard way:** the first build drew garbage (stretched shapes, most of the
+  scene missing), and the shapes uploaded while it was on stayed broken after it went off.
+  Immutable storage (`glBufferStorage`) refuses `glBufferSubData` (GL_INVALID_OPERATION,
+  nothing written) unless the buffer was made with `DYNAMIC_STORAGE_BIT`; wgpu's own code has
+  a TODO about it. Copy destinations now get the bit, in the storage flags only (never the
+  map flags: `glMapBufferRange` refuses it), and only in a session where `upload` can be on
+  (on in `RUFFLE_GL_LEVERS`, or flipped by `RUFFLE_GL_AB`): the default makes buffers as
+  before. The emulator never showed it (GLES 3.0 has no buffer storage).
+- **Measured** in Battleon (battleon-9, 9-10 players), `RUFFLE_GL_AB=upload,30`, 5 minutes:
+  ~8,800 copies a second replayed as uploads in the on windows, none in the off ones; the
+  picture whole in both. Render per picture at equal draws: **-0.1 ms ± 3.2 (95%)**, nothing.
+  ANGLE's `glBufferSubData` into a buffer the GPU still uses evidently costs it about what the
+  transfer did. On a native driver (Mali, Adreno) a GPU copy may cost more than an upload:
+  the reason the branch is kept.
+
+So on this phone neither the context's locks (G5b), the command buffers' allocations (G5c)
+nor the copies (G6) are where the time goes: it is the draws themselves through ANGLE (~4,000-
+6,000 a picture, ~12 µs of render each at the margin). What's left is fewer draws (Ruffle's
+side: batching more per draw) or Vulkan, which skips ANGLE's GL layer (33% of the engine
+thread). The Vulkan backend on this phone is the comparison to make next, in the same room.
 
 How to profile (the app is debuggable): `security.perf_harden` must be 0 first, a device
 setting for its owner (`adb shell setprop security.perf_harden 0`; back to 1 after, or at
