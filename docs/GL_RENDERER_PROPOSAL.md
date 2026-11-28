@@ -539,7 +539,7 @@ nor the copies (G6) are where the time goes: it is the draws themselves through 
 side: batching more per draw) or Vulkan, which skips ANGLE's GL layer (33% of the engine
 thread). Vulkan isn't the goal, though: OpenGL ES is the renderer because more phones draw
 right with it. So the next steps are making it a safe default, then a native driver's numbers,
-then fewer draws (below).
+then fewer draws, and the render thread (below: steps 1, 3 and 4).
 
 How to profile (the app is debuggable): `security.perf_harden` must be 0 first, a device
 setting for its owner (`adb shell setprop security.perf_harden 0`; back to 1 after, or at
@@ -666,6 +666,68 @@ Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
   below the Graphics line a shared log starts with, and every one in logcat.
   `RUFFLE_TEST_GL_ERROR=1` makes one invalid call (GL_INVALID_ENUM) to test it. Checked: the
   test error logged; no other GL error in normal play on this phone.
+
+## Step 3 (measured): what the draws are
+
+Counters added to the command renderer (`perf_counters::DRAWS_COLOR` and the next six:
+`draws_color`, `draws_gradient`, `draws_bitmap_fill`, `draws_quad`, `draws_same_state`,
+`draws_same_state_color`, `same_state_color_indices`, in the perf log's "per rendered
+picture"). battleon-1, 8 players: ~4,960 draws a picture; solid-colour shape fills ~3,000
+(60%), gradients ~960, quads (bitmaps, layers, masks) ~780, bitmap fills ~30. Half (~2,560) set
+nothing since the draw before (only their geometry and transform differ), ~2,090 of them
+solid-colour, but those carry ~2 million indices a picture (~975 a draw: AQW's characters are
+detailed vector art). Batching them on the CPU would transform ~1 million vertices and upload
+~16 MB a picture: dropped. Draws repeating the one before (same geometry, the next instance:
+`draws_repeat`) are ~510 a picture (10%), one instanced draw each run: a small lever, not built.
+
+## Step 4: the render thread on Android (2026-11-28)
+
+The engine thread was ~85-90% busy, ~75% of it `Player::render`, and the game's ticks waited
+for it. ruffle-aqw's render thread (`RUFFLE_RENDER_THREAD`, Mugetsu's, a `render-thread` file on
+a computer) records each picture on a thread of its own; on GL the replay runs there too. On
+Android it's **on by default** now (`android/src/lib.rs`), as on a computer never without the
+shape uploads it counts on (so not under Safe Drawing); `--env RUFFLE_RENDER_THREAD=0` turns it
+off (`0` is off in `render_thread::enabled` now).
+
+Android's screen needed the desktop's care (`android/src/screen.rs`): the end of each frame
+(egui's textures and buffers, the window's next texture, the game's picture blitted with the UI
+over it, submit, present) is a `Paint`, run after the picture's own submit, on the render thread
+(`render_thread::run_after_picture`), or inline without it. A lost or outdated surface found
+there is configured again at the next draw. The blit's bind group is kept by
+`render_thread::target_state`, so reading it doesn't wait for the picture. `configure`, `attach`
+and `detach` wait for the paints still to come and take `render_thread::reconfiguring`. The
+pacer gets the render thread's picture time. `memory.rs` reaches the backend through
+`render_thread::with_wgpu_backend`.
+
+Measured on the Galaxy S24 FE (ANGLE over Vulkan), 10-player Battleons, settled, a session each
+way (it's chosen at the start, so no `RUFFLE_GL_AB` here):
+
+| | Render thread | Without |
+|---|---|---|
+| Game | 30.0 fps (its cap) | 19.0 fps |
+| Pictures drawn | 29.5/s | 13.3/s |
+| Hitches (gaps of 1.5 frames) | 1.5 per 5 s | 65 per 5 s |
+| A picture's work (build + finish + submit) | 30.9 ms | 46.3 ms |
+
+The "with" room was the heavier one (~5,190 draws a picture against ~4,840).
+
+Checked with it on: Home and back twice, a room change, the chat keyboard up and down, the
+screen off and on, Performance mode at 70 % and back (30 fps, ~26 pictures/s at 70 %), 30
+minutes standing in battleon-6 (no error; 20-27 fps as the town got busier, its scripts going
+from 86 to 150-355 ms/s), and the lost device (`--test-gpu-loss`) three times, on GL and
+Vulkan: the submit on the render thread fails, the tab starts again, no crash.
+
+Memory: over 30 minutes the native heap grew with the render thread (328 -> ~770 MB) and
+without it in a control run (297 -> 489 MB), with the gear the game loads as players come and go
+(981 SWFs against 356): ~0.45 and ~0.54 MB per SWF loaded. Not the render thread's; whether the
+players' gear is let go of in a busy town is a question of its own.
+
+Found on the way: two lost devices in a GL start's first minute count as unfinished starts for
+step 1's fallback (`gl_guard`), so Automatic then tries Vulkan first. Left so: a GPU lost twice
+right after starting on GL is a reason to try Vulkan.
+
+Not checked: several tabs at once, Vulkan with the render thread beyond the lost-device test,
+a farm with a script, a real phone other than this one.
 
 ## Where the work lands
 

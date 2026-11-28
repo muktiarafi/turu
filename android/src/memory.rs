@@ -40,8 +40,6 @@
 //! All of it runs on the engine thread: the shape caches are the player's thread's.
 
 use ruffle_core::Player;
-use ruffle_render_wgpu::backend::WgpuRenderBackend;
-use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -276,11 +274,13 @@ fn release_finished_gpu_work(player: &mut Player) {
     if ruffle_render_wgpu::device_lost().is_some() {
         return;
     }
-    if let Some(renderer) =
-        <dyn Any>::downcast_mut::<WgpuRenderBackend<MovieTexture>>(player.renderer_mut())
-    {
-        let _ = renderer.descriptors().device.poll(wgpu::PollType::Poll);
-    }
+    // (With the render thread, once the picture being recorded is done: every 10 s.)
+    ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
+        player.renderer_mut(),
+        |renderer| {
+            let _ = renderer.descriptors().device.poll(wgpu::PollType::Poll);
+        },
+    );
 }
 
 /// The GPU dropped the device: ruffle-aqw draws nothing from now on. Said once: in the log, the
@@ -365,11 +365,10 @@ fn restart_times(text: &str, now: u64) -> Option<Vec<u64>> {
 pub fn trim(player: &mut Player, why: &str) {
     let before_mb = shape_geometry().1;
     let shapes = ruffle_core::evict_unused_shapes(TRIM_UNUSED_SECS);
-    if let Some(renderer) =
-        <dyn Any>::downcast_mut::<WgpuRenderBackend<MovieTexture>>(player.renderer_mut())
-    {
-        renderer.aqw_trim_memory();
-    }
+    ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
+        player.renderer_mut(),
+        |renderer| renderer.aqw_trim_memory(),
+    );
     tracing::info!(
         target: "ruffle_aqw_perf",
         "freed spare textures and {shapes} unused shapes (shape geometry: {before_mb} -> {} MB): {why}",
@@ -393,11 +392,10 @@ pub fn free_now(player: &mut Player) {
     let before = Reading::now().map_or(0, |reading| reading.rss >> 20);
     let (libraries, took_ms) = player.free_unused_libraries_now();
     let shapes = ruffle_core::evict_unused_shapes(30);
-    if let Some(renderer) =
-        <dyn Any>::downcast_mut::<WgpuRenderBackend<MovieTexture>>(player.renderer_mut())
-    {
-        renderer.aqw_trim_memory();
-    }
+    ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
+        player.renderer_mut(),
+        |renderer| renderer.aqw_trim_memory(),
+    );
     let after = Reading::now().map_or(0, |reading| reading.rss >> 20);
     tracing::info!(
         target: "ruffle_aqw_perf",

@@ -49,9 +49,8 @@ use ruffle_frontend_utils::backends::storage::DiskStorageBackend;
 use ruffle_frontend_utils::content::{ContentDescriptor, PlayingContent};
 use ruffle_render::backend::ViewportDimensions;
 use ruffle_render::quality::StageQuality;
-use ruffle_render_wgpu::backend::WgpuRenderBackend;
 use ruffle_render_wgpu::descriptors::Descriptors;
-use screen::{Blit, Graphics, MovieTexture, SCREEN, Screen};
+use screen::{Blit, Graphics, SCREEN, Screen};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -603,6 +602,17 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             _ => tracing::warn!("--env {pair:?}: expected NAME=value or NAME"),
         }
     }
+    // ruffle-aqw's render thread, on by default (docs/GL_RENDERER_PROPOSAL.md, "Step 4": twice
+    // the pictures and the game at its full rate on a phone in a crowded room): each picture's
+    // GPU commands, with OpenGL ES its GL calls too, are made there while the engine thread runs
+    // the game. Never without the shape uploads it counts on (Safe Drawing turns those off), as
+    // a computer's `render-thread` file; `--env RUFFLE_RENDER_THREAD=0` turns it off.
+    if std::env::var_os("RUFFLE_RENDER_THREAD").is_none()
+        && std::env::var_os("RUFFLE_SHAPE_UPLOADS").is_some()
+    {
+        // SAFETY: as the drawing switches'.
+        unsafe { std::env::set_var("RUFFLE_RENDER_THREAD", "1") };
+    }
     // `--releases-url <url>`: `TURU_RELEASES_URL`, where client updates are looked for (a test
     // feed, say), which an app can't be started with.
     if let Some(url) = releases_url {
@@ -710,7 +720,15 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     let tab = turu::active_tab();
     let bot = turu::bot();
     let mut players = Players::new();
-    let player = build_player(root, &movie_url, renderer, sender.clone(), tab, &bot);
+    // ruffle-aqw's render thread (on by default, see `RUFFLE_RENDER_THREAD` above): each
+    // picture's GPU commands (on OpenGL ES, the GL calls too) are made there while this thread
+    // runs the game; the screen's frame follows the picture there (`screen::Paint`).
+    let player = if ruffle_render_wgpu::render_thread::enabled() {
+        let renderer = ruffle_render_wgpu::render_thread::ThreadedBackend::new(renderer);
+        build_player(root, &movie_url, renderer, sender.clone(), tab, &bot)
+    } else {
+        build_player(root, &movie_url, renderer, sender.clone(), tab, &bot)
+    };
     players.add(Slot::new(Some(tab), player, ()));
     // The tabs are the shell's: the tab requests go there.
     slots::start_link(root);
@@ -1009,7 +1027,7 @@ fn read_args(file: &Path) -> Vec<OsString> {
 fn build_player(
     root: &Path,
     movie_url: &Url,
-    renderer: WgpuRenderBackend<MovieTexture>,
+    renderer: impl ruffle_render::backend::RenderBackend + 'static,
     sender: Sender<EngineEvent>,
     tab: TabId,
     bot: &Arc<Bot>,

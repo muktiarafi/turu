@@ -304,7 +304,8 @@ Application > Safe Drawing: "Misdrawing" below) and `--perf-log <seconds>`
 ("Watch it" below), and `--env NAME=value`, repeatable, for an environment variable the app can't be
 started with (Ruffle's switches, such as `RUFFLE_GL_STATS`, `RUFFLE_GL_LEVERS` and
 `RUFFLE_GL_AB`, which flips a lever every few seconds for an A/B run in one session:
-docs/GL_RENDERER_PROPOSAL.md, G5; `--env NAME` alone unsets one, such as a Mugetsu speed-up:
+docs/GL_RENDERER_PROPOSAL.md, G5; `RUFFLE_RENDER_THREAD=0` turns off the render thread, on by
+default: "Step 4" there; `--env NAME` alone unsets one, such as a Mugetsu speed-up:
 `RUFFLE_LEAN_RENDER`). Without the file the game starts at its login
 screen:
 

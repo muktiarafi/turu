@@ -912,6 +912,11 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 - `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).
 - `RUFFLE_TEST_GL_ERROR=1`: one invalid GL call at the start, to test that GL errors reach the
   debug log (each kind's first: "Graphics: OpenGL error ...").
+- `RUFFLE_RENDER_THREAD=0`: Android's render thread off. It's on by default there (not under Safe
+  Drawing): the pictures are recorded, and with OpenGL ES replayed, on a thread of their own, the
+  game's frame follows them there. On a phone in a 10-player Battleon: the game at 30 fps
+  instead of 19, twice the pictures drawn, nearly no hitches (docs/GL_RENDERER_PROPOSAL.md,
+  "Step 4").
 
 Android's Automatic tries Vulkan first after OpenGL ES stopped Turu in 2 starts in a row
 (`gl-starts.txt` in the data folder; Options > Application > Graphics, or a new version, gives

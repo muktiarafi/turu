@@ -23,9 +23,9 @@ use ruffle_render_wgpu::backend::{
     WgpuRenderBackend, create_wgpu_instance, request_adapter_and_device,
 };
 use ruffle_render_wgpu::descriptors::Descriptors;
-use std::any::Any;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use turu_egui::gui::turu::TuruUi;
 use turu_frontend::engine::Step;
@@ -78,8 +78,9 @@ impl Graphics {
 
 pub struct Screen {
     descriptors: Arc<Descriptors>,
-    /// The window's surface, while there is a window.
-    surface: Option<wgpu::Surface<'static>>,
+    /// The window's surface, while there is a window. Shared with the paint of a frame, which
+    /// may run on ruffle-aqw's render thread (see [`Paint`]).
+    surface: Option<Arc<wgpu::Surface<'static>>>,
     /// The window `surface` is on, held (a reference of the screen's own) for as long as the
     /// surface: the engine may still draw after `detach_surface` gave up waiting and let its
     /// reference go. Declared after `surface`, so it's dropped after it.
@@ -91,7 +92,17 @@ pub struct Screen {
     blit: Arc<Blit>,
     pipeline: wgpu::RenderPipeline,
     egui: egui::Context,
-    egui_renderer: egui_wgpu::Renderer,
+    /// Shared with the paint of a frame (see [`Paint`]).
+    egui_renderer: Arc<Mutex<egui_wgpu::Renderer>>,
+    /// Frames handed to a paint not done yet (see [`Paint`]): the surface isn't reconfigured or
+    /// let go before they are.
+    paints: Arc<AtomicUsize>,
+    /// A paint found the surface lost or out of date: configured again at the next draw.
+    lost: Arc<AtomicBool>,
+    /// The game's texture's bind group for the blit, and the render thread's target state it
+    /// was read at (`render_thread::target_state`; None without a render thread, read each
+    /// time then): reading it again would wait for the picture being recorded.
+    movie: Option<(Option<u64>, wgpu::BindGroup)>,
     ui: TuruUi,
     events: Vec<egui::Event>,
     started: Instant,
@@ -262,7 +273,7 @@ impl Screen {
         );
         let screen = Self {
             descriptors,
-            surface: Some(surface),
+            surface: Some(Arc::new(surface)),
             window: Some(window.clone()),
             format,
             size: crate::window_size(window),
@@ -270,7 +281,10 @@ impl Screen {
             blit,
             pipeline,
             egui,
-            egui_renderer,
+            egui_renderer: Arc::new(Mutex::new(egui_renderer)),
+            paints: Arc::new(AtomicUsize::new(0)),
+            lost: Arc::new(AtomicBool::new(false)),
+            movie: None,
             ui: TuruUi::new(),
             events: Vec::new(),
             started: Instant::now(),
@@ -313,6 +327,10 @@ impl Screen {
             self.configured = false;
             return;
         };
+        // Not under a paint still to come, nor while the render thread submits (wgpu can't
+        // reconfigure a surface then: `render_thread::reconfiguring`).
+        wait_for_paints(&self.paints);
+        let _gate = ruffle_render_wgpu::render_thread::reconfiguring();
         let device = &self.descriptors.device;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -353,6 +371,7 @@ impl Screen {
         {
             return;
         }
+        wait_for_paints(&self.paints);
         self.surface = None;
         self.window = None;
         // SAFETY: the surface is kept beside a reference to the window (`self.window`), dropped
@@ -363,7 +382,7 @@ impl Screen {
                 .create_surface_unsafe(crate::surface_target(window))
         } {
             Ok(surface) => {
-                self.surface = Some(surface);
+                self.surface = Some(Arc::new(surface));
                 self.window = Some(window.clone());
                 // A new window (the activity came back): its display mode is asked for again.
                 self.asked_refresh = None;
@@ -381,6 +400,8 @@ impl Screen {
 
     /// The window is going away: no more drawing in it.
     pub fn detach(&mut self) {
+        // A paint still to come draws in the surface: it goes after that.
+        wait_for_paints(&self.paints);
         self.surface = None;
         self.window = None;
         self.keyboard_shown = false;
@@ -762,7 +783,12 @@ impl Screen {
         if new_picture && !turu::headless_mode() {
             // A start on OpenGL ES is counted until it has drawn a while (`gl_guard`).
             crate::gl_guard::before_picture();
-            ruffle_render_wgpu::with_gl_context_held(&descriptors.device, || player.render());
+            if render_thread() {
+                // Only handed to the render thread: recorded there while the game goes on.
+                player.render();
+            } else {
+                ruffle_render_wgpu::with_gl_context_held(&descriptors.device, || player.render());
+            }
             self.pictures.drawn();
             // Pictures of the game a second, for Show FPS (as a desktop tab counts them).
             self.fps_frames += 1;
@@ -774,7 +800,16 @@ impl Screen {
             }
             let took = started.elapsed();
             crate::frame_perf::add(crate::frame_perf::Phase::Render, took);
-            self.pacing.record_draw(took.as_secs_f64() * 1000.0);
+            // With the render thread, what a picture takes there (its last one), not the handing.
+            let picture_ms = ruffle_render_wgpu::render_thread::picture_micros::<MovieTexture>(
+                player.renderer(),
+            )
+            .map_or(took.as_secs_f64() * 1000.0, |micros| micros as f64 / 1000.0);
+            self.pacing.record_draw(picture_ms);
+        }
+        // A surface the last paint found lost or out of date.
+        if self.lost.swap(false, Ordering::AcqRel) {
+            self.configure();
         }
         if !self.configured {
             if Instant::now() < self.retry_configure {
@@ -785,20 +820,8 @@ impl Screen {
                 return;
             }
         }
-        let Some(surface) = &self.surface else {
+        let Some(surface) = self.surface.clone() else {
             return;
-        };
-        let acquire_started = Instant::now();
-        let acquired = surface.get_current_texture();
-        crate::frame_perf::add(crate::frame_perf::Phase::Acquire, acquire_started.elapsed());
-        let frame = match acquired {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.configure();
-                return;
-            }
-            _ => return,
         };
 
         let ui_started = Instant::now();
@@ -862,71 +885,64 @@ impl Screen {
             size_in_pixels: [self.size.0, self.size.1],
             pixels_per_point: output.pixels_per_point,
         };
-        let device = &descriptors.device;
-        let queue = &descriptors.queue;
-        let present_started = ruffle_render_wgpu::with_gl_context_held(device, || {
-            for (id, deltas) in &output.textures_delta.set {
-                for delta in deltas {
-                    self.egui_renderer.update_texture(device, queue, *id, delta);
-                }
-            }
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Turu screen"),
-            });
-            let mut buffers = self.egui_renderer.update_buffers(
-                device,
-                queue,
-                &mut encoder,
-                &primitives,
-                &screen,
-            );
-            {
-                let view = frame.texture.create_view(&Default::default());
-                let mut pass = encoder
-                    .begin_render_pass(&wgpu::RenderPassDescriptor {
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        label: Some("Turu screen"),
-                        ..Default::default()
-                    })
-                    .forget_lifetime();
-                if let Some(movie) = <dyn Any>::downcast_ref::<WgpuRenderBackend<MovieTexture>>(
-                    player.renderer_mut(),
-                )
-                .map(|r| r.target())
-                {
-                    let top = self.top();
-                    pass.set_viewport(
-                        self.left().round(),
-                        top,
-                        movie_size.0 as f32,
-                        movie_size.1 as f32,
-                        0.0,
-                        1.0,
-                    );
-                    self.blit.draw(&self.pipeline, &movie.bind_group, &mut pass);
-                    pass.set_viewport(0.0, 0.0, self.size.0 as f32, self.size.1 as f32, 0.0, 1.0);
-                }
-                self.egui_renderer.render(&mut pass, &primitives, &screen);
-            }
-            buffers.push(encoder.finish());
-            let present_started = Instant::now();
-            queue.submit(buffers);
-            for id in &output.textures_delta.free {
-                self.egui_renderer.free_texture(id);
-            }
-            present_started
+        let movie = self.movie_bind_group(player).map(|bind_group| {
+            (
+                bind_group,
+                [
+                    self.left().round(),
+                    self.top(),
+                    movie_size.0 as f32,
+                    movie_size.1 as f32,
+                ],
+            )
         });
-        queue.present(frame);
-        crate::frame_perf::add(crate::frame_perf::Phase::Present, present_started.elapsed());
-        crate::frame_perf::add(crate::frame_perf::Phase::Draw, started.elapsed());
+        let paint = Paint {
+            descriptors: descriptors.clone(),
+            surface,
+            egui_renderer: self.egui_renderer.clone(),
+            blit: self.blit.clone(),
+            pipeline: self.pipeline.clone(),
+            movie,
+            size: self.size,
+            primitives,
+            screen,
+            textures: output.textures_delta,
+            lost: self.lost.clone(),
+            pending: PendingPaint::new(&self.paints),
+            started,
+        };
+        if render_thread() {
+            // After the picture's own submit, on the render thread: the blit reads the picture.
+            ruffle_render_wgpu::render_thread::run_after_picture::<MovieTexture>(
+                player.renderer_mut(),
+                Box::new(move || paint.run()),
+            );
+        } else {
+            ruffle_render_wgpu::with_gl_context_held(&descriptors.device, move || paint.run());
+        }
+    }
+
+    /// The game's texture's bind group for the blit, without waiting for the picture being
+    /// recorded unless the texture may have changed (as a desktop tab, `ClientScreen`).
+    fn movie_bind_group(&mut self, player: &mut Player) -> Option<wgpu::BindGroup> {
+        use ruffle_render_wgpu::render_thread;
+        let renderer = player.renderer_mut();
+        let state = render_thread::target_state::<MovieTexture>(renderer);
+        if let (Some(state), Some((Some(cached), bind_group))) = (state, &self.movie)
+            && state == *cached
+        {
+            return Some(bind_group.clone());
+        }
+        let bind_group =
+            render_thread::with_wgpu_backend::<MovieTexture, _>(renderer, |renderer| {
+                renderer.target().bind_group.clone()
+            })?;
+        // (Reading it counts as a change of the target: the state after it is the one kept.)
+        self.movie = Some((
+            render_thread::target_state::<MovieTexture>(renderer),
+            bind_group.clone(),
+        ));
+        Some(bind_group)
     }
 
     /// Turu's native text field and the UI's context (`ui_field.rs`).
@@ -986,5 +1002,131 @@ fn pop_error_scope(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
     match std::future::Future::poll(future, &mut context) {
         std::task::Poll::Ready(error) => error,
         std::task::Poll::Pending => None,
+    }
+}
+
+/// Whether the game's pictures are recorded on ruffle-aqw's render thread (`RUFFLE_RENDER_THREAD`,
+/// docs/GL_RENDERER_PROPOSAL.md, "Step 4"): the GL replay then runs there too, beside the game's
+/// scripts on this thread, and so does each frame's [`Paint`].
+fn render_thread() -> bool {
+    ruffle_render_wgpu::render_thread::enabled()
+}
+
+/// The end of a frame: egui's textures and buffers, the window's next picture, the game's
+/// texture blitted into it with Turu's UI over it, submitted and presented. Made on the engine
+/// thread; run there, or with the render thread after the game's picture has been submitted
+/// (the blit reads it), on the render thread.
+struct Paint {
+    descriptors: Arc<Descriptors>,
+    surface: Arc<wgpu::Surface<'static>>,
+    egui_renderer: Arc<Mutex<egui_wgpu::Renderer>>,
+    blit: Arc<Blit>,
+    pipeline: wgpu::RenderPipeline,
+    /// The game's texture and where it goes (x, y, width, height in pixels).
+    movie: Option<(wgpu::BindGroup, [f32; 4])>,
+    size: (u32, u32),
+    primitives: Vec<egui::ClippedPrimitive>,
+    screen: egui_wgpu::ScreenDescriptor,
+    textures: egui::TexturesDelta,
+    lost: Arc<AtomicBool>,
+    pending: PendingPaint,
+    /// When the draw started, for the perf log's draw time.
+    started: Instant,
+}
+
+impl Paint {
+    fn run(self) {
+        let device = &self.descriptors.device;
+        let queue = &self.descriptors.queue;
+        let mut renderer = self.egui_renderer.lock().unwrap_or_else(|e| e.into_inner());
+        // egui's new textures whether or not the window can be drawn now: they're made once.
+        for (id, deltas) in &self.textures.set {
+            for delta in deltas {
+                renderer.update_texture(device, queue, *id, delta);
+            }
+        }
+        let acquire_started = Instant::now();
+        let acquired = self.surface.get_current_texture();
+        crate::frame_perf::add(crate::frame_perf::Phase::Acquire, acquire_started.elapsed());
+        let frame = match acquired {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.lost.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        };
+        let Some(frame) = frame else {
+            for id in &self.textures.free {
+                renderer.free_texture(id);
+            }
+            return;
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Turu screen"),
+        });
+        let mut buffers =
+            renderer.update_buffers(device, queue, &mut encoder, &self.primitives, &self.screen);
+        {
+            let view = frame.texture.create_view(&Default::default());
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    label: Some("Turu screen"),
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            if let Some((bind_group, [x, y, width, height])) = &self.movie {
+                pass.set_viewport(*x, *y, *width, *height, 0.0, 1.0);
+                self.blit.draw(&self.pipeline, bind_group, &mut pass);
+                pass.set_viewport(0.0, 0.0, self.size.0 as f32, self.size.1 as f32, 0.0, 1.0);
+            }
+            renderer.render(&mut pass, &self.primitives, &self.screen);
+        }
+        buffers.push(encoder.finish());
+        let present_started = Instant::now();
+        queue.submit(buffers);
+        for id in &self.textures.free {
+            renderer.free_texture(id);
+        }
+        drop(renderer);
+        queue.present(frame);
+        crate::frame_perf::add(crate::frame_perf::Phase::Present, present_started.elapsed());
+        crate::frame_perf::add(crate::frame_perf::Phase::Draw, self.started.elapsed());
+        drop(self.pending);
+    }
+}
+
+/// A [`Paint`] counted in [`Screen`]'s `paints` until it's done (or dropped unrun).
+struct PendingPaint(Arc<AtomicUsize>);
+
+impl PendingPaint {
+    fn new(paints: &Arc<AtomicUsize>) -> Self {
+        paints.fetch_add(1, Ordering::AcqRel);
+        Self(paints.clone())
+    }
+}
+
+impl Drop for PendingPaint {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Waits until the paints handed out are done (at most 2 s: a render thread stuck on a lost
+/// device mustn't hang the window's changes).
+fn wait_for_paints(paints: &AtomicUsize) {
+    let started = Instant::now();
+    while paints.load(Ordering::Acquire) > 0 && started.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
