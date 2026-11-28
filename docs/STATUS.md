@@ -910,6 +910,12 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 - `RUFFLE_GL_AB=<lever>,<seconds>`: one lever flipped in every other window, each switch logged
   (`GL A/B: ...`): an A/B run in one session, in the same room (a new session lands in another).
 - `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).
+- `RUFFLE_TEST_GL_ERROR=1`: one invalid GL call at the start, to test that GL errors reach the
+  debug log (each kind's first: "Graphics: OpenGL error ...").
+
+Android's Automatic tries Vulkan first after OpenGL ES stopped Turu in 2 starts in a row
+(`gl-starts.txt` in the data folder; Options > Application > Graphics, or a new version, gives
+OpenGL ES its tries again: docs/GL_RENDERER_PROPOSAL.md, "Step 1").
 - `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1).
 
 G5 (2026-11-28, branch `gl-g5`) ran on a real phone, a Galaxy S24 FE whose OpenGL ES is ANGLE

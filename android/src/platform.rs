@@ -68,7 +68,13 @@ impl Host for AndroidHost {
 
     // The graphics API, from each slot's next start (`--graphics` in turu-args.txt wins).
     fn graphics_choices(&self) -> Option<(Vec<(&'static str, &'static str)>, &'static str)> {
-        let choices = vec![("", "Automatic"), ("gl", "OpenGL ES"), ("vulkan", "Vulkan")];
+        // Automatic tries Vulkan first where OpenGL ES stopped Turu in its last starts.
+        let automatic = if crate::gl_guard::falling_back() {
+            "Automatic (Vulkan: OpenGL ES stopped)"
+        } else {
+            "Automatic"
+        };
+        let choices = vec![("", automatic), ("gl", "OpenGL ES"), ("vulkan", "Vulkan")];
         let saved = match crate::saved_graphics() {
             crate::screen::Graphics::Auto => "",
             graphics => graphics.arg(),

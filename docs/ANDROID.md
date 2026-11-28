@@ -293,7 +293,8 @@ The data folder is the app's files folder on shared storage,
 `/sdcard/Android/data/com.muktiarafi.turu/files` (Turu's usual data folder layout: `scripts/`,
 `options/`, `options.json`, ...). The app reads `turu-args.txt` there at start: the desktop's
 startup flags (`docs/HEADLESS.md`), **one argument per line**, `#` for comments, plus
-`--graphics auto|vulkan|gl` (auto, the default: OpenGL ES, else Vulkan; without the flag,
+`--graphics auto|vulkan|gl` (auto, the default: OpenGL ES, else Vulkan, and Vulkan first after
+OpenGL ES stopped Turu in 2 starts in a row: `gl-starts.txt`, docs/GL_RENDERER_PROPOSAL.md, "Step 1"; without the flag,
 Options > Application > Graphics, saved as `graphics.txt`, from each tab's next start), `--test-gpu-loss` (destroys the GPU device
 20 s after the start: "A lost GPU device" below), `--test-memory-kills` (every `SIGKILL` of a
 slot counts as a kill for memory, so `kill -9` tries "Tabs closed for memory" below), `--test-low-prompt` and `--test-performance-offer`

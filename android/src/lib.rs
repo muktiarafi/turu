@@ -18,6 +18,7 @@
 mod audio;
 mod frame_perf;
 mod game_field;
+mod gl_guard;
 mod input;
 mod java;
 mod memory;
@@ -679,11 +680,16 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             return;
         }
     };
+    // Automatic tries Vulkan first where OpenGL ES stopped Turu in its last starts
+    // (`gl_guard`); a start on OpenGL ES under Automatic is watched.
+    let vulkan_first = graphics == Graphics::Auto && gl_guard::vulkan_first(root);
     // turu.swf's stage until a window sets the game's size.
-    let Some((descriptors, blit, renderer)) = screen::gpu(graphics, engine::STAGE) else {
+    let Some((descriptors, blit, renderer)) = screen::gpu(graphics, vulkan_first, engine::STAGE)
+    else {
         tracing::error!("No graphics API worked; the game can't start");
         return;
     };
+    gl_guard::started(graphics == Graphics::Auto && descriptors.backend == wgpu::Backend::Gl);
     // In the debug log (Diagnostics > Logs) after the GPU's line, for a report of misdrawing.
     if safe_drawing {
         turu::bot()
@@ -739,6 +745,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
                     });
                 }
                 memory::tick(player);
+                gl_guard::report_gl_errors();
                 if let Some(audio) =
                     <dyn Any>::downcast_mut::<audio::AAudioAudioBackend>(player.audio_mut())
                 {
@@ -829,7 +836,10 @@ pub(crate) fn saved_graphics() -> Graphics {
 /// Saves Options' choice of graphics API, for each slot's next start (`platform.rs`).
 pub(crate) fn save_graphics(graphics: Graphics) {
     *SAVED_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner()) = Some(graphics);
-    let path = turu_bot::paths::Paths::new().root.join(GRAPHICS_FILE);
+    let root = turu_bot::paths::Paths::new().root;
+    // A choice made (Automatic again too): OpenGL ES gets its tries again.
+    gl_guard::reset(&root);
+    let path = root.join(GRAPHICS_FILE);
     let result = match graphics {
         Graphics::Auto => match std::fs::remove_file(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

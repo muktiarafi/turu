@@ -50,7 +50,7 @@ thread_local! {
 pub enum Graphics {
     /// OpenGL ES, else Vulkan (docs/GL_RENDERER_PROPOSAL.md, G4: phones whose Vulkan driver
     /// crashes or runs out of memory, the Redmi 10's Mali-G52 among them, had nothing to fall
-    /// back to).
+    /// back to). Vulkan first where OpenGL ES stopped Turu in its last starts (`gl_guard`).
     Auto,
     Vulkan,
     Gl,
@@ -145,11 +145,14 @@ pub struct Screen {
 
 /// The GPU, set up without a window (the API `graphics` asks for), the blit the screen draws the
 /// game with, and the renderer the player draws with, at `size`. None when no API works.
+/// `vulkan_first`: Automatic tries Vulkan before OpenGL ES (`gl_guard`).
 pub fn gpu(
     graphics: Graphics,
+    vulkan_first: bool,
     size: (u32, u32),
 ) -> Option<(Arc<Descriptors>, Arc<Blit>, WgpuRenderBackend<MovieTexture>)> {
     let tries: &[wgpu::Backends] = match graphics {
+        Graphics::Auto if vulkan_first => &[wgpu::Backends::VULKAN, wgpu::Backends::GL],
         Graphics::Auto => &[wgpu::Backends::GL, wgpu::Backends::VULKAN],
         Graphics::Vulkan => &[wgpu::Backends::VULKAN],
         Graphics::Gl => &[wgpu::Backends::GL],
@@ -757,6 +760,8 @@ impl Screen {
         let descriptors = self.descriptors.clone();
         // Headless Mode's screen hides the game: it isn't rendered, as on the desktop (`app.rs`).
         if new_picture && !turu::headless_mode() {
+            // A start on OpenGL ES is counted until it has drawn a while (`gl_guard`).
+            crate::gl_guard::before_picture();
             ruffle_render_wgpu::with_gl_context_held(&descriptors.device, || player.render());
             self.pictures.drawn();
             // Pictures of the game a second, for Show FPS (as a desktop tab counts them).

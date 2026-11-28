@@ -426,8 +426,8 @@ Checked on the emulator, with no `--graphics` flag:
 Not done:
 
 - The "Vulkan crashed last time" marker is moot while GL is first. The reverse case, GL
-  crashing at startup and falling back to Vulkan, isn't handled. A GL that fails to create
-  falls through to Vulkan, but a GL crash after that point doesn't.
+  crashing at startup and falling back to Vulkan, is handled since 2026-11-28 (see "Step 1:
+  OpenGL ES as a safe default").
 - The 30-minute farm.
 - A real phone.
 
@@ -537,7 +537,9 @@ So on this phone neither the context's locks (G5b), the command buffers' allocat
 nor the copies (G6) are where the time goes: it is the draws themselves through ANGLE (~4,000-
 6,000 a picture, ~12 µs of render each at the margin). What's left is fewer draws (Ruffle's
 side: batching more per draw) or Vulkan, which skips ANGLE's GL layer (33% of the engine
-thread). The Vulkan backend on this phone is the comparison to make next, in the same room.
+thread). Vulkan isn't the goal, though: OpenGL ES is the renderer because more phones draw
+right with it. So the next steps are making it a safe default, then a native driver's numbers,
+then fewer draws (below).
 
 How to profile (the app is debuggable): `security.perf_harden` must be 0 first, a device
 setting for its owner (`adb shell setprop security.perf_harden 0`; back to 1 after, or at
@@ -632,6 +634,38 @@ command buffers, Mugetsu's D3D12 hook) and merging uploads.
   window every frame (`gles/egl.rs:1155`), on top of Turu's own blit of the game into the
   surface (`android/src/screen.rs`). Vulkan has one. A 720p-to-1440p screen at 60-120 Hz pays
   that in fill rate and bandwidth.
+
+## Step 1: OpenGL ES as a safe default (2026-11-28)
+
+The plan after G5 and G6, with OpenGL ES staying the renderer for as many phones as possible:
+1, make it a safe default; 2, run the A/B kit on a native driver (Mali, Adreno; the emulator
+can't stand in), which also decides G5b, G5c and G6; 3, fewer draws, the one lever that helps
+every driver (ANGLE included).
+
+Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
+
+- **A GL that stops Turu while starting falls back to Vulkan.** G4 left it open: a GL device
+  that fails to be made falls through to Vulkan, but a driver that crashes after that (compiling
+  shaders, the first draws) took the slot down at every start. Under Automatic, a start on
+  OpenGL ES is counted in the data folder's `gl-starts.txt` (`<count> <version>`) at its first
+  picture, and the count goes away once it has drawn 60 s and 300 pictures. After 2 starts in a
+  row that didn't get that far, Automatic tries Vulkan first, logged in the debug log and shown
+  in Options as "Automatic (Vulkan: OpenGL ES stopped)". Choosing in Options > Application >
+  Graphics (Automatic again too) or a new Turu version gives OpenGL ES its tries again.
+  Counted at the first picture, not at the device, so a slot started again without a window
+  (the service after a kill) doesn't count; two, not one, so a swipe away in the first minute
+  doesn't switch anyone. OpenGL ES or Vulkan chosen in Options isn't watched.
+  Checked: a start's count, cleared after 62 s; the slot crashed (`kill -11`) in its first
+  minute twice, then the next start was "Vulkan first" and drew on Vulkan; a crash before the
+  first picture not counted.
+- **GL errors reach the debug log.** A failed GL call only sets a flag (G6's first build drew
+  garbage with nothing in the log). wgpu-hal reads the flags once a second at the end of a
+  submit (`gles::aqw::check_errors`: GL keeps one flag per code until read, so that finds every
+  kind), `ruffle_render_wgpu::take_gl_errors` hands them over, and Turu logs each kind's first
+  in the debug log ("Graphics: OpenGL error GL_INVALID_OPERATION: the picture may be wrong..."),
+  below the Graphics line a shared log starts with, and every one in logcat.
+  `RUFFLE_TEST_GL_ERROR=1` makes one invalid call (GL_INVALID_ENUM) to test it. Checked: the
+  test error logged; no other GL error in normal play on this phone.
 
 ## Where the work lands
 
