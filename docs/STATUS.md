@@ -901,12 +901,21 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 
 - `RUFFLE_GL_STATS=1`: a `GL replay` line every 5 s (calls by kind, skipped calls, uploads,
   submit time, context locks by thread).
-- `RUFFLE_GL_LEVERS=none` (or `fbo`, `state`): the replay's skipping off, for A/B runs and when
-  GL misdraws.
+- `RUFFLE_GL_LEVERS=none` (or a list of `fbo`, `state`, `current`, `recycle`): the levers on;
+  unset, `fbo` and `state` (the replay's skipping). `none` for A/B runs and when GL misdraws.
+  `current` (G5b: the GL context kept current through a frame) and `recycle` (G5c: command
+  buffers reused) are off unless named: no gain measured on a phone (ANGLE over Vulkan).
+- `RUFFLE_GL_AB=<lever>,<seconds>`: one lever flipped in every other window, each switch logged
+  (`GL A/B: ...`): an A/B run in one session, in the same room (a new session lands in another).
+- `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).
 - `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1).
 
-Not yet run on a real phone (GLES 3.2: the `base_vertex` path), on desktop GL, or with the GL
-memory budget (NVIDIA, AMD).
+G5 (2026-11-28, branch `gl-g5`) ran on a real phone, a Galaxy S24 FE whose OpenGL ES is ANGLE
+over Vulkan (GLES 3.2: the `base_vertex` path): the whole picture draws, Battleon at ~12-16
+pictures/s, ~50-75 ms of render each. Of G5's three changes only the pipeline warm-up is on by
+default; measured in one session with `RUFFLE_GL_AB`, the other two gained nothing there
+(docs/GL_RENDERER_PROPOSAL.md, G5). Not yet run on desktop GL, a native phone driver (Mali,
+Adreno), or with the GL memory budget (NVIDIA, AMD).
 
 ## Known gaps
 

@@ -1,8 +1,9 @@
 # Proposal: OpenGL that draws the whole game, then draws it faster
 
 Status (2026-11-18): G0 to G4 built on branch `gl-renderer` (here and in ruffle-aqw) and checked
-on the Android emulator; OpenGL ES is now Android's default. Not yet run on a real phone, on
-desktop GL, or with G3's NVIDIA/AMD extensions. Before G0, OpenGL ES on Android drew only parts of the
+on the Android emulator; OpenGL ES is now Android's default. Not yet run on desktop GL, or with
+G3's NVIDIA/AMD extensions. 2026-11-28: G5 built (branch `gl-g5`) and measured on a real phone
+(ANGLE over Vulkan): the whole picture draws, only G5a is on by default (see G5). Before G0, OpenGL ES on Android drew only parts of the
 game (docs/ANDROID_HANDOVER.md, "Known gaps"), and on the desktop the app warns that OpenGL "is
 much slower" (`app/src/gui/controller.rs:1018`). This proposal makes OpenGL correct first, then
 cuts what it costs per render pass, as Mugetsu did for D3D12 and Vulkan.
@@ -441,6 +442,64 @@ Only after G0 to G2:
 on GL draws the whole picture with no errors in the log.
 
 ## G5: More from Mugetsu (survey of 2026-11-19)
+
+**Result (2026-11-28, branch `gl-g5` here and in ruffle-aqw): G5a, G5b and G5c are built and
+measured on a real phone. Only G5a is on by default; G5b and G5c gained nothing measurable.**
+
+The phone: a Galaxy S24 FE (SM-S721B, Exynos 2400e). Its OpenGL ES is **ANGLE over Vulkan**
+(`ANGLE (Samsung Xclipse 940) on Vulkan 1.3.279`, GLES 3.2, so `base_vertex` draws), not a
+native GL driver, which none of the plan's guesses (Mali, Adreno) foresaw. In Battleon with
+3-10 players it draws ~12-16 pictures/s at ~50-75 ms of render each, the engine thread busy
+~850-900 ms of every second. Per picture: ~260 render passes, ~4,000-6,000 draws, ~800 GL
+command buffers. `finish_encoding` (~13-42 ms) holds most of it: it includes wgpu's `finish`
+and three of the picture's ~4 submits (`segments::finish_in_batches` submits every 16
+segments), and so most of the GL replay (~21 ms per picture, ~5 µs per draw).
+
+**How it was measured: in one session, levers flipped every 30 s.** Each new session lands in
+another Battleon (battleon-6 with 9 players, then battleon-1 with 10 and the Game Menu open),
+so runs across restarts don't compare; the first try at that read a 17 ms gain that was the
+room. `RUFFLE_GL_AB=<lever>,<seconds>` flips one lever in every other window and logs `GL A/B:
+<lever> on|off`. Five minutes give ~30 settled 5 s periods a side (the first period of each
+window is dropped). Render time per picture is then fitted against draws per picture (one slope,
+one offset for the lever), since the room's load moves more than the levers do.
+
+| Lever | What it changed | Render per picture at equal draws |
+|---|---|---|
+| G5b `current` | Context locks 646/s -> 70/s (-89%; ~720/s taken inside the hold) | +2.2 ms ± 4.1 (95%) |
+| G5c `recycle` | ~3,900 of ~11,000 command buffers/s reused | +0.3 ms ± 2.7 (95%) |
+
+- **G5a (warm-up): built, on by default** (`RUFFLE_GL_WARM_UP=0` turns it off). One thread,
+  one sample count, one format: a GL program depends only on the shaders and their bindings
+  (`ProgramCacheKey`), not on the sample count or the target's format, so that builds every
+  program, and the pipelines made later for AQW's other settings find them cached. "OpenGL
+  pipelines ready after 0.1 s" on the phone's second start: Android's EGL blob cache already
+  had the programs, so the gain is on a first start after an install or update, not measured.
+  The "catch" below was wrong: every caller of `create_pipeline` takes the context lock
+  first (`device.rs`), so two threads can't reach the program cache's `try_lock` at once.
+- **G5b (keeping the context current): built, off by default** (`current` in
+  `RUFFLE_GL_LEVERS`). `AdapterContext::hold` (`gles/egl.rs`) locks the context and keeps it
+  current until dropped; every `lock()` on that thread meanwhile is free, other threads wait.
+  Turu holds it around `player.render()` and the UI's encode and submit (`android/src/screen.rs`,
+  through `ruffle_render_wgpu::with_gl_context_held`), not around configure or present;
+  `present` keeps a held context current. No deadlock or lock timeout in ~15 minutes of runs.
+  Releasing a context ANGLE has nothing pending for evidently costs little. Off by default for
+  its risk (a mutex locked through a frame; a holder that waits on a thread that locks the
+  context would stall it), kept for a native driver, where releasing may flush: try it on a
+  Mali or Adreno phone (the Redmi 10) before keeping or removing it.
+- **G5c (reusing command buffers): built, off by default** (`recycle`). One device-wide pool,
+  not 4 per encoder as planned: wgpu-core gives one encoder hundreds of hal command buffers
+  (~800 a picture from a handful of encoders), so 4 per encoder would reuse almost nothing,
+  and more per encoder grows with wgpu-core's encoder pool. Capped at 128 buffers, each kept
+  only under 1,024 commands, 16 KB of data and 64 queries (~13 MB at most).
+- Safe Drawing (`RUFFLE_GL_LEVERS` empty) turns all four levers off.
+
+Next, before G2c or merging uploads: a CPU profile of the engine thread on the phone, to see
+whether the replay's ~5 µs per draw is ANGLE translating each call, wgpu-core's `finish`, or
+the replay itself. Not taken yet: the phone refuses `simpleperf` until `security.perf_harden`
+is set to 0, a device setting for its owner to change (`adb shell setprop
+security.perf_harden 0`; back to 1 after, or at reboot).
+
+The survey as written before any of it was built follows.
 
 "How Mugetsu optimized Vulkan" above covers its Vulkan patch. This survey covers the rest of
 Mugetsu 2.0.0: its D3D12 and Metal hal changes (`mugetsu/source/patches/wgpu-hal.patch`), its

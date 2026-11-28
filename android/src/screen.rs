@@ -750,9 +750,14 @@ impl Screen {
                 scale * 100.0
             );
         }
+        // With OpenGL ES and `current` in `RUFFLE_GL_LEVERS` (off by default), the GL context
+        // stays current through the render and the UI's submit below (`with_gl_context_held`)
+        // instead of being made current and released at each of their ~70 locks
+        // (docs/GL_RENDERER_PROPOSAL.md, G5b). Not around configure or present.
+        let descriptors = self.descriptors.clone();
         // Headless Mode's screen hides the game: it isn't rendered, as on the desktop (`app.rs`).
         if new_picture && !turu::headless_mode() {
-            player.render();
+            ruffle_render_wgpu::with_gl_context_held(&descriptors.device, || player.render());
             self.pictures.drawn();
             // Pictures of the game a second, for Show FPS (as a desktop tab counts them).
             self.fps_frames += 1;
@@ -852,60 +857,68 @@ impl Screen {
             size_in_pixels: [self.size.0, self.size.1],
             pixels_per_point: output.pixels_per_point,
         };
-        let device = &self.descriptors.device;
-        let queue = &self.descriptors.queue;
-        for (id, deltas) in &output.textures_delta.set {
-            for delta in deltas {
-                self.egui_renderer.update_texture(device, queue, *id, delta);
+        let device = &descriptors.device;
+        let queue = &descriptors.queue;
+        let present_started = ruffle_render_wgpu::with_gl_context_held(device, || {
+            for (id, deltas) in &output.textures_delta.set {
+                for delta in deltas {
+                    self.egui_renderer.update_texture(device, queue, *id, delta);
+                }
             }
-        }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Turu screen"),
-        });
-        let mut buffers =
-            self.egui_renderer
-                .update_buffers(device, queue, &mut encoder, &primitives, &screen);
-        {
-            let view = frame.texture.create_view(&Default::default());
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    label: Some("Turu screen"),
-                    ..Default::default()
-                })
-                .forget_lifetime();
-            if let Some(movie) =
-                <dyn Any>::downcast_ref::<WgpuRenderBackend<MovieTexture>>(player.renderer_mut())
-                    .map(|r| r.target())
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Turu screen"),
+            });
+            let mut buffers = self.egui_renderer.update_buffers(
+                device,
+                queue,
+                &mut encoder,
+                &primitives,
+                &screen,
+            );
             {
-                let top = self.top();
-                pass.set_viewport(
-                    self.left().round(),
-                    top,
-                    movie_size.0 as f32,
-                    movie_size.1 as f32,
-                    0.0,
-                    1.0,
-                );
-                self.blit.draw(&self.pipeline, &movie.bind_group, &mut pass);
-                pass.set_viewport(0.0, 0.0, self.size.0 as f32, self.size.1 as f32, 0.0, 1.0);
+                let view = frame.texture.create_view(&Default::default());
+                let mut pass = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        label: Some("Turu screen"),
+                        ..Default::default()
+                    })
+                    .forget_lifetime();
+                if let Some(movie) = <dyn Any>::downcast_ref::<WgpuRenderBackend<MovieTexture>>(
+                    player.renderer_mut(),
+                )
+                .map(|r| r.target())
+                {
+                    let top = self.top();
+                    pass.set_viewport(
+                        self.left().round(),
+                        top,
+                        movie_size.0 as f32,
+                        movie_size.1 as f32,
+                        0.0,
+                        1.0,
+                    );
+                    self.blit.draw(&self.pipeline, &movie.bind_group, &mut pass);
+                    pass.set_viewport(0.0, 0.0, self.size.0 as f32, self.size.1 as f32, 0.0, 1.0);
+                }
+                self.egui_renderer.render(&mut pass, &primitives, &screen);
             }
-            self.egui_renderer.render(&mut pass, &primitives, &screen);
-        }
-        buffers.push(encoder.finish());
-        let present_started = Instant::now();
-        queue.submit(buffers);
-        for id in &output.textures_delta.free {
-            self.egui_renderer.free_texture(id);
-        }
+            buffers.push(encoder.finish());
+            let present_started = Instant::now();
+            queue.submit(buffers);
+            for id in &output.textures_delta.free {
+                self.egui_renderer.free_texture(id);
+            }
+            present_started
+        });
         queue.present(frame);
         crate::frame_perf::add(crate::frame_perf::Phase::Present, present_started.elapsed());
         crate::frame_perf::add(crate::frame_perf::Phase::Draw, started.elapsed());
