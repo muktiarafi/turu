@@ -493,11 +493,32 @@ one offset for the lever), since the room's load moves more than the levers do.
   only under 1,024 commands, 16 KB of data and 64 queries (~13 MB at most).
 - Safe Drawing (`RUFFLE_GL_LEVERS` empty) turns all four levers off.
 
-Next, before G2c or merging uploads: a CPU profile of the engine thread on the phone, to see
-whether the replay's ~5 µs per draw is ANGLE translating each call, wgpu-core's `finish`, or
-the replay itself. Not taken yet: the phone refuses `simpleperf` until `security.perf_harden`
-is set to 0, a device setting for its owner to change (`adb shell setprop
-security.perf_harden 0`; back to 1 after, or at reboot).
+**Profile (simpleperf, 15 s in Battleon, the same phone).** The engine runs in the tab's
+process (`:c1`). Of its engine thread's CPU, **48% is in Samsung's driver**
+(`libGLESv2_samsung.so`, the ANGLE layer, 33%; `vulkan.samsung.so` under it, 16%), 36% in
+Turu's library, 14% in libc (allocation, `memmove`, atomics). By inclusive time:
+`Player::render` 75%; wgpu-hal's GLES `Queue::submit` (the replay, driver included) ~57%, of
+which `GL_DrawElementsInstanced` (+`BaseVertex`) 22%, **`GL_CopyBufferSubData` 13%** and
+`GL_CopyTexSubImage2D` 3.5%; Ruffle's `draw_commands` 11%; `Player::tick` (the game's scripts)
+10%. wgpu-core's `finish` runs on the rayon threads, hardly on the engine thread.
+
+So the replay's cost is the driver's, and the buffer copies are the lead: ~31,000
+`glCopyBufferSubData` a second (~2,500 a picture, from `write_buffer`'s staging copies and
+Ruffle's staging belt), 62% of their time from the batches `finish_all` submits. On ANGLE a copy
+is a Vulkan transfer, which likely ends the render pass around it. Next: count where the copies
+come from, and try writing small uniforms with `glBufferSubData` straight from the CPU (no
+staging buffer, no GPU copy), or fewer, larger copies, behind a lever and measured with
+`RUFFLE_GL_AB`. Ahead of G2c, whose FBO attachments don't show in this profile.
+
+How to profile (the app is debuggable): `security.perf_harden` must be 0 first, a device
+setting for its owner (`adb shell setprop security.perf_harden 0`; back to 1 after, or at
+reboot). Then, with the tab's pid, user space only (kernel samples are refused):
+`adb shell run-as com.muktiarafi.turu simpleperf record -p <pid> -e cpu-clock:u -f 1000
+--call-graph dwarf --duration 15 -o /data/data/com.muktiarafi.turu/perf.data`. The APK's
+library has no symbols and neither library has a build ID: put the unstripped
+`target/aarch64-linux-android/release/libturu_android.so` (same `.text` bytes as the APK's) in
+`binary_cache_builder.py`'s cache, and look addresses up in its symbol table (`llvm-nm -n`):
+`llvm-symbolizer` returned nothing for them.
 
 The survey as written before any of it was built follows.
 
