@@ -210,7 +210,8 @@ gives:
 - GL calls per second by kind;
 - uploads;
 - time in `submit`;
-- context locks per second by thread.
+- context locks per second by thread, and the time each thread waited for the lock (ms a
+  second).
 
 Battleon with 10 players on the emulator (GLES 3.0 over Metal, Apple M5), with `--perf-log 5`,
 once the room had settled (14 perf-log periods after the start):
@@ -629,7 +630,7 @@ command buffers, Mugetsu's D3D12 hook) and merging uploads.
   pass, `LoadOp::Load`. That keeps masks across a target's passes, but on a tiler each such pass
   writes the stencil to memory and reads it back. `StoreOp::Discard` on a target's last pass
   would let GL skip the write: the GL backend already turns discarded attachments into
-  `glInvalidateFramebuffer`.
+  `glInvalidateFramebuffer`. Tried, no gain on ANGLE (step 5).
 - **Two full-screen copies per picture.** wgpu's EGL present blits the surface's texture to the
   window every frame (`gles/egl.rs:1155`), on top of Turu's own blit of the game into the
   surface (`android/src/screen.rs`). Vulkan has one. A 720p-to-1440p screen at 60-120 Hz pays
@@ -748,6 +749,43 @@ right after starting on GL is a reason to try Vulkan.
 
 Not checked: several tabs at once, Vulkan with the render thread beyond the lost-device test,
 a farm with a script, a real phone other than this one.
+
+## Step 5 (measured, none kept): stencil, texture pools, the context's lock (2026-11-28)
+
+Three levers measured on the Galaxy S24 FE (ANGLE over Vulkan) in busy Battleons with the render
+thread on. None changed the frame rate, so none was kept.
+
+- **Discarding the stencil after a target's last pass** (above, "Not from Mugetsu"): GPU busy
+  46.2% with it against 44.3% without, within the noise.
+- **Fewer textures created.** About 200 textures a second are created on the engine thread
+  (`device.create_texture`), most of them because the texture pools' idle budget is 64 MB under
+  memory pressure (`android/src/memory.rs`), and a pool only reuses a texture of the exact
+  size. With the budget at 192 MB, 39% fewer textures were created, saving about 1 ms a
+  picture: not worth the memory.
+- **Not waiting for the GL context's lock.** Lock waits by call site (`RUFFLE_GL_STATS`, a
+  temporary per-site count) showed the engine thread waiting ~95 ms a second in
+  `create_texture` and wgpu's encoder-drop thread ~50 ms a second in `destroy_texture`, both
+  behind the render thread's replay, which holds the context for the whole submit. A test build
+  (lever `defer`, `RUFFLE_GL_AB=defer,30`) made neither wait. Each texture got a GL name made
+  ahead, a few dozen at a time. Its storage was defined, and deleted objects (textures,
+  renderbuffers and buffers) were freed, by whichever thread next locked the context, before
+  anything else used it. Six minutes, alternating every 30 s:
+
+  | | Defer off | Defer on |
+  |---|---|---|
+  | Frames per 5 s | 143.8 (35.0 ms) | 141.3 (35.8 ms) |
+  | Engine thread waiting for the lock | 102.6 ms/s | 0.8 ms/s |
+  | Encoder-drop thread waiting for the lock | 25.7 ms/s | 0 ms/s |
+  | `texture_create` per picture | 6.7 ms | 0.1 ms |
+  | Engine waiting for the render thread (`render_wait`) | 20.8 ms | 27.0 ms |
+
+  The waits went, and the engine waited for the render thread instead: the render thread (~63%
+  of a core) sets the pace, so the lock was never on the critical path. Not kept: it moves GL
+  work between three threads for no frame gain. Only the lock-wait timing stayed, in the
+  `GL replay` line.
+
+What's left on OpenGL is the render thread's own work, the replay of ~290 passes and
+~4,000-6,000 draws a picture: fewer passes or fewer draws (step 3).
 
 ## Where the work lands
 
