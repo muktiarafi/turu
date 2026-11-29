@@ -53,6 +53,10 @@ impl FakeGame {
                     .to_string()
             }
             ("getGameObject", "world.myAvatar.dataLeaf.intState") => "2".into(),
+            ("getGameObject", "world.myAvatar.dataLeaf.intHP") => "800".into(),
+            ("getGameObject", "world.myAvatar.dataLeaf.intHPMax") => "1000".into(),
+            ("getGameObject", "world.myAvatar.dataLeaf.intMP") => "30".into(),
+            ("getGameObject", "world.myAvatar.dataLeaf.intMPMax") => "100".into(),
             ("getGameObject", "world.myAvatar.items.length") => "3".into(),
             ("getGameObject", "world.mapLoadInProgress") => "false".into(),
             ("getGameObject", "world.myAvatar.objData.iRank") => "10".into(),
@@ -117,6 +121,40 @@ fn the_skill_timer_reads_one_snapshot_a_tick() {
         "getGameObject world.myAvatar.objData.iRank",
     ] {
         assert!(!calls.iter().any(|c| c == single), "{single} in {calls:?}");
+    }
+}
+
+/// Starts the skill timer on `skills` for half a second; how many skills it used.
+fn skills_used(skills: &str) -> (usize, Arc<FakeGame>) {
+    let (bot, game) = bot();
+    call(
+        &bot,
+        "skills.startSkills",
+        json!([skills, 10, "UseIfAvailable"]),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    call(&bot, "skills.stop", json!([]));
+    (game.count("useSkill"), game)
+}
+
+#[test]
+fn health_and_mana_rules_read_four_figures_in_one_call() {
+    // 80% HP and 30 MP: the rules hold.
+    let (used, game) = skills_used("1 H>50% M<50#");
+    assert!(used > 0, "{:?}", game.calls.lock());
+    assert!(game.count("getMany") > 0);
+    let calls = game.calls.lock();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("getGameObject world.myAvatar.dataLeaf")),
+        "{calls:?}"
+    );
+    drop(calls);
+    // They don't.
+    for skills in ["1 H<50%", "1 M>50#"] {
+        let (used, game) = skills_used(skills);
+        assert_eq!(used, 0, "{skills}: {:?}", game.calls.lock());
     }
 }
 

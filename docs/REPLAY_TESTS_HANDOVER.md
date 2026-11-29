@@ -232,7 +232,10 @@ A script that changes what it sends needs its tape recorded again: remove the ol
 - **Tapes pin the reads a core script makes.** A replay refuses a read its tape never answered, so
   changing what `CoreBots.setOptions` or `CoreAdvanced.enhanceEquipped` read breaks the tapes that
   run them (`selectArrayObjectsWhere(... {"bEquip":true})` broke five). Keep such reads as they
-  are, or record those tapes again.
+  are, or record those tapes again. One exception: a `getMany` the tape never made is answered
+  from the tape's `getGameObject` reads of each path or of an object holding it (the skill
+  timer's four HP/MP figures from an older tape's whole `dataLeaf`); a path with no such read
+  still fails (`tape::replay`'s `derived_many`).
 - **Scripts must load in older Turu releases** (`scripts/CONTRIBUTING.md`): users download scripts
   without updating Turu. A script using an API member added for this work falls back when the
   member is missing (`CoreAdvanced`'s `equippedItems()`). Check it by removing the member from

@@ -1241,8 +1241,12 @@ impl SkillProvider {
             .iter()
             .any(|r| matches!(r.rule, SkillRule::Health { .. } | SkillRule::Mana { .. }))
         {
-            match bot.flash.get_opt::<Value>("world.myAvatar.dataLeaf") {
-                Ok(v) => v,
+            // Turu: only the four figures the rules compare, in one `getMany`. VibeSkua reads the
+            // whole `dataLeaf` (stats, auras, ...: about 1 KB written as JSON on every check).
+            match bot.flash.get_many(&VITALS) {
+                // No avatar: every path is null, as `dataLeaf` was.
+                Ok(v) if v.values().all(Value::is_null) => None,
+                Ok(v) => Some(Value::Object(v)),
                 Err(BotError::Stopped) => return Err(BotError::Stopped),
                 Err(_) => None,
             }
@@ -1306,6 +1310,14 @@ impl SkillProvider {
         Ok(Some(should))
     }
 }
+
+/// What a Health or Mana rule reads: your HP and MP and their max, keyed as in `dataLeaf`.
+const VITALS: [(&str, &str); 4] = [
+    ("intHP", "world.myAvatar.dataLeaf.intHP"),
+    ("intHPMax", "world.myAvatar.dataLeaf.intHPMax"),
+    ("intMP", "world.myAvatar.dataLeaf.intMP"),
+    ("intMPMax", "world.myAvatar.dataLeaf.intMPMax"),
+];
 
 fn field(value: &Value, key: &str) -> i64 {
     crate::api::packets::num(value.get(key)).unwrap_or_default()

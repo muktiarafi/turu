@@ -833,7 +833,10 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
     while farming in houses. Not explained yet.
 - **Reads that copied whole objects:** `player::loaded` (asked by the skill timer every tick and
   by many waits) reads `world.myAvatar.items.length`, as VibeSkua does, not the whole inventory;
-  `quests.get`/`canComplete` read `world.questTree.<id>`, not the whole quest tree. With nine
+  `quests.get`/`canComplete` read `world.questTree.<id>`, not the whole quest tree; a skill with
+  a Health or Mana rule reads the four figures it compares in one `getMany`, not the whole
+  `dataLeaf` (VibeSkua's read, about 1 KB each: 2.4 ms a second of the player's thread in the
+  `core_story` tape; the same number of calls). With nine
   tabs these copies were a large part of the bot calls' time. They led to the
   background timer checking "still in game?" every 100 ms and the loading screen every 250 ms
   while in game (VibeSkua: every 20 ms and 100 ms), out of game every tick as before: those

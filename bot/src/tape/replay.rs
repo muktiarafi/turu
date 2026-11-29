@@ -8,7 +8,9 @@
 //! - **Reads** ask the game something and change nothing. They answer state, not a count: the
 //!   latest answer recorded for the same name and arguments at or before the tape's position,
 //!   else the first one after it. Polling waits and background threads repeat reads as often as
-//!   their timing makes them, so matching reads one for one would diverge at once.
+//!   their timing makes them, so matching reads one for one would diverge at once. A `getMany`
+//!   the tape never made is answered from its paths' own reads, or an object's holding them
+//!   ([`ReplayHost::read`]), so the engine can batch reads a tape made one by one.
 //! - **Sends** act on the game. Each must equal the next send recorded from the same thread. The
 //!   script thread's sends move the position: between two of them it walks at the recorded pace
 //!   (scaled), delivering the events and packets it passes, and stops before the next one until
@@ -753,19 +755,49 @@ impl ReplayHost {
             {
                 return Ok(info);
             }
+            if name == "getMany"
+                && let Some(answer) = self.derived_many(args, at)
+            {
+                return Ok(answer);
+            }
             return self.missing(name, args, key);
         };
         if script && let Some(i) = self.own_answer(&mut state, &key, lines) {
             return answer_of(&self.tape.lines[i]);
         }
         drop(state);
-        let before = lines.partition_point(|&i| i < at);
-        let i = if before > 0 {
-            lines[before - 1]
-        } else {
-            lines[0]
+        answer_of(&self.tape.lines[latest(lines, at)])
+    }
+
+    /// A `getMany` the tape never made, answered from the reads it did make: each path from the
+    /// recorded `getGameObject` of that path or of an object holding it (the deepest one), by the
+    /// reads' rule at position `at`. So the engine can batch reads an older tape made one by one
+    /// (the skill timer's whole `dataLeaf`). `None` when any path has no such read.
+    fn derived_many(&self, args: &[Value], at: usize) -> Option<String> {
+        let Some(Value::Object(paths)) = args.first() else {
+            return None;
         };
-        answer_of(&self.tape.lines[i])
+        let mut out = serde_json::Map::new();
+        for (name, path) in paths {
+            out.insert(name.clone(), self.derived_path(path.as_str()?, at)?);
+        }
+        Some(Value::Object(out).to_string())
+    }
+
+    /// `path`'s value from the recorded read of it or of an object holding it. A field the object
+    /// doesn't have, or a holder that wasn't an object then, is `null`, as `getMany` answers.
+    fn derived_path(&self, path: &str, at: usize) -> Option<Value> {
+        let parts: Vec<&str> = path.split('.').collect();
+        (1..=parts.len()).rev().find_map(|n| {
+            let holder = Value::from(parts[..n].join("."));
+            let lines = self.answers.get(&key("getGameObject", &[holder]))?;
+            let answer = answer_of(&self.tape.lines[latest(lines, at)]).ok()?;
+            let mut value = serde_json::from_str::<Value>(&answer).ok()?;
+            for part in &parts[n..] {
+                value = value.get(part).cloned().unwrap_or(Value::Null);
+            }
+            Some(value)
+        })
     }
 
     /// The script's answer from its own reads in the current segment: between two of its sends
@@ -889,15 +921,11 @@ impl ReplayHost {
             state.unchecked_sends += 1;
             state.pos
         };
-        let latest = |lines: &[usize]| {
-            let before = lines.partition_point(|&i| i < at);
-            lines[before.saturating_sub(1).min(lines.len() - 1)]
-        };
         if let Some(lines) = self.answers.get(&key(name, args)) {
-            return answer_of(&self.tape.lines[latest(lines)]);
+            return answer_of(&self.tape.lines[latest(lines, at)]);
         }
         match self.unchecked.get(&(thread.to_owned(), name.to_owned())) {
-            Some(lines) => answer_of(&self.tape.lines[latest(lines)]),
+            Some(lines) => answer_of(&self.tape.lines[latest(lines, at)]),
             None => Ok(String::new()),
         }
     }
@@ -993,6 +1021,13 @@ fn line_t(line: &Line) -> u64 {
         | Line::Received { t, .. }
         | Line::Note { t, .. } => *t,
     }
+}
+
+/// A read's line for position `at`: the latest of `lines` (not empty) at or before it, else the
+/// first after it.
+fn latest(lines: &[usize], at: usize) -> usize {
+    let before = lines.partition_point(|&i| i < at);
+    lines[before.saturating_sub(1)]
 }
 
 fn answer_of(line: &Line) -> Result<String, HostError> {
@@ -1110,6 +1145,83 @@ fn nul_ended(text: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A whole tape of reads only: `(path, answer)` at lines 0, 1, ...
+    fn reads(reads: &[(&str, &str)]) -> Tape {
+        let lines = reads
+            .iter()
+            .enumerate()
+            .map(|(n, (path, answer))| Line::Call {
+                n: n as u64,
+                t: n as u64,
+                thread: Some("Script Thread".into()),
+                name: "getGameObject".into(),
+                args: vec![json!(path)],
+                answer: Some((*answer).into()),
+                error: None,
+                run_ms: None,
+            })
+            .collect::<Vec<_>>();
+        Tape {
+            header: super::super::Header {
+                format: super::super::FORMAT,
+                turu: String::new(),
+                started_unix_ms: 0,
+                from_world: true,
+                options: Value::Null,
+                scrubbed: true,
+            },
+            end: Some(super::super::End {
+                t: lines.len() as u64,
+                lines: lines.len() as u64,
+                dropped: 0,
+                unanswered: Vec::new(),
+            }),
+            lines,
+            missing: Vec::new(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_get_many_the_tape_never_made_is_answered_from_its_reads() {
+        let tape = reads(&[
+            (
+                "world.myAvatar.dataLeaf",
+                r#"{"intHP":800,"intHPMax":1000}"#,
+            ),
+            ("world.strFrame", r#""Enter""#),
+            (
+                "world.myAvatar.dataLeaf",
+                r#"{"intHP":500,"intHPMax":1000}"#,
+            ),
+        ]);
+        let host = ReplayHost::new(tape, ReplayOptions::default()).unwrap();
+        let many = |paths: Value, at: usize| {
+            host.derived_many(&[paths], at)
+                .map(|a| serde_json::from_str::<Value>(&a).unwrap())
+        };
+        let vitals = json!({
+            "hp": "world.myAvatar.dataLeaf.intHP",
+            "mp": "world.myAvatar.dataLeaf.intMP",
+            "cell": "world.strFrame",
+        });
+        // The latest read at or before the position; a field the object lacks is null.
+        assert_eq!(
+            many(vitals.clone(), 1),
+            Some(json!({ "hp": 800, "mp": null, "cell": "Enter" }))
+        );
+        assert_eq!(many(vitals, 3).unwrap()["hp"], json!(500));
+        // A path no read covers: not derived, so strict mode refuses the call.
+        let rank = json!({ "rank": "world.myAvatar.objData.iRank", "cell": "world.strFrame" });
+        assert_eq!(many(rank.clone(), 3), None);
+        assert!(host.read("getMany", &[rank]).is_err());
+        assert!(
+            host.failure()
+                .unwrap()
+                .contains("a read the tape never answered")
+        );
+    }
 
     #[test]
     fn reads_sends_and_noise() {
