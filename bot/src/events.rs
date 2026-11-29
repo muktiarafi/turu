@@ -93,6 +93,12 @@ pub enum BotEvent {
     PacketSent(String),
     /// The script finished, failed or was stopped (VibeSkua `ScriptStoppedMessage`).
     ScriptStopped,
+    /// `levelUp`: the player reached `level`; `exp_to_level` is what the next one needs.
+    /// Turu: VibeSkua has no such event; the control API's `/events` reports it.
+    LevelUp {
+        level: i64,
+        exp_to_level: i64,
+    },
 }
 
 impl BotEvent {
@@ -124,6 +130,7 @@ impl BotEvent {
             Self::ExtensionPacket(_) => "extensionPacket",
             Self::PacketSent(_) => "packetSent",
             Self::ScriptStopped => "scriptStopped",
+            Self::LevelUp { .. } => "levelUp",
         }
     }
 
@@ -170,6 +177,10 @@ impl BotEvent {
             Self::Login { username } => json!({ "username": username }),
             Self::CounterAttack { faded } => json!({ "faded": faded }),
             Self::RunToArea { zone } => json!({ "zone": zone }),
+            Self::LevelUp {
+                level,
+                exp_to_level,
+            } => json!({ "level": level, "expToLevel": exp_to_level }),
             Self::ExtensionPacket(p) => p.clone(),
             Self::PacketSent(p) => Value::String(p.clone()),
             _ => Value::Null,

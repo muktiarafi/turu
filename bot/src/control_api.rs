@@ -13,12 +13,12 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /tabs` | The tabs: `id`, `label` and `default` (the one the routes without `/tabs/<id>` act on). |
-//! | `GET /events[?logs=script,debug,packet]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), and a comment every 15 s. It reads the bot's state only, never the game. |
+//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `kind` (`script`, `snippet`, `auto`), `state` (`started`, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), `outcome` (`finished`, `stopped`, `relogin`: a script stopped by an auto-relogin, which starts it again as a new run unless the relogin gives up; `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
-//! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
+//! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
 //! | `POST /script/load?path=` | Load a script (relative to the scripts folder, or absolute). |
-//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). Answers `started`, `options` (as `GET /script/options`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
+//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
 //! | `POST /script/stop`, `/script/pause`, `/script/resume` | |
 //! | `GET /script/options` | The loaded script's Script Options: `options` (`none`, `saved` in `file`, or `defaults` when nothing was saved), `storage`, `file`, `dontPreconfigure`, and `categories` (`Options` first, then the groups), each with its `options`: `name`, `displayName`, `description`, `kind` (`bool`, `int`, `text`, `choice`), `default`, `choices`, `value`. |
 //! | `POST /script/options[?reset=1]` | Body `{"name": value, "Group": {"name": value}}`: set the loaded script's options and save them (all or none), after the defaults with `reset=1`. Answers as `GET`. |
@@ -35,7 +35,7 @@
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
 //! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed: the `EquipReport`. |
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
-//! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. |
+//! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto` and `cursor` (as `/status`'s, read before the start). |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
 //! | `GET /scheduler` | The Scheduler's playlist: whether it runs, the summary, the current entry and each entry (id, name, path, status, seconds). |
 //! | `POST /scheduler/add?path=` | Add a script at the end (found as `/script/load` finds it). |
@@ -812,8 +812,23 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 fn events(bot: &Arc<Bot>, query: &str) -> Response<Body> {
     let mut kinds = vec![LogKind::Script];
     let mut models = Vec::new();
+    let (mut since_log, mut since_news) = (None, None);
     let url = reqwest::Url::parse(&format!("http://turu/?{query}"));
     for (name, value) in url.iter().flat_map(reqwest::Url::query_pairs) {
+        if name == "since_log" || name == "since_news" {
+            let Ok(number) = value.parse::<u64>() else {
+                return json_response(error(
+                    Code::InvalidParameter,
+                    format!("{name} must be a number"),
+                ));
+            };
+            if name == "since_log" {
+                since_log = Some(number);
+            } else {
+                since_news = Some(number);
+            }
+            continue;
+        }
         if name == "models" {
             models = value
                 .split(',')
@@ -839,10 +854,16 @@ fn events(bot: &Arc<Bot>, query: &str) -> Response<Body> {
             }
         }
     }
+    if since_log.is_some() && kinds.len() != 1 {
+        return json_response(error(
+            Code::InvalidParameter,
+            "since_log needs exactly one log in logs= (each log counts its own lines)",
+        ));
+    }
     let bot = Arc::downgrade(bot);
     let (mut tx, body) = Channel::<Bytes, Infallible>::new(16);
     tokio::spawn(async move {
-        let mut news = News::new(&bot, kinds);
+        let mut news = News::new(&bot, kinds, since_log, since_news);
         news.models = models;
         let mut quiet = Duration::ZERO;
         loop {
@@ -881,15 +902,25 @@ struct News {
     models: Vec<(String, Option<u64>)>,
     logs: Vec<(LogKind, u64)>,
     events: u64,
+    /// The next journal entry to send (`crate::journal`).
+    journal: u64,
 }
 
 impl News {
-    /// From now on: no old log lines or events.
-    fn new(bot: &Weak<Bot>, kinds: Vec<LogKind>) -> Self {
+    /// From now on, or from the cursor given: `since_log` for the (one) log asked for,
+    /// `since_news` for the journal. Web monitor events always start from now.
+    fn new(
+        bot: &Weak<Bot>,
+        kinds: Vec<LogKind>,
+        since_log: Option<u64>,
+        since_news: Option<u64>,
+    ) -> Self {
         let bot = bot.upgrade();
         let next_line = |kind| {
-            bot.as_ref()
-                .map_or(0, |b| b.logs.get(kind).since(u64::MAX).1)
+            since_log.unwrap_or_else(|| {
+                bot.as_ref()
+                    .map_or(0, |b| b.logs.get(kind).since(u64::MAX).1)
+            })
         };
         Self {
             script: None,
@@ -901,6 +932,7 @@ impl News {
             events: bot
                 .as_ref()
                 .map_or(0, |b| b.monitor.events_since(u64::MAX).1),
+            journal: since_news.unwrap_or_else(|| bot.as_ref().map_or(0, |b| b.journal.next())),
         }
     }
 
@@ -924,15 +956,38 @@ impl News {
         }
         for (kind, next) in &mut self.logs {
             let (lines, after) = bot.logs.get(*kind).since(*next);
+            let first = after - lines.len() as u64;
+            // A number past the end (from before a restart), or the oldest asked for dropped
+            // before this read: say where reading resumes.
+            if *next > after || first > *next {
+                let gap = json!({
+                    "what": "log",
+                    "type": log_name(*kind),
+                    "from": *next,
+                    "resumeAt": first.min(after),
+                });
+                push_frame(&mut frames, "gap", &gap);
+            }
             *next = after;
-            for line in lines {
+            for (number, line) in (first..).zip(lines) {
                 let line = json!({
                     "type": log_name(*kind),
+                    "line": number,
                     "time": line.time.to_rfc3339(),
                     "text": line.text,
                 });
                 push_frame(&mut frames, "log", &line);
             }
+        }
+        let news = bot.journal.since(self.journal);
+        if let Some(first) = news.gap_until {
+            let gap = json!({ "what": "news", "from": self.journal, "resumeAt": first });
+            push_frame(&mut frames, "gap", &gap);
+        }
+        self.journal = news.next;
+        for entry in news.entries {
+            let data = serde_json::to_value(&entry).unwrap_or(Value::Null);
+            push_frame(&mut frames, entry.kind, &data);
         }
         let (events, next) = bot.monitor.events_since(self.events);
         self.events = next;
@@ -1321,6 +1376,7 @@ fn start_script(r: &Req) -> Reply {
     {
         return e;
     }
+    let cursor = cursor(bot);
     let started = if r.flag("configure") {
         crate::script::start(bot)
     } else {
@@ -1332,6 +1388,7 @@ fn start_script(r: &Req) -> Reply {
             state["options"] = json!(bot.scripts.options_source().label());
             state["optionsWindow"] =
                 json!(bot.scripts.has_options() && bot.scripts.may_show_options());
+            state["cursor"] = cursor;
             ok(state)
         }
         Err(e) => error(Code::ScriptRefused, e),
@@ -1514,13 +1571,14 @@ fn start_auto(r: &Req, auto_mode: AutoMode) -> Reply {
         return error(Code::NotLoggedIn, "not logged in");
     }
     let mode = mode.unwrap_or_else(|| "Base".into());
+    let cursor = cursor(bot);
     if !auto::start(bot, auto_mode, class, mode, map_ids) {
         return error(
             Code::AutoRefused,
             auto::blocked(bot).unwrap_or_else(|| "couldn't start".into()),
         );
     }
-    ok(json!({ "auto": auto_mode.label() }))
+    ok(json!({ "auto": auto_mode.label(), "cursor": cursor }))
 }
 
 /// VibeSkua's "Jump All to Map": a jump when you're in that map already, else a join.
@@ -1539,6 +1597,15 @@ fn join_house(bot: &Bot) -> crate::BotResult<()> {
     send::packet(bot, &format!("%xt%zm%house%1%{name}%"), "String")
 }
 
+/// Where `/events` should start to miss nothing from now on: `since_log` (the script log) and
+/// `since_news` (the journal). Run starts answer it, read before the run starts.
+fn cursor(bot: &Bot) -> Value {
+    json!({
+        "log": bot.logs.get(LogKind::Script).since(u64::MAX).1,
+        "news": bot.journal.next(),
+    })
+}
+
 /// The script: what `/status` has as `script`, `/events` sends as `script`, and the `/script/*`
 /// commands answer. No game call.
 fn script_state(bot: &Bot) -> Value {
@@ -1555,6 +1622,9 @@ fn script_state(bot: &Bot) -> Value {
 }
 
 fn status(bot: &Bot) -> Value {
+    // First: news after it can only be newer than what the rest reads, so a watcher resuming
+    // from it may see something twice but never misses it.
+    let cursor = cursor(bot);
     let script = script_state(bot);
     let (stats, loaded, connected) = {
         let state = bot.state.lock();
@@ -1574,6 +1644,7 @@ fn status(bot: &Bot) -> Value {
         "script": script,
         "auto": bot.auto.mode().map(AutoMode::label),
         "stats": stats,
+        "cursor": cursor,
         // A newer Turu (`crate::updates`), or null.
         "update": crate::updates::status_json(),
     });

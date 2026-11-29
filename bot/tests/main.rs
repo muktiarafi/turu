@@ -32,6 +32,7 @@ mod event_waits;
 mod gear;
 mod handlers;
 mod host_swf;
+mod journal;
 mod junk;
 mod loader_grabber;
 mod monitor;

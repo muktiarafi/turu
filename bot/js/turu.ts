@@ -1211,6 +1211,8 @@ export interface EventMap {
     gameLoaded: null;
     logout: null;
     playerDeath: null;
+    /** The player reached `level`; `expToLevel` is the experience the next level needs. */
+    levelUp: { level: number; expToLevel: number };
     monsterKilled: { mapId: number };
     questAccepted: { questId: number };
     questTurnedIn: { questId: number };

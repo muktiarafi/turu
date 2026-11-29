@@ -34,6 +34,17 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
         return;
     };
     match cmd {
+        // Turu: VibeSkua raises no event on a level-up; `/events` reports it.
+        // `{"cmd":"levelUp","xp":455,"intExpToLevel":15150,"intLevel":17}`.
+        // Butler's level fake (`quest_bypass::LEVEL_PACKET`) has no `xp`: not a level-up.
+        "levelUp" if data.get("xp").is_some() => {
+            if let Some(level) = num(data.get("intLevel")) {
+                bot.events.emit(BotEvent::LevelUp {
+                    level,
+                    exp_to_level: num(data.get("intExpToLevel")).unwrap_or(0),
+                });
+            }
+        }
         "event" => {
             if let Some(zone) = data
                 .get("args")

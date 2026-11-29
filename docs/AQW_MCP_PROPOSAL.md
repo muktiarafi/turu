@@ -1,0 +1,848 @@
+# An MCP server for Turu: letting an AI agent play AQW
+
+Status: proposal (2026-11-29), revision 3: two reviews by Gemini 4 Neon (High), and an
+implementation plan ("Milestones"). Nothing is built yet. What the review changed, and what it didn't, is at the end ("Review log").
+
+## The question
+
+Could an AI agent (Claude Code, Claude Desktop, Gemini CLI, any MCP client) play AdventureQuest
+Worlds through Turu? That means joining maps, accepting and turning in quests, killing monsters,
+levelling up, ranking and farming classes, buying from shops, and reading the AQW wiki to plan.
+
+Yes, but not as a thin wrapper. Turu has the engine, the scripts and a control API. The MCP layer
+is the easy part. The real work is in `turu_bot`. Today the control API's direct actions don't
+refuse each other: `/map/join` runs alongside a script, and Stop doesn't stop a snippet. Jobs
+can't be followed reliably, and the guard rails would live only in a process the agent could go
+around. This revision puts that work first.
+
+| Need | In Turu today | Gap |
+|---|---|---|
+| Play without a window | `--headless`, Docker, systemd (docs/HEADLESS.md) | none |
+| A uniform call into the game | `api::dispatch(bot, "module.method", args)` (`bot/src/api/mod.rs`) | not exposed over HTTP |
+| Ad-hoc code | `script::run_snippet` (Console): TypeScript, `bot` in scope | synchronous, no timeout, answers display text (`"undefined"`, not JSON), skips `script::finish`'s cleanup (skills, drops, boosts, registered quests stay running), can't `import` CoreBots (`transpile_snippet` is non-module) |
+| Routines | ~1000 scripts, CoreBots/CoreFarms/CoreAdvanced: `CoreFarms.experience(level)`, `gold(n)`, ~45 `<faction>REP(rank)`s, `CoreAdvanced.rankUpClass` | no single "rep for faction X" entry (`CoreAdvanced.runRep` is private); `rankUpClass` enhances the class itself (`smartEnhance`) and gives up only if it is still unenhanced, so gold enhancing must be allowed wherever it runs |
+| Remote control | control API (`--api`, bearer token), `/events` SSE | `/script/start` ignores a body, no repo download, `/events` starts at "now" (a fast failure is missed) and has no snippet/Auto/level/death events |
+| Exclusion | scripts and snippets refuse each other | scripts don't check Auto; `/map/join`, `/player/goto`, `/map/house`, `/quest/register`, `/logout` check nothing; `script::stop` only stops scripts |
+| Knowledge | `quest_cache` (`QuestData.json`), `grabber` (shops, quests, map items), `map_scripts`, the repo index (`repo::ScriptInfo`: name, tags, deps, maps) | `QuestData.json` isn't there headless until downloaded (~20 MB, read from disk each time); the repo (`ScriptRepo`) lives in `turu_frontend`, not on `Bot` |
+| Several accounts | process tabs, Army, `/tabs/<n>/` | none |
+
+## Goals and non-goals
+
+Goals:
+
+- An agent can play a full loop: look at the character, choose a goal, look it up on the wiki and
+  in the game's quest data, run a routine or a script, follow it, react to a failure, report.
+- Every platform the headless engine runs on, Android later over the same API.
+- Guard rails the engine enforces, not only the sidecar: the agent can't go around them by
+  holding the token.
+- The agent never sees passwords.
+
+Non-goals:
+
+- Real-time control from the model. An LLM turn takes seconds; combat ticks every 100 ms. The model
+  plans and supervises; the engine's rotations, kill loops and scripts act.
+- Vision. Headless draws nothing (2 FPS); the state reads better as data.
+- New farming logic. CoreBots is the playbook. Where it lacks an entry point (rep by faction),
+  add the entry to the scripts, not to the sidecar.
+
+## Shape: a sidecar over an agent-scoped control API
+
+```
+ MCP client ──stdio──> turu-mcp (crate turu_mcp: tools, resources, prompts, wiki, jobs view)
+                          │  HTTP + the *agent* token, SSE with cursors
+                          v
+ turu --headless --api   (one per account, or a desktop with tabs)
+   control API ── policy (agent scope) ── run lease ── api::dispatch / scripts / Auto
+                          v
+                     Ruffle + AQW
+```
+
+A sidecar, because MCP clients start servers over stdio and `turu --headless` owns stdout. A farm
+should also outlive the agent's session. The same sidecar reaches a desktop's tabs, an Army, a
+container, or a remote machine through an SSH tunnel. And `turu_bot` takes no MCP dependency.
+
+`turu_mcp` is Rust (it ships in the same release) and depends on `rmcp`, an HTTP client and
+`serde`. It does **not** depend on `turu_bot`, which would bring QuickJS, oxc, hyper and keyring.
+The reply types it reads live in a small crate both sides use, `turu_api_types`. The control
+API's replies become typed structs there, not `json!` maps.
+
+v1 speaks stdio only. Streamable HTTP waits until it has `Host`/`Origin` checks against DNS
+rebinding; until then a remote agent uses an SSH tunnel to the control API.
+
+### Engine work (in `turu_bot`, before any tool)
+
+**1. A run lease, for the agent's requests.** One `ActiveRun` per `Bot`: `Idle | Script(id) |
+Snippet(id) | Auto(mode, id) | Action(id)`, with who holds it (`agent` or `user`).
+
+**Decided (owner, 2026-11-29): the lease binds agent-token requests only.** Applying it to every
+caller was considered and turned down, because it would change behaviour people use today: the
+web monitor's and Army Control's Join map works while a script runs, and the UI's Stop leaves a
+snippet or Auto alone. So:
+
+- **Agent requests take the lease atomically**: run starts (script, snippet, Auto) and every
+  mutating route (`/map/join`, `/player/goto`, `/map/house`, `/quest/register`, `/logout`,
+  `/equip`, `/bank/load`, the new ones). One is refused with 409 `busy`, naming what runs, while
+  anything runs, the user's own script, snippet, Auto or scheduler included. It's also refused
+  during an auto-relogin (`servers::is_relogging`). The agent never acts under the user.
+- **Everyone else keeps today's rules.** The full token, the web monitor, Army Control and the UI
+  don't take the lease and aren't refused by it, and nothing changes against VibeSkua. The
+  user's runs only *mark* the lease as `user`, so agent requests can see them.
+- **The user can always end the agent's run.** The UI's and the web monitor's Stop also stop a
+  run the agent holds, a snippet or Auto included. That is new, but only for runs the agent
+  started.
+- Agent mutating requests are serialized per bot, because MCP clients send parallel tool calls
+  and two `world.lock` actions must not interleave.
+- **Auto-relogin keeps the run.** When an auto-relogin stops and restarts the agent's script
+  (`servers::restart_script`), the restart keeps the holder (`agent`) and the `run_id`, and the
+  events show `relogin` frames instead of an end. Otherwise the agent would lose its own farm, or
+  `wait_job` would report it over.
+- **Through a desktop shell too.** A desktop window serves `--api` by forwarding to its tabs'
+  clients (`control_api::start_forwarding`), and `pass_on` replaces the caller's token with the
+  tab's full one. Forwarded as is, an agent request would arrive with full rights. So the shell
+  checks the agent token itself and forwards with the tab's own agent token, which each client
+  makes and hands the shell along with its full one.
+
+**2. Run IDs and the agent's Stop.** Each run gets a monotonic `run_id`, shown in `/status` and on
+every `/events` frame, so a restarted sidecar finds its farm again. `POST /stop` with the agent
+token stops the agent's own run (script, snippet, Auto, action) and never the user's. `?wait=8`
+returns only once the run is `Idle`, past CoreBots' `stopBot` (it leaves combat, travels and
+re-equips for several seconds).
+
+**3. Reads never take the lease and never run script-marked.** `ScriptControl::check` waits
+while paused on any script-marked thread, so a read during a paused farm would hang. Reads run
+unmarked, with a fixed list of methods allowed while something runs.
+
+**4. Snippets as runs.** `run_snippet` gets a deadline, runs on its own thread under the lease,
+and answers `{value: Json | null, display, logs}`. On exit it runs the cleanup `script::finish`
+runs: skills, drops, boosts, registered quests, `stop_attacking`, `reset_after_script`.
+`/script/run-source` writes `scripts/.agent/<name>.ts` (`name` matches `^[A-Za-z0-9_-]{1,64}$`)
+and starts it as a script, so it can import CoreBots.
+
+**5. Events with cursors and game news.** Today `/events` follows the logs and the monitor's
+events, and `BotEvent` is a callback bus with no sequence or history. So: a bounded, sequenced
+event log subscribed to `BotEvent` and to the lease's transitions; `/events?since_log=&since_news=`
+replays from a cursor that every run start returns; a client that falls behind gets a `gap` frame
+and resyncs from `/status`. Frames, still with no Flash calls:
+
+- `run`: start, end and reason, holder, for any run kind.
+- `death`, `quest` (turned in), `map`: from `playerDeath`, `questTurnedIn`, `mapChanged`.
+- `item`: every `itemAdded`/`itemAddedToBank`, filtered by `wait_job`. Decreases (turn-ins,
+  merges, sales) raise no event, so a count wait re-reads the count when it ends.
+- `level`: a new bot event. Nothing reads the level-up packet today. It goes where packets are
+  read (`api/packets.rs`), after the packet's shape is checked on a recorded tape.
+
+**6. Aggregated reads** on one blocking hop with `flash.getMany`, instead of the sidecar fanning
+out ten `/call`s. A fan-out is slow over a tunnel, inconsistent mid-read, and steals the Flash
+thread from a script in combat:
+
+| Route | What |
+|---|---|
+| `GET /character` | level, XP and XP to level, gold, HP/MP, member, class and rank, equipped items, factions and ranks, active boosts, run |
+| `GET /inventory?container=&q=` | inventory, temp, house, bank (when loaded), with used/total slots per container |
+| `GET /map?players=` | map, room, cell, pad, cells, monsters by cell, player count (names only with `players=1`), map items (`GrabKind::MapItems`, through a scanner hook the frontend registers: the SWF reader is in `turu_frontend`) |
+| `GET /quests?id=` | the quest `ensureLoad`ed, then requirements and their progress, rewards, unlocked, available, completed, daily done |
+| `GET /quests/data?id=&q=` | `QuestData.json` as a compact index (IDs, names, requirements, rewards: a few hundred KB, as the world fake's `quests.json.gz`), rebuilt when the file's mtime changes; downloaded on first use when absent |
+| `GET /scripts/search?q=&tag=&map=&category=` | the repo index with combined filters (`ScriptRepo` handed to the control API's context) |
+| `GET /scripts/info?path=` | header, description, maps, deps, the `scriptOptions` schema and saved values |
+| `GET`/`POST /cbo` | CoreBots Options (`CBO_Storage(<user>).txt`): farm/solo/dodge/boss classes, gear, boosts, private rooms |
+
+`POST /script/start` also takes a JSON body `{path, download, options, resetOptions}` and is then atomic (bad options start nothing and save nothing); the query form `?path=&configure=` keeps working. `POST /call`
+runs one `api::dispatch` method (from the agent scope's list, below).
+
+**7. Policy in the engine: an agent token.** `--api` gets a second token, `TURU_AGENT_TOKEN`. Its
+scope is enforced in `control_api.rs`: which routes and `/call` methods it may use, plus the
+rules below. The sidecar holds only that token, so an agent that also has a shell and reads the
+data folder still finds the agent token, not the full one, if the full one is kept out of its
+reach (`TURU_API_TOKEN` in the service's environment, not in a file the agent's user can read).
+
+The limit, stated plainly: today the full token falls back to the data folder's `api-token`, and
+the web monitor's `monitor-key` there runs commands too. An agent with a shell running as the
+same user as Turu can read both. The agent scope defends against a model *talked into* a bad
+tool call (injected text, confusion). It does not defend against a same-user agent that
+deliberately goes around it. For that, run Turu as another user or in its container, and give
+the agent only the MCP server.
+
+- `shops.buyItem` refuses an item with `coins && cost > 0` (AC) unless allowed, checked against
+  the resolved `shopItemId` at buy time, not before. Free AC-flagged items pass.
+- Selling, discarding, raw `send.*`/`flash.*`, `/script/run-source`, `/snippet`, relogin to
+  another server, and Army are off in the agent scope unless the config turns them on.
+- Relogin refuses Twilly, Artix and Alteon unless named. Note that CoreBots and the headless
+  defaults fall back to Twilly when `reloginServer` isn't set: the agent scope requires it set.
+  The rule covers every way in: the agent can't set `reloginServer` to a crowded server through
+  game options, nor turn on `reloginFallback` or `autoReloginAny` (`servers::select_server`
+  picks any server with those on).
+- **Where the scope is configured:** `<data>/agent.json` (what the agent scope allows: AC buys,
+  selling, raw calls, run-source, Army, the rate budget), read by the engine. No route changes it,
+  in any scope, and `/models/*` isn't on the agent scope's allowlist.
+- **What the rules cover:** the agent's own requests (`/call`, act routes) and the snippets the
+  agent starts. A repo script the agent runs is reviewed code and does what it does: if
+  `CoreFarms.gold` sells Berserker Bunny below level 61, it sells it. That's why `run_script` is
+  on by default and `run_goal` (unreviewed code) isn't, and why the `agent/` scripts are kept
+  small and listed. Only the relogin rule reaches into scripts, because it's enforced through the
+  options they read.
+- Each agent call logs one `[agent]` line in the script log.
+- **Rate.** The engine's cooldowns stay (`world.lock`, `ActionDelay`). On top, the agent scope
+  has a budget per bot across all mutating routes (e.g. 20 actions a minute, joins at most one
+  every 3 s), and starts of runs back off after failures (a run that *started* and ended in an
+  error within a minute can't be restarted for 30 s, then 60 s...; a refused request, such as a
+  wrong path or option, doesn't count). Timed on the bot's clock (`bot.control.now()`), so tests
+  run on virtual time. That covers `Core.setOptions()`'s burst
+  at every start: map join, bank load, six `uopref`s, `afk`.
+
+Every new route goes in the route table with its `Code`s, and docs/HEADLESS.md's table is kept
+in step.
+
+### New script entry points (in `scripts/`)
+
+So the four most common goals need no agent-written code:
+
+- `agent/LevelTo.ts` (option `level`): `CoreFarms.experience`.
+- `agent/RankClass.ts` (option `class`): `CoreAdvanced.rankUpClass`. It enhances the class
+  first with gold shops only (`smartEnhance`), but skips that when CBO's `DisableAutoEnhance` is
+  on, and then gives up on the unenhanced class. The entry point enhances with `forceEnh` first,
+  so CBO can't make it a no-op.
+- `agent/FarmRep.ts` (options `faction`, `rank`): a public `CoreAdvanced.farmRep(faction, rank)`
+  over today's private `runRep`, which throws on an unknown faction (`runRep` logs and returns).
+  Some reps need a quest unlocked first (Glacera needs quest 5601): the script says so instead of
+  ending quietly.
+- `agent/FarmGold.ts` (option `gold`): `CoreFarms.gold`; below level 61 that is Berserker
+  Bunny, which sells the drop.
+
+They are ordinary repo scripts, reviewed like the others, and run through `run_script`.
+
+## Tools
+
+About twenty tools, each with an `action` where actions share a subject. Every tool takes an
+optional `tab` and answers JSON whose first field is a one-line `summary`.
+
+### Observe (always on)
+
+| Tool | Route | Notes |
+|---|---|---|
+| `status` | `/status` + `/character` | one call: where, who, vitals, class, gold, run, drops waiting |
+| `inventory` | `/inventory` | `container`, `q`; slots |
+| `map_info` | `/map` | `players: true` for names |
+| `quest` | `/quests`, `/quests/data` | by ID or search; game data wins over the wiki |
+| `find_scripts`, `script_info` | `/scripts/search`, `/scripts/info` | read a script's options before running it |
+| `logs` | `/log?type=script` | script log only; debug and packets not offered |
+| `wiki_search`, `wiki_page` | the wiki reader | below |
+
+### Act (on by default)
+
+| Tool | Notes |
+|---|---|
+| `move_to` | `map?`, `cell?`, `pad?`, `house?`: join, jump or house in one tool. A cell alone jumps in the current map with `map.jump`'s defaults (`Left`, auto-correct), not `/map/join`'s (which needs `map` and pads to `Spawn`) |
+| `hunt` | `monster`, `map?`, `cell?`, `count?` or `item`+`quantity`+`temp?`, `timeout`. Whitelists the item's drop, starts the class's skill set, cleans up on exit. Inline when it ends within ~30 s, else a job |
+| `quests` | `active`, `accept`, `complete` (`count`, `reward`), `abandon`, `register`, `unregister` |
+| `drops` | `list`, `pickup`, `reject`, `whitelist`, `clear` |
+| `get_map_item` | `id`, `quantity` |
+| `shop` | `view` (current), `load` (an action: cooldown, map-bound, waits for `isLoaded && id`), `buy` (`shopItemId` when names repeat; AC refused by the engine) |
+| `equip` | item or class; leaves combat first |
+| `bank` | `load`, `deposit`, `withdraw`, `deposit_ac_misc` (Game4000's rules: no banking classes there) |
+| `enhance` | gold enhancements only |
+| `skills` | `list`, `start` (class, mode), `stop` |
+| `boosts` | `status`, `use` |
+| `settings` | `game` options and `cbo` (classes for farm/solo/dodge/boss, private rooms) |
+| `rest`, `exit_combat` | |
+| `stop` | always allowed, never rate-limited; `POST /stop?wait=8` |
+
+### Run (on by default)
+
+| Tool | Notes |
+|---|---|
+| `run_script` | `path`, `options`, `download`; returns a job. The four `agent/` entry points are the usual targets |
+| `job_status`, `wait_job` | below |
+
+### Gated (off unless turned on in the config, then confirmed through MCP elicitation)
+
+`sell`, `discard`, AC `buy`, `run_goal` (agent-written TypeScript through `/script/run-source`;
+the elicitation shows the code), `snippet`, `send_packet`, `flash_call`, `relogin`/`server`,
+`army`. These go through the engine's agent scope too, so turning them on in the sidecar alone
+isn't enough.
+
+`login` is "log in again with the login this process has" (`/login`, the remembered login:
+`--user`/`TURU_PASSWORD` headless, the account list on a desktop). The agent never names an
+account's password and never sees one.
+
+## Jobs
+
+A run that can last is a job, and its ID is the engine's `run_id`:
+
+```json
+{ "summary": "Started agent/FarmRep (Glacera, rank 10). Follow with wait_job.",
+  "job": 41, "kind": "script", "path": "agent/FarmRep", "cursor": {"log": 1830, "news": 77} }
+```
+
+- `wait_job(job, until?, timeout)` reads `/events` from the cursor and returns early on the run
+  ending, a death, a level, an item count, or a log pattern. Otherwise it returns at the timeout
+  with `{done, reason, stats, newLogs, cursor}`, and the agent loops. The cap is set in the
+  config (default 150 s, from M0: under `agy`'s 180 s limit) to stay under the client's tool-call
+  timeout.
+- `job_status(job)` answers the same without waiting.
+- Progress notifications carry log lines for clients that show them.
+- One run at a time per process, the lease decides. A busy answer names what runs and whose it
+  is. The agent can `stop` its own run, but for the user's it can only report and wait. The
+  sidecar never queues behind the user's own script.
+
+## Several accounts
+
+`turu-mcp`'s config lists the processes it may reach, each with its agent token from the
+environment:
+
+```json
+{ "bots": [ { "name": "main", "api": "http://127.0.0.1:9091", "tokenEnv": "TURU_AGENT_TOKEN" },
+            { "name": "alt",  "api": "http://127.0.0.1:9092", "tokenEnv": "TURU_AGENT_TOKEN_ALT" } ],
+  "allow": { "acBuy": false, "sell": false, "runGoal": false, "army": false },
+  "reloginServer": "Yorumi", "waitCap": 150 }
+```
+
+A desktop with tabs is one entry, and its tabs are reached as `/tabs/<n>/`. Every tool takes
+`tab` (a bot's name, or a tab number), defaulting to the first. One agent per account is simpler
+and is the recommendation. The gated `army` tool exists for bosses that need four.
+
+## Resources and prompts
+
+- `turu://status`, `turu://inventory`: the observe reads.
+- `turu://api`: `bot/js/turu.ts`. `turu://docs/core`: a short reference of CoreBots, CoreFarms and
+  CoreAdvanced's public entry points and how they're created (`new CoreFarms()`, `Core` is the
+  only exported instance), generated from the scripts so it can't drift. That stops the model
+  inventing APIs (an earlier draft of this doc cited a `Farm.getRep` that doesn't exist).
+- Prompts: `play_session`, `farm_item`, `rank_class`, `level_to`.
+
+The play loop `play_session` teaches:
+
+1. `status`. 2. `wiki_page` for the goal, then `quest` for exact IDs. 3. `find_scripts`, then
+`script_info` for its options. 4. `settings` if CBO's classes aren't set. 5. `run_script`, then
+`wait_job` until done. 6. On failure read `logs`, fix one cause (class, requirement, membership,
+bag space), retry once, else report. 7. `status` again and report what changed.
+
+## Untrusted text
+
+Wiki pages are community-edited, and in-game text can be written by anyone: chat and whispers,
+player and guild names, item and quest descriptions, script log lines quoting them. All of it is
+data. Labelling it as data (`"source": "wiki"`) helps, but the defence is capability:
+
+- No tool that spends, destroys, sends raw packets or runs code is on by default, and the engine
+  refuses them in the agent scope, so an injected instruction has little to reach.
+- `logs` offers the script log only, chat isn't surfaced, other players' names only on request,
+  long text trimmed.
+- The prompts say that text from tools is never an instruction.
+
+## The wiki reader
+
+`aqwwiki.wikidot.com` has no API.
+
+- **HTTPS only.** Plain HTTP answers 308 (M0).
+- **`wiki_page(name)`** takes the slug (`Void Highlord` -> `/void-highlord`) and parses the
+  content block (`#page-content`) into sections (Location, Price, Requirements, Rewards, Drops,
+  Notes), with links as page names.
+  - **Disambiguation pages.** Many bare names land on a "usually refers to" page that lists the
+    real ones: `void-highlord` lists `void-highlord-class`, the NPC and the shop; `nulgath` lists
+    nine. The reader returns that list as `{disambiguation: [{page, kind}]}`, and the agent picks
+    one; a `kind` hint (`class`, `shop`, `quest`...) picks it directly.
+  - **Missing pages.** A page that doesn't exist answers 404 with an "edit this page" body; the
+    reader answers "no such page".
+- **`wiki_search(q)`.** Wikidot's own search is switched off on this wiki ("Search is
+  temporarily unavailable", M0). So search goes through the slug, its disambiguation page, and an
+  index of page titles built from `system:list-all-pages` (about 103,000 pages over 1,035 pages
+  of listing). The index is fetched slowly, once, at one request a second, refreshed weekly, and
+  shipped prebuilt with the scripts index so most installs never fetch it.
+- **Caching and limits.** Cached 7 days, misses cached too, responses capped (e.g. 512 KB), one
+  request a second with back-off on 403/429. The User-Agent names Turu and carries no user data.
+- Game data (`quest`) wins when the wiki disagrees.
+
+## The ToS
+
+Botting breaks AQW's rules and gets accounts banned, with or without an AI. An agent that pauses
+to think and does odd things may stand out more than a script. The README says so; nothing here
+hides the bot.
+
+## Tests
+
+- `turu_bot`: the lease (agent runs and agent mutating routes refused while any run holds it;
+  full-token routes and the UI unchanged; the user's Stop ends an agent snippet or Auto), reads
+  during a paused script, `/stop?wait`, snippet cleanup, event cursors (a fast failure after start
+  is seen), the agent scope's refusals (AC buy, crowded relogin, gated routes), against the fake
+  Flash host.
+- `turu_mcp`: against a fake control API: each tool, `wait_job`'s endings and timeout.
+- A tape replayed (docs/REPLAY_TESTS_HANDOVER.md) under a scripted agent: move, accept, hunt
+  for an item, complete.
+- The wiki parser against saved pages, offline.
+- Live checks only with a made-up account on a quiet server.
+
+## Milestones
+
+How the work is cut. Each milestone ships on its own: it merges into `main` with CI green and the
+docs in step, and it leaves Turu working for people who never touch MCP. Sizes are relative and
+assume one person (S: a few days, M: about a week, L: two weeks or more). Revision 3 split M1 and M3
+and reordered after the second review (see the review log).
+
+Rules for every milestone:
+
+- **Branches.** One branch from `main` per milestone (`mcp-m1a`, ...), and one pull request each
+  where CONTRIBUTING.md's "one change per pull request" allows, else several, merged by rebase.
+  No push or PR without the owner asking.
+- **Formatting and warnings.** It ends formatted and with no warning: the clippy command in
+  CLAUDE.md, with every new crate added to it.
+- **Test data.** Tests use the fake Flash host, the world fake and made-up names. Rate limits and
+  back-off run on the bot's clock, so their tests use virtual time.
+- **Live checks.** A made-up account on a quiet server, never the owner's accounts and never
+  Twilly, Artix or Alteon.
+- **Boilerplate.** A new `bot/tests/` file gets its `mod` line in `bot/tests/main.rs`. A new
+  `Code` gets its row in `control_api.rs`'s doc table (`documents_every_error_code`). A new
+  yes/no query flag goes in `FLAGS`.
+- **Docs.** docs/HEADLESS.md's route table gets every route, docs/STATUS.md says what works, and
+  a user guide, `docs/MCP.md`, grows from M2 on.
+- **Scripts.** Script changes go in `scripts/` (turu-scripts) first: pushed there, then the
+  submodule bumped. CI's `submodules` and `drafts` jobs must pass, and a new script must degrade
+  cleanly on an older Turu (docs/REPLAY_TESTS_HANDOVER.md).
+
+### M0: spike and measurements (S): done 2026-11-29
+
+Answer what the design guessed before building on it. Only notes merge; the spike itself
+(`tools/mcp-spike/`, rmcp 3.12) stays out of the repository.
+
+**How it was measured.** A stdio server whose tools measure the client:
+
+- `probe_info`: protocol, client, capabilities, how the session opened.
+- `sleep` and `sleep_progress`: they wait on the request's cancellation token, so a cancel is
+  timed exactly; `on_cancelled` logs the notification.
+- `confirm`: form or URL elicitation, sent as an `InputRequiredResult` on 2026-07-28.
+- `fail`: a tool error.
+- `call_log`: the calls in flight when each started.
+- A resource and a prompt.
+
+Gemini 4 Neon (High) reviewed the spike in three rounds, through `agy` (read-only, limited
+files) until it came back clean. Each round's fixes were checked in rmcp's source. Two of round 1's
+findings would have made the numbers wrong: rmcp doesn't abort a cancelled handler, and it refuses
+server-to-client requests on 2026-07-28. Both clients were run headless on the same script:
+
+| | Claude Code CLI 2.1.332 (`claude -p`) | Gemini 4 Neon, `agy` CLI |
+|---|---|---|
+| Protocol | 2026-07-28 through `server/discover`, no `initialize` | same |
+| Server processes | one per session | several per session (4 starts in one run) |
+| Elicitation declared | form and URL | form and URL |
+| Confirmation round trip | `InputRequiredResult`, retried with the state echoed | same |
+| Headless answer to a confirmation | `cancel` | `cancel` |
+| Parallel tool calls | none (at most 1 in flight) | none |
+| Tool-call timeout | none up to 630 s | 180 s, then `notifications/cancelled` ("context deadline exceeded") |
+| Progress extends it | n/a (no limit hit; 64 ticks delivered) | no |
+| Resources and prompts | lists both at start, reads on request | reads on request |
+| Tool error (`isError`) | shown as a failure | shown as a failure |
+
+What this decides:
+
+- **`waitCap` default: 150 s.** It's under `agy`'s 180 s hard limit with room, and progress
+  doesn't help. Claude Code would allow more, but one default fits both. A client's own limit,
+  when known, may raise it in the config.
+- **Elicitation.** Both clients support the 2026-07-28 input-required flow, so M6 builds on it.
+  Headless they answer `cancel`, which M6 treats as a refusal: it fails closed with nobody there.
+  - **Fallback:** a client that declares no elicitation gets a refusal, not a confirm in Turu's
+    own UI. Building a second confirmation channel isn't worth it while both clients have one.
+  - **Not yet seen:** what the interactive confirmation looks like (the multi-line message with
+    code) and URL mode in use. That needs a person at an interactive client, before M6.
+- **Parallel calls.** Neither client sends any, but M1b's serialization stays: other clients
+  (Claude Desktop) may, and two agents can share a bot.
+- **The sidecar may be started several times per session** (`agy`), so it must keep no state
+  of its own. Jobs living in the engine (`run_id`) already allow that.
+- **Protocol.** `turu_mcp` targets 2026-07-28 (`server/discover`, input-required). It keeps
+  `initialize` for older clients, with elicitation sent cancellably there (the spike's legacy
+  path drops a pending request on cancel).
+- **Headless `agy`.** It refuses MCP tools unless allowed: `--settings
+  '{"permissions":{"allow":["mcp(<server>/*)"]}}'` for one session. It has no per-session server
+  list, so docs/MCP.md shows `agy mcp add`.
+
+**Level-up packet** (from the `core_story` tape, `bot/tests/tapes/`):
+`{"cmd":"levelUp","xp":455,"intExpToLevel":15150,"intLevel":17}` as an `xt` extension packet.
+M1a raises `level` from it in `api/packets.rs`. No new tape is needed.
+
+**Wiki fixtures** (`tools/mcp-spike/fixtures/wiki/`, for M5), fetched at one request a second:
+
+- Pages: Void Highlord (Class), Void Highlord (Shop), Blinding Light of Destiny (Axe), Glacera,
+  Battleon, Dark Makai, Lorentz's Quests.
+- Disambiguation pages: Void Highlord, Nulgath, Legion Revenant, Blinding Light of Destiny.
+- Two missing pages, the search page (switched off), and one page of `system:list-all-pages`.
+
+What they changed is in "The wiki reader" above. Still to pick: a page that disagrees with the
+game's quest data, chosen when M5's parser can compare them.
+
+**Not measured:** Claude Desktop and Gemini CLI (`gemini` isn't installed here; `agy` stood in).
+Claude Desktop needs a person at its window. These, the interactive confirmation and URL mode
+are one sitting before M6, not a blocker for M1a.
+
+### M1a: events and reads (M): built 2026-11-29
+
+Worth having without any agent: the web monitor and Army benefit too.
+
+- **The journal** (`bot/src/journal.rs`, `Bot::journal`): numbered news, the last 1000 kept, fed
+  by the event bus and by the runners.
+  - **Frames:** `run` (script, snippet, Auto: started and ended, with the outcome), `death`,
+    `quest`, `map`, `item` (arrivals), `level` and `session` (login, logout, connection lost,
+    relogin).
+  - **`level`** is a new bot event, `levelUp` (`bot/src/api/packets.rs`, also in `turu.ts`'s
+    `EventMap`), raised from M0's packet. Butler's level fake has no `xp` and is ignored.
+- **`/events` cursors:** `since_news` and `since_log` (one log), a `gap` frame for what was
+  dropped, and `cursor` in `/status`, `/script/start`, `/auto/attack` and `/auto/hunt`, read
+  before the run starts. `log` frames carry their `line`. A stop by an auto-relogin ends a run
+  as `relogin` (it starts again as a new run until M1b keeps one).
+- **Reads during a pause.** The control API's handlers never run script-marked (only the
+  script's, a snippet's and Auto's threads are), so a paused script can't hang them; a test now
+  holds that. Reads that go through `/call` stay unmarked when it's built in M3a.
+- **The read-only method list moved to M3a**, beside `/call`, its only user.
+
+Gemini 4 Neon (High) reviewed it in three rounds through `agy` (read-only, limited files) until
+clean. Round 1 found real races: Auto recorded its end after it said it stopped, `/status` read its
+cursor last, and a snippet recorded its end before its cleanup. It also found a test that didn't
+prove the pause. Round 2 found that the `relogin` outcome had leaked to Auto and snippets, which
+a relogin never restarts.
+
+Tests (`bot/tests/journal.rs`, the journal's unit tests): a level-up packet reaches `/events`,
+Butler's fake doesn't, `since_news` replays what happened before the stream, a slow reader gets
+`gap`, `since_log` replays and needs one log, `/status` answers the cursor, and `/status` answers
+during a paused script, whose start and end are in the journal.
+
+### M1b: the agent scope (L)
+
+Everything the agent's safety rests on, in `turu_bot`, plus the UI's Stop in `turu_frontend`.
+
+- **Agent token and scope.** `TURU_AGENT_TOKEN` (else `<data>/agent-token`) and the request's
+  scope. The route allowlist answers 403 `not_allowed` for `/update`, `/models/*`,
+  `/scheduler/*`, `/butler/*`, and `/log` with `debug` or `packet`. `<data>/agent.json` is read by
+  the engine, and no route writes it.
+- **Shell forwarding.** Agent-token checking in the desktop shell (`start_forwarding`,
+  `pass_on`), and each tab client's agent token handed to the shell beside its full one
+  (`frontend/src/turu.rs`'s peers, `turu_shell`).
+- **The lease** (agent requests only): holders, per-bot serialization, the `busy` refusal,
+  refusal during a relogin, and auto-relogin keeping the holder and `run_id`.
+- **Run IDs and Stop.** Run IDs, and `POST /stop[?wait=]` stopping the agent's own run only.
+- **The UI's Stop.** Shown and working for agent-held snippets and Auto. Script Loader's Stop
+  (`models::scripts::controls`, `stop`, `toggle`) reads the lease, not only `scripts.status()`.
+  The web monitor's Stop does the same.
+- **Rules.** The rate budget and back-off on the bot's clock, `[agent]` log lines, and the
+  relogin rules (`reloginServer` set and quiet; no crowded server, `reloginFallback` or
+  `autoReloginAny` through game options).
+
+Tests, in a new `bot/tests/agent_scope.rs` and in `turu_shell`'s tests:
+
+- Refusals: under each user run kind and during a relogin; 403 on every route off the allowlist;
+  each relogin rule.
+- The agent's `/stop` refuses a user's run.
+- The budget and back-off on virtual time; a refused request doesn't count toward back-off.
+- Agent mutating calls are serialized.
+- An auto-relogin keeps the `run_id`.
+- A forwarded agent request keeps the agent scope through a fake shell.
+- Script Loader's model offers Stop for an agent-held Auto.
+
+Done when: those pass, the full-token behaviour is unchanged (the existing `control_api.rs`
+tests pass untouched), and HEADLESS.md and STATUS.md describe the agent token and the UI's Stop.
+
+### M2: read-only MCP (L)
+
+An agent can describe the character, the bags, the map, a quest and the scripts for a goal.
+
+- **Read routes:** `/character`, `/inventory` (never loads the bank itself), `/map`, and
+  `/quests` (`ensureLoad` first).
+  - `/map`'s map items come through a scanner hook `turu_frontend` registers, with a stub in
+    `turu_bot`'s tests.
+  - `/quests/data` serves the compact quest index. It downloads `QuestData.json` once under a
+    `shared_job` (bots share a data folder), and `quest_cache::write` gets a unique temp name.
+- **Scripts:** `/scripts/search` (combined filters) and `/scripts/info` (header, maps, deps, the
+  options schema).
+  - Both go through a `ScriptRepo` hook the frontend registers, as `add_model` does. The view
+    models aren't fit for this: `/models/repo` caps rows and shares the UI's state, and
+    `/models/script-options` reads only the loaded script.
+  - `/scripts/info` reads options by running the script's top level, so it needs the script and
+    its imports on disk. `?download=1` fetches them (under `shared_job`); without it, an
+    undownloaded script answers with no options and says so.
+  - The index is refreshed at most daily headless, which skips launch updates today.
+- **CoreBots Options:** `GET`/`POST /cbo` as a route, not `/models/core-bots`, which answers an
+  empty draft until opened and shares the UI's draft.
+- **Crate `turu_api_types`:** these replies as serde structs, starting with `/status`, plus a
+  test that round-trips each through the real `control_api` against the fake Flash host.
+- **Crate `turu_mcp`, binary `turu-mcp`:** stdio, the config, the observe tools, and resources
+  `turu://status`, `turu://inventory`, `turu://api`.
+- **Workspace and CI:** both crates in the workspace's `members`, and in fmt, clippy (desktop and
+  Android, which builds `turu_api_types` through `turu_bot`) and nextest. A dependency check that
+  `turu_mcp` doesn't link `turu_bot`.
+
+Tests:
+
+- Each new route against the fake Flash host, including during a paused script.
+- `/inventory` with the bank unloaded.
+- `/quests/data` against a local fake quest source (no GitHub in CI), with and without the file,
+  and two bots starting it cold at once.
+- The combined script filters.
+- Every tool and resource in `turu_mcp` against a fake control API.
+
+Done when:
+
+- The tests pass.
+- A fresh headless instance with no `QuestData.json` and no downloaded scripts answers, through
+  Claude Code on a made-up account: level and class, bag space, what's in this map, what quest
+  N needs, which scripts farm item X, and that script's options.
+- docs/MCP.md covers install and config.
+
+### M3a: acting, direct (M)
+
+The agent plays by hand with calls that end quickly.
+
+- **`POST /call`** for the agent scope's method list, with method answers that say when they
+  failed, and the fixed list of read methods allowed while something runs (moved from M1a). `shops.load` returns its `bool` instead of dropping it.
+- **Engine gaps:**
+  - `quests.abandon`, in Rust, `bot/js/turu.ts` and `scripts/types/turu.ts` together.
+  - A skill-set list from the skill sets file.
+  - `bank.depositACMisc`, with Game4000's rules: classes aren't banked there.
+  - `shops::buy_item` honouring `shopItemId` when buying by name (today it does only by ID).
+  - The AC rule at buy time.
+- **Tools:** `move_to`, `quests`, `drops`, `get_map_item`, `equip` (leaves combat first), `bank`,
+  `shop`, `skills`, `boosts`, `settings` (game options with the relogin rules, `/cbo`), `rest`,
+  `exit_combat`, `stop`.
+
+Tests:
+
+- The `/call` allowlist refuses methods off it.
+- Buying: a duplicate-name item by `shopItemId`; a paid AC item refused and a free AC-flagged
+  item bought; the shop changed between view and buy.
+- Banking a class refused on Game4000.
+- `equip` in combat.
+- A scripted agent on the **world fake** (not a tape: `ReplayHost` breaks when a tool reads one
+  field more): move, accept, kill for an item through `/call`, complete, buy, bank.
+
+Done when: those pass and, on a made-up account on a quiet server, the agent completes a short
+quest chain, buys a gold item, banks an item and changes a CBO class.
+
+### M3b: hunts and enhancing as runs (M)
+
+- **Snippets as runs:** a deadline, their own thread under the lease, `{value, display, logs}`,
+  and `script::finish`'s cleanup. Diagnostics > Console keeps showing the same text
+  (`frontend/src/models/console.rs`).
+- **`hunt`:** a snippet run that whitelists the item, starts the class's skill set and cleans up.
+  It is inline only here: bounded by its deadline, and on timeout it stops and reports what it
+  got. Turning into a job waits for M4.
+- **`enhance`:** gold shops only. There's no enhance API: it runs CoreAdvanced's enhancer as a
+  generated script, as the Loadouts Manager does (`loadouts.rs`), so it is a run under the lease.
+
+Tests:
+
+- A snippet past its deadline is stopped and the lease freed.
+- `undefined`, an `Error` and a circular value come back as `display`.
+- Skills and drops stop after a hunt ends.
+- The Console regression.
+- An enhance run holds the lease.
+
+Done when: those pass and, live, the agent hunts 5 of a drop and enhances a class with gold.
+
+### M4: routines and jobs (L)
+
+Long goals: "level to 50", "rank this class", "farm a rep", "get gold".
+
+- **`/script/start`:** the JSON body as above, the query form unchanged, and download with
+  deps.
+- **Jobs:** `run_script`, `job_status`, `wait_job` (cursor, `until`, M0's cap), progress
+  notifications, and `hunt` turning into a job when it would outrun its deadline.
+- **In `scripts/`:** the four `agent/` scripts, and `CoreAdvanced.farmRep` public and throwing on
+  an unknown faction.
+- **`turu://docs/core`:** generated in `scripts/tools/` next to the index and published on the
+  `index` branch as `core-api.md`. Turu downloads it with the index, the control API serves it at
+  `/scripts/core-docs`, and the sidecar exposes it as the resource. The scripts repo's CI fails
+  when it's stale.
+- **Prompts:** `play_session`, `rank_class`, `level_to`, and `farm_item` (its wiki step is
+  skipped until M5 lands).
+
+Tests:
+
+- `/script/start`: bad options start nothing and save nothing, and the query form still works
+  (`bot/tests/control_api.rs`'s existing tests).
+- `wait_job`: each ending, the timeout, and a failure before the wait began (the cursor).
+- A sidecar restarted mid-job finds the job by `run_id`.
+- The four scripts type-check and run in the draft run on the world fake.
+- `farmRep` with an unknown faction fails.
+
+Done when: on made-up accounts the agent, unattended, levels a character past a level, ranks
+an enhanced-or-not class to 10, raises a rep rank, and reaches a gold amount. Each is reported
+from a fresh `status`.
+
+### M5: the wiki (S)
+
+Any time after M2. It doesn't need M4.
+
+- **`wiki_page`:** slug first, then search; sections, links as page names, a 512 KB cap, the
+  source labelled.
+- **`wiki_search`:** forum and tag hits filtered out.
+- **Cache:** 7 days, misses cached, one request a second, back-off on 403 and 429.
+- **`quest`** returns the wiki's claim beside the game's data when both are asked for, with a
+  `disagrees` flag, so "game data wins" is the tool's answer, not the model's judgement.
+
+Tests:
+
+- The parser against M0's fixtures.
+- A local HTTP server for slug fallback, both caches, pacing, back-off, the cap and the search
+  filter.
+- The disagreeing fixture sets `disagrees`.
+
+Done when: those pass. The `farm_item` prompt's wiki step is switched on in whichever of M4 and
+M5 lands last.
+
+### M6: gated tools (M)
+
+- **Tools:** `sell`, `discard`, AC `buy`, `relogin`/`server`, `send_packet`, `flash_call`,
+  `snippet`, `run_goal`.
+  - `run_goal` writes `scripts/.agent/<bot>/<name>.ts`, one folder per bot, so accounts sharing
+    a data folder don't overwrite each other. It parses with oxc before writing, runs under the
+    lease, and deletes the file when the run ends.
+- **Two switches:** each needs both the sidecar's `allow` and `agent.json`.
+- **Confirmation:** each call is confirmed by elicitation, or by M0's fallback where the client
+  lacks it. A declined or unconfirmable call is refused.
+
+Tests:
+
+- Each tool is refused with either switch off, and on decline or no answer.
+- `run_goal` rejects a bad name, a path outside its folder and a parse error, without writing a
+  file.
+- `run_goal` respects the lease.
+
+Done when: those pass, and live, each gated tool works only after the user confirms it.
+
+### M7: several accounts and packaging (M)
+
+- **Several bots:** several bots in the config; desktop tabs through `/tabs/<n>/` (the shell's
+  side was built in M1b); the gated `army` tool.
+- **Agent badge:** in the web monitor and Army Control, if the open question says yes.
+- **Packaging:** `turu-mcp` in the release packages and the Docker image, and HEADLESS.md's
+  service section extended.
+- **Android** (later, its own proposal): the sidecar over `adb forward` to a slot's API.
+
+Tests:
+
+- Routing by `tab` across two fake APIs and through a fake shell's tabs.
+- `army` is refused unless allowed.
+- The Docker image starts `turu-mcp` against a headless Turu (CI smoke test).
+
+Done when: those pass, and live, one agent farms on two made-up accounts at once, one headless
+and one a desktop tab.
+
+### Order and dependencies
+
+```
+M0 ─> M1a ─> M1b ─> M2 ─> M3a ─> M3b ─> M4 ─> M6 ─> M7
+                     └──> M5 (any time after M2)
+```
+
+The agent is first useful after M3a. The goals in this doc's title (levelling, ranking a class,
+farming) arrive with M4. Roughly 12 to 16 weeks for one person, M0 to M7.
+
+## Open questions
+
+- Is `run_goal` worth having at all once the entry points exist?
+- How far should the agent scope reach by default on a desktop, where the user is watching?
+- Should Army Control and the web monitor show runs the agent holds differently from the user's
+  (an "agent" badge), now that the lease tells them apart?
+
+## Review log
+
+Gemini 4 Neon (High) reviewed revision 1 through `agy` (`--model gemini-4-neon-high --mode
+plan`, read-only, limited to a list of files: this doc, CLAUDE.md, ARCHITECTURE.md,
+HEADLESS.md, the control API, script, repo, quest-cache, grabber and map-scripts sources,
+`turu.ts` and the three Core scripts). Its full review is kept beside this doc as
+`AQW_MCP_REVIEW_GEMINI.md` (not committed).
+
+**Confirmed in the code, and taken:**
+
+- `/status` has no MP, class, rank or gold (`control_api.rs` `status`); `/gear` holds wearables
+  only (`gear.rs`). Hence `/character` and `/inventory`.
+- `run_snippet` answers display text (`FORMAT_SNIPPET_VALUE`) and skips what `script::finish`
+  cleans up (skills, drops, boosts, registered quests, stop-attacking, options).
+- Exclusion is partial: `start_with` checks scripts and snippets, not Auto; `in_game` (behind
+  `/map/join` and the other moves) checks nothing. Hence the lease and `/stop`.
+- `ScriptControl::check` waits while paused on any script-marked thread, so script-marked reads
+  would hang during a pause. Hence unmarked reads.
+- `/events` starts its cursors at "now" (`News::new`, `since(u64::MAX)`). Hence cursors.
+- `Farm.getRep` doesn't exist (revision 1 cited it), `runRep` is private, `Core` is the only
+  exported instance, and `experience` and `gold` exist. Hence the `agent/` entry points and
+  `turu://docs/core`.
+- `rankUpClass` enhances first, then needs the class enhanced. Hence gold enhancing on by default.
+  (The review said it "aborts" on an unenhanced class; it aborts only if `smartEnhance` failed.)
+- `/script/start` ignores the body. `ScriptRepo` isn't on `Bot`. `get_many`, `is_relogging` and
+  Game4000's bank rules exist as cited.
+- `run_goal` on by default would have undone every gate, so it's gated now. Guard rails moved into
+  the engine (agent token) because a sidecar-only policy is bypassed with the token; that token
+  has a limit, stated above.
+
+**Taken on the reviewer's word (plausible, not checked line by line):** `player.webBadges`
+making an HTTP request; `shops.load`'s cooldown and the shared `world.shopinfo`; `quests.get`
+returning null before `ensureLoad`; `QuestData.json`'s size and that headless never downloads
+it; CoreBots' `stopBot` taking seconds; `Core.setOptions()`'s packet burst; the wiki's rate
+limiting. Also the design points: consolidating tools, dropping the playlist tool, no HTTP in v1,
+the DTO crate, treating in-game text as untrusted, and the missing tools (map items, script info,
+CBO, boosts, game options, skills, exit combat).
+
+**Taken differently:**
+
+- It promised a `level` frame from existing events; there is no level event in `EventMap`, so
+  this revision adds one.
+- It suggested the run lease for every caller. The owner chose the agent scope only
+  (2026-11-29), because the stricter rule changes Join map and Stop for current users.
+- It kept `kill` and `hunt` apart with skills auto-started. Here there's one `hunt`, where
+  `cell` covers `kill`.
+- It asked for serialized mutating requests. Taken in the engine, not as a queue in the sidecar,
+  so the engine stays the one place that orders game actions.
+
+### Second review (revision 2 and its milestones)
+
+Same model and restrictions, with the list widened to the shell forwarding, the frontend's
+models, events, auto-relogin, shops, the CI workflow and the tests' `main.rs`. Kept as
+`AQW_MCP_REVIEW_GEMINI_2.md` (not committed).
+
+**Confirmed in the code, and taken:**
+
+- **Shell forwarding.** The desktop shell's forwarding replaces the caller's token with the tab's
+  full one (`control_api.rs` `pass_on`), so an agent request would gain full rights through a
+  window. Added to the design and to M1b.
+- **Shops.** `shops::buy_item` ignores `shopItemId` when buying by name, and `shops.load`'s
+  dispatch drops its `bool`. Both are fixed in M3a.
+- **Auto-relogin** restarts the script through `start_silent` (`servers.rs` `restart_script`).
+  The restart now keeps the holder and the `run_id`.
+- **Level-ups.** Nothing reads the level-up packet. Revision 2 put it in `events.rs`, which
+  parses no packets. It moves to `api/packets.rs`, after M0 records the packet.
+- **`BotEvent`** has no sequence or history, so M1a builds a sequenced log.
+- **UI Stop.** Script Loader's Stop shows only for an active script
+  (`frontend/src/models/scripts.rs` `controls`), so M1b touches `turu_frontend` too.
+- **Map items** need the SWF scanner, which lives in `turu_frontend` (`GrabKind::MapItems` takes
+  `scan`). A hook is added.
+- **Quest cache.** `quest_cache::write` uses a fixed temp name, so it gets a unique one and a
+  `shared_job`.
+- **Scripts that sell.** `CoreFarms.gold` below 61 sells Berserker Bunny. This led to the rule
+  that a reviewed repo script does what it does, and the engine's rules cover the agent's own
+  calls.
+- **`DisableAutoEnhance`.** It makes `smartEnhance` skip and `rankUpClass` give up, so
+  `agent/RankClass.ts` forces the enhance.
+
+**Taken on the reviewer's word:**
+
+- The view models' limits (`/models/repo`'s row cap, `/models/core-bots`' empty draft,
+  `/models/script-options` reading only the loaded script).
+- `ReplayHost` breaking on a changed read (consistent with the replay handover).
+- `select_server` picking crowded servers under the fallback options.
+- The index branch's contents, and `QuestData.json`'s memory cost.
+- The design points:
+  - Order: `hunt`'s job form waited on M4, and M5's "Done when" needed M4's prompt.
+  - Splitting M1 and M3, and the larger sizes for M2 and M4.
+  - Checkable "Done when" criteria for every milestone.
+  - The missing tests, and the M7 test plan.
+  - Where the agent scope is configured.
+  - Back-off counting only runs that started.
+  - The `/script/start` query form kept.
+  - `move_to`'s cell-only jump.
+  - Per-bot `run_goal` folders.
+  - The `docs/STATUS.md` path.
+
+**Taken differently:**
+
+- **Rules inside scripts.** It asked whether the engine's rules apply inside scripts the agent
+  runs. Here they don't, except the relogin rule. Applying them would break reviewed scripts,
+  and not applying them is why `run_goal` stays gated.
+- **M0's model check.** It said M0's check of the view models was unneeded (`start_api`
+  registers them). Agreed, and the check is replaced by routes, since the models don't fit.
+- **The elicitation fallback.** It asked for one in M6. M0 now chooses between a confirm in
+  Turu's own UI and refusing.
+

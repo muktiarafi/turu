@@ -305,7 +305,10 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   logged in or a login is under way (`/login` and `/relogin` refuse to overlap an auto-relogin,
   but cancel one that only waits to retry).
   `GET /events` streams server-sent events (the script's state, new log lines, monitor events)
-  from the bot's state, without game calls, so clients needn't poll `/status`. The routes act on
+  from the bot's state, without game calls, so clients needn't poll `/status`. It also streams the
+  bot's numbered news (`bot/src/journal.rs`: runs, deaths, turn-ins, maps, items, level-ups,
+  logins), resumable with `since_news` and `since_log` from the `cursor` that `/status` and the
+  run starts answer, with a `gap` event when reading can't resume there. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).
@@ -1183,6 +1186,10 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
 - **Handlers run on the script's thread, at the engine's sleeps** (2026-11-29,
   `bot/src/api/handlers.rs`): VibeSkua's 20 ms timer thread runs `Bot.Handlers` at any moment,
   beside the script. Turu's handlers are JS closures, and QuickJS runs one thread, so they run
+- **A `levelUp` event** (2026-11-29, `bot/src/api/packets.rs`): VibeSkua raises no event when
+  the player levels up. Turu raises `levelUp` (`level`, `expToLevel`) from the server's `levelUp`
+  packet, for `bot.events.on` and the control API's `/events` news. Butler's client-side level
+  fake sends a `levelUp` of its own without `xp`; that one is ignored.
   between bot calls, during `bot.sleep`, and inside a bot call whenever its engine wait sleeps
   (between two polls of `kill.monster`'s death wait, say), never in the middle of a Flash call.
   A handler that falls due while another one runs waits until that one has finished, where

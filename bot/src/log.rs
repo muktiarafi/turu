@@ -99,7 +99,7 @@ impl LogBuffer {
         let lines = self.lines.lock();
         let next = self.pushed.load(Ordering::Relaxed);
         let first = next - lines.len() as u64;
-        let skip = from.saturating_sub(first) as usize;
+        let skip = usize::try_from(from.saturating_sub(first)).unwrap_or(usize::MAX);
         (lines.iter().skip(skip).cloned().collect(), next)
     }
 

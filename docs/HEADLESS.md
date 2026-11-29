@@ -270,9 +270,9 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 
 | Route | Parameters | What |
 |---|---|---|
-| `GET /status` | | Connected, server, map and cell, the player (level, health), the run's kills, quests, deaths and relogins, the script, `update`. Asks the game each time. |
+| `GET /status` | | Connected, server, map and cell, the player (level, health), the run's kills, quests, deaths and relogins, the script, `cursor` (for `/events`), `update`. Asks the game each time. |
 | `GET /log` | `since`, `type` (`script`, `debug`, `packet`) | Log lines after `since`, and the next `since`. |
-| `GET /events` | `logs` (as `type`, comma-separated) | Server-sent events (below). |
+| `GET /events` | `logs` (as `type`, comma-separated); `since_log`, `since_news` | Server-sent events (below). |
 | `GET /snapshot` | `since`, `slow` | What the web monitor polls: its sample, events, the process. |
 | `POST /update` | `stop` | Install the new release (below). |
 | `POST /script/load`, `/script/start` | `path`; `configure` for start | Load / start a script. |
@@ -313,6 +313,36 @@ the data folder.
 for each new line of the logs you ask for (`script` by default), `event` for each web monitor
 event, and a comment every 15 s. It reads the bot's state, never the game, so it costs nothing
 while idle.
+
+It also sends the bot's news, each with its number (`seq`) and time (`at`, ms):
+
+| Event | Fields |
+|---|---|
+| `run` | `kind` (`script`, `snippet`, `auto`), `state` (`started`, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), and once ended `outcome` (`finished`, `stopped`, `failed`, or `relogin`: an auto-relogin stopped the script and starts it again as a new `run`, unless the relogin gives up) and `error` (its first line) |
+| `death` | |
+| `quest` | `questId` (turned in) |
+| `map` | `map` |
+| `item` | `id`, `name`, `quantityNow`, `temp`, `bank`: an item arrived (nothing is sent when one goes) |
+| `level` | `level`, `expToLevel` |
+| `session` | `what`: `login` (with `username`), `logout`, `connectionLost`, `relogin` (with `wasKicked`) |
+
+**Resuming.** Everything starts from now, unless you pass a cursor:
+
+- `since_news=<n>` replays the news from number `n` (the last 1000 are kept).
+- `since_log=<n>` replays the log you ask for from line `n`, with exactly one log in `logs`
+  (each log numbers its own lines; `log` events carry theirs as `line`).
+
+`/status` answers `cursor` (`log`: the script log, `news`), and so do `/script/start`,
+`/auto/attack` and `/auto/hunt`, read before the run starts: open
+`/events?since_log=<log>&since_news=<news>` with it and you miss nothing the run does, even if it
+ends at once. A `gap` event (`what`: `news`, or `log` with its `type`; `from`, `resumeAt`) says
+reading can't resume where you asked: some were dropped before you could read them, or the
+cursor is from before a restart.
+
+```bash
+c=$(curl -s -H "$T" -X POST "localhost:9091/script/start?path=farm/GoldFarm" | jq -r .cursor)
+curl -N -H "$T" "localhost:9091/events?since_log=$(jq -r .log <<<"$c")&since_news=$(jq -r .news <<<"$c")"
+```
 
 ### Updates
 

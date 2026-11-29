@@ -19,6 +19,7 @@ pub mod flash;
 pub mod gear;
 pub mod grabber;
 pub mod host;
+pub mod journal;
 pub mod junk;
 pub mod loadouts;
 pub mod log;
@@ -100,6 +101,8 @@ pub struct Bot {
     settings_base: Mutex<serde_json::Value>,
     pub events: EventBus,
     pub logs: Logs,
+    /// Numbered game news for watchers (`/events`): runs, deaths, turn-ins, maps, items, levels.
+    pub journal: Arc<journal::Journal>,
     pub scripts: script::ScriptManager,
     pub skills: skills::SkillRunner,
     /// The counter-attack pause (`Combat.StopAttacking`, `UltraBossHelper`).
@@ -153,6 +156,12 @@ impl Bot {
         let options = paths.load_options().unwrap_or_default();
         let settings = paths.load_settings().unwrap_or_default();
         let settings_base = serde_json::to_value(&settings).unwrap_or_default();
+        let events = EventBus::default();
+        let journal = Arc::new(journal::Journal::default());
+        {
+            let journal = journal.clone();
+            events.subscribe(move |event| journal.on_event(event));
+        }
         let bot = Arc::new(Self {
             flash: Flash::new(control.clone()),
             socket_buffers: player_packets::SocketBuffers::default(),
@@ -161,8 +170,9 @@ impl Bot {
             options: RwLock::new(options),
             settings: RwLock::new(settings),
             settings_base: Mutex::new(settings_base),
-            events: EventBus::default(),
+            events,
             logs: Logs::default(),
+            journal,
             scripts: script::ScriptManager::new(paths.clone()),
             skills: skills::SkillRunner::default(),
             combat: api::combat::CombatState::default(),

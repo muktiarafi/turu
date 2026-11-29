@@ -647,6 +647,8 @@ fn start_with(bot: &Arc<Bot>, silent: bool) -> Result<(), String> {
                 crate::monitor::EventKind::ScriptStarted,
                 format!("Started {name}"),
             );
+            bot.journal
+                .run_started(crate::journal::RunKind::Script, Some(&name));
             bot.webhooks.send(Notice::ScriptStarted {
                 script: script_stem(&path),
                 quiet: false,
@@ -732,15 +734,25 @@ pub fn run_snippet(
         return Err(RunError::Failed("Stop the script first".into()));
     }
     bot.control.reset();
+    bot.journal
+        .run_started(crate::journal::RunKind::Snippet, None);
     mark_script_thread(true);
     let result = transpile::transpile_snippet(source)
         .map_err(RunError::Failed)
         .and_then(|js| runtime::run_snippet(bot, &js, Arc::new(on_log)));
     mark_script_thread(false);
+    let end = match &result {
+        Ok(_) => crate::journal::RunEnd::Finished,
+        Err(RunError::Stopped) => crate::journal::RunEnd::Stopped,
+        Err(RunError::Failed(e)) => crate::journal::RunEnd::failed(e),
+    };
     // Its handlers ran in its JS, which is gone.
     bot.handlers.clear();
     bot.army.release_all();
     bot.control.reset();
+    // After the cleanup, before the flag: whoever reads the end can start the next run.
+    bot.journal
+        .run_ended(crate::journal::RunKind::Snippet, None, &end);
     bot.scripts.snippet.store(false, Ordering::Release);
     result
 }
@@ -824,8 +836,15 @@ fn finish(
             ScriptStatus::Error
         }
     };
+    let end = match &error {
+        None if finished => crate::journal::RunEnd::Finished,
+        None => crate::journal::RunEnd::script_stopped(bot),
+        Some(message) => crate::journal::RunEnd::failed(message),
+    };
     bot.control.reset();
     bot.scripts.set_status(status);
+    bot.journal
+        .run_ended(crate::journal::RunKind::Script, Some(name), &end);
     *bot.scripts.last_end.lock() = Some(RunEnd {
         script: path.to_owned(),
         started: bot.scripts.reached_main.load(Ordering::Acquire),

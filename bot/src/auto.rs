@@ -82,6 +82,8 @@ pub fn start(
             // Like the script thread: Stop (`request_stop`) makes the next bot call fail.
             mark_script_thread(true);
             bot.control.reset();
+            bot.journal
+                .run_started(crate::journal::RunKind::Auto, Some(mode.label()));
             let result = run(&bot, mode, class, &class_mode, &map_ids);
             mark_script_thread(false);
             if !bot.scripts.is_running() {
@@ -93,6 +95,15 @@ pub fn start(
             bot.boosts.stop();
             bot.options.write().infinite_range = false;
             bot.log(format!("[{}] Stopped", mode.label()));
+            // Attack and Hunt loop until stopped: `Ok` is only "Log in first".
+            let end = match &result {
+                Ok(()) => crate::journal::RunEnd::Failed("not logged in".into()),
+                Err(BotError::Stopped) => crate::journal::RunEnd::Stopped,
+                Err(e) => crate::journal::RunEnd::failed(&e.to_string()),
+            };
+            // Before `running` clears, so whoever sees Auto stopped finds its end recorded.
+            bot.journal
+                .run_ended(crate::journal::RunKind::Auto, Some(mode.label()), &end);
             bot.auto.running.store(false, Ordering::Release);
             match result {
                 Ok(()) | Err(BotError::Stopped) => {}
