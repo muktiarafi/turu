@@ -2,7 +2,7 @@
 
 Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and an
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
-still to do); M3a is built on branch `mcp-m3a` (its live check to do); M3b is next. Where the work stands and how to continue it:
+still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do); M3b is next. Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -665,7 +665,7 @@ Done when:
   N needs, which scripts farm item X, and that script's options.
 - docs/MCP.md covers install and config.
 
-### M3a: acting, direct (M): built 2026-11-30, branch `mcp-m3a`; live check to do
+### M3a: acting, direct (M): built 2026-11-30, `d265b16bc` on branch `mcp-m3a`; live check to do
 
 The agent plays by hand with calls that end quickly.
 

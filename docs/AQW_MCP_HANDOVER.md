@@ -6,20 +6,20 @@ what to read, how it was done and what to watch for. Updated 2026-11-30.
 
 ## Where it stands
 
-| Milestone | State | Commit (on `main`) |
+| Milestone | State | Commit (on `main` unless said) |
 |---|---|---|
 | M0: spike and measurements | done; findings in the proposal's M0 section | (notes only) |
 | M1a: events and reads | done | `c2222ee29` |
 | M1b: the agent scope | done | `f58f737cf` |
 | M2: read-only MCP | done; live check to do (below) | `feat: Serve read-only MCP ...`, after `f91f8780a` |
-| M3a: acting, direct | built on branch `mcp-m3a`, not committed; live check to do | |
+| M3a: acting, direct | done on branch `mcp-m3a`, not merged or pushed; live check to do (below) | `d265b16bc` on `mcp-m3a` |
 | **M3b: hunts and enhancing as runs** | **next** | |
 | M4, M5, M6, M7 | not started | |
 
-turu-scripts carries the `levelUp` type copy (`64b9267`, on its `main`). M3a changes
-`scripts/types/turu.ts` (the copy of `bot/js/turu.ts`: `quests.abandon`, `bank.depositACMisc`,
-`shops.load` answering a boolean), uncommitted in the submodule: commit and push it there first,
-then bump the submodule.
+turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
+M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
+on its `main`, not pushed). `d265b16bc` points the submodule at `cb3f5cd`: push turu-scripts
+first, then turu-next (the push command below checks it).
 
 ## What's built
 
@@ -102,13 +102,27 @@ what only the game can tell, which the tests take on trust:
 - **Review**: Gemini 4 Neon (High), five rounds to `VERDICT: CLEAN` (the proposal's M3a
   section says what each found).
 - **Gaps**: no test of `/equip` in combat (the world fake's combat state is the tape's recorded
-  snapshot); the live check on a made-up account (the proposal's M3a "Done when").
+  snapshot); Script Loader's Stop button may not show when only the agent's helpers run (no
+  run), though `/script/stop` and the agent's `stop` end them.
+- **Left for M3a: the live check**, on a made-up account on a quiet server, through Claude Code
+  (the proposal's M3a "Done when": a short quest chain, a gold item bought, an item banked, a
+  CBO class changed). Check on the way what only the game can tell:
+  - the game refuses gear changes in combat (why `/equip` leaves it), and `combat::exit` gets
+    out with the skill timer paused;
+  - `hasInventoryCategories` on the live client (classes not banked), and `bank.depositACMisc`
+    on a real bag;
+  - `world.abandonQuest` ending a quest, `shops.load`'s answer, and `bCoins`/`iCost` on an AC
+    item (refused) and a free AC-flagged one (bought);
+  - the act tools' summaries reading right to the model, `busy` while your own script runs.
 
 ## Next: M3b
 
 Read the proposal's M3b section: snippets as runs (deadline, own thread, `{value, display, logs}`,
 `script::finish`'s cleanup), `hunt` as a snippet run, `enhance` as a generated script. Branch
-`mcp-m3b` from `main` once M3a is merged.
+`mcp-m3b` from `main` once the owner has merged `mcp-m3a` (else from `mcp-m3a`, and say so).
+Snippets and `hunt` are where `agent::Workers` meets runs: a snippet's start forgets nothing
+today (`Workers::forget`), because a snippet doesn't clean up yet; once M3b gives it
+`script::finish`'s cleanup, make it forget all three, as a script does.
 
 ## Adding a route, a reply or a tool
 
