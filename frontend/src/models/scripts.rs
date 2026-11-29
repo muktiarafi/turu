@@ -211,6 +211,16 @@ pub fn view(bot: &Bot) -> ScriptsView {
     }
 }
 
+/// A run of the agent's Stop Script doesn't reach as the script (`turu_bot::runs`): a Console
+/// snippet, Auto, or its script an auto-relogin holds. The user's Stop ends it too.
+fn agent_holds_another_run(bot: &Bot) -> bool {
+    let suspended = bot.runs.suspended().map(|run| run.id);
+    bot.runs
+        .agents()
+        .iter()
+        .any(|run| run.kind != turu_bot::journal::RunKind::Script || Some(run.id) == suspended)
+}
+
 fn controls(bot: &Bot, status: ScriptStatus, loaded: bool) -> Controls {
     let active = status.is_active();
     let stopping = status == ScriptStatus::Stopping;
@@ -220,7 +230,14 @@ fn controls(bot: &Bot, status: ScriptStatus, loaded: bool) -> Controls {
         None => Control::on(),
     });
     // While stopping, Stop rests (a second press would skip the stopping steps).
-    let stop = active.then(|| Control::when(!stopping, "Stopping: the script is running its stopping steps"));
+    let stop = if active {
+        Some(Control::when(
+            !stopping,
+            "Stopping: the script is running its stopping steps",
+        ))
+    } else {
+        agent_holds_another_run(bot).then(Control::on)
+    };
     let pause = running.then(Control::on);
     let force_stop = stopping.then(|| Control::when(bot.scripts.can_force_stop(), FORCE_STOP_WAIT));
     let edit_options = match (loaded, bot.scripts.options()) {
@@ -273,8 +290,17 @@ pub fn start(bot: &Arc<Bot>) -> Result<(), String> {
     script::start(bot).map_err(|e| e.to_string())
 }
 
-/// Stop Script, or Force Stop while stopping once it's offered; nothing otherwise.
+/// Stop Script, or Force Stop while stopping once it's offered; also a Console snippet or Auto
+/// the agent holds. Nothing otherwise.
 pub fn stop(bot: &Bot) {
+    turu_bot::runs::abandon_agents_suspended(bot);
+    for run in bot.runs.agents() {
+        match run.kind {
+            turu_bot::journal::RunKind::Snippet => script::stop_snippet(bot),
+            turu_bot::journal::RunKind::Auto => turu_bot::auto::stop(bot),
+            turu_bot::journal::RunKind::Script => {}
+        }
+    }
     let status = bot.scripts.status();
     if status == ScriptStatus::Stopping && !bot.scripts.can_force_stop() {
         return;
@@ -291,7 +317,7 @@ pub fn set_paused(bot: &Bot, paused: bool) {
 
 /// VibeSkua's ToggleScript hotkey: Start, or Stop (Force Stop while stopping, once offered).
 pub fn toggle(bot: &Arc<Bot>) {
-    if bot.scripts.status().is_active() {
+    if bot.scripts.status().is_active() || agent_holds_another_run(bot) {
         stop(bot);
     } else if let Err(e) = start(bot) {
         // The hotkey says nothing when there's nothing to start.
@@ -377,5 +403,28 @@ mod tests {
         assert!(view.controls.load.enabled);
         assert_eq!(view.controls.edit_options, Control::off("Load a script first"));
         assert!(start(&bot).is_err());
+    }
+
+    /// The user's Stop is offered for Auto the agent holds, though no script runs; not for the
+    /// user's own Auto, which the Auto popup stops.
+    #[test]
+    fn stop_is_offered_for_the_agents_auto() {
+        use turu_bot::journal::RunKind;
+        let bot = turu_bot::Bot::new();
+        use turu_bot::journal::RunEnd;
+        use turu_bot::runs::Holder;
+        turu_bot::runs::started(&bot, RunKind::Auto, Some("Auto Hunt"), Holder::User);
+        assert_eq!(view(&bot).controls.stop, None);
+        turu_bot::runs::ended(&bot, RunKind::Auto, &RunEnd::Stopped);
+        turu_bot::runs::started(&bot, RunKind::Auto, Some("Auto Hunt"), Holder::Agent);
+        assert_eq!(view(&bot).controls.stop, Some(Control::on()));
+        turu_bot::runs::ended(&bot, RunKind::Auto, &RunEnd::Stopped);
+        // The agent's script, held by an auto-relogin: Stop is offered and ends it for good.
+        turu_bot::runs::started(&bot, RunKind::Script, Some("Farm.ts"), Holder::Agent);
+        turu_bot::runs::ended(&bot, RunKind::Script, &RunEnd::Relogin);
+        assert_eq!(view(&bot).controls.stop, Some(Control::on()));
+        stop(&bot);
+        assert!(bot.runs.agents().is_empty());
+        assert!(bot.runs.take_abandoned(), "the relogin won't start it again");
     }
 }

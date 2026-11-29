@@ -9,6 +9,7 @@
 //! script, a Console snippet or Auto starting and ending). Recording never blocks on the game: it runs inside `on_flash_call`.
 
 use crate::events::BotEvent;
+use crate::runs::Run;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -42,7 +43,7 @@ pub enum RunKind {
 }
 
 impl RunKind {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Script => "script",
             Self::Snippet => "snippet",
@@ -58,19 +59,23 @@ pub enum RunEnd {
     Finished,
     /// Stop (from anyone), or the bot's own stop.
     Stopped,
-    /// A script stopped by an auto-relogin, which starts it again once logged in (a `run` that
-    /// `started` follows), unless the relogin gives up or is cancelled. Until M1b keeps one run
-    /// across it, a watcher sees two runs. Scripts only: a relogin neither stops nor restarts
-    /// Auto or a snippet.
+    /// A script stopped by an auto-relogin, which starts it again once logged in. Not an end:
+    /// the run is `suspended`, then `started` again with the same `runId` and `resumed`, or
+    /// `ended` (`stopped`) if the relogin gives up (`crate::runs`). Scripts only: a relogin
+    /// neither stops nor restarts Auto or a snippet.
     Relogin,
     /// It threw or failed: the first line of the error.
     Failed(String),
 }
 
 impl RunEnd {
-    /// A script stopped: by a relogin if one is under way, else by Stop.
+    /// A script stopped: by an auto-relogin that will start it again, else by Stop.
     pub fn script_stopped(bot: &crate::Bot) -> Self {
-        if bot.servers.is_relogging() {
+        if bot
+            .servers
+            .stopping_for_relogin
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             Self::Relogin
         } else {
             Self::Stopped
@@ -155,32 +160,42 @@ impl Journal {
         }
     }
 
-    /// A run started.
-    pub fn run_started(&self, kind: RunKind, what: Option<&str>) -> u64 {
-        self.record(
-            "run",
-            json!({ "kind": kind.name(), "state": "started", "what": what }),
-        )
-    }
-
-    /// A run ended.
-    pub fn run_ended(&self, kind: RunKind, what: Option<&str>, end: &RunEnd) -> u64 {
-        let (outcome, error) = match end {
-            RunEnd::Finished => ("finished", None),
-            RunEnd::Stopped => ("stopped", None),
-            RunEnd::Relogin => ("relogin", None),
-            RunEnd::Failed(e) => ("failed", Some(e.as_str())),
-        };
+    /// A run started (or resumed after an auto-relogin).
+    pub fn run_started(&self, run: &Run) -> u64 {
         self.record(
             "run",
             json!({
-                "kind": kind.name(),
-                "state": "ended",
-                "what": what,
-                "outcome": outcome,
-                "error": error,
+                "runId": run.id,
+                "kind": run.kind.name(),
+                "holder": run.holder,
+                "state": "started",
+                "what": run.what,
+                "resumed": run.resumed,
             }),
         )
+    }
+
+    /// A run ended, or was suspended by an auto-relogin ([`RunEnd::Relogin`]).
+    pub fn run_ended(&self, run: &Run, end: &RunEnd) -> u64 {
+        let base = json!({
+            "runId": run.id,
+            "kind": run.kind.name(),
+            "holder": run.holder,
+            "what": run.what,
+        });
+        let (state, outcome, error) = match end {
+            RunEnd::Finished => ("ended", Some("finished"), None),
+            RunEnd::Stopped => ("ended", Some("stopped"), None),
+            RunEnd::Relogin => ("suspended", None, None),
+            RunEnd::Failed(e) => ("ended", Some("failed"), Some(e.as_str())),
+        };
+        let mut data = base;
+        data["state"] = json!(state);
+        if let Some(outcome) = outcome {
+            data["outcome"] = json!(outcome);
+            data["error"] = json!(error);
+        }
+        self.record("run", data)
     }
 
     /// Records what a watcher would follow from the event bus; ignores the rest (packets,
@@ -341,31 +356,44 @@ mod tests {
         assert_eq!(entries[8].data["wasKicked"], true);
     }
 
+    fn run(what: &str) -> Run {
+        Run {
+            id: 4,
+            kind: RunKind::Script,
+            holder: crate::runs::Holder::Agent,
+            what: Some(what.into()),
+            path: None,
+            started: crate::control::ClockTime::default(),
+            resumed: false,
+        }
+    }
+
     #[test]
-    fn a_stop_by_a_relogin_has_its_own_outcome() {
+    fn a_stop_by_a_relogin_suspends_the_run() {
         let journal = Journal::default();
-        journal.run_ended(RunKind::Script, Some("X.ts"), &RunEnd::Relogin);
+        journal.run_ended(&run("X.ts"), &RunEnd::Relogin);
         let value = serde_json::to_value(&journal.since(0).entries[0]).unwrap();
         assert_eq!(
-            (&value["outcome"], &value["error"]),
-            (&json!("relogin"), &Value::Null)
+            (&value["state"], &value["runId"]),
+            (&json!("suspended"), &json!(4))
         );
+        assert!(value.get("outcome").is_none());
     }
 
     #[test]
     fn serializes_without_its_kind() {
         let journal = Journal::default();
-        journal.run_ended(
-            RunKind::Script,
-            Some("X.ts"),
-            &RunEnd::failed("boom\nat line 3"),
-        );
+        journal.run_ended(&run("X.ts"), &RunEnd::failed("boom\nat line 3"));
         let entry = &journal.since(0).entries[0];
         let value = serde_json::to_value(entry).unwrap();
         assert_eq!(value["outcome"], "failed");
         assert_eq!(value["error"], "boom");
         assert_eq!(value["what"], "X.ts");
         assert_eq!(value["kind"], "script");
+        assert_eq!(
+            (&value["holder"], &value["runId"]),
+            (&json!("agent"), &json!(4))
+        );
         assert_eq!(value["seq"], 0);
     }
 }

@@ -28,6 +28,10 @@ type Fetcher = Arc<dyn Fn() -> Result<Vec<Server>, String> + Send + Sync>;
 
 /// Server state shared by scripts, the watchdog and the UI.
 pub struct ServerRunner {
+    /// Turu: an auto-relogin is stopping the script to log in again (it starts it again after),
+    /// so the script's run is suspended, not ended (`crate::runs`). Only the auto-relogin sets it:
+    /// another login under way stops nothing.
+    pub stopping_for_relogin: AtomicBool,
     /// VibeSkua `CachedServers`: the last list from [`SERVERS_URL`].
     cached: Mutex<Vec<Server>>,
     /// VibeSkua `ServerList` (`serialCmd.servers`) as the last background refresh read it, for
@@ -69,6 +73,7 @@ impl Default for ServerRunner {
             waiting_for_login: AtomicBool::new(false),
             cancel: Mutex::new(None),
             retry_waiting: AtomicBool::new(false),
+            stopping_for_relogin: AtomicBool::new(false),
         }
     }
 }
@@ -129,6 +134,12 @@ impl ServerRunner {
     /// An auto-relogin is under way.
     pub fn is_relogging(&self) -> bool {
         self.waiting_for_login.load(Ordering::Acquire)
+    }
+
+    /// An auto-relogin (not another login) is under way, from the moment it's decided, before
+    /// its thread has stopped the script.
+    pub fn is_auto_relogging(&self) -> bool {
+        self.cancel.lock().is_some()
     }
 
     /// The auto-relogin under way only waits before trying again (Retry Relogin).
@@ -1326,6 +1337,8 @@ pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) {
     if bot.servers.waiting_for_login.swap(true, Ordering::AcqRel) {
         return;
     }
+    // A Stop from an earlier relogin is forgotten now, before a Stop can come for this one.
+    bot.runs.forget_abandoned();
     let cancel = Arc::new(AtomicBool::new(false));
     *bot.servers.cancel.lock() = Some(cancel.clone());
     let thread_bot = bot.clone();
@@ -1334,7 +1347,9 @@ pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) {
         .name("Relogin".into())
         .spawn(move || {
             let bot = thread_bot;
-            let restart = match auto_relogin(&bot, logout_notified, &thread_cancel) {
+            // The script this relogin stops (and may start again): its run, as it was.
+            let mut stopped = None;
+            let restart = match auto_relogin(&bot, logout_notified, &thread_cancel, &mut stopped) {
                 Ok(restart) => restart,
                 Err(BotError::Stopped) => {
                     bot.log("Auto re-login cancelled.");
@@ -1345,9 +1360,29 @@ pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) {
                     false
                 }
             };
+            // Cancelled after it decided to restart (a Stop meanwhile): don't.
+            let restart = restart && !thread_cancel.load(Ordering::Acquire);
+            if restart {
+                bot.runs.restart_pending(true);
+            } else if let Some(run) = &stopped {
+                // The script it stopped won't start again: its run ends here, once it has
+                // stopped (a cancel can come while that run is still stopping), and before this
+                // relogin is over, so a newer one can't be mistaken for it.
+                let waited = std::time::Instant::now();
+                let still = || {
+                    bot.runs
+                        .of(crate::journal::RunKind::Script)
+                        .is_some_and(|r| r.id == run.id)
+                };
+                while still() && waited.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                crate::runs::relogin_gave_up(&bot, Some(run.id));
+            }
             finish_auto_relogin(&bot, &thread_cancel);
             if restart {
-                restart_script(&bot);
+                restart_script(&bot, stopped.as_ref());
+                bot.runs.restart_pending(false);
             }
         });
     if spawned.is_err() {
@@ -1384,6 +1419,7 @@ fn auto_relogin(
     bot: &Arc<Bot>,
     logout_notified: bool,
     cancel: &Arc<AtomicBool>,
+    stopped_run: &mut Option<crate::runs::Run>,
 ) -> BotResult<bool> {
     if !bot.opts().auto_relogin || bot.state.lock().intentional_logout {
         return Ok(false);
@@ -1392,16 +1428,38 @@ fn auto_relogin(
         bot,
         cancel: Some(cancel.clone()),
     };
+    // Turu: cancelled before its thread got here (a Stop right after the drop): stop nothing.
+    ctx.check()?;
     bot.log("Auto re-login triggered.");
     let was_running = bot.scripts.is_running();
+    // The run it stops, read with `was_running` (a script just starting may not have one yet:
+    // read again once it has stopped, below).
+    let running = was_running
+        .then(|| bot.runs.of(crate::journal::RunKind::Script))
+        .flatten();
     if !logout_notified {
         bot.events.emit(BotEvent::Logout);
     }
-    crate::script::stop(bot);
-    while bot.scripts.is_running() {
-        ctx.sleep(50)?;
-    }
     ctx.check()?;
+    // Only now that it will stop it: a relogin cancelled before this stopped nothing.
+    *stopped_run = running;
+    bot.servers
+        .stopping_for_relogin
+        .store(was_running, Ordering::Release);
+    crate::script::stop(bot);
+    let stopped = (|| {
+        while bot.scripts.is_running() {
+            ctx.sleep(50)?;
+        }
+        ctx.check()
+    })();
+    bot.servers
+        .stopping_for_relogin
+        .store(false, Ordering::Release);
+    if was_running && stopped_run.is_none() {
+        *stopped_run = bot.runs.suspended();
+    }
+    stopped?;
 
     let kicked = kicked(bot).unwrap_or(false);
     bot.events
@@ -1466,10 +1524,43 @@ fn auto_relogin(
 /// turns it on again once it has started: a drop in between (after a Mac's sleep, the socket
 /// can die a second after the relogin) went unhandled, the script found itself logged out and
 /// stopped, and `--exit-on-script-stop` quit an unattended run.
-fn restart_script(bot: &Arc<Bot>) {
+///
+/// Turu: the run the relogin stopped (`stopped`) resumes, with its number and holder, if it's
+/// still suspended for the loaded script. Else an agent's script isn't started again (the user
+/// stopped it, it ended by itself, or another script was loaded: the agent's runs are never
+/// restarted as the user's), and a user's starts as a new run, as before.
+fn restart_script(bot: &Arc<Bot>, stopped: Option<&crate::runs::Run>) {
+    // Stopped during the relogin (`/stop`, or the user's Stop of the agent's script).
+    if bot.runs.take_abandoned() {
+        bot.log("Skipping script restart: it was stopped during the re-login.");
+        crate::runs::relogin_gave_up(bot, stopped.map(|r| r.id));
+        return;
+    }
+    let loaded = bot.scripts.loaded();
+    let resume = stopped
+        .map(|r| r.id)
+        .filter(|&id| bot.runs.can_resume(id, loaded.as_deref()));
+    if resume.is_none() && stopped.is_some_and(|r| r.holder == crate::runs::Holder::Agent) {
+        bot.log("Skipping script restart: the agent's script was stopped during the re-login.");
+        crate::runs::relogin_gave_up(bot, stopped.map(|r| r.id));
+        return;
+    }
     bot.options.write().auto_relogin = true;
-    if let Err(e) = crate::script::start_silent(bot) {
+    let restarted = crate::script::restart_after_relogin(bot, resume);
+    // The agent's run was abandoned in between: nothing started; a user's starts afresh.
+    let restarted = match restarted {
+        Err(_)
+            if resume.is_some()
+                && !bot.runs.is_abandoned()
+                && stopped.is_some_and(|r| r.holder == crate::runs::Holder::User) =>
+        {
+            crate::script::restart_after_relogin(bot, None)
+        }
+        other => other,
+    };
+    if let Err(e) = restarted {
         bot.log(format!("Couldn't restart the script: {e}"));
+        crate::runs::relogin_gave_up(bot, stopped.map(|r| r.id));
     }
 }
 

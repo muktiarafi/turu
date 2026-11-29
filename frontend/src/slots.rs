@@ -127,6 +127,7 @@ pub fn peers_from_files(dir: &Path, me: u32) -> Vec<turu_bot::monitor::hub::Peer
                 label: record.username().map_or_else(|| format!("Tab {slot}"), str::to_owned),
                 api: address.api.parse().ok()?,
                 token: address.token,
+                agent_token: None,
             })
         })
         .collect()

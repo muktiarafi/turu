@@ -17,8 +17,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 fn start() -> (Arc<Bot>, String) {
     crate::common::data_dir();
     let bot = Bot::new();
-    let addr =
-        turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
+    let addr = turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), TOKEN).unwrap();
     (bot, format!("http://{addr}"))
 }
 
@@ -119,11 +118,16 @@ fn since_news_replays_what_happened_before_the_stream() {
         &bot,
         json!({ "cmd": "moveToArea", "strMapName": "battleon" }),
     );
-    bot.journal.run_ended(
-        RunKind::Script,
-        Some("Quick.ts"),
-        &RunEnd::Failed("boom".into()),
-    );
+    let run = turu_bot::runs::Run {
+        id: 9,
+        kind: RunKind::Script,
+        holder: turu_bot::runs::Holder::User,
+        what: Some("Quick.ts".into()),
+        path: None,
+        started: turu_bot::control::ClockTime::default(),
+        resumed: false,
+    };
+    bot.journal.run_ended(&run, &RunEnd::Failed("boom".into()));
     // Opened afterwards, from the cursor taken before: both arrive, in order.
     let mut stream = open(&base, &format!("logs=&since_news={cursor}"));
     let (event, data) = next_news(&mut stream);

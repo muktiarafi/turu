@@ -3,6 +3,7 @@
 //! Start at [`Bot`]. Architecture: docs/ARCHITECTURE.md.
 
 pub mod accounts;
+pub mod agent;
 pub mod api;
 pub mod army;
 pub mod auto;
@@ -37,6 +38,7 @@ pub mod quest_cache;
 pub mod quick_scripts;
 mod repeat_log;
 pub mod repo;
+pub mod runs;
 pub mod scheduler;
 pub mod script;
 pub mod settings;
@@ -103,6 +105,10 @@ pub struct Bot {
     pub logs: Logs,
     /// Numbered game news for watchers (`/events`): runs, deaths, turn-ins, maps, items, levels.
     pub journal: Arc<journal::Journal>,
+    /// What runs now and who holds it (`crate::runs`): the control API's agent scope reads it.
+    pub runs: runs::Runs,
+    /// The agent scope's budget of game changes (`crate::agent`).
+    pub agent_budget: agent::Budget,
     pub scripts: script::ScriptManager,
     pub skills: skills::SkillRunner,
     /// The counter-attack pause (`Combat.StopAttacking`, `UltraBossHelper`).
@@ -173,6 +179,8 @@ impl Bot {
             events,
             logs: Logs::default(),
             journal,
+            runs: runs::Runs::default(),
+            agent_budget: agent::Budget::default(),
             scripts: script::ScriptManager::new(paths.clone()),
             skills: skills::SkillRunner::default(),
             combat: api::combat::CombatState::default(),

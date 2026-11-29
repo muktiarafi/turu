@@ -546,6 +546,7 @@ fn peers_are_polled_through_their_control_api() {
         label: "Tab 2".into(),
         api,
         token,
+        agent_token: None,
     }]));
     let peers = listed.clone();
     hub.set_peers(Arc::new(move || peers.lock().clone()));

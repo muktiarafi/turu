@@ -8,6 +8,7 @@
 
 mod common;
 
+mod agent_scope;
 mod army_queue;
 mod auto;
 mod batched_reads;

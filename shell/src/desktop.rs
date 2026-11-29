@@ -247,6 +247,9 @@ struct Tab {
     /// other tabs reach it there.
     api: Option<std::net::SocketAddr>,
     api_token: String,
+    /// Its client's agent token (`turu_bot::agent`): the shell forwards the agent's requests to
+    /// the tab with it.
+    agent_token: String,
     /// Its newest picture, on the shell's GPU.
     shown: Option<Shown>,
     /// Where pixel pictures are uploaded.
@@ -287,6 +290,7 @@ impl Tab {
             started: Instant::now(),
             api: None,
             api_token: turu_bot::control_api::new_token().unwrap_or_default(),
+            agent_token: turu_bot::control_api::new_token().unwrap_or_default(),
             shown: None,
             upload: None,
             waiting: None,
@@ -718,7 +722,8 @@ impl<S: SharedSurface> Shell<S> {
         if let Some(api) = tab.api {
             command
                 .arg(format!("--api={api}"))
-                .env("TURU_API_TOKEN", &tab.api_token);
+                .env("TURU_API_TOKEN", &tab.api_token)
+                .env("TURU_AGENT_TOKEN", &tab.agent_token);
         }
         if let Some(password) = tab.password.as_deref().filter(|p| !p.is_empty()) {
             command.env("TURU_PASSWORD", password);
@@ -972,6 +977,7 @@ impl<S: SharedSurface> Shell<S> {
                     label: tab.label.clone(),
                     api: tab.api?,
                     token: tab.api_token.clone(),
+                    agent_token: Some(tab.agent_token.clone()),
                 })
             })
             .collect();

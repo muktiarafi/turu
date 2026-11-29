@@ -340,6 +340,8 @@ impl Army {
             .arg(format!("--api=127.0.0.1:{port}"))
             .arg("--exit-with-parent")
             .env("TURU_API_TOKEN", &token)
+            // Army is off for the agent (docs/AQW_MCP_PROPOSAL.md, M6): no agent scope there.
+            .env("TURU_AGENT_TOKEN", "off")
             .env_remove("TURU_PASSWORD")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

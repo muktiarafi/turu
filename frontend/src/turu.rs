@@ -372,6 +372,7 @@ pub fn shell_peers() -> Vec<turu_bot::monitor::hub::PeerSource> {
                 label: tab.label.clone(),
                 api: tab.api?,
                 token: tab.token,
+                agent_token: None,
             })
         });
     let clients = shell_clients()
@@ -383,6 +384,7 @@ pub fn shell_peers() -> Vec<turu_bot::monitor::hub::PeerSource> {
                 label: client.label,
                 api: client.api?,
                 token: client.token,
+                agent_token: None,
             })
         });
     tabs.chain(clients).collect()
@@ -1314,7 +1316,8 @@ pub fn start_api() {
     // The view models a native shell's screens read (`crate::models`).
     crate::models::register();
     if let Some((addr, token)) = api_settings() {
-        let started = token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, token));
+        let started =
+            token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, with_agent_token(token)));
         report_api(started);
     }
 }
@@ -1324,7 +1327,8 @@ pub fn start_api() {
 /// (`control_api::start_forwarding`), with the token [`start_api`] would use.
 pub fn start_shell_api(peers: turu_bot::monitor::hub::Peers) {
     if let Some((addr, token)) = api_settings() {
-        let started = token.and_then(|token| turu_bot::control_api::start_forwarding(peers, addr, token));
+        let started =
+            token.and_then(|token| turu_bot::control_api::start_forwarding(peers, addr, with_agent_token(token)));
         report_api(started);
     }
 }
@@ -1352,6 +1356,45 @@ fn api_settings() -> Option<(std::net::SocketAddr, Result<String, String>)> {
         }
     };
     Some((addr, token))
+}
+
+/// The full token and the agent scope's (`turu_bot::agent`): `TURU_AGENT_TOKEN`, else the one in
+/// the data folder's `agent-token` (made the first time). `TURU_AGENT_TOKEN=off` (Army's clients)
+/// turns the agent scope off; so does a token that can't be read or isn't fit (under 32
+/// characters, or the full token's): the control API still starts, with the full token alone.
+fn with_agent_token(full: String) -> turu_bot::control_api::Tokens {
+    let env = std::env::var("TURU_AGENT_TOKEN").ok().filter(|t| !t.trim().is_empty());
+    if env.as_deref().is_some_and(|t| t.trim() == "off") {
+        return turu_bot::control_api::Tokens { full, agent: None };
+    }
+    let agent = match env {
+        Some(token) => {
+            tracing::info!("Control API agent token: from TURU_AGENT_TOKEN");
+            Ok(token.trim().to_owned())
+        }
+        None => {
+            let file = bot().paths.agent_token_file();
+            let token = turu_bot::control_api::saved_token(&file);
+            tracing::info!("Control API agent token: in {}", file.display());
+            token
+        }
+    };
+    let agent = agent
+        .and_then(|token| {
+            if token.len() < turu_bot::control_api::MIN_TOKEN {
+                Err(format!(
+                    "it must be at least {} characters",
+                    turu_bot::control_api::MIN_TOKEN
+                ))
+            } else if token == full {
+                Err("it must differ from the API token".into())
+            } else {
+                Ok(token)
+            }
+        })
+        .inspect_err(|e| tracing::error!("Control API agent token: {e}; the agent scope is off"))
+        .ok();
+    turu_bot::control_api::Tokens { full, agent }
 }
 
 /// Logs where the control API listens, or why it doesn't.

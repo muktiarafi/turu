@@ -11,8 +11,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 fn start() -> (Arc<Bot>, String) {
     crate::common::data_dir();
     let bot = Bot::new();
-    let addr =
-        turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
+    let addr = turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), TOKEN).unwrap();
     (bot, format!("http://{addr}"))
 }
 
@@ -68,8 +67,7 @@ fn refuses_requests_without_the_token() {
     // 32 characters at least.
     for short in ["short", "0123456789abcdef"] {
         assert!(
-            turu_bot::control_api::start(&_bot, "127.0.0.1:0".parse().unwrap(), short.into())
-                .is_err(),
+            turu_bot::control_api::start(&_bot, "127.0.0.1:0".parse().unwrap(), short).is_err(),
             "{short}"
         );
     }
@@ -500,8 +498,7 @@ fn routes_requests_to_tabs() {
             .collect()
     });
     let addr =
-        turu_bot::control_api::start_tabs(tabs, "127.0.0.1:0".parse().unwrap(), TOKEN.into())
-            .unwrap();
+        turu_bot::control_api::start_tabs(tabs, "127.0.0.1:0".parse().unwrap(), TOKEN).unwrap();
     let base = format!("http://{addr}");
     let (status, body) = call("GET", &format!("{base}/tabs"), Some(TOKEN), None);
     assert_eq!(status, 200);
@@ -691,7 +688,7 @@ fn a_shell_passes_requests_on_to_its_tabs() {
     let second = Bot::new();
     let second_token = "fedcba9876543210fedcba9876543210";
     let second_api =
-        turu_bot::control_api::start(&second, "127.0.0.1:0".parse().unwrap(), second_token.into())
+        turu_bot::control_api::start(&second, "127.0.0.1:0".parse().unwrap(), second_token)
             .unwrap();
     let first_api = first_base.strip_prefix("http://").unwrap().parse().unwrap();
     // A tab whose client isn't running: nothing listens on its port.
@@ -705,25 +702,28 @@ fn a_shell_passes_requests_on_to_its_tabs() {
             label: "Hero".into(),
             api: first_api,
             token: TOKEN.into(),
+            agent_token: None,
         },
         PeerSource {
             id: "tab:5".into(),
             label: "Sidekick".into(),
             api: second_api,
             token: second_token.into(),
+            agent_token: None,
         },
         PeerSource {
             id: "tab:8".into(),
             label: "Login".into(),
             api: gone,
             token: TOKEN.into(),
+            agent_token: None,
         },
     ];
     let shell_token = "shell-token-shell-token-shell-token";
     let addr = turu_bot::control_api::start_forwarding(
         Arc::new(move || peers.clone()),
         "127.0.0.1:0".parse().unwrap(),
-        shell_token.into(),
+        shell_token,
     )
     .unwrap();
     let base = format!("http://{addr}");

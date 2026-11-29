@@ -595,16 +595,37 @@ impl ScriptManager {
 
 /// "Start Script": runs the loaded script on a new "Script Thread".
 pub fn start(bot: &Arc<Bot>) -> Result<(), String> {
-    start_with(bot, false)
+    start_with(bot, false, crate::runs::Holder::User, None).map(drop)
 }
 
 /// Starts the script without showing the Script Options window (VibeSkua `SilentConfig`): for
 /// runs nobody is there to answer it, such as the HTTP API, auto-relogin and the Scheduler.
 pub fn start_silent(bot: &Arc<Bot>) -> Result<(), String> {
-    start_with(bot, true)
+    start_with(bot, true, crate::runs::Holder::User, None).map(drop)
 }
 
-fn start_with(bot: &Arc<Bot>, silent: bool) -> Result<(), String> {
+/// The auto-relogin's restart: [`start_silent`], resuming run `resume` (the run the relogin
+/// suspended, with its number and holder) when given: refused, starting nothing, if that run
+/// isn't suspended any more for the loaded script. Without it, a new run of the user's.
+pub fn restart_after_relogin(bot: &Arc<Bot>, resume: Option<u64>) -> Result<(), String> {
+    start_with(bot, true, crate::runs::Holder::User, resume).map(drop)
+}
+
+/// [`start`] (or [`start_silent`] with `silent`) for `holder`: answers the run it started.
+pub fn start_as(
+    bot: &Arc<Bot>,
+    silent: bool,
+    holder: crate::runs::Holder,
+) -> Result<crate::runs::Run, String> {
+    start_with(bot, silent, holder, None)
+}
+
+fn start_with(
+    bot: &Arc<Bot>,
+    silent: bool,
+    holder: crate::runs::Holder,
+    resume: Option<u64>,
+) -> Result<crate::runs::Run, String> {
     let Some(path) = bot.scripts.loaded() else {
         return Err("No script loaded".into());
     };
@@ -616,10 +637,29 @@ fn start_with(bot: &Arc<Bot>, silent: bool) -> Result<(), String> {
         bot.scripts.running.store(false, Ordering::Release);
         return Err("A Console snippet is running".into());
     }
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    // Numbered and held before anything else, so a start's answer can name the run and a
+    // relogin's resume is decided once, under the runs' lock.
+    let start = crate::runs::Start {
+        path: Some(&path),
+        resume,
+        ..crate::runs::Start::new(crate::journal::RunKind::Script, Some(&name), holder)
+    };
+    if resume.is_some_and(|id| !bot.runs.can_resume(id, Some(&path))) {
+        bot.scripts.running.store(false, Ordering::Release);
+        return Err("the run to resume ended during the re-login".into());
+    }
+    // Before the run is known (and its start answered), so a Stop right after isn't lost.
+    bot.control.reset();
+    let Some(run) = crate::runs::start(bot, start) else {
+        bot.scripts.running.store(false, Ordering::Release);
+        return Err("the run to resume ended during the re-login".into());
+    };
     bot.scripts.silent.store(silent, Ordering::Release);
     bot.scripts.unshown_noted.store(false, Ordering::Release);
     bot.scripts.reached_main.store(false, Ordering::Release);
-    bot.control.reset();
     // VibeSkua's `Handlers.Clear()` before the script thread starts.
     bot.handlers.clear();
     bot.scripts.set_status(ScriptStatus::Compiling);
@@ -638,17 +678,12 @@ fn start_with(bot: &Arc<Bot>, silent: bool) -> Result<(), String> {
             let bot = thread_bot;
             let _participant = participant.enter();
             mark_script_thread(true);
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             bot.log(format!("Started script {name}"));
             note_tape_start(&bot, &path, silent);
             bot.monitor.event(
                 crate::monitor::EventKind::ScriptStarted,
                 format!("Started {name}"),
             );
-            bot.journal
-                .run_started(crate::journal::RunKind::Script, Some(&name));
             bot.webhooks.send(Notice::ScriptStarted {
                 script: script_stem(&path),
                 quiet: false,
@@ -663,11 +698,16 @@ fn start_with(bot: &Arc<Bot>, silent: bool) -> Result<(), String> {
             finish(&bot, &name, &path, run_started, result);
         })
         .map_err(|e| {
+            crate::runs::ended(
+                bot,
+                crate::journal::RunKind::Script,
+                &crate::journal::RunEnd::failed(&e.to_string()),
+            );
             bot.scripts.running.store(false, Ordering::Release);
             bot.notifications.script_stopped(None);
             e.to_string()
         })?;
-    Ok(())
+    Ok(run)
 }
 
 /// On the tape being recorded: which script started, where it is under the scripts folder (not
@@ -734,8 +774,12 @@ pub fn run_snippet(
         return Err(RunError::Failed("Stop the script first".into()));
     }
     bot.control.reset();
-    bot.journal
-        .run_started(crate::journal::RunKind::Snippet, None);
+    crate::runs::started(
+        bot,
+        crate::journal::RunKind::Snippet,
+        None,
+        crate::runs::Holder::User,
+    );
     mark_script_thread(true);
     let result = transpile::transpile_snippet(source)
         .map_err(RunError::Failed)
@@ -751,8 +795,7 @@ pub fn run_snippet(
     bot.army.release_all();
     bot.control.reset();
     // After the cleanup, before the flag: whoever reads the end can start the next run.
-    bot.journal
-        .run_ended(crate::journal::RunKind::Snippet, None, &end);
+    crate::runs::ended(bot, crate::journal::RunKind::Snippet, &end);
     bot.scripts.snippet.store(false, Ordering::Release);
     result
 }
@@ -843,8 +886,7 @@ fn finish(
     };
     bot.control.reset();
     bot.scripts.set_status(status);
-    bot.journal
-        .run_ended(crate::journal::RunKind::Script, Some(name), &end);
+    crate::runs::ended(bot, crate::journal::RunKind::Script, &end);
     *bot.scripts.last_end.lock() = Some(RunEnd {
         script: path.to_owned(),
         started: bot.scripts.reached_main.load(Ordering::Acquire),

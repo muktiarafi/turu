@@ -501,7 +501,42 @@ Butler's fake doesn't, `since_news` replays what happened before the stream, a s
 `gap`, `since_log` replays and needs one log, `/status` answers the cursor, and `/status` answers
 during a paused script, whose start and end are in the journal.
 
-### M1b: the agent scope (L)
+### M1b: the agent scope (L): built 2026-11-29
+
+Built as planned (`bot/src/agent.rs`, `bot/src/runs.rs`, the control API, the desktop shell's
+per-tab agent tokens, Script Loader's Stop). Two choices the plan left open:
+
+- **A relogin's stop is `suspended`, not an end.** The run is `suspended`, and the restart
+  resumes it inside the script's start, with the same `runId`, holder and `resumed`. It's
+  `ended` (`stopped`) if the relogin gives up, if another script starts meanwhile (the user took
+  over), or when no relogin is left to resume it (`runs::heal`). The user's Stop during the relogin
+  ends the agent's script and the restart is skipped; the user's own script restarts as before,
+  unless the user stopped it with `/stop` during the relogin. The relogin resumes only the run it
+  stopped, for the same script: an agent's script is never restarted as the user's.
+  Only the auto-relogin's own stop suspends (`stopping_for_relogin`), not any login under way.
+- **The web monitor's Stop** is `/script/stop`, which ends the agent's runs server-side; the
+  page doesn't show whose a run is until M7's badge.
+- **`/stop` with the full token** stops everything, the playlist included.
+
+The routes the agent may use are listed in docs/HEADLESS.md. Its scripts come from the
+scripts folder only.
+
+Gemini 4 Neon (High) reviewed it in seven rounds through `agy` until clean.
+
+- **Round 1: security holes.**
+  - `/login?server=` reaching a crowded server.
+  - Script paths outside the scripts folder.
+  - A shared "next run is the agent's" slot that let a user's run be taken for the agent's.
+  - `stop=1` on `/equip` and `/bank/load`.
+- **Rounds 2 to 6: the relogin's suspend and resume.** It now resumes only the run it stopped,
+  for the same script, never as the user's. A Stop during the relogin skips the restart, and
+  nothing is left suspended for good.
+
+Tested as listed below, with these gaps: the desktop shell's per-tab agent tokens have no test
+of their own (the forwarding is tested against `start_forwarding` with fake peers); the
+relogin's suspend and resume are tested through `runs`, not through a real auto-relogin; the
+budget's and back-off's arithmetic is unit-tested, not over HTTP on virtual time.
+
 
 Everything the agent's safety rests on, in `turu_bot`, plus the UI's Stop in `turu_frontend`.
 
@@ -517,7 +552,7 @@ Everything the agent's safety rests on, in `turu_bot`, plus the UI's Stop in `tu
 - **Run IDs and Stop.** Run IDs, and `POST /stop[?wait=]` stopping the agent's own run only.
 - **The UI's Stop.** Shown and working for agent-held snippets and Auto. Script Loader's Stop
   (`models::scripts::controls`, `stop`, `toggle`) reads the lease, not only `scripts.status()`.
-  The web monitor's Stop does the same.
+  The web monitor's Stop sends `/script/stop`, which ends the agent's runs on the bot's side.
 - **Rules.** The rate budget and back-off on the bot's clock, `[agent]` log lines, and the
   relogin rules (`reloginServer` set and quiet; no crowded server, `reloginFallback` or
   `autoReloginAny` through game options).

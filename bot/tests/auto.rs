@@ -382,8 +382,7 @@ fn control_api_starts_and_stops_auto_attack() {
         mon(6, 2, "Slime", "Enter"),
     ]);
     let bot = new_bot(&game);
-    let addr =
-        turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
+    let addr = turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), TOKEN).unwrap();
     let base = format!("http://{addr}");
 
     assert_eq!(post(&format!("{base}/auto/attack"), None).0, 401);

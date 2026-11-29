@@ -270,13 +270,14 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 
 | Route | Parameters | What |
 |---|---|---|
-| `GET /status` | | Connected, server, map and cell, the player (level, health), the run's kills, quests, deaths and relogins, the script, `cursor` (for `/events`), `update`. Asks the game each time. |
+| `GET /status` | | Connected, server, map and cell, the player (level, health), the run's kills, quests, deaths and relogins, the script, `runs` (what runs, and whose), `cursor` (for `/events`), `update`. Asks the game each time. |
 | `GET /log` | `since`, `type` (`script`, `debug`, `packet`) | Log lines after `since`, and the next `since`. |
 | `GET /events` | `logs` (as `type`, comma-separated); `since_log`, `since_news` | Server-sent events (below). |
 | `GET /snapshot` | `since`, `slow` | What the web monitor polls: its sample, events, the process. |
 | `POST /update` | `stop` | Install the new release (below). |
 | `POST /script/load`, `/script/start` | `path`; `configure` for start | Load / start a script. |
-| `POST /script/stop`, `/script/pause`, `/script/resume` | | |
+| `POST /script/stop`, `/script/pause`, `/script/resume` | | Stop also ends a snippet or Auto the agent holds, and the agent's script an auto-relogin holds (not started again). |
+| `POST /stop` | `wait` (seconds, at most 30) | Stop what runs (the playlist too); with the agent token, only the agent's runs. With `wait`, answers once they've ended. |
 | `GET`/`POST /script/options` | body: values; `reset` | The loaded script's options. |
 | `GET`/`POST /game/options` | body: values | Options > Game. |
 | `POST /login`, `/relogin`, `/logout` | `server` | Log in if not logged in / log in again / log out. |
@@ -299,6 +300,45 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 
 `bot/src/control_api.rs` has the full list of failure codes with their statuses.
 
+**The agent token** (`TURU_AGENT_TOKEN`, else the data folder's `agent-token`, made the first
+time) is for an AI agent, through Turu's MCP server (docs/AQW_MCP_PROPOSAL.md). The engine
+holds it to rules the full token doesn't have (`bot/src/agent.rs`):
+
+- **Routes.** Only these: `/status`, `/log` and `/events` (the script log only), `/gear`, `GET`
+  and `POST` `/game/options` and `/script/options`, `/script/load`, `/script/start`, `/login`,
+  `/map/join`, `/player/goto`, `/map/house`, `/quest/register`, `/equip`, `/bank/load`,
+  `/auto/attack`, `/auto/hunt`, `/stop`, `/tabs`. Anything else answers 403 `not_allowed`, and
+  so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
+  (`path`, or the loaded script `/script/start` would run), and `configure=1` is ignored: no
+  Script Options window.
+- **Nothing under you.** A request that changes the game answers 409 `busy` while anything runs
+  (your script, snippet, Auto or playlist, or the agent's own run), and during an auto-relogin.
+  Such requests are handled one at a time. Your own requests keep today's rules.
+- **A budget.** 20 such requests a minute and joins 3 s apart (429 `rate_limited`, with
+  `retryAfter`). After one of the agent's runs fails within a minute, no run starts for 30 s, then
+  60 s, up to 10 min (429 `backing_off`).
+- **Quiet relogins.** Its runs and logins need a Relogin Server other than Twilly, Artix or
+  Alteon, with Relogin Fallback and Auto Relogin Any off, and `/login?server=` can't name one of
+  them. Through `/game/options` it can't set those, nor turn Auto Relogin on while they're set
+  (409 `relogin_server`). The default Relogin Server is Twilly, so set one first.
+- **Its own Stop.** `/stop` ends only the agent's runs. It answers 409 `not_yours` while a run of
+  yours goes, its own or not: Stop is one flag for the whole bot, so it would stop yours too. Your
+  Stop (Script Loader's, the web monitor's, `/script/stop`) also ends the agent's runs, its script
+  an auto-relogin holds included (that one isn't started again).
+- **Logged.** Each request that changes the game logs `[agent] <method> <route>` in the
+  script log.
+
+`<data>/agent.json` changes the limits: `{"actionsPerMinute": 20, "joinEverySeconds": 3,
+"allowCrowdedServers": false}`. No route writes it. The scope defends against a model talked
+into a bad call, not against an agent with a shell running as Turu's own user: that one can read
+`api-token`. Run Turu as another user, or in its container, for that.
+
+`/status` lists what runs in `runs`: each with its `id` (kept across an auto-relogin), `kind`
+(`script`, `snippet`, `auto`), `holder` (`user`, `agent`) and `what`. Run starts answer theirs in
+`run`, and `/events`' `run` frames carry `runId` and `holder`. An auto-relogin's stop is a `run`
+`suspended`, then the same run `started` again with `resumed`. It's `ended` (`stopped`) instead
+if the relogin gives up, if another script starts meanwhile, or if nothing is left to resume it.
+
 **Replies:** a command answers with what it changed: the script for `/script/*`, `/status` for
 the logins, where the player is for the moves, the playlist for `/scheduler/*`. A failure is
 `{"error": "...", "code": "..."}`: script on `code` (`not_logged_in`, `script_running`,
@@ -318,7 +358,7 @@ It also sends the bot's news, each with its number (`seq`) and time (`at`, ms):
 
 | Event | Fields |
 |---|---|
-| `run` | `kind` (`script`, `snippet`, `auto`), `state` (`started`, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), and once ended `outcome` (`finished`, `stopped`, `failed`, or `relogin`: an auto-relogin stopped the script and starts it again as a new `run`, unless the relogin gives up) and `error` (its first line) |
+| `run` | `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), `resumed` (started again after a relogin), and once ended `outcome` (`finished`, `stopped`, `failed`) and `error` (its first line) |
 | `death` | |
 | `quest` | `questId` (turned in) |
 | `map` | `map` |
@@ -386,6 +426,7 @@ The window's own flags (`--shell`, `--client`) are in `docs/ARCHITECTURE.md`, "P
 | `TURU_PASSWORD` | The password for `--user`. |
 | `TURU_DATA_DIR` | The data folder. |
 | `TURU_API_TOKEN` | The control API token (32+ characters); else the data folder's `api-token`. |
+| `TURU_AGENT_TOKEN` | The control API's agent token (32+ characters, not the API token's), for an AI agent; else the data folder's `agent-token`. `off`: no agent scope. One that isn't fit turns the agent scope off, not the API. |
 | `TURU_MONITOR_PUSH_KEY` | The key `--report-to` uses. |
 | `TURU_SCRIPTS_REPO` | Another scripts repository (`owner/name`). |
 | `TURU_RELEASES_URL` | Where to check for new Turu releases (GitHub's releases API format; default Turu's). |

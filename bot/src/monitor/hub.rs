@@ -97,6 +97,9 @@ pub struct PeerSource {
     pub label: String,
     pub api: SocketAddr,
     pub token: String,
+    /// Its client's agent token (`crate::agent`): a shell forwards the agent's requests with it,
+    /// so the client applies the agent's rules. `None` where nobody forwards the agent's.
+    pub agent_token: Option<String>,
 }
 
 /// This window's tabs in other processes now; the app answers.

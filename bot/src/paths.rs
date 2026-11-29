@@ -73,6 +73,16 @@ impl Paths {
         self.root.join("api-token")
     }
 
+    /// The control API's agent token (`crate::agent`), readable by you only.
+    pub fn agent_token_file(&self) -> PathBuf {
+        self.root.join("agent-token")
+    }
+
+    /// What the control API's agent scope allows (`crate::agent::AgentConfig`).
+    pub fn agent_config_file(&self) -> PathBuf {
+        self.root.join("agent.json")
+    }
+
     /// The web monitor's access key (`monitor::server`), readable by you only.
     pub fn monitor_key_file(&self) -> PathBuf {
         self.root.join("monitor-key")

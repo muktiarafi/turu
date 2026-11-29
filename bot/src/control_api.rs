@@ -2,6 +2,9 @@
 //! (`--headless`). Every request needs the token, as `Authorization: Bearer <token>` (32
 //! characters at least): whoever can call it can run scripts as the bot.
 //!
+//! A second token, the agent's ([`Tokens::agent`]), reaches a few routes under the rules of
+//! `crate::agent`: for an AI agent, through Turu's MCP server (docs/AQW_MCP_PROPOSAL.md).
+//!
 //! The routes act on the first tab (the only one without a window). `/tabs` lists the tabs, and
 //! `/tabs/<id>/<route>` sends any route, `/events` included, to one of them.
 //!
@@ -13,13 +16,14 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /tabs` | The tabs: `id`, `label` and `default` (the one the routes without `/tabs/<id>` act on). |
-//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `kind` (`script`, `snippet`, `auto`), `state` (`started`, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), `outcome` (`finished`, `stopped`, `relogin`: a script stopped by an auto-relogin, which starts it again as a new run unless the relogin gives up; `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
+//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
-//! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
+//! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
 //! | `POST /script/load?path=` | Load a script (relative to the scripts folder, or absolute). |
-//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
-//! | `POST /script/stop`, `/script/pause`, `/script/resume` | |
+//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start), `run` (the run it started: `id`, `kind`, `holder`, `what`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
+//! | `POST /script/stop`, `/script/pause`, `/script/resume` | Stop also ends a Console snippet or Auto the agent holds, and the agent's script an auto-relogin holds (not started again). |
+//! | `POST /stop[?wait=]` | Stop what runs (`crate::runs`; the playlist too), or with the agent token only the agent's runs (`not_yours` otherwise); with `wait` (s, at most 30), answer once they've ended: `stopping`, `running`. |
 //! | `GET /script/options` | The loaded script's Script Options: `options` (`none`, `saved` in `file`, or `defaults` when nothing was saved), `storage`, `file`, `dontPreconfigure`, and `categories` (`Options` first, then the groups), each with its `options`: `name`, `displayName`, `description`, `kind` (`bool`, `int`, `text`, `choice`), `default`, `choices`, `value`. |
 //! | `POST /script/options[?reset=1]` | Body `{"name": value, "Group": {"name": value}}`: set the loaded script's options and save them (all or none), after the defaults with `reset=1`. Answers as `GET`. |
 //! | `GET /scheduler/options?id=`, `POST /scheduler/options?id=[&reset=1]` | The same for a playlist entry's options (`options/Queue_<script>_<id>.cfg`). |
@@ -35,7 +39,7 @@
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
 //! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed: the `EquipReport`. |
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
-//! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto` and `cursor` (as `/status`'s, read before the start). |
+//! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
 //! | `GET /scheduler` | The Scheduler's playlist: whether it runs, the summary, the current entry and each entry (id, name, path, status, seconds). |
 //! | `POST /scheduler/add?path=` | Add a script at the end (found as `/script/load` finds it). |
@@ -69,6 +73,7 @@
 //! | `invalid_body` | 400 | The body isn't the JSON the route takes, or a value in it is wrong. |
 //! | `unauthorized` | 401 | No `Authorization: Bearer` token, or the wrong one. |
 //! | `path_outside_data` | 403 | A playlist `path` outside the data folder. |
+//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`). |
 //! | `no_route` | 404 | No such route. |
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
@@ -87,7 +92,12 @@
 //! | `auto_refused` | 409 | Auto Attack/Hunt can't start: a script, a Console snippet or Auto runs. |
 //! | `no_update` | 409 | `/update` with no newer Turu. |
 //! | `update_failed` | 409 | The update couldn't be downloaded, checked or put in place. |
+//! | `busy` | 409 | Agent token: something runs (`runs`: what, and whose), a playlist runs, or an auto-relogin is under way. |
+//! | `not_yours` | 409 | Agent token: `/stop`, but what runs is the user's. |
+//! | `relogin_server` | 409 | Agent token: the Relogin Server is crowded or unset, or Relogin Fallback or Auto Relogin Any is on (or the body would set one). |
 //! | `body_too_large` | 413 | The body is over 64 KiB. |
+//! | `rate_limited` | 429 | Agent token: over its budget of game changes (`retryAfter`, seconds). |
+//! | `backing_off` | 429 | Agent token: its last run failed quickly; no run starts before `retryAfter` seconds. |
 //! | `game_error` | 500 | The game call failed. |
 //! | `internal` | 500 | Something failed in Turu (a file it couldn't write, ...). |
 //! | `not_supported` | 501 | This client can't do it (update itself). |
@@ -107,9 +117,11 @@
 //! The Army window sends these to the clients it launched (`crate::army`), and to its own
 //! client through [`local`].
 
+use crate::agent::{self, Access, Scope};
 use crate::api::{map, player, send, servers};
 use crate::auto::{self, AutoMode};
 use crate::host::HostError;
+use crate::journal::RunKind;
 use crate::log::LogKind;
 use crate::monitor::hub::{PeerSource, Peers, Source, Sources};
 use crate::script::options::ScriptOptions;
@@ -239,8 +251,49 @@ fn model_route(bot: &Arc<Bot>, method: &str, rest: &str, body: &[u8]) -> Reply {
     }
 }
 
+/// The tokens a control API takes: the full one, and the agent scope's (`crate::agent`), if
+/// any. A plain token is the full one alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tokens {
+    pub full: String,
+    pub agent: Option<String>,
+}
+
+impl From<String> for Tokens {
+    fn from(full: String) -> Self {
+        Self { full, agent: None }
+    }
+}
+
+impl From<&str> for Tokens {
+    fn from(full: &str) -> Self {
+        full.to_owned().into()
+    }
+}
+
+impl Tokens {
+    /// Who the request speaks for: the full token, the agent's, or neither (`None`).
+    fn scope(&self, headers: &HeaderMap) -> Option<Scope> {
+        if authorized(headers, &self.full) {
+            Some(Scope::User)
+        } else if self
+            .agent
+            .as_deref()
+            .is_some_and(|a| authorized(headers, a))
+        {
+            Some(Scope::Agent)
+        } else {
+            None
+        }
+    }
+}
+
 /// Listens on `addr` on its own thread, for `bot` alone; returns the address it listens on.
-pub fn start(bot: &Arc<Bot>, addr: SocketAddr, token: String) -> Result<SocketAddr, String> {
+pub fn start(
+    bot: &Arc<Bot>,
+    addr: SocketAddr,
+    token: impl Into<Tokens>,
+) -> Result<SocketAddr, String> {
     let bot = bot.clone();
     let tabs: Sources = Arc::new(move || {
         vec![Source {
@@ -254,9 +307,13 @@ pub fn start(bot: &Arc<Bot>, addr: SocketAddr, token: String) -> Result<SocketAd
 
 /// Listens on `addr` on its own thread, for the tabs `tabs` gives (the first is the default);
 /// returns the address it listens on.
-pub fn start_tabs(tabs: Sources, addr: SocketAddr, token: String) -> Result<SocketAddr, String> {
-    listen(addr, token, move |token, request| {
-        handle(tabs.clone(), token, request)
+pub fn start_tabs(
+    tabs: Sources,
+    addr: SocketAddr,
+    token: impl Into<Tokens>,
+) -> Result<SocketAddr, String> {
+    listen(addr, token.into(), move |tokens, request| {
+        handle(tabs.clone(), tokens, request)
     })
 }
 
@@ -268,24 +325,34 @@ pub fn start_tabs(tabs: Sources, addr: SocketAddr, token: String) -> Result<Sock
 pub fn start_forwarding(
     peers: Peers,
     addr: SocketAddr,
-    token: String,
+    token: impl Into<Tokens>,
 ) -> Result<SocketAddr, String> {
-    listen(addr, token, move |token, request| {
-        forward(peers.clone(), token, request)
+    listen(addr, token.into(), move |tokens, request| {
+        forward(peers.clone(), tokens, request)
     })
 }
 
 /// Binds `addr` (so that a port in use is an error for the caller) and serves each request with
 /// `handler` on a thread of its own, after checking the token's length.
-fn listen<F, Fut>(addr: SocketAddr, token: String, handler: F) -> Result<SocketAddr, String>
+fn listen<F, Fut>(addr: SocketAddr, tokens: Tokens, handler: F) -> Result<SocketAddr, String>
 where
-    F: Fn(Arc<str>, Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
+    F: Fn(Arc<Tokens>, Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<Response<Body>, Infallible>> + Send + 'static,
 {
-    if token.len() < MIN_TOKEN {
+    if tokens.full.len() < MIN_TOKEN {
         return Err(format!(
             "the API token must be at least {MIN_TOKEN} characters"
         ));
+    }
+    if let Some(agent) = &tokens.agent {
+        if agent.len() < MIN_TOKEN {
+            return Err(format!(
+                "the agent token must be at least {MIN_TOKEN} characters"
+            ));
+        }
+        if *agent == tokens.full {
+            return Err("the agent token must differ from the API token".into());
+        }
     }
     let listener =
         std::net::TcpListener::bind(addr).map_err(|e| format!("couldn't listen on {addr}: {e}"))?;
@@ -297,14 +364,14 @@ where
         .map_err(|e| e.to_string())?;
     std::thread::Builder::new()
         .name("Turu API".into())
-        .spawn(move || runtime.block_on(serve(listener, token.into(), handler)))
+        .spawn(move || runtime.block_on(serve(listener, Arc::new(tokens), handler)))
         .map_err(|e| e.to_string())?;
     Ok(local)
 }
 
-async fn serve<F, Fut>(listener: std::net::TcpListener, token: Arc<str>, handler: F)
+async fn serve<F, Fut>(listener: std::net::TcpListener, tokens: Arc<Tokens>, handler: F)
 where
-    F: Fn(Arc<str>, Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
+    F: Fn(Arc<Tokens>, Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<Response<Body>, Infallible>> + Send + 'static,
 {
     let listener = match tokio::net::TcpListener::from_std(listener) {
@@ -324,9 +391,9 @@ where
                 continue;
             }
         };
-        let (handler, token) = (handler.clone(), token.clone());
+        let (handler, tokens) = (handler.clone(), tokens.clone());
         tokio::spawn(async move {
-            let service = service_fn(move |request| handler(token.clone(), request));
+            let service = service_fn(move |request| handler(tokens.clone(), request));
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
@@ -444,12 +511,18 @@ enum Code {
     GameNotRunning,
     NoTabs,
     GameTimeout,
+    NotAllowed,
+    Busy,
+    NotYours,
+    ReloginServer,
+    RateLimited,
+    BackingOff,
 }
 
 impl Code {
     /// Every code, for the test that the table above lists each.
     #[cfg(test)]
-    const ALL: [Code; 30] = [
+    const ALL: [Code; 36] = [
         Code::MissingParameter,
         Code::InvalidParameter,
         Code::InvalidBody,
@@ -480,13 +553,19 @@ impl Code {
         Code::GameNotRunning,
         Code::NoTabs,
         Code::GameTimeout,
+        Code::NotAllowed,
+        Code::Busy,
+        Code::NotYours,
+        Code::ReloginServer,
+        Code::RateLimited,
+        Code::BackingOff,
     ];
 
     fn status(self) -> u16 {
         match self {
             Code::MissingParameter | Code::InvalidParameter | Code::InvalidBody => 400,
             Code::Unauthorized => 401,
-            Code::PathOutsideData => 403,
+            Code::PathOutsideData | Code::NotAllowed => 403,
             Code::NoRoute | Code::UnknownTab | Code::NoScript | Code::NoEntry => 404,
             Code::WrongMethod => 405,
             Code::NotLoggedIn
@@ -501,8 +580,12 @@ impl Code {
             | Code::ButlerRefused
             | Code::AutoRefused
             | Code::NoUpdate
-            | Code::UpdateFailed => 409,
+            | Code::UpdateFailed
+            | Code::Busy
+            | Code::NotYours
+            | Code::ReloginServer => 409,
             Code::BodyTooLarge => 413,
+            Code::RateLimited | Code::BackingOff => 429,
             Code::GameError | Code::Internal => 500,
             Code::NotSupported => 501,
             Code::GameNotRunning | Code::NoTabs => 503,
@@ -542,6 +625,12 @@ impl Code {
             Code::GameNotRunning => "game_not_running",
             Code::NoTabs => "no_tabs",
             Code::GameTimeout => "game_timeout",
+            Code::NotAllowed => "not_allowed",
+            Code::Busy => "busy",
+            Code::NotYours => "not_yours",
+            Code::ReloginServer => "relogin_server",
+            Code::RateLimited => "rate_limited",
+            Code::BackingOff => "backing_off",
         }
     }
 }
@@ -552,6 +641,15 @@ fn error(code: Code, message: impl Into<String>) -> Reply {
         body: json!({ "error": message.into(), "code": code.name() }),
         allow: None,
     }
+}
+
+/// [`error`], with more fields in the body.
+fn error_with(code: Code, message: impl Into<String>, extra: Value) -> Reply {
+    let mut reply = error(code, message);
+    if let (Value::Object(body), Value::Object(extra)) = (&mut reply.body, extra) {
+        body.extend(extra);
+    }
+    reply
 }
 
 fn wrong_method(allow: &'static str) -> Reply {
@@ -597,15 +695,15 @@ fn json_response(reply: Reply) -> Response<Body> {
 
 async fn handle(
     tabs: Sources,
-    token: Arc<str>,
+    tokens: Arc<Tokens>,
     request: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    if !authorized(request.headers(), &token) {
+    let Some(scope) = tokens.scope(request.headers()) else {
         return Ok(json_response(error(
             Code::Unauthorized,
             "missing or wrong API token",
         )));
-    }
+    };
     let path_and_query = request
         .uri()
         .path_and_query()
@@ -620,7 +718,10 @@ async fn handle(
         .unwrap_or((&path_and_query, ""));
     if path == "/events" {
         return Ok(match *request.method() {
-            Method::GET => events(&bot, query),
+            Method::GET => match agent_events_refusal(scope, query) {
+                Some(refused) => json_response(refused),
+                None => events(&bot, query),
+            },
             _ => json_response(wrong_method("GET")),
         });
     }
@@ -629,8 +730,9 @@ async fn handle(
         Err(_) => error(Code::BodyTooLarge, "the body is too large or was cut off"),
         // Bot calls block (a relogin for up to a minute): off the runtime's thread.
         Ok(body) => tokio::task::spawn_blocking(move || {
-            route(
+            route_as(
                 &bot,
+                scope,
                 parts.method.as_str(),
                 &path_and_query,
                 &body.to_bytes(),
@@ -710,15 +812,15 @@ const FORWARD_CONNECT: Duration = Duration::from_secs(3);
 /// [`start_forwarding`]'s requests: checked here, then passed on to the tab's own control API.
 async fn forward(
     peers: Peers,
-    token: Arc<str>,
+    tokens: Arc<Tokens>,
     request: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    if !authorized(request.headers(), &token) {
+    let Some(scope) = tokens.scope(request.headers()) else {
         return Ok(json_response(error(
             Code::Unauthorized,
             "missing or wrong API token",
         )));
-    }
+    };
     let path_and_query = request
         .uri()
         .path_and_query()
@@ -733,7 +835,21 @@ async fn forward(
         Ok(picked) => picked,
         Err(reply) => return Ok(json_response(reply)),
     };
-    Ok(match pass_on(&peer, request, &route).await {
+    // The tab's client checks the agent's rules itself: an agent request goes on with the tab's
+    // agent token, never the full one.
+    let token = match scope {
+        Scope::User => peer.token.clone(),
+        Scope::Agent => match &peer.agent_token {
+            Some(token) => token.clone(),
+            None => {
+                return Ok(json_response(error(
+                    Code::NotAllowed,
+                    format!("{} takes no agent token", peer.label),
+                )));
+            }
+        },
+    };
+    Ok(match pass_on(&peer, &token, request, &route).await {
         Ok(response) => response,
         Err(e) => json_response(error(
             Code::GameNotRunning,
@@ -749,6 +865,7 @@ async fn forward(
 /// back; dropped (and the tab's connection with it) when the caller goes.
 async fn pass_on(
     peer: &PeerSource,
+    token: &str,
     request: Request<Incoming>,
     route: &str,
 ) -> Result<Response<Body>, String> {
@@ -764,8 +881,7 @@ async fn pass_on(
     });
     let (mut parts, body) = request.into_parts();
     parts.uri = route.parse().map_err(|e| format!("{route}: {e}"))?;
-    let bearer =
-        HeaderValue::from_str(&format!("Bearer {}", peer.token)).map_err(|e| e.to_string())?;
+    let bearer = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| e.to_string())?;
     parts.headers.insert(AUTHORIZATION, bearer);
     let host = HeaderValue::from_str(&peer.api.to_string()).map_err(|e| e.to_string())?;
     parts.headers.insert(HOST, host);
@@ -1027,13 +1143,27 @@ fn log_name(kind: LogKind) -> &'static str {
 /// Answers a request without HTTP (for this process's own bot): the status and the body.
 /// Blocks as long as the route does (a login up to a minute).
 pub fn local(bot: &Arc<Bot>, post: bool, path_and_query: &str, body: &[u8]) -> (u16, Value) {
-    let reply = route(bot, if post { "POST" } else { "GET" }, path_and_query, body);
+    local_as(bot, Scope::User, post, path_and_query, body)
+}
+
+/// [`local`], as `scope` would ask it (the agent scope's rules apply to [`Scope::Agent`]).
+pub fn local_as(
+    bot: &Arc<Bot>,
+    scope: Scope,
+    post: bool,
+    path_and_query: &str,
+    body: &[u8],
+) -> (u16, Value) {
+    let method = if post { "POST" } else { "GET" };
+    let reply = route_as(bot, scope, method, path_and_query, body);
     (reply.status, reply.body)
 }
 
 /// A request, for a route's handler.
 struct Req<'a> {
     bot: &'a Arc<Bot>,
+    /// Who asks: `/stop` stops only the agent's runs for the agent.
+    scope: Scope,
     url: reqwest::Url,
     post: bool,
     body: &'a [u8],
@@ -1145,8 +1275,10 @@ static ROUTES: &[Route] = &[
     ),
     Route::post("/script/stop", |r| {
         crate::script::stop(r.bot);
+        stop_agents_extra_runs(r.bot);
         ok(script_state(r.bot))
     }),
+    Route::post("/stop", stop_runs),
     Route::post("/script/pause", |r| pause(r, true)),
     Route::post("/script/resume", |r| pause(r, false)),
     Route::get("/log", log),
@@ -1309,7 +1441,307 @@ static ROUTES: &[Route] = &[
     }),
 ];
 
-fn route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) -> Reply {
+/// A request for `scope`: the agent's go through [`agent_route`] first.
+fn route_as(
+    bot: &Arc<Bot>,
+    scope: Scope,
+    method: &str,
+    path_and_query: &str,
+    body: &[u8],
+) -> Reply {
+    match scope {
+        Scope::User => route(bot, Scope::User, method, path_and_query, body),
+        Scope::Agent => agent_route(bot, method, path_and_query, body),
+    }
+}
+
+/// Why the agent may not open `/events` with `query`: the debug or packet log, or the view
+/// models. `None` for the user, or when it may.
+fn agent_events_refusal(scope: Scope, query: &str) -> Option<Reply> {
+    if scope == Scope::User {
+        return None;
+    }
+    let url = reqwest::Url::parse(&format!("http://turu/?{query}")).ok()?;
+    for (name, value) in url.query_pairs() {
+        if name == "models" && !value.is_empty() {
+            return Some(error(
+                Code::NotAllowed,
+                "the agent token can't follow the view models",
+            ));
+        }
+        if name == "logs" {
+            let wrong = value
+                .split(',')
+                .map(str::trim)
+                .find(|k| !k.is_empty() && !agent::log_allowed(k));
+            if let Some(kind) = wrong {
+                return Some(error(
+                    Code::NotAllowed,
+                    format!("the agent token reads the script log only, not {kind}"),
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The agent scope's rules (`crate::agent`), then the route as the user's.
+fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) -> Reply {
+    let Ok(url) = reqwest::Url::parse(&format!("http://turu{path_and_query}")) else {
+        return error(Code::InvalidParameter, "bad URL");
+    };
+    let path = url.path().to_owned();
+    let Some(access) = agent::access(method, &path) else {
+        return error(
+            Code::NotAllowed,
+            format!("the agent token can't use {method} {path}"),
+        );
+    };
+    let given = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+            .filter(|v| !v.is_empty())
+    };
+    if path == "/log"
+        && let Some(kind) = given("type")
+        && !agent::log_allowed(&kind)
+    {
+        return error(
+            Code::NotAllowed,
+            format!("the agent token reads the script log only, not {kind}"),
+        );
+    }
+    if matches!(path.as_str(), "/script/start" | "/script/load")
+        && let Some(script) = given("path")
+        && let Some(refused) = agent_script_refusal(bot, Path::new(&script))
+    {
+        return refused;
+    }
+    // `stop=1` stops the user's script first: never for the agent.
+    if matches!(path.as_str(), "/equip" | "/bank/load")
+        && matches!(given("stop").as_deref(), Some("1" | "true"))
+    {
+        return error(
+            Code::NotAllowed,
+            "the agent token can't stop a script (stop=1)",
+        );
+    }
+    let user = || route(bot, Scope::Agent, method, path_and_query, body);
+    match access {
+        Access::Read => user(),
+        Access::Stop => {
+            bot.log(format!("[agent] {method} {path}"));
+            user()
+        }
+        Access::Act | Access::Start => {
+            let _one_at_a_time = bot.runs.agent_gate();
+            if let Some(busy) = busy(bot) {
+                return busy;
+            }
+            // Without a path, `/script/start` runs the loaded script: from the folder too, read
+            // after the gate, as the start will read it.
+            if path == "/script/start"
+                && given("path").is_none()
+                && let Some(loaded) = bot.scripts.loaded()
+                && let Some(refused) = agent_script_refusal(bot, &loaded)
+            {
+                return refused;
+            }
+            let config = agent::AgentConfig::load(&bot.paths.agent_config_file());
+            let now = bot.control.now();
+            if access == Access::Start
+                && let Some(left) = bot.runs.backoff_left(now)
+            {
+                return error_with(
+                    Code::BackingOff,
+                    "the agent's last run failed quickly: wait before starting another",
+                    json!({ "retryAfter": retry_after(left) }),
+                );
+            }
+            if (access == Access::Start || path == "/login")
+                && let Some(why) = agent::relogin_refusal(&bot.opts(), &config)
+            {
+                return error(Code::ReloginServer, why);
+            }
+            if path == "/login"
+                && !config.allow_crowded_servers
+                && let Some(server) = given("server")
+                && agent::is_crowded(&server)
+            {
+                return error(
+                    Code::ReloginServer,
+                    format!("the agent can't log in on {server}: pick a quiet server"),
+                );
+            }
+            if path == "/game/options"
+                && let Ok(Value::Object(values)) = serde_json::from_slice::<Value>(body)
+                && let Some(why) = agent::options_refusal(&bot.opts(), &values, &config)
+            {
+                return error(Code::ReloginServer, why);
+            }
+            if let Err(refused) = bot.agent_budget.take(&config, path == "/map/join", now) {
+                return error_with(
+                    Code::RateLimited,
+                    refused.message,
+                    json!({ "retryAfter": retry_after(refused.retry_after) }),
+                );
+            }
+            bot.log(format!("[agent] {method} {path}"));
+            user()
+        }
+    }
+}
+
+/// The agent runs scripts from the scripts folder only (the repository's and the ones Search
+/// Scripts downloaded), not any file a path can reach: 403 for one outside it.
+fn agent_script_refusal(bot: &Bot, given: &Path) -> Option<Reply> {
+    let scripts = bot.paths.scripts_dir();
+    let found = crate::script::resolve(&scripts, given)?;
+    let inside = match (found.canonicalize(), scripts.canonicalize()) {
+        (Ok(found), Ok(scripts)) => found.starts_with(scripts),
+        _ => false,
+    };
+    (!inside).then(|| {
+        error(
+            Code::NotAllowed,
+            "the agent token runs scripts from the scripts folder only",
+        )
+    })
+}
+
+/// Whose run a request starts.
+fn holder_of(scope: Scope) -> crate::runs::Holder {
+    match scope {
+        Scope::User => crate::runs::Holder::User,
+        Scope::Agent => crate::runs::Holder::Agent,
+    }
+}
+
+/// Whole seconds to wait, rounded up, so a retry after it isn't refused again.
+fn retry_after(left: Duration) -> u64 {
+    u64::try_from(left.as_millis().div_ceil(1000))
+        .unwrap_or(u64::MAX)
+        .max(1)
+}
+
+/// The agent's lease: 409 `busy` while anything runs, a playlist runs or an auto-relogin is
+/// under way; `None` when the agent may act.
+fn busy(bot: &Bot) -> Option<Reply> {
+    crate::runs::heal(bot);
+    if bot.servers.is_relogging() {
+        return Some(error(Code::Busy, "an auto-relogin is under way"));
+    }
+    let runs = bot.runs.all();
+    if let Some(run) = runs.first() {
+        let whose = if run.holder == crate::runs::Holder::Agent {
+            "the agent's"
+        } else {
+            "the user's"
+        };
+        let what = run.what.as_deref().unwrap_or("a Console snippet");
+        return Some(error_with(
+            Code::Busy,
+            format!("{what} runs ({whose} {})", run.kind.name()),
+            json!({ "runs": runs }),
+        ));
+    }
+    if bot.scheduler.is_running() {
+        return Some(error(Code::Busy, "the user's playlist runs"));
+    }
+    None
+}
+
+/// `POST /stop[?wait=<s>]`: stops what runs (for the agent, only its own runs) and, with `wait`
+/// (at most 30 s), answers once they've ended and their runner is idle, past its stopping steps.
+fn stop_runs(r: &Req) -> Reply {
+    let bot = r.bot;
+    let wait = match r.number::<u64>("wait") {
+        Ok(wait) => Duration::from_secs(wait.unwrap_or(0).min(30)),
+        Err(e) => return e,
+    };
+    if r.scope == Scope::User && bot.scheduler.is_running() {
+        // First, so the playlist starts nothing after the runs are read.
+        bot.scheduler.stop(bot);
+    }
+    let all = bot.runs.all();
+    let (mine, users): (Vec<_>, Vec<_>) = all
+        .iter()
+        .cloned()
+        .partition(|run| run.holder == crate::runs::Holder::Agent);
+    let targets: Vec<_> = match r.scope {
+        Scope::User => all,
+        Scope::Agent => {
+            // Stop is one flag for every runner on the bot: stopping the agent's run while the
+            // user's runs (or the user's playlist is about to start one) would stop it too.
+            if !users.is_empty() || bot.scheduler.is_running() {
+                return error_with(
+                    Code::NotYours,
+                    "the user's run is going: the agent's /stop ends only its own runs, and \
+                     stopping the agent's now would stop the user's too",
+                    json!({ "runs": bot.runs.all() }),
+                );
+            }
+            mine
+        }
+    };
+    // A relogin stopping the script now: it would suspend it and start it again. Cancel it.
+    let relogin_stopping = bot.servers.is_auto_relogging()
+        || bot
+            .servers
+            .stopping_for_relogin
+            .load(std::sync::atomic::Ordering::Acquire);
+    if relogin_stopping && targets.iter().any(|r| r.kind == RunKind::Script) {
+        servers::cancel_relogin(bot);
+    }
+    for run in &targets {
+        if bot.runs.suspended().is_some_and(|s| s.id == run.id) {
+            // An auto-relogin holds it: cancel the relogin; its thread ends the run.
+            servers::cancel_relogin(bot);
+            crate::runs::stop_suspended(bot, run.id);
+            continue;
+        }
+        match run.kind {
+            RunKind::Script => crate::script::stop(bot),
+            RunKind::Snippet => crate::script::stop_snippet(bot),
+            RunKind::Auto => auto::stop(bot),
+        }
+    }
+    let ids: Vec<u64> = targets.iter().map(|r| r.id).collect();
+    let kinds: Vec<RunKind> = targets.iter().map(|r| r.kind).collect();
+    // Gone from the runs and the runner idle (its flag clears just after the run ends).
+    let still = || {
+        bot.runs.all().iter().any(|r| ids.contains(&r.id))
+            || kinds.iter().any(|kind| match kind {
+                RunKind::Script => bot.scripts.is_running(),
+                RunKind::Snippet => bot.scripts.is_snippet_running(),
+                RunKind::Auto => bot.auto.is_running(),
+            })
+    };
+    let deadline = std::time::Instant::now() + wait;
+    while still() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ok(json!({
+        "stopping": targets,
+        "running": bot.runs.all(),
+    }))
+}
+
+/// The user's Stop Script also ends a snippet or Auto the agent holds, and the agent's script
+/// an auto-relogin holds (the agent's running script is the script, which `script::stop` ends).
+fn stop_agents_extra_runs(bot: &Bot) {
+    crate::runs::abandon_agents_suspended(bot);
+    for run in bot.runs.agents() {
+        match run.kind {
+            RunKind::Snippet => crate::script::stop_snippet(bot),
+            RunKind::Auto => auto::stop(bot),
+            RunKind::Script => {}
+        }
+    }
+}
+
+fn route(bot: &Arc<Bot>, scope: Scope, method: &str, path_and_query: &str, body: &[u8]) -> Reply {
     let Ok(url) = reqwest::Url::parse(&format!("http://turu{path_and_query}")) else {
         return error(Code::InvalidParameter, "bad URL");
     };
@@ -1336,6 +1768,7 @@ fn route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) -> Rep
     match handler {
         Some(handler) => handler(&Req {
             bot,
+            scope,
             url,
             post: method == "POST",
             body,
@@ -1377,18 +1810,16 @@ fn start_script(r: &Req) -> Reply {
         return e;
     }
     let cursor = cursor(bot);
-    let started = if r.flag("configure") {
-        crate::script::start(bot)
-    } else {
-        crate::script::start_silent(bot)
-    };
-    match started {
-        Ok(()) => {
+    // The agent's runs never open the Script Options window or message boxes on a desktop.
+    let silent = r.scope == Scope::Agent || !r.flag("configure");
+    match crate::script::start_as(bot, silent, holder_of(r.scope)) {
+        Ok(run) => {
             let mut state = script_state(bot);
             state["options"] = json!(bot.scripts.options_source().label());
             state["optionsWindow"] =
                 json!(bot.scripts.has_options() && bot.scripts.may_show_options());
             state["cursor"] = cursor;
+            state["run"] = json!(run);
             ok(state)
         }
         Err(e) => error(Code::ScriptRefused, e),
@@ -1572,13 +2003,17 @@ fn start_auto(r: &Req, auto_mode: AutoMode) -> Reply {
     }
     let mode = mode.unwrap_or_else(|| "Base".into());
     let cursor = cursor(bot);
-    if !auto::start(bot, auto_mode, class, mode, map_ids) {
+    let Some(run) = auto::start_as(bot, holder_of(r.scope), auto_mode, class, mode, map_ids) else {
         return error(
             Code::AutoRefused,
             auto::blocked(bot).unwrap_or_else(|| "couldn't start".into()),
         );
-    }
-    ok(json!({ "auto": auto_mode.label(), "cursor": cursor }))
+    };
+    ok(json!({
+        "auto": auto_mode.label(),
+        "cursor": cursor,
+        "run": run,
+    }))
 }
 
 /// VibeSkua's "Jump All to Map": a jump when you're in that map already, else a join.
@@ -1622,6 +2057,7 @@ fn script_state(bot: &Bot) -> Value {
 }
 
 fn status(bot: &Bot) -> Value {
+    crate::runs::heal(bot);
     // First: news after it can only be newer than what the rest reads, so a watcher resuming
     // from it may see something twice but never misses it.
     let cursor = cursor(bot);
@@ -1645,6 +2081,8 @@ fn status(bot: &Bot) -> Value {
         "auto": bot.auto.mode().map(AutoMode::label),
         "stats": stats,
         "cursor": cursor,
+        // What runs and whose (`crate::runs`), a script an auto-relogin holds included.
+        "runs": bot.runs.all(),
         // A newer Turu (`crate::updates`), or null.
         "update": crate::updates::status_json(),
     });
@@ -1841,6 +2279,29 @@ fn set_options(bot: &Bot, body: &[u8]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every route the agent scope doesn't list answers 403 for the agent, whatever its method.
+    #[test]
+    fn the_agent_is_refused_every_route_off_its_list() {
+        let root = std::env::temp_dir().join(format!("turu-unit-agent-{}", std::process::id()));
+        let bot = Bot::with_paths(crate::paths::Paths { root });
+        for route in ROUTES {
+            for method in ["GET", "POST"] {
+                if agent::access(method, route.path).is_some() {
+                    continue;
+                }
+                let reply = route_as(&bot, Scope::Agent, method, route.path, b"");
+                assert_eq!(
+                    (reply.status, reply.body["code"].as_str()),
+                    (403, Some("not_allowed")),
+                    "{method} {}",
+                    route.path
+                );
+            }
+        }
+        let reply = route_as(&bot, Scope::Agent, "GET", "/models/scripts", b"");
+        assert_eq!(reply.status, 403);
+    }
 
     /// The module's table lists every code with its status, and nothing else.
     #[test]

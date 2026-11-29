@@ -66,12 +66,40 @@ pub fn start(
     class_mode: String,
     map_ids: Vec<i64>,
 ) -> bool {
+    start_as(
+        bot,
+        crate::runs::Holder::User,
+        mode,
+        class,
+        class_mode,
+        map_ids,
+    )
+    .is_some()
+}
+
+/// [`start`] for `holder`: answers the run it started, `None` when Auto runs already.
+pub fn start_as(
+    bot: &Arc<Bot>,
+    holder: crate::runs::Holder,
+    mode: AutoMode,
+    class: Option<String>,
+    class_mode: String,
+    map_ids: Vec<i64>,
+) -> Option<crate::runs::Run> {
     if bot.auto.running.swap(true, Ordering::AcqRel) {
-        return false;
+        return None;
     }
     bot.auto
         .hunting
         .store(mode == AutoMode::Hunt, Ordering::Relaxed);
+    // Before the run is known (and its start answered), so a Stop right after isn't lost.
+    bot.control.reset();
+    let started = crate::runs::started(
+        bot,
+        crate::journal::RunKind::Auto,
+        Some(mode.label()),
+        holder,
+    );
     let thread_bot = bot.clone();
     let participant = bot.control.participate_for_new_thread();
     let spawned = std::thread::Builder::new()
@@ -81,9 +109,6 @@ pub fn start(
             let _participant = participant.enter();
             // Like the script thread: Stop (`request_stop`) makes the next bot call fail.
             mark_script_thread(true);
-            bot.control.reset();
-            bot.journal
-                .run_started(crate::journal::RunKind::Auto, Some(mode.label()));
             let result = run(&bot, mode, class, &class_mode, &map_ids);
             mark_script_thread(false);
             if !bot.scripts.is_running() {
@@ -102,8 +127,7 @@ pub fn start(
                 Err(e) => crate::journal::RunEnd::failed(&e.to_string()),
             };
             // Before `running` clears, so whoever sees Auto stopped finds its end recorded.
-            bot.journal
-                .run_ended(crate::journal::RunKind::Auto, Some(mode.label()), &end);
+            crate::runs::ended(&bot, crate::journal::RunKind::Auto, &end);
             bot.auto.running.store(false, Ordering::Release);
             match result {
                 Ok(()) | Err(BotError::Stopped) => {}
@@ -114,10 +138,15 @@ pub fn start(
         bot.logs
             .debug
             .push(format!("Couldn't start {}: {e}", mode.label()));
+        crate::runs::ended(
+            bot,
+            crate::journal::RunKind::Auto,
+            &crate::journal::RunEnd::failed(&e.to_string()),
+        );
         bot.auto.running.store(false, Ordering::Release);
-        return false;
+        return None;
     }
-    true
+    Some(started)
 }
 
 /// Why Auto Attack/Hunt can't start now, as the Auto popup greys its buttons out: it runs
