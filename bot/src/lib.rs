@@ -110,6 +110,8 @@ pub struct Bot {
     pub runs: runs::Runs,
     /// The agent scope's budget of game changes (`crate::agent`).
     pub agent_budget: agent::Budget,
+    /// The skill timer, drop grabber and quest turn-ins the agent started (`agent::Workers`).
+    pub agent_workers: agent::Workers,
     /// What the control API's reads need from the app (`crate::reads`): the script repository
     /// and the map SWF reader, when this bot has its own.
     pub read_hooks: reads::Hooks,
@@ -185,6 +187,7 @@ impl Bot {
             journal,
             runs: runs::Runs::default(),
             agent_budget: agent::Budget::default(),
+            agent_workers: agent::Workers::default(),
             read_hooks: reads::Hooks::default(),
             scripts: script::ScriptManager::new(paths.clone()),
             skills: skills::SkillRunner::default(),

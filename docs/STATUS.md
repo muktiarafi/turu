@@ -322,9 +322,17 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   the frontend's SWF reader), `/quests` (loads the quests first), `/quests/data` (the quest data
   as a compact index, downloaded once when missing), `/scripts/search` and `/scripts/info` (the
   repository the frontend registers; the index is fetched when over a day old, also headless) and
-  `GET`/`POST /cbo`. `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
-  these, with the agent token: read-only tools so far (AQW_MCP_PROPOSAL.md, M2). Not yet checked
-  live through an MCP client on a game account. The routes act on
+  `GET`/`POST /cbo`, and `/shop` and `/skills` (the skill sets file's classes and modes).
+  `POST /call` runs one script API method of a fixed list (`agent::CALLS`: reads of the client's
+  own state, and changes that end within seconds; nothing that loops, sells, sends packets or
+  sets options), for either token; for the agent a change is under its lease and budget, an item
+  that costs AC is refused at the purchase, and its `/stop` (and the user's Stop) ends the skill
+  timer, drop grabber and quest turn-ins it started. New script API: `quests.abandon`, `bank.depositACMisc`
+  (CoreBots' `bankACMisc` in Rust), and `shops.load` answers whether the shop loaded. `/equip`
+  leaves combat first. `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
+  these, with the agent token: the reads (M2) and the direct actions (M3a: moves, quests, drops,
+  map items, equip, bank, shop, skills, boosts, settings, rest, leaving combat, stop). Not yet
+  checked live through an MCP client on a game account. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).
@@ -1202,6 +1210,11 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Buying by name with a `shopItemId` buys that entry** (2026-11-30, `api/shops.rs`
+  `buy_item`): VibeSkua's `BuyItem(name, quantity)` takes no `shopItemId`, and Turu's
+  `shops.buyItem(name, quantity, shopItemId)` passed one it then ignored, so of two shop entries
+  with one name the first was bought. With a `shopItemId`, the entry it names is bought, by its
+  item ID (`buyItemByID`); without one, by name as before.
 - **A `levelUp` event** (2026-11-29, `bot/src/api/packets.rs`): VibeSkua raises no event when
   the player levels up. Turu raises `levelUp` (`level`, `expToLevel`) from the server's `levelUp`
   packet, for `bot.events.on` and the control API's `/events` news. Butler's client-side level

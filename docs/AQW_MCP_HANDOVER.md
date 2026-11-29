@@ -12,10 +12,14 @@ what to read, how it was done and what to watch for. Updated 2026-11-30.
 | M1a: events and reads | done | `c2222ee29` |
 | M1b: the agent scope | done | `f58f737cf` |
 | M2: read-only MCP | done; live check to do (below) | `feat: Serve read-only MCP ...`, after `f91f8780a` |
-| **M3a: acting, direct** | **next** | |
-| M3b, M4, M5, M6, M7 | not started | |
+| M3a: acting, direct | built on branch `mcp-m3a`, not committed; live check to do | |
+| **M3b: hunts and enhancing as runs** | **next** | |
+| M4, M5, M6, M7 | not started | |
 
-turu-scripts carries the `levelUp` type copy (`64b9267`, on its `main`).
+turu-scripts carries the `levelUp` type copy (`64b9267`, on its `main`). M3a changes
+`scripts/types/turu.ts` (the copy of `bot/js/turu.ts`: `quests.abandon`, `bank.depositACMisc`,
+`shops.load` answering a boolean), uncommitted in the submodule: commit and push it there first,
+then bump the submodule.
 
 ## What's built
 
@@ -73,15 +77,42 @@ what only the game can tell, which the tests take on trust:
 - `/map?items=1` on a map with items (the frontend's SWF reader through the hook);
 - `/map`'s cells (`map::cells`), and `/quests` loading a quest and reading `reward`'s rates.
 
-## Next: M3a
+## M3a, built
 
-Read the proposal's M3a section; it is the plan: `POST /call` for an allowlist of
-`api::dispatch` methods, the engine gaps it names (`quests.abandon`, a skill-set list,
-`bank.depositACMisc`, `shopItemId` when buying by name, the AC rule at buy time), and the act
-tools (`move_to`, `quests`, `drops`, `get_map_item`, `equip`, `bank`, `shop`, `skills`, `boosts`,
-`settings`, `rest`, `exit_combat`, `stop`). Branch `mcp-m3a` from `main`.
+- **`POST /call`** (`control_api.rs` `call`, `agent::CALLS`): one script API method of a fixed
+  list, for either token. Each is `Read` (allowed while anything runs) or `Act` (the lease, the
+  budget, `[agent] POST /call <method>`). The agent's access is read from the body at the top of
+  `agent_route`. Nothing on the list loops (kills, hunts, waits, `ensure*`: off a script thread
+  Stop can't reach them) or skips a route's guard (`map.join`, `options.set`, `servers.*`).
+- **The AC rule** (`control_api.rs` `agent_buy`): the shop entry is found at the purchase,
+  refused when it costs AC unless `agent.json`'s `allowAcBuy`, then bought by its IDs.
+- **Reads** `GET /shop`, `GET /skills` (`reads.rs`).
+- **Engine gaps**: `quests.abandon`, `bank.depositACMisc` (`inventory::deposit_ac_misc`),
+  `shops.load` answers its bool, buying by name with a `shopItemId` buys that entry, `/equip`
+  leaves combat first.
+- **The agent's helpers** (`agent::Workers`, `Bot::agent_workers`): the skill timer, drop
+  grabber and quest turn-ins it starts; its `/stop` and the user's Stop end them, a run's start
+  takes over what its end stops. `Workers::around` notes what a call started,
+  holding no lock across the call.
+- **`turu-mcp`**: the act tools in `mcp/src/act.rs` (a second `#[tool_router]`, added to the
+  reads' in `TuruMcp::new`; `#[tool_handler(router = self.tool_router)]` serves both).
+- **Tests**: `bot/tests/act.rs` (the world fake from `bank_moves`' tape, behind a host that sets
+  `hasInventoryCategories` and keeps purchases), `mcp/tests/stdio.rs`
+  `the_act_tools_send_their_routes_and_calls`.
+- **Review**: Gemini 4 Neon (High), five rounds to `VERDICT: CLEAN` (the proposal's M3a
+  section says what each found).
+- **Gaps**: no test of `/equip` in combat (the world fake's combat state is the tape's recorded
+  snapshot); the live check on a made-up account (the proposal's M3a "Done when").
 
-Where M2 left the pieces it builds on:
+## Next: M3b
+
+Read the proposal's M3b section: snippets as runs (deadline, own thread, `{value, display, logs}`,
+`script::finish`'s cleanup), `hunt` as a snippet run, `enhance` as a generated script. Branch
+`mcp-m3b` from `main` once M3a is merged.
+
+## Adding a route, a reply or a tool
+
+How the pieces fit:
 
 - **A route.** Add it to `control_api.rs`'s `ROUTES` table and its module doc table (every new
   error `Code` too: `documents_every_error_code` checks), then to `agent::ROUTES` with its
@@ -92,7 +123,10 @@ Where M2 left the pieces it builds on:
 - **A reply.** A struct in `api_types/src/lib.rs` (camelCase, `Option` + `skip_serializing_if`
   for what only some answers carry), built by the engine and read by `turu_mcp`. Tests read
   replies back through `typed::<T>` in `bot/tests/reads.rs`, which fails when a field is lost.
-- **A tool.** In `mcp/src/server.rs`: an args struct (`JsonSchema`, doc comments become the
+- **A `/call` method.** Add it to `agent::CALLS` as `Read` only if it reads the client's own
+  state with no request to the server; anything else is `Act`. Never a method that loops until
+  something happens.
+- **A tool.** In `mcp/src/server.rs` (reads) or `mcp/src/act.rs` (changes): an args struct (`JsonSchema`, doc comments become the
   schema), a `#[tool]` method that wraps its work in `bounded(&ctx, ...)` (150 s deadline and
   cancellation), and an answer through `answer(summary, body)` so `summary` comes first (never
   through `json!`, which sorts keys). A summary function per reply in `mcp/src/summary.rs`.
@@ -121,7 +155,7 @@ Where M2 left the pieces it builds on:
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4). Check every
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5). Check every
   finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
   so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch

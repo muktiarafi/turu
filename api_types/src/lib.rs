@@ -464,6 +464,93 @@ pub struct Cbo {
     pub entries: BTreeMap<String, String>,
 }
 
+/// An item `/equip` couldn't put on, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EquipFailure {
+    pub item: String,
+    pub reason: String,
+}
+
+/// `POST /equip`'s answer (the engine's `gear::EquipReport`, read here as a client sees it).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EquipReport {
+    pub equipped: Vec<String>,
+    /// Of `equipped`, those taken out of the bank first.
+    pub from_bank: Vec<String>,
+    pub already_worn: Vec<String>,
+    /// Neither in the inventory nor in the bank.
+    pub missing: Vec<String>,
+    pub failed: Vec<EquipFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_script: Option<String>,
+}
+
+/// `POST /call`'s answer: what one script API method (`api::dispatch`) answered.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CallReply {
+    /// The method, `module.method` as `bot/js/turu.ts` calls it.
+    pub method: String,
+    /// What it answered (`null` for nothing).
+    pub value: Value,
+    /// It changes the game and answered `false`: it didn't happen (a quest not accepted, an
+    /// item not bought, a shop not loaded in time, ...).
+    pub failed: bool,
+}
+
+/// An item of the loaded shop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShopRow {
+    pub id: i64,
+    /// `ShopItemID`: tells apart two entries with one name.
+    pub shop_item_id: i64,
+    pub name: String,
+    /// What one purchase gives.
+    pub quantity: i64,
+    pub max_stack: i64,
+    pub category: String,
+    /// The price, in gold, or in Adventure Coins when `ac`.
+    pub cost: i64,
+    pub ac: bool,
+    pub member: bool,
+    /// What else it needs (merge materials, a faction rank), as text.
+    pub requirements: String,
+    /// You have it already, in the inventory, bank or house.
+    pub owned: bool,
+}
+
+/// `GET /shop`: the shop the client has loaded (one at a time).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Shop {
+    pub loaded: bool,
+    pub id: i64,
+    pub name: String,
+    pub items: Vec<ShopRow>,
+}
+
+/// A class's skill sets in the skill sets file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SkillSet {
+    pub class: String,
+    /// Its modes (`Base`, `Solo`, `Farm`, ...), in the file's order.
+    pub modes: Vec<String>,
+}
+
+/// `GET /skills`: the skill sets the bot can start, and whether the skill timer runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Skills {
+    pub running: bool,
+    pub sets: Vec<SkillSet>,
+    /// The sets of every class matched (`class` filter), before any cut.
+    pub matched: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

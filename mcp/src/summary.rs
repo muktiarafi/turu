@@ -1,9 +1,10 @@
 //! The one-line `summary` that leads every tool's answer: what a person would say at a glance,
 //! so the model needn't dig through the JSON for the gist.
 
+use serde_json::Value;
 use turu_api_types::{
-    Character, Container, Inventory, LogLine, MapInfo, QuestIndex, Quests, RunInfo, ScriptDetails,
-    ScriptSearch, Status,
+    Cbo, Character, Container, Inventory, LogLine, MapInfo, QuestIndex, Quests, RunInfo,
+    ScriptDetails, ScriptSearch, Shop, Skills, Status,
 };
 
 /// `1234567` -> `1,234,567`.
@@ -17,6 +18,20 @@ pub fn thousands(n: i64) -> String {
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
+}
+
+/// `3 items`, `1 item`.
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    plural(n, one, many)
+}
+
+/// `once`, `twice`, `3 times`.
+pub fn times(n: u32) -> String {
+    match n {
+        1 => "once".into(),
+        2 => "twice".into(),
+        n => format!("{n} times"),
+    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -252,6 +267,140 @@ pub fn logs(lines: &[LogLine], skipped: usize) -> String {
             last.text.chars().take(160).collect::<String>()
         ),
     }
+}
+
+/// Where a move left the player (`map`, `cell`, `pad`).
+pub fn place(place: &Value) -> String {
+    let text = |key: &str| place[key].as_str().unwrap_or_default().to_owned();
+    format!(
+        "In {}, cell {} ({}).",
+        text("map"),
+        text("cell"),
+        text("pad")
+    )
+}
+
+pub fn drops(waiting: usize, whitelist: &[String], ids: usize, running: bool) -> String {
+    let mut listed = whitelist.join(", ");
+    if ids > 0 {
+        if !listed.is_empty() {
+            listed += " and ";
+        }
+        listed += &plural(ids, "item by ID", "items by ID");
+    }
+    let list = match (listed.is_empty(), running) {
+        (true, _) => "the drop grabber's list is empty".into(),
+        (false, true) => format!("the drop grabber picks up {listed}"),
+        (false, false) => format!("the drop grabber is stopped (its list: {listed})"),
+    };
+    format!("{} waiting; {list}.", plural(waiting, "drop", "drops"))
+}
+
+/// What `/equip` did with `item`.
+pub fn equip(item: &str, report: &turu_api_types::EquipReport) -> String {
+    let mut said = Vec::new();
+    if !report.equipped.is_empty() {
+        let bank = if report.from_bank.is_empty() {
+            ""
+        } else {
+            " (from the bank)"
+        };
+        said.push(format!("Equipped {}{bank}", report.equipped.join(", ")));
+    }
+    if !report.already_worn.is_empty() {
+        said.push(format!("{} was on already", report.already_worn.join(", ")));
+    }
+    if !report.missing.is_empty() {
+        said.push(format!(
+            "{} is in neither the inventory nor the bank",
+            report.missing.join(", ")
+        ));
+    }
+    for failure in &report.failed {
+        said.push(format!("{}: {}", failure.item, failure.reason));
+    }
+    if said.is_empty() {
+        return format!("{item} wasn't equipped.");
+    }
+    said.join("; ") + "."
+}
+
+pub fn shop(shop: &Shop) -> String {
+    if !shop.loaded {
+        return "No shop is loaded: load one with its ID, in its map.".into();
+    }
+    let ac = shop.items.iter().filter(|i| i.ac && i.cost > 0).count();
+    let owned = shop.items.iter().filter(|i| i.owned).count();
+    format!(
+        "{} (shop {}): {}, {ac} costing AC (not for the agent), {owned} owned.",
+        shop.name,
+        shop.id,
+        plural(shop.items.len(), "item", "items")
+    )
+}
+
+pub fn skills(skills: &Skills) -> String {
+    let timer = if skills.running {
+        "skills are in use"
+    } else {
+        "no skills in use"
+    };
+    let shown = if skills.matched > skills.sets.len() {
+        format!(" ({} shown)", skills.sets.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "{} with skill sets{shown}; {timer}.",
+        plural(skills.matched, "class", "classes")
+    )
+}
+
+pub fn boosts(on: &[String]) -> String {
+    if on.is_empty() {
+        "No boost is on.".into()
+    } else {
+        format!("Boosts on: {}.", on.join(", "))
+    }
+}
+
+pub fn cbo(cbo: &Cbo) -> String {
+    if !cbo.exists {
+        return format!(
+            "{} has no CoreBots Options yet: scripts use their defaults.",
+            cbo.username
+        );
+    }
+    let class = |key: &str| {
+        cbo.entries
+            .get(key)
+            .map_or("unset", String::as_str)
+            .to_owned()
+    };
+    format!(
+        "CoreBots Options of {}: farm class {}, solo class {}, {}.",
+        cbo.username,
+        class("FarmClassSelect"),
+        class("SoloClassSelect"),
+        plural(cbo.entries.len(), "key", "keys")
+    )
+}
+
+/// `/stop`'s answer.
+pub fn stopped(body: &Value) -> String {
+    let n = |key: &str| body[key].as_array().map_or(0, Vec::len);
+    let helpers: Vec<&str> = body["helpers"]
+        .as_array()
+        .map(|h| h.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut said = format!("Stopped {}", plural(n("stopping"), "run", "runs"));
+    if !helpers.is_empty() {
+        said += &format!(" and the {}", helpers.join(" and "));
+    }
+    if n("running") > 0 {
+        said += &format!("; {} still going", plural(n("running"), "run", "runs"));
+    }
+    said + "."
 }
 
 #[cfg(test)]

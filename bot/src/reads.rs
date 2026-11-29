@@ -1,6 +1,6 @@
 //! The control API's aggregated reads (docs/AQW_MCP_PROPOSAL.md, M2): `/character`,
-//! `/inventory`, `/map`, `/quests`, `/quests/data`, `/scripts/search`, `/scripts/info` and
-//! `/cbo`. Each answers a `turu_api_types` reply, read in as few game calls as it can (a
+//! `/inventory`, `/map`, `/quests`, `/quests/data`, `/scripts/search`, `/scripts/info`,
+//! `/cbo`, and M3a's `/shop` and `/skills`. Each answers a `turu_api_types` reply, read in as few game calls as it can (a
 //! `getMany` where the values are plain paths), so a client over a tunnel needn't fan out ten
 //! calls and a script in combat keeps the Flash thread.
 //!
@@ -35,7 +35,7 @@ use std::time::{Duration, SystemTime};
 use turu_api_types::{
     CellMonsters, ClassRank, Container, FactionRank, IndexItem, IndexedQuest, Inventory, ItemRow,
     MapInfo, MapItemRow, MonsterRow, QuestIndex, QuestState, Quests, Requirement, Reward, RunInfo,
-    ScriptDetails, ScriptRow, ScriptSearch,
+    ScriptDetails, ScriptRow, ScriptSearch, Shop, ShopRow, SkillSet, Skills,
 };
 
 /// What the reads need from the app: the Search Scripts repository and the map SWF reader, which
@@ -1196,6 +1196,74 @@ pub fn set_cbo(bot: &Bot, body: &[u8]) -> Result<turu_api_types::Cbo, ReadError>
     crate::cbo::write(&path, &entries)
         .map_err(|e| ReadError::Io(format!("{}: {e}", path.display())))?;
     cbo_reply(bot, username, &path)
+}
+
+/// `GET /shop`: the shop the client has loaded, its items with whether you have each (the
+/// inventory, the bank as loaded this session, the house). Item descriptions are left out.
+pub fn shop(bot: &Bot) -> Result<Shop, ReadError> {
+    in_world(bot)?;
+    if !crate::api::shops::is_loaded(bot)? {
+        return Ok(Shop::default());
+    }
+    let mut owned = Vec::new();
+    for bag in [Bag::Inventory, Bag::Bank, Bag::House] {
+        owned.extend(inventory::items(bot, bag)?.into_iter().map(|i| i.id));
+    }
+    let items = crate::api::shops::items(bot)?
+        .into_iter()
+        .map(|i| ShopRow {
+            id: i.item.id,
+            shop_item_id: i.shop_item_id,
+            name: i.item.name.trim().to_owned(),
+            quantity: i.item.quantity,
+            max_stack: i.item.max_stack,
+            category: i.item.category.clone(),
+            cost: i.cost,
+            ac: i.item.coins,
+            member: i.item.upgrade,
+            requirements: i.requirements.clone(),
+            owned: owned.contains(&i.item.id),
+        })
+        .collect();
+    Ok(Shop {
+        loaded: true,
+        id: crate::api::shops::id(bot)?,
+        name: crate::api::shops::name(bot)?.trim().to_owned(),
+        items,
+    })
+}
+
+/// The most skill sets `/skills` lists.
+pub const MAX_SKILL_SETS: usize = 100;
+
+/// `GET /skills[?class=]`: the classes of the skill sets file (`UserAdvancedSkills.json`) with
+/// their modes, those whose name contains `class` (ignoring case), at most [`MAX_SKILL_SETS`];
+/// and whether the skill timer runs. It reads the file, never the game.
+pub fn skills(bot: &Bot, class: Option<&str>) -> Skills {
+    let wanted = class.map(|c| c.trim().to_lowercase());
+    let mut sets: Vec<SkillSet> = Vec::new();
+    for set in crate::skills::load_advanced_skills(&bot.paths) {
+        if wanted
+            .as_deref()
+            .is_some_and(|w| !set.class_name.to_lowercase().contains(w))
+        {
+            continue;
+        }
+        match sets.iter_mut().find(|s| s.class == set.class_name) {
+            Some(known) => known.modes.push(set.mode),
+            None => sets.push(SkillSet {
+                class: set.class_name,
+                modes: vec![set.mode],
+            }),
+        }
+    }
+    let matched = sets.len();
+    sets.truncate(MAX_SKILL_SETS);
+    Skills {
+        running: bot.skills.timer_running(),
+        sets,
+        matched,
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and an
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
-still to do); M3a is next. Where the work stands and how to continue it:
+still to do); M3a is built on branch `mcp-m3a` (its live check to do); M3b is next. Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -665,9 +665,66 @@ Done when:
   N needs, which scripts farm item X, and that script's options.
 - docs/MCP.md covers install and config.
 
-### M3a: acting, direct (M)
+### M3a: acting, direct (M): built 2026-11-30, branch `mcp-m3a`; live check to do
 
 The agent plays by hand with calls that end quickly.
+
+Built as planned (`POST /call` and `agent::CALLS`, `GET /shop`, `GET /skills`, the engine gaps,
+`mcp/src/act.rs`). What the plan left open:
+
+- **`/call`'s list is one list, for both tokens** (`agent::CALLS`), deny by default: each method
+  is a `Read` (the client's own state, allowed while anything runs) or an `Act` (under the lease,
+  the budget, the `[agent]` line, which names the method). Off it: anything that loops until
+  something happens (`kill.*`, `hunt.*`, `wait.*`, the `ensure*`s: off a script thread Stop doesn't
+  reach them, and they'd hold the agent's gate), and anything a route guards (`map.join` and the
+  join spacing, `options.set` and the relogin rule, `servers.*`), plus selling, `send.*`,
+  `flash.*`, `army.*`, `handlers.*`, `config.*` and the root's `stop`, `sleep`, `sellJunk`. Not
+  reads after all: the quest checks that load the quest from the server (`isUnlocked`,
+  `isAvailable`, ...; `GET /quests` answers them) and `player.hasTarget` (it drops a dead target).
+  For the agent, `boosts.useBoost` takes only a boost of the inventory (`serverUseItem` uses any
+  item), `boosts.getBoostId` doesn't search the bank (its move retries), and
+  `bank.depositACMisc` banks at most 20 a call, stopping after three refused in a row.
+  Moves between maps, the bank's loading, registering quests, equipping and options keep their
+  routes.
+- **"Kill for an item through `/call`"** in the scripted-agent test became a map item, for the
+  reason above: kills wait for M3b's `hunt`, a run with a deadline.
+- **The AC rule** is in the agent's path of `/call` (`api::dispatch` knows no scope): the shop's
+  entry is found at the purchase, refused when `bCoins` with a price (403 `not_allowed`) unless
+  `agent.json`'s `allowAcBuy`, then that entry is bought by its IDs.
+- **`shopItemId` by name**: VibeSkua's buy by name takes none. With one, Turu now buys the entry it
+  names, by its item ID (STATUS.md, "Differences from VibeSkua").
+- **The agent's helpers.** The skill timer, the drop grabber and the quest turn-ins
+  (`/quest/register`) the agent starts aren't runs, so `busy` doesn't see them; its `/stop` and
+  the user's Stop (`/stop`, `/script/stop`) stop them (`agent::Workers`). No lock is held across a
+  game call: a Stop while a call ran stops what the call started, a run's start while it ran keeps
+  it the run's, and a helper already running (the user's, registered quests included) isn't
+  noted as the agent's. A run's start takes over what its end stops: a script's all three,
+  Auto's the skills and drops, a snippet's nothing.
+- **`bank.depositACMisc`** is CoreBots' `bankACMisc` without its options' blacklist; it reads
+  CoreBots Options for the classes and gear to keep (all four roles, whether or not their gear is
+  on). Banking a class is refused where the inventory has pools by `inventory::can_bank`, which
+  was there already.
+- **`/shop` and `/skills`** are reads of their own rather than several `/call`s: one answer, no
+  item descriptions.
+- **`/equip` leaves combat first** (`gear::equip`, once the item is found, not worn and has bag
+  room), for both tokens, as CoreBots' `Equip` does, with the skill timer paused meanwhile; still
+  in combat afterwards is a failure of its own.
+Gemini 4 Neon (High) reviewed it in five rounds through `agy` until clean.
+
+- **Round 1** found quest checks on the read list that load quests from the server (taken off),
+  `/quest/register`'s turn-ins and grabber outliving the agent's Stop, `boosts.useBoost` using any
+  item, `getBoostId`'s retrying bank move, `equip` reporting success on a missing item, and races
+  in the helpers' bookkeeping.
+- **Rounds 2 to 4: the helpers' bookkeeping.** Round 2 found it held its lock across game calls.
+  Round 3 found a restart during a Stop, and a Stop then a run's start, mishandled. Round 4 found
+  the agent's quests kept after its last one was unregistered.
+- **Round 5** was clean. Not taken: making the skill timer check its pause inside a tick (it
+  would change every script's skills); `gear::equip` checks combat after leaving it instead.
+
+- **`turu-mcp`'s tools check what the API can't say**: `equip` reads the report (`/equip` answers
+  200 when nothing was equipped), a jump reads the cell afterwards, `quests complete` turns in
+  at most 5 times (9 of the 20 changes a minute), and a refusal before anything happened keeps
+  Turu's code (`busy`, `rate_limited`).
 
 - **`POST /call`** for the agent scope's method list, with method answers that say when they
   failed, and the fixed list of read methods allowed while something runs (moved from M1a). `shops.load` returns its `bool` instead of dropping it.
@@ -687,7 +744,7 @@ Tests:
 - Buying: a duplicate-name item by `shopItemId`; a paid AC item refused and a free AC-flagged
   item bought; the shop changed between view and buy.
 - Banking a class refused on Game4000.
-- `equip` in combat.
+- `equip` in combat. (Not built: the world fake's combat state is the tape's recorded snapshot.)
 - A scripted agent on the **world fake** (not a tape: `ReplayHost` breaks when a tool reads one
   field more): move, accept, kill for an item through `/call`, complete, buy, bank.
 

@@ -11,7 +11,7 @@
 
 use crate::Bot;
 use crate::api::inventory::{self, Container};
-use crate::api::{NameOrId, player, wait};
+use crate::api::{NameOrId, combat, player, wait};
 use crate::error::BotResult;
 use crate::events::BotEvent;
 use crate::models::ItemBase;
@@ -524,6 +524,8 @@ pub fn equip(bot: &Bot, items: &[NameOrId], stop: bool) -> Result<EquipReport, G
         stopped_script: prepare(bot, stop)?,
         ..Default::default()
     };
+    // The skill timer paused to leave combat, resumed when this returns.
+    let mut held: Option<HeldSkills> = None;
     for &which in items {
         let label = match which {
             NameOrId::Name(name) => name.trim().to_owned(),
@@ -558,21 +560,36 @@ pub fn equip(bot: &Bot, items: &[NameOrId], stop: bool) -> Result<EquipReport, G
             });
             continue;
         }
-        if in_bank {
-            if !inventory::has_space_for(bot, &item, 1)? {
+        if in_bank && !inventory::has_space_for(bot, &item, 1)? {
+            report.failed.push(Failure {
+                item: name,
+                reason: "in the bank, and the bag is full".into(),
+            });
+            continue;
+        }
+        // The game doesn't change gear in combat: leave it first, as CoreBots' `Equip` does,
+        // with the skill timer held so it doesn't start a fight again meanwhile (it looks at
+        // its pause between ticks: a skill under way can still go, which the check below sees).
+        if held.is_none() && bot.skills.timer_running() && !bot.skills.is_paused() {
+            bot.skills.pause();
+            held = Some(HeldSkills(bot));
+        }
+        if player::in_combat(bot)? {
+            combat::exit(bot)?;
+            if player::in_combat(bot)? {
                 report.failed.push(Failure {
                     item: name,
-                    reason: "in the bank, and the bag is full".into(),
+                    reason: "still in combat".into(),
                 });
                 continue;
             }
-            if !inventory::bank_to_inventory(bot, NameOrId::Id(item.id))? {
-                report.failed.push(Failure {
-                    item: name,
-                    reason: "didn't come out of the bank".into(),
-                });
-                continue;
-            }
+        }
+        if in_bank && !inventory::bank_to_inventory(bot, NameOrId::Id(item.id))? {
+            report.failed.push(Failure {
+                item: name,
+                reason: "didn't come out of the bank".into(),
+            });
+            continue;
         }
         if inventory::equip_item(bot, NameOrId::Id(item.id))? {
             if in_bank {
@@ -586,8 +603,18 @@ pub fn equip(bot: &Bot, items: &[NameOrId], stop: bool) -> Result<EquipReport, G
             });
         }
     }
+    drop(held);
     bot.gear.mark_dirty();
     Ok(report)
+}
+
+/// The skill timer [`equip`] paused: resumed when dropped, an early return included.
+struct HeldSkills<'a>(&'a Bot);
+
+impl Drop for HeldSkills<'_> {
+    fn drop(&mut self) {
+        self.0.skills.resume();
+    }
 }
 
 /// A control API `item` argument: an ID when it's a number, else a name.

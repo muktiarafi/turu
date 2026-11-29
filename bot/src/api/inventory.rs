@@ -419,6 +419,93 @@ pub fn to_bank(bot: &Bot, from: Container, which: NameOrId) -> BotResult<bool> {
     }
 }
 
+/// Items CoreBots' `bankACMisc` never banks: Treasure Potion and Dark Potion.
+const AC_MISC_EXEMPT: [i64; 2] = [18927, 38575];
+
+/// The categories CoreBots' `bankACMisc` banks (compared without spaces or case).
+const AC_MISC_CATEGORIES: [&str; 4] = ["note", "item", "resource", "questitem"];
+
+/// The item names the logged-in character's CoreBots Options keep in the inventory: the classes
+/// and the gear picked for solo, farm, dodge and boss (whether or not their gear is switched on).
+fn cbo_kept_names(bot: &Bot) -> BotResult<Vec<String>> {
+    let username = super::player::username(bot)?;
+    if username.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines = crate::cbo::read_lines(&bot.paths.cbo_file(&username), |_, _| {})
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut keys: Vec<String> = ["Solo", "Farm", "Dodge", "Boss"]
+        .iter()
+        .map(|role| format!("{role}ClassSelect"))
+        .collect();
+    for slot in ["Helm", "Armor", "Cape", "Weapon", "Pet", "GroundItem"] {
+        keys.extend((1..=4).map(|n| format!("{slot}{n}Select")));
+    }
+    Ok(crate::cbo::parse(&lines)
+        .into_iter()
+        .filter(|(key, value)| keys.contains(key) && !value.is_empty())
+        .map(|(_, value)| value)
+        .collect())
+}
+
+/// `bank.depositACMisc(limit)`: CoreBots' `bankACMisc` (without its options' blacklist): banks
+/// the AC-tagged notes, items, resources and quest items that aren't equipped, enhanced, a
+/// potion it keeps, carrying a meta value, or a class or gear CoreBots Options picked. At most
+/// `limit` of them (0: all), stopping after three refused in a row. Classes are never among them,
+/// so it banks nothing Game4000 can't. The names of the items banked.
+pub fn deposit_ac_misc(bot: &Bot, limit: usize) -> BotResult<Vec<String>> {
+    let kept = cbo_kept_names(bot)?;
+    let category = |item: &ItemBase| {
+        item.category
+            .replace(char::is_whitespace, "")
+            .to_lowercase()
+    };
+    let mut chosen: Vec<ItemBase> = items(bot, Container::Inventory)?
+        .into_iter()
+        .filter(|item| {
+            item.coins
+                && !item.equipped
+                && item.meta.trim().is_empty()
+                && (item.enhancement_pattern_id == 1 || item.enhancement_level == 0)
+                && AC_MISC_CATEGORIES.contains(&category(item).as_str())
+                && !AC_MISC_EXEMPT.contains(&item.id)
+                && !kept.iter().any(|name| item.name_is(name))
+        })
+        .collect();
+    if limit > 0 {
+        chosen.truncate(limit);
+    }
+    let mut banked = Vec::new();
+    let mut failed_in_a_row = 0;
+    for item in &chosen {
+        if to_bank_item(bot, Container::Inventory, item)? {
+            banked.push(item.name.clone());
+            failed_in_a_row = 0;
+        } else {
+            // Turu: three in a row refused (the bank full, the server slowing us down): the rest
+            // would wait their 700 ms each for nothing.
+            failed_in_a_row += 1;
+            if failed_in_a_row == 3 {
+                break;
+            }
+        }
+    }
+    if !banked.is_empty() {
+        bot.log(format!(
+            "Banked misc AC items [{} items]: {}",
+            banked.len(),
+            banked
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(banked)
+}
+
 /// VibeSkua `FavoritedItems` / `UnfavoritedItems`: the inventory items that are (or aren't)
 /// favourites.
 pub fn favorited_items(bot: &Bot, favorited: bool) -> BotResult<Vec<ItemBase>> {
@@ -731,6 +818,9 @@ pub fn dispatch(bot: &Arc<Bot>, module: &str, name: &str, args: Args) -> BotResu
             args.name_or_id(0)?,
             args.bool_or(1, true),
         )?),
+        (Container::Bank, "depositACMisc") => {
+            ok(deposit_ac_misc(bot, args.i64_or(0, 0).max(0) as usize)?)
+        }
         (Container::Bank, "swap") => ok(bank_swap(bot, args.name_or_id(0)?, args.name_or_id(1)?)?),
         _ => Err(BotError::UnknownMethod(format!("{module}.{name}"))),
     }

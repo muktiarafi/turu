@@ -290,17 +290,10 @@ pub fn start(bot: &Arc<Bot>) -> Result<(), String> {
     script::start(bot).map_err(|e| e.to_string())
 }
 
-/// Stop Script, or Force Stop while stopping once it's offered; also a Console snippet or Auto
-/// the agent holds. Nothing otherwise.
+/// Stop Script, or Force Stop while stopping once it's offered; also what the agent started
+/// (`runs::stop_agents_extra`: its snippet or Auto, its skills, drops and quest turn-ins).
 pub fn stop(bot: &Bot) {
-    turu_bot::runs::abandon_agents_suspended(bot);
-    for run in bot.runs.agents() {
-        match run.kind {
-            turu_bot::journal::RunKind::Snippet => script::stop_snippet(bot),
-            turu_bot::journal::RunKind::Auto => turu_bot::auto::stop(bot),
-            turu_bot::journal::RunKind::Script => {}
-        }
-    }
+    turu_bot::runs::stop_agents_extra(bot);
     let status = bot.scripts.status();
     if status == ScriptStatus::Stopping && !bot.scripts.can_force_stop() {
         return;

@@ -1,0 +1,1152 @@
+//! The tools that change the game (docs/AQW_MCP_PROPOSAL.md, M3a): each a route of the control
+//! API, or a script API method through `POST /call`, under the agent scope's rules in Turu (the
+//! lease, the budget, the method list, no AC purchases). They end within seconds; nothing here
+//! loops until something happens.
+
+use crate::api::Failure;
+use crate::config::BotEntry;
+use crate::server::{TuruMcp, answer, bad_request, bounded, failed, refusal};
+use crate::summary;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::CallToolResult;
+use rmcp::service::{RequestContext, RoleServer};
+use rmcp::{tool, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use turu_api_types::{CallReply, Cbo, EquipReport, Inventory, Quests, Shop, Skills};
+
+/// The most repeats one tool call makes (map items): each counts against Turu's budget (20
+/// changes a minute by default).
+const MAX_REPEATS: u32 = 10;
+
+/// The most turn-ins one `quests complete` makes: each after the first is an accept and a
+/// turn-in, so 5 are 9 changes of the budget.
+const MAX_TURN_INS: u32 = 5;
+
+/// A name or an ID, as the game's items and monsters are given.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NameOrId {
+    Id(i64),
+    Name(String),
+}
+
+impl NameOrId {
+    fn value(&self) -> Value {
+        match self {
+            Self::Id(id) => json!(id),
+            Self::Name(name) => json!(name),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Id(id) => id.to_string(),
+            Self::Name(name) => name.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveArgs {
+    /// Which bot (its name in turu-mcp's config); the first when left out.
+    pub tab: Option<String>,
+    /// The map to join (`battleon`, or `battleon-1234` for a room). Left out: jump to `cell` in
+    /// the map you're in.
+    pub map: Option<String>,
+    /// The cell (`Enter` when joining a map).
+    pub cell: Option<String>,
+    /// The pad (`Spawn` when joining a map, `Left` when jumping).
+    pub pad: Option<String>,
+    /// Go to your house instead.
+    pub house: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestAction {
+    /// The quests in progress, with what each still needs.
+    Active,
+    /// Accept quest `id`.
+    Accept,
+    /// Turn in quest `id` (`count` times, accepting it again between; `reward`: the item ID to
+    /// pick on a choose-a-reward quest).
+    Complete,
+    /// Give up quest `id`.
+    Abandon,
+    /// Accept and turn in `id` in the background whenever it's ready, while you do other things.
+    Register,
+    /// Stop turning in `id` in the background.
+    Unregister,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QuestsArgs {
+    pub tab: Option<String>,
+    pub action: QuestAction,
+    /// The quest ID (all but `active`).
+    pub id: Option<i64>,
+    /// `complete`: how many times (default 1, at most 5).
+    pub count: Option<u32>,
+    /// `complete`, `register`: the reward's item ID for a quest that lets you choose.
+    pub reward: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DropAction {
+    /// The drops waiting to be picked up, and the list the drop grabber picks up.
+    List,
+    /// Pick up `items` (all waiting drops when left out).
+    Pickup,
+    /// Reject the waiting drops, but those in `keep`.
+    Reject,
+    /// Add `items` to the drop grabber's list and start it: it picks them up as they drop.
+    Whitelist,
+    /// Empty the drop grabber's list and stop it.
+    Clear,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DropsArgs {
+    pub tab: Option<String>,
+    pub action: DropAction,
+    /// Item names or IDs (`pickup`, `whitelist`).
+    pub items: Option<Vec<NameOrId>>,
+    /// `reject`: the drops to leave waiting.
+    pub keep: Option<Vec<NameOrId>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MapItemArgs {
+    pub tab: Option<String>,
+    /// The map item's ID (`map_info` with `items` lists them).
+    pub id: i64,
+    /// How many times to pick it up (default 1, at most 10).
+    pub quantity: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EquipArgs {
+    pub tab: Option<String>,
+    /// The item or class, by name or ID: from the inventory, or from the bank when it's there.
+    pub item: NameOrId,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BankAction {
+    /// Load the bank (its items show in `inventory` afterwards).
+    Load,
+    /// Move `item` from the inventory to the bank (classes stay out on servers with inventory
+    /// pools).
+    Deposit,
+    /// Move `item` from the bank to the inventory.
+    Withdraw,
+    /// Bank the AC-tagged notes, items, resources and quest items nothing uses (never equipped,
+    /// enhanced, or picked in CoreBots Options), to free bag space; at most `limit`, and 20.
+    DepositAcMisc,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BankArgs {
+    pub tab: Option<String>,
+    pub action: BankAction,
+    /// `deposit`, `withdraw`: the item, by name or ID.
+    pub item: Option<NameOrId>,
+    /// `deposit_ac_misc`: at most this many (default and most: 20).
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShopAction {
+    /// The shop loaded now: its items with price, AC, member, requirements, and whether you own
+    /// each.
+    View,
+    /// Load shop `id` (you must be in its map), then view it.
+    Load,
+    /// Buy `item` from the loaded shop (`quantity`; `shop_item_id` picks one of two entries with
+    /// one name). Items that cost Adventure Coins are refused.
+    Buy,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ShopArgs {
+    pub tab: Option<String>,
+    pub action: ShopAction,
+    /// `load`: the shop ID.
+    pub id: Option<i64>,
+    /// `buy`: the item, by name or ID.
+    pub item: Option<NameOrId>,
+    /// `buy`: how many (one purchase's worth when left out).
+    pub quantity: Option<i64>,
+    /// `buy`: the entry's `shopItemId` from `view`.
+    pub shop_item_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillAction {
+    /// The classes with skill sets, and their modes (`class` filters by name).
+    List,
+    /// Start using a class's skills in `mode` (`Base` when left out): the equipped class's when
+    /// `class` is left out. They keep going until `stop`.
+    Start,
+    /// Stop using skills.
+    Stop,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SkillsArgs {
+    pub tab: Option<String>,
+    pub action: SkillAction,
+    pub class: Option<String>,
+    pub mode: Option<String>,
+    /// `start`: equip `class` first when it isn't.
+    pub equip: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoostAction {
+    /// Which boosts are on now.
+    Status,
+    /// Use a boost of `kind` from the inventory (withdraw one from the bank first).
+    Use,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BoostsArgs {
+    pub tab: Option<String>,
+    pub action: BoostAction,
+    /// `use`: `Gold`, `Experience`, `Reputation` or `Class`.
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsAction {
+    /// The bot's game options (Options > Game).
+    Game,
+    /// Set game options from `values` (until the next script stops). Turu refuses a crowded
+    /// relogin server, Relogin Fallback and Auto Relogin Any.
+    SetGame,
+    /// CoreBots Options: the classes for farming, solo, dodging and bosses, gear, private rooms.
+    Cbo,
+    /// Set CoreBots Options keys from `values` (`null` or `""` removes one).
+    SetCbo,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettingsArgs {
+    pub tab: Option<String>,
+    pub action: SettingsAction,
+    /// `set_game`, `set_cbo`: `{"name": value, ...}`.
+    pub values: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RestArgs {
+    pub tab: Option<String>,
+    /// Wait until HP and MP are full (a few seconds at most).
+    pub full: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TabArgs {
+    pub tab: Option<String>,
+}
+
+/// A step's outcome when a tool makes several calls (`count`, `quantity`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Repeated {
+    asked: u32,
+    done: u32,
+    /// Why it stopped early, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<String>,
+    /// Turu's code for the refusal that stopped it, if one did (`busy`, `rate_limited`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(skip)]
+    refused: Option<Failure>,
+}
+
+impl Repeated {
+    /// The tool's answer: `what` happened `done` times; a refusal before anything happened is
+    /// Turu's (its code kept), a failure before anything happened is `failed`.
+    fn answer(self, what: &str) -> CallToolResult {
+        if self.done == 0 {
+            if let Some(refused) = &self.refused {
+                return failed(refused);
+            }
+            return refusal(format!("{what}: it didn't happen."), Some("failed"));
+        }
+        let summary = match &self.stopped {
+            None => format!("{what} {}.", summary::times(self.done)),
+            Some(why) => format!(
+                "{what} {} of {}, then stopped: {}.",
+                summary::times(self.done),
+                self.asked,
+                why.trim_end_matches('.')
+            ),
+        };
+        answer(summary, self)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DropsBody {
+    waiting: Vec<DropRow>,
+    /// The drop grabber's list, by name and by item ID.
+    whitelist: Vec<String>,
+    whitelist_ids: Vec<i64>,
+    grabber_running: bool,
+}
+
+/// A drop, without its description (anyone's text).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DropRow {
+    id: i64,
+    name: String,
+    quantity: i64,
+}
+
+fn drop_rows(value: &Value) -> Vec<DropRow> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| DropRow {
+                    id: item["id"].as_i64().unwrap_or_default(),
+                    name: item["name"].as_str().unwrap_or_default().trim().to_owned(),
+                    quantity: item["quantity"].as_i64().unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn names(items: &[NameOrId]) -> Value {
+    Value::Array(items.iter().map(NameOrId::value).collect())
+}
+
+fn listed(items: &[NameOrId]) -> String {
+    items
+        .iter()
+        .map(NameOrId::text)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn need<T>(value: Option<T>, what: &str, action: &str) -> Result<T, String> {
+    value.ok_or_else(|| format!("{action} needs {what}"))
+}
+
+impl TuruMcp {
+    /// `/equip` of `item`, as the tool answers it, and whether it's on (now or already).
+    async fn equip_now(&self, bot: &BotEntry, item: &str) -> (bool, CallToolResult) {
+        let query = [("item", item.to_owned())];
+        let report = match self
+            .api
+            .post::<EquipReport>(bot, "/equip", &query, None)
+            .await
+        {
+            Ok(report) => report,
+            Err(e) => return (false, failed(&e)),
+        };
+        let summary = summary::equip(item, &report);
+        if report.equipped.is_empty() && report.already_worn.is_empty() {
+            (false, refusal(summary, Some("failed")))
+        } else {
+            (true, answer(summary, report))
+        }
+    }
+
+    fn bot_for(&self, tab: Option<&str>) -> Result<&BotEntry, String> {
+        self.config.bot(tab)
+    }
+
+    /// One script API method through `POST /call`.
+    async fn call(
+        &self,
+        bot: &BotEntry,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Result<CallReply, Failure> {
+        let body = json!({ "method": method, "args": args });
+        self.api.post(bot, "/call", &[], Some(&body)).await
+    }
+
+    /// [`Self::call`] as a tool's answer: `ok` says what happened, `not` what didn't.
+    async fn call_answer(
+        &self,
+        bot: &BotEntry,
+        method: &str,
+        args: Vec<Value>,
+        ok: String,
+        not: String,
+    ) -> CallToolResult {
+        match self.call(bot, method, args).await {
+            Ok(reply) if reply.failed => refusal(not, Some("failed")),
+            Ok(reply) => answer(ok, reply),
+            Err(e) => failed(&e),
+        }
+    }
+
+    /// `method` up to `times` times, stopping at the first failure or refusal.
+    async fn repeat(
+        &self,
+        bot: &BotEntry,
+        times: u32,
+        mut step: impl FnMut(u32) -> Vec<(&'static str, Vec<Value>)>,
+    ) -> Repeated {
+        let mut done = 0;
+        for i in 0..times {
+            for (method, args) in step(i) {
+                match self.call(bot, method, args).await {
+                    Ok(reply) if reply.failed => {
+                        return Repeated {
+                            asked: times,
+                            done,
+                            stopped: Some(format!("{method} didn't happen")),
+                            code: None,
+                            refused: None,
+                        };
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        return Repeated {
+                            asked: times,
+                            done,
+                            stopped: Some(e.message()),
+                            code: e.code().map(str::to_owned),
+                            refused: Some(e),
+                        };
+                    }
+                }
+            }
+            done += 1;
+        }
+        Repeated {
+            asked: times,
+            done,
+            stopped: None,
+            code: None,
+            refused: None,
+        }
+    }
+
+    async fn move_now(&self, args: MoveArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let place = if args.house == Some(true) {
+            self.api.post::<Value>(bot, "/map/house", &[], None).await
+        } else if let Some(map) = args.map {
+            let query = [
+                ("map", map),
+                ("cell", args.cell.unwrap_or_default()),
+                ("pad", args.pad.unwrap_or_default()),
+            ];
+            self.api.post::<Value>(bot, "/map/join", &query, None).await
+        } else if let Some(cell) = args.cell {
+            let pad = args.pad.unwrap_or_else(|| "Left".into());
+            if let Err(e) = self
+                .call(bot, "map.jump", vec![json!(cell), json!(pad)])
+                .await
+            {
+                return failed(&e);
+            }
+            // A jump answers nothing: where the player is now says whether it happened.
+            return match self.call(bot, "player.cell", vec![]).await {
+                Ok(now) => {
+                    let here = now.value.as_str().unwrap_or_default().to_owned();
+                    if here.eq_ignore_ascii_case(&cell) {
+                        answer(
+                            format!("Jumped to {here} ({pad})."),
+                            json!({ "cell": here }),
+                        )
+                    } else {
+                        refusal(
+                            format!(
+                                "Didn't reach {cell}: still in {here} (is it a cell of this map?)."
+                            ),
+                            Some("failed"),
+                        )
+                    }
+                }
+                Err(e) => failed(&e),
+            };
+        } else {
+            return bad_request("move_to needs map, cell or house".into());
+        };
+        match place {
+            Ok(place) => answer(summary::place(&place), place),
+            Err(e) => failed(&e),
+        }
+    }
+
+    async fn quests_now(&self, args: QuestsArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        if let QuestAction::Active = args.action {
+            return match self.api.get::<Quests>(bot, "/quests", &[]).await {
+                Ok(quests) => answer(summary::quests(Some(&quests), None), quests),
+                Err(e) => failed(&e),
+            };
+        }
+        let id = match need(args.id, "id", "this action") {
+            Ok(id) => id,
+            Err(e) => return bad_request(e),
+        };
+        let reward = args.reward.unwrap_or(-1);
+        match args.action {
+            QuestAction::Active => unreachable!("answered above"),
+            QuestAction::Accept => {
+                self.call_answer(
+                    bot,
+                    "quests.accept",
+                    vec![json!(id)],
+                    format!("Accepted quest {id}."),
+                    format!("Quest {id} wasn't accepted (locked, a requirement, or the bag)."),
+                )
+                .await
+            }
+            QuestAction::Complete => {
+                let times = args.count.unwrap_or(1).clamp(1, MAX_TURN_INS);
+                let done = self
+                    .repeat(bot, times, |i| {
+                        let complete = ("quests.complete", vec![json!(id), json!(reward)]);
+                        if i == 0 {
+                            vec![complete]
+                        } else {
+                            vec![("quests.accept", vec![json!(id)]), complete]
+                        }
+                    })
+                    .await;
+                done.answer(&format!("Turned in quest {id}"))
+            }
+            QuestAction::Abandon => {
+                self.call_answer(
+                    bot,
+                    "quests.abandon",
+                    vec![json!(id)],
+                    format!("Abandoned quest {id}."),
+                    format!("Quest {id} wasn't in progress."),
+                )
+                .await
+            }
+            QuestAction::Register => {
+                let query = [("id", id.to_string()), ("reward", reward.to_string())];
+                match self
+                    .api
+                    .post::<Value>(bot, "/quest/register", &query, None)
+                    .await
+                {
+                    Ok(body) => answer(
+                        format!("Quest {id} is turned in whenever it's ready."),
+                        body,
+                    ),
+                    Err(e) => failed(&e),
+                }
+            }
+            QuestAction::Unregister => {
+                self.call_answer(
+                    bot,
+                    "quests.unregisterQuests",
+                    vec![json!([id])],
+                    format!("Quest {id} is no longer turned in in the background."),
+                    String::new(),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn drops_now(&self, args: DropsArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let items = args.items.unwrap_or_default();
+        match args.action {
+            DropAction::List => {
+                let mut read = Vec::new();
+                for method in [
+                    "drops.current",
+                    "drops.toPickup",
+                    "drops.toPickupIds",
+                    "drops.running",
+                ] {
+                    match self.call(bot, method, vec![]).await {
+                        Ok(reply) => read.push(reply.value),
+                        Err(e) => return failed(&e),
+                    }
+                }
+                let body = DropsBody {
+                    waiting: drop_rows(&read[0]),
+                    whitelist: serde_json::from_value(read[1].clone()).unwrap_or_default(),
+                    whitelist_ids: serde_json::from_value(read[2].clone()).unwrap_or_default(),
+                    grabber_running: read[3] == Value::Bool(true),
+                };
+                let summary = summary::drops(
+                    body.waiting.len(),
+                    &body.whitelist,
+                    body.whitelist_ids.len(),
+                    body.grabber_running,
+                );
+                answer(summary, body)
+            }
+            DropAction::Pickup if items.is_empty() => {
+                self.call_answer(
+                    bot,
+                    "drops.pickupAll",
+                    vec![],
+                    "Picked up every drop waiting.".into(),
+                    String::new(),
+                )
+                .await
+            }
+            DropAction::Pickup => {
+                self.call_answer(
+                    bot,
+                    "drops.pickup",
+                    vec![names(&items)],
+                    format!("Picked up {}.", listed(&items)),
+                    String::new(),
+                )
+                .await
+            }
+            DropAction::Reject => {
+                let keep = args.keep.unwrap_or_default();
+                let (method, call_args) = if keep.is_empty() {
+                    ("drops.rejectAll", vec![])
+                } else {
+                    ("drops.rejectExcept", vec![names(&keep)])
+                };
+                let ok = if keep.is_empty() {
+                    "Rejected every drop waiting.".into()
+                } else {
+                    format!("Rejected the drops but {}.", listed(&keep))
+                };
+                self.call_answer(bot, method, call_args, ok, String::new())
+                    .await
+            }
+            DropAction::Whitelist => {
+                if items.is_empty() {
+                    return bad_request("whitelist needs items".into());
+                }
+                if let Err(e) = self.call(bot, "drops.add", vec![names(&items)]).await {
+                    return failed(&e);
+                }
+                self.call_answer(
+                    bot,
+                    "drops.start",
+                    vec![],
+                    format!("The drop grabber picks up {} as they drop.", listed(&items)),
+                    String::new(),
+                )
+                .await
+            }
+            DropAction::Clear => {
+                if let Err(e) = self.call(bot, "drops.clear", vec![]).await {
+                    return failed(&e);
+                }
+                self.call_answer(
+                    bot,
+                    "drops.stop",
+                    vec![],
+                    "The drop grabber's list is empty and it's stopped.".into(),
+                    String::new(),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn map_item_now(&self, args: MapItemArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let times = args.quantity.unwrap_or(1).clamp(1, MAX_REPEATS);
+        let id = args.id;
+        let done = self
+            .repeat(bot, times, |_| vec![("map.getMapItem", vec![json!(id)])])
+            .await;
+        done.answer(&format!("Picked up map item {id}"))
+    }
+
+    async fn bank_now(&self, args: BankArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        match args.action {
+            BankAction::Load => {
+                if let Err(e) = self.api.post::<Value>(bot, "/bank/load", &[], None).await {
+                    return failed(&e);
+                }
+                let query = [("container", "bank".to_owned())];
+                match self.api.get::<Inventory>(bot, "/inventory", &query).await {
+                    Ok(inv) => answer(
+                        format!("Bank loaded: {}", summary::inventory(&inv, false)),
+                        inv,
+                    ),
+                    Err(e) => failed(&e),
+                }
+            }
+            BankAction::Deposit | BankAction::Withdraw => {
+                let item = match need(args.item, "item", "deposit and withdraw") {
+                    Ok(item) => item,
+                    Err(e) => return bad_request(e),
+                };
+                let deposit = matches!(args.action, BankAction::Deposit);
+                let (method, ok, not) = if deposit {
+                    (
+                        "inventory.toBank",
+                        format!("{} is in the bank.", item.text()),
+                        format!(
+                            "{} wasn't banked (not in the inventory, or a class where classes \
+                             can't be banked).",
+                            item.text()
+                        ),
+                    )
+                } else {
+                    (
+                        "bank.toInventory",
+                        format!("{} is in the inventory.", item.text()),
+                        format!(
+                            "{} wasn't moved (not in the bank, or no room in the bag).",
+                            item.text()
+                        ),
+                    )
+                };
+                self.call_answer(bot, method, vec![item.value()], ok, not)
+                    .await
+            }
+            BankAction::DepositAcMisc => {
+                let limit = args.limit.unwrap_or(0);
+                match self
+                    .call(bot, "bank.depositACMisc", vec![json!(limit)])
+                    .await
+                {
+                    Ok(reply) => {
+                        let banked: Vec<String> =
+                            serde_json::from_value(reply.value.clone()).unwrap_or_default();
+                        answer(
+                            format!(
+                                "Banked {}.",
+                                summary::count(banked.len(), "AC item", "AC items")
+                            ),
+                            reply,
+                        )
+                    }
+                    Err(e) => failed(&e),
+                }
+            }
+        }
+    }
+
+    async fn shop_now(&self, args: ShopArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        match args.action {
+            ShopAction::View => {}
+            ShopAction::Load => {
+                let id = match need(args.id, "id", "load") {
+                    Ok(id) => id,
+                    Err(e) => return bad_request(e),
+                };
+                match self.call(bot, "shops.load", vec![json!(id)]).await {
+                    Ok(reply) if reply.failed => {
+                        return refusal(
+                            format!("Shop {id} didn't load (is it in this map?)."),
+                            Some("failed"),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => return failed(&e),
+                }
+            }
+            ShopAction::Buy => {
+                let item = match need(args.item, "item", "buy") {
+                    Ok(item) => item,
+                    Err(e) => return bad_request(e),
+                };
+                let call_args = vec![
+                    item.value(),
+                    json!(args.quantity.unwrap_or(-1)),
+                    json!(args.shop_item_id.unwrap_or(0)),
+                ];
+                return self
+                    .call_answer(
+                        bot,
+                        "shops.buyItem",
+                        call_args,
+                        format!("Bought {}.", item.text()),
+                        format!(
+                            "{} wasn't bought (not in the loaded shop, a requirement, gold or \
+                             bag space: see shop view).",
+                            item.text()
+                        ),
+                    )
+                    .await;
+            }
+        }
+        match self.api.get::<Shop>(bot, "/shop", &[]).await {
+            Ok(shop) => answer(summary::shop(&shop), shop),
+            Err(e) => failed(&e),
+        }
+    }
+
+    async fn skills_now(&self, args: SkillsArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        match args.action {
+            SkillAction::List => {
+                let query = [("class", args.class.unwrap_or_default())];
+                match self.api.get::<Skills>(bot, "/skills", &query).await {
+                    Ok(skills) => answer(summary::skills(&skills), skills),
+                    Err(e) => failed(&e),
+                }
+            }
+            SkillAction::Start => {
+                let mode = args.mode.unwrap_or_else(|| "Base".into());
+                let class = args.class.filter(|c| !c.trim().is_empty());
+                let which = class.clone().unwrap_or_else(|| "the equipped class".into());
+                // Equipping through `/equip`: out of combat, from the bank, and it says if it
+                // failed (the skills' own equip doesn't).
+                if args.equip == Some(true)
+                    && let Some(class) = &class
+                    && let (false, refused) = self.equip_now(bot, class).await
+                {
+                    return refused;
+                }
+                let call_args = vec![
+                    class.map_or(Value::Null, Value::String),
+                    json!(false),
+                    json!(mode),
+                ];
+                self.call_answer(
+                    bot,
+                    "skills.startAdvanced",
+                    call_args,
+                    format!("Using {which}'s {mode} skills until stopped."),
+                    String::new(),
+                )
+                .await
+            }
+            SkillAction::Stop => {
+                self.call_answer(
+                    bot,
+                    "skills.stop",
+                    vec![],
+                    "Stopped using skills.".into(),
+                    String::new(),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn boosts_now(&self, args: BoostsArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        match args.action {
+            BoostAction::Status => {
+                match self
+                    .api
+                    .get::<turu_api_types::Character>(bot, "/character", &[])
+                    .await
+                {
+                    Ok(character) => {
+                        let on = character.boosts.clone();
+                        answer(summary::boosts(&on), json!({ "boosts": on }))
+                    }
+                    Err(e) => failed(&e),
+                }
+            }
+            BoostAction::Use => {
+                let kind = match need(args.kind, "kind", "use") {
+                    Ok(kind) => kind,
+                    Err(e) => return bad_request(e),
+                };
+                let id = match self
+                    .call(bot, "boosts.getBoostId", vec![json!(kind), json!(false)])
+                    .await
+                {
+                    Ok(reply) => reply.value.as_i64().unwrap_or_default(),
+                    Err(e) => return failed(&e),
+                };
+                if id <= 0 {
+                    return refusal(
+                        format!(
+                            "No {kind} boost in the inventory (look in the bank with inventory, \
+                             and withdraw one first)."
+                        ),
+                        Some("failed"),
+                    );
+                }
+                self.call_answer(
+                    bot,
+                    "boosts.useBoost",
+                    vec![json!(id)],
+                    format!("Used a {kind} boost (item {id})."),
+                    String::new(),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn settings_now(&self, args: SettingsArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let values = args.values.map(Value::Object);
+        match args.action {
+            SettingsAction::Game => match self.api.get::<Value>(bot, "/game/options", &[]).await {
+                Ok(options) => answer("The bot's game options.".into(), options),
+                Err(e) => failed(&e),
+            },
+            SettingsAction::SetGame => {
+                let values = match need(values, "values", "set_game") {
+                    Ok(values) => values,
+                    Err(e) => return bad_request(e),
+                };
+                match self
+                    .api
+                    .post::<Value>(bot, "/game/options", &[], Some(&values))
+                    .await
+                {
+                    Ok(options) => answer("Game options set.".into(), options),
+                    Err(e) => failed(&e),
+                }
+            }
+            SettingsAction::Cbo => match self.api.get::<Cbo>(bot, "/cbo", &[]).await {
+                Ok(cbo) => answer(summary::cbo(&cbo), cbo),
+                Err(e) => failed(&e),
+            },
+            SettingsAction::SetCbo => {
+                let values = match need(values, "values", "set_cbo") {
+                    Ok(values) => values,
+                    Err(e) => return bad_request(e),
+                };
+                match self.api.post::<Cbo>(bot, "/cbo", &[], Some(&values)).await {
+                    Ok(cbo) => answer(format!("Set. {}", summary::cbo(&cbo)), cbo),
+                    Err(e) => failed(&e),
+                }
+            }
+        }
+    }
+}
+
+#[tool_router(router = act_router, vis = "pub(crate)")]
+impl TuruMcp {
+    /// Go somewhere: join `map` (at `cell` and `pad`), jump to `cell` in the map you're in, or
+    /// go to your `house`. Joins are spaced a few seconds apart by Turu.
+    #[tool]
+    async fn move_to(
+        &self,
+        Parameters(args): Parameters<MoveArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.move_now(args)).await
+    }
+
+    /// Quests by hand: `active` (in progress, with what each needs), `accept`, `complete`
+    /// (`count` times, `reward` for a choose-a-reward quest), `abandon`, `register` (turned in in
+    /// the background whenever ready) and `unregister`. Read a quest's requirements with `quest`
+    /// first.
+    #[tool]
+    async fn quests(
+        &self,
+        Parameters(args): Parameters<QuestsArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.quests_now(args)).await
+    }
+
+    /// Drops: `list` (waiting, and the drop grabber's list), `pickup` (`items`, else all),
+    /// `reject` (all but `keep`), `whitelist` (the grabber picks `items` up as they drop) and
+    /// `clear`.
+    #[tool]
+    async fn drops(
+        &self,
+        Parameters(args): Parameters<DropsArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.drops_now(args)).await
+    }
+
+    /// Pick up a map item (`map_info` with `items` lists the map's): what some quests need.
+    #[tool]
+    async fn get_map_item(
+        &self,
+        Parameters(args): Parameters<MapItemArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.map_item_now(args)).await
+    }
+
+    /// Put on an item or a class, by name or ID, from the bank if it's there; leaves combat
+    /// first.
+    #[tool]
+    async fn equip(
+        &self,
+        Parameters(args): Parameters<EquipArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, async {
+            let bot = match self.bot_for(args.tab.as_deref()) {
+                Ok(bot) => bot,
+                Err(e) => return bad_request(e),
+            };
+            self.equip_now(bot, &args.item.text()).await.1
+        })
+        .await
+    }
+
+    /// The bank: `load` it, `deposit` or `withdraw` an `item`, or `deposit_ac_misc` (bank the
+    /// unused AC notes, items, resources and quest items to free bag space).
+    #[tool]
+    async fn bank(
+        &self,
+        Parameters(args): Parameters<BankArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.bank_now(args)).await
+    }
+
+    /// Shops: `view` the loaded shop, `load` shop `id` (in its map), `buy` an `item` from it.
+    /// Turu refuses items that cost Adventure Coins.
+    #[tool]
+    async fn shop(
+        &self,
+        Parameters(args): Parameters<ShopArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.shop_now(args)).await
+    }
+
+    /// Skills: `list` the classes with skill sets and their modes, `start` a class's skills in a
+    /// mode (they keep going until `stop`), `stop`.
+    #[tool]
+    async fn skills(
+        &self,
+        Parameters(args): Parameters<SkillsArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.skills_now(args)).await
+    }
+
+    /// Boosts: `status` (which are on), `use` one of a `kind` (Gold, Experience, Reputation,
+    /// Class) from the inventory.
+    #[tool]
+    async fn boosts(
+        &self,
+        Parameters(args): Parameters<BoostsArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.boosts_now(args)).await
+    }
+
+    /// Settings: the bot's `game` options and `set_game`, CoreBots Options (`cbo`: the classes
+    /// scripts farm, solo, dodge and fight bosses with, gear, private rooms) and `set_cbo`.
+    #[tool]
+    async fn settings(
+        &self,
+        Parameters(args): Parameters<SettingsArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.settings_now(args)).await
+    }
+
+    /// Rest to regain HP and MP (out of combat).
+    #[tool]
+    async fn rest(
+        &self,
+        Parameters(args): Parameters<RestArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, async {
+            let bot = match self.bot_for(args.tab.as_deref()) {
+                Ok(bot) => bot,
+                Err(e) => return bad_request(e),
+            };
+            self.call_answer(
+                bot,
+                "player.rest",
+                vec![json!(args.full == Some(true))],
+                "Resting.".into(),
+                String::new(),
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Leave combat (stops attacking and steps out).
+    #[tool]
+    async fn exit_combat(
+        &self,
+        Parameters(args): Parameters<TabArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, async {
+            let bot = match self.bot_for(args.tab.as_deref()) {
+                Ok(bot) => bot,
+                Err(e) => return bad_request(e),
+            };
+            self.call_answer(
+                bot,
+                "combat.exit",
+                vec![],
+                "Out of combat.".into(),
+                String::new(),
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Stop what you (the agent) started: your script, snippet or Auto, the skills, the drop
+    /// grabber and registered quests. Never the user's own run: Turu refuses that (`not_yours`).
+    #[tool]
+    async fn stop(
+        &self,
+        Parameters(args): Parameters<TabArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, async {
+            let bot = match self.bot_for(args.tab.as_deref()) {
+                Ok(bot) => bot,
+                Err(e) => return bad_request(e),
+            };
+            let query = [("wait", "8".to_owned())];
+            match self.api.post::<Value>(bot, "/stop", &query, None).await {
+                Ok(body) => answer(summary::stopped(&body), body),
+                Err(e) => failed(&e),
+            }
+        })
+        .await
+    }
+}

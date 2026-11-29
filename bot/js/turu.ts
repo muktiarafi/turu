@@ -689,6 +689,8 @@ export class Quests {
     get(id: number): Quest | null { return call("quests.get", id); }
     accept(id: number): boolean { return call("quests.accept", id); }
     acceptMany(...ids: number[]): void { call("quests.acceptMany", ids); }
+    /** Gives up a quest in progress and stops turning it in automatically; false when it wasn't in progress. */
+    abandon(id: number): boolean { return call("quests.abandon", id); }
     /** Accepts, retrying up to `options.questAcceptAndCompleteTries` times. */
     ensureAccept(id: number): boolean { return call("quests.ensureAccept", id); }
     /** Turns in a quest; `itemId` picks the reward for choose-a-reward quests. */
@@ -845,6 +847,12 @@ export class Bank extends ItemContainer {
     toInventory(item: string | number): boolean { return call("bank.toInventory", item); }
     ensureToInventory(item: string | number): boolean { return call("bank.ensureToInventory", item); }
     swap(inventoryItem: string | number, bankItem: string | number): boolean { return call("bank.swap", inventoryItem, bankItem); }
+    /**
+     * Banks the AC-tagged notes, items, resources and quest items that aren't equipped, enhanced,
+     * Treasure or Dark Potion, or a class or gear CoreBots Options picked (CoreBots' `bankACMisc`),
+     * at most `limit` of them (0: all). Returns the names of those banked.
+     */
+    depositACMisc(limit = 0): string[] { return call("bank.depositACMisc", limit); }
 }
 
 /** `bot.house`. */
@@ -860,7 +868,8 @@ export class Shops {
     get id(): number { return call("shops.id"); }
     get name(): string { return call("shops.name"); }
     get items(): ShopItem[] { return call("shops.items"); }
-    load(shopId: number): void { call("shops.load", shopId); }
+    /** Loads a shop and waits until it is the loaded one; false when it didn't load in time. */
+    load(shopId: number): boolean { return call("shops.load", shopId); }
     /** Buys from the loaded shop by name or item ID; `quantity` -1 buys one stack's worth. */
     buyItem(item: string | number, quantity = -1, shopItemId = 0): boolean { return call("shops.buyItem", item, quantity, shopItemId); }
     sellItem(item: string | number, quantity = 1): boolean { return call("shops.sellItem", item, quantity); }

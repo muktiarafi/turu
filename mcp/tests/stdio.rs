@@ -16,8 +16,90 @@ struct FakeApi {
     asked: Arc<Mutex<Vec<String>>>,
 }
 
+/// What `POST /call` answers for a method (the fake's game: quest 1 can't be turned in, the
+/// paid item is refused as the engine refuses it).
+fn call_reply(body: &Value) -> (u16, Value) {
+    let method = body["method"].as_str().unwrap_or_default();
+    let args = &body["args"];
+    if method == "shops.buyItem" && args[0] == "Paid Thing" {
+        return (
+            403,
+            json!({ "error": "Paid Thing costs 500 AC: the agent doesn't buy with Adventure Coins", "code": "not_allowed" }),
+        );
+    }
+    if method == "quests.complete" && args[0] == 9999 {
+        return (
+            409,
+            json!({ "error": "Farm.ts runs (the user's script)", "code": "busy" }),
+        );
+    }
+    let value = match method {
+        "quests.complete" if args[0] == 1 => json!(false),
+        "player.cell" => json!("r2"),
+        "drops.toPickupIds" => json!([5]),
+        "drops.current" => {
+            json!([{ "id": 5, "name": "Dragon Scale", "quantity": 1, "description": "x" }])
+        }
+        "drops.toPickup" => json!(["Dragon Scale"]),
+        "drops.running" => json!(true),
+        "boosts.getBoostId" => json!(77),
+        "bank.depositACMisc" => json!(["Old Note", "Spare Gem"]),
+        "map.getMapItem"
+        | "drops.add"
+        | "drops.clear"
+        | "skills.stop"
+        | "combat.exit"
+        | "player.rest"
+        | "boosts.useBoost"
+        | "quests.unregisterQuests"
+        | "drops.rejectAll"
+        | "drops.pickupAll"
+        | "drops.start"
+        | "drops.stop" => Value::Null,
+        _ => json!(true),
+    };
+    let failed = value == json!(false);
+    (
+        200,
+        json!({ "method": method, "value": value, "failed": failed }),
+    )
+}
+
 fn reply(path: &str) -> (u16, Value) {
     match path {
+        "/map/join" | "/map/house" => (
+            200,
+            json!({ "map": "yulgar", "cell": "Enter", "pad": "Spawn" }),
+        ),
+        "/quest/register" => (200, json!({ "registered": [2566] })),
+        "/equip" => (200, json!({ "equipped": ["Warrior"] })),
+        "/bank/load" => (200, json!({ "gear": {}, "stoppedScript": false })),
+        "/shop" => (
+            200,
+            json!({ "loaded": true, "id": 1, "name": "Yulgar's Shop", "items": [
+                { "id": 9, "shopItemId": 90, "name": "Bronze Sword", "cost": 100, "ac": false, "owned": true },
+                { "id": 10, "shopItemId": 91, "name": "Paid Thing", "cost": 500, "ac": true, "owned": false }
+            ] }),
+        ),
+        "/skills" => (
+            200,
+            json!({ "running": false, "matched": 2, "sets": [
+                { "class": "Warrior", "modes": ["Base"] }, { "class": "Healer", "modes": ["Base", "Solo"] }
+            ] }),
+        ),
+        "/game/options" => (
+            200,
+            json!({ "reloginServer": "Yorumi", "privateRooms": true }),
+        ),
+        "/cbo" => (
+            200,
+            json!({ "username": "Questwalker", "file": "options/CBO_Storage(Questwalker).txt",
+                    "exists": true, "entries": { "FarmClassSelect": "Warrior" } }),
+        ),
+        "/stop" => (
+            200,
+            json!({ "stopping": [], "running": [], "helpers": ["skills"] }),
+        ),
         "/status" => (
             200,
             json!({
@@ -106,18 +188,35 @@ fn fake_api() -> FakeApi {
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
             let mut authorized = false;
+            let mut length = 0;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                     break;
                 }
-                if line.to_ascii_lowercase().starts_with("authorization:") {
+                let lower = line.to_ascii_lowercase();
+                if lower.starts_with("authorization:") {
                     authorized = line.trim().ends_with(&format!("Bearer {TOKEN}"));
                 }
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
             }
-            let target = first.split(' ').nth(1).unwrap_or("/").to_owned();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let mut target = first.split(' ').nth(1).unwrap_or("/").to_owned();
+            let path = target.split('?').next().unwrap_or("/").to_owned();
+            // A call is recorded with its method and arguments.
+            if path == "/call" {
+                target = format!(
+                    "/call {} {}",
+                    body["method"].as_str().unwrap_or_default(),
+                    body["args"]
+                );
+            }
             log.lock().unwrap().push(target.clone());
-            let path = target.split('?').next().unwrap_or("/");
+            let path = path.as_str();
             let (status, body) = if !authorized {
                 (
                     401,
@@ -128,6 +227,10 @@ fn fake_api() -> FakeApi {
                     409,
                     json!({ "error": "the agent's last run failed quickly", "code": "backing_off", "retryAfter": 30 }),
                 )
+            } else if target.contains("item=Ghost") {
+                (200, json!({ "missing": ["Ghost Blade"] }))
+            } else if path == "/call" {
+                call_reply(&body)
             } else {
                 reply(path)
             };
@@ -265,13 +368,26 @@ fn every_tool_and_resource_answers_summary_first() {
     assert_eq!(
         names,
         [
+            "bank",
+            "boosts",
+            "drops",
+            "equip",
+            "exit_combat",
             "find_scripts",
+            "get_map_item",
             "inventory",
             "logs",
             "map_info",
+            "move_to",
             "quest",
+            "quests",
+            "rest",
             "script_info",
-            "status"
+            "settings",
+            "shop",
+            "skills",
+            "status",
+            "stop"
         ]
     );
 
@@ -507,4 +623,210 @@ fn a_resource_turu_cant_answer_is_an_error() {
             break;
         }
     }
+}
+
+/// Each act tool reaches its route, or `/call` with its method, and answers `summary` first;
+/// a change that didn't happen, and Turu's refusal of an AC item, are tool errors.
+#[test]
+fn the_act_tools_send_their_routes_and_calls() {
+    let api = fake_api();
+    let mut client = Client::start(&api.base, Some(TOKEN));
+    let ok = |client: &mut Client, name: &str, args: Value| {
+        let (answer, error) = client.tool(name, args.clone());
+        assert!(!error, "{name} {args}: {answer}");
+        answer["summary"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        ok(&mut client, "move_to", json!({ "map": "yulgar" })),
+        "In yulgar, cell Enter (Spawn)."
+    );
+    ok(&mut client, "move_to", json!({ "cell": "r2" }));
+    ok(&mut client, "move_to", json!({ "house": true }));
+    ok(
+        &mut client,
+        "quests",
+        json!({ "action": "accept", "id": 2566 }),
+    );
+    assert_eq!(
+        ok(
+            &mut client,
+            "quests",
+            json!({ "action": "complete", "id": 2566, "count": 2 })
+        ),
+        "Turned in quest 2566 twice."
+    );
+    ok(
+        &mut client,
+        "quests",
+        json!({ "action": "abandon", "id": 2566 }),
+    );
+    ok(
+        &mut client,
+        "quests",
+        json!({ "action": "register", "id": 2566 }),
+    );
+    ok(
+        &mut client,
+        "quests",
+        json!({ "action": "unregister", "id": 2566 }),
+    );
+    ok(&mut client, "quests", json!({ "action": "active" }));
+    let (drops, _) = client.tool("drops", json!({ "action": "list" }));
+    assert_eq!(drops["waiting"][0]["name"], "Dragon Scale");
+    assert!(drops["waiting"][0].get("description").is_none(), "{drops}");
+    ok(&mut client, "drops", json!({ "action": "pickup" }));
+    ok(
+        &mut client,
+        "drops",
+        json!({ "action": "reject", "keep": ["Dragon Scale"] }),
+    );
+    ok(
+        &mut client,
+        "drops",
+        json!({ "action": "whitelist", "items": ["Dragon Scale", 5] }),
+    );
+    ok(&mut client, "drops", json!({ "action": "clear" }));
+    assert_eq!(
+        ok(
+            &mut client,
+            "get_map_item",
+            json!({ "id": 4, "quantity": 3 })
+        ),
+        "Picked up map item 4 3 times."
+    );
+    ok(&mut client, "equip", json!({ "item": "Warrior" }));
+    ok(&mut client, "bank", json!({ "action": "load" }));
+    ok(
+        &mut client,
+        "bank",
+        json!({ "action": "deposit", "item": "Old Note" }),
+    );
+    ok(
+        &mut client,
+        "bank",
+        json!({ "action": "withdraw", "item": 42 }),
+    );
+    assert_eq!(
+        ok(&mut client, "bank", json!({ "action": "deposit_ac_misc" })),
+        "Banked 2 AC items."
+    );
+    assert!(ok(&mut client, "shop", json!({ "action": "view" })).contains("1 costing AC"));
+    ok(&mut client, "shop", json!({ "action": "load", "id": 1 }));
+    ok(
+        &mut client,
+        "shop",
+        json!({ "action": "buy", "item": "Bronze Sword", "shop_item_id": 90 }),
+    );
+    assert!(ok(&mut client, "skills", json!({ "action": "list" })).starts_with("2 classes"));
+    ok(
+        &mut client,
+        "skills",
+        json!({ "action": "start", "class": "Warrior" }),
+    );
+    ok(&mut client, "skills", json!({ "action": "stop" }));
+    ok(&mut client, "boosts", json!({ "action": "status" }));
+    ok(
+        &mut client,
+        "boosts",
+        json!({ "action": "use", "kind": "Gold" }),
+    );
+    ok(&mut client, "settings", json!({ "action": "game" }));
+    ok(
+        &mut client,
+        "settings",
+        json!({ "action": "set_game", "values": { "privateRooms": true } }),
+    );
+    assert!(ok(&mut client, "settings", json!({ "action": "cbo" })).contains("farm class Warrior"));
+    ok(
+        &mut client,
+        "settings",
+        json!({ "action": "set_cbo", "values": { "FarmClassSelect": "Warrior" } }),
+    );
+    ok(&mut client, "rest", json!({ "full": true }));
+    ok(&mut client, "exit_combat", json!({}));
+    assert_eq!(
+        ok(&mut client, "stop", json!({})),
+        "Stopped 0 runs and the skills."
+    );
+
+    let (drops, _) = client.tool("drops", json!({ "action": "list" }));
+    assert_eq!(drops["whitelistIds"], json!([5]));
+    assert!(
+        drops["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Dragon Scale and 1 item by ID"),
+        "{drops}"
+    );
+    // An item that isn't anywhere: `/equip` answers 200, the tool says it failed.
+    let (refused, error) = client.tool("equip", json!({ "item": "Ghost Blade" }));
+    assert!(error && refused["code"] == "failed", "{refused}");
+    assert!(
+        refused["summary"]
+            .as_str()
+            .unwrap()
+            .contains("neither the inventory nor the bank")
+    );
+    // Turu's refusal of the first round keeps its code.
+    let (refused, error) = client.tool("quests", json!({ "action": "complete", "id": 9999 }));
+    assert!(error && refused["code"] == "busy", "{refused}");
+    // A turn-in that didn't happen: the tool says so, and the second round isn't tried.
+    let (refused, error) = client.tool(
+        "quests",
+        json!({ "action": "complete", "id": 1, "count": 3 }),
+    );
+    assert!(error && refused["code"] == "failed", "{refused}");
+    // Turu refuses an item that costs AC.
+    let (refused, error) = client.tool("shop", json!({ "action": "buy", "item": "Paid Thing" }));
+    assert!(error && refused["code"] == "not_allowed", "{refused}");
+    // A missing argument is refused before anything is sent.
+    let (refused, error) = client.tool("quests", json!({ "action": "accept" }));
+    assert!(error && refused["code"] == "invalid_parameter", "{refused}");
+
+    let asked = api.asked.lock().unwrap().clone();
+    for want in [
+        "/map/join?map=yulgar",
+        "/call map.jump [\"r2\",\"Left\"]",
+        "/map/house",
+        "/call quests.accept [2566]",
+        "/call quests.complete [2566,-1]",
+        "/call quests.abandon [2566]",
+        "/quest/register?id=2566&reward=-1",
+        "/call quests.unregisterQuests [[2566]]",
+        "/quests",
+        "/call drops.rejectExcept [[\"Dragon Scale\"]]",
+        "/call drops.add [[\"Dragon Scale\",5]]",
+        "/call drops.start []",
+        "/call map.getMapItem [4]",
+        "/equip?item=Warrior",
+        "/bank/load",
+        "/inventory?container=bank",
+        "/call inventory.toBank [\"Old Note\"]",
+        "/call bank.toInventory [42]",
+        "/call bank.depositACMisc [0]",
+        "/shop",
+        "/call shops.load [1]",
+        "/call shops.buyItem [\"Bronze Sword\",-1,90]",
+        "/skills",
+        "/call skills.startAdvanced [\"Warrior\",false,\"Base\"]",
+        "/call boosts.getBoostId [\"Gold\",false]",
+        "/call boosts.useBoost [77]",
+        "/game/options",
+        "/cbo",
+        "/call player.rest [true]",
+        "/call combat.exit []",
+        "/stop?wait=8",
+    ] {
+        assert!(asked.iter().any(|a| a == want), "{want} not in {asked:#?}");
+    }
+    let rounds = asked
+        .iter()
+        .filter(|a| a.starts_with("/call quests.complete [1,"))
+        .count();
+    assert_eq!(rounds, 1, "{asked:#?}");
+    let maps = asked
+        .iter()
+        .filter(|a| *a == "/call map.getMapItem [4]")
+        .count();
+    assert_eq!(maps, 3);
 }

@@ -8,6 +8,7 @@
 
 mod common;
 
+mod act;
 mod agent_scope;
 mod army_queue;
 mod auto;

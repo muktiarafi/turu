@@ -21,7 +21,7 @@ pub enum BoostType {
 }
 
 impl BoostType {
-    const ALL: [BoostType; 4] = [Self::Gold, Self::Class, Self::Experience, Self::Reputation];
+    pub const ALL: [BoostType; 4] = [Self::Gold, Self::Class, Self::Experience, Self::Reputation];
 
     pub fn parse(name: &str) -> BotResult<Self> {
         Ok(match name {
@@ -61,7 +61,7 @@ impl BoostType {
     /// VibeSkua `IsMatchingBoost`: the name has "boost" and one of [`Self::search`]'s terms,
     /// ignoring case. Boosts are misc items too, not only ServerUse ones, so the category isn't
     /// checked.
-    fn matches(self, name: &str) -> bool {
+    pub fn matches(self, name: &str) -> bool {
         let name = name.to_lowercase();
         name.contains("boost") && self.search().iter().any(|term| name.contains(term))
     }

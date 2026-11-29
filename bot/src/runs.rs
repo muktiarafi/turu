@@ -331,6 +331,8 @@ pub fn start(bot: &Bot, start: Start<'_>) -> Option<Run> {
         bot.journal.run_ended(&replaced, &RunEnd::Stopped);
     }
     bot.journal.run_started(&run);
+    // What the run's end stops is its own now: the agent's `/stop` leaves it to the run.
+    bot.agent_workers.forget(run.kind);
     Some(run)
 }
 
@@ -338,6 +340,22 @@ pub fn start(bot: &Bot, start: Start<'_>) -> Option<Run> {
 pub fn ended(bot: &Bot, kind: RunKind, end: &RunEnd) {
     if let Some(run) = bot.runs.end(kind, end, bot.control.now()) {
         bot.journal.run_ended(&run, end);
+    }
+}
+
+/// What the user's Stop Script ends besides the script (Script Loader's and `/script/stop`): a
+/// snippet or Auto the agent holds, the agent's script an auto-relogin holds (the agent's running
+/// script is the script, which `script::stop` ends), and the skill timer, drop grabber and quest
+/// turn-ins the agent started (`agent::Workers`).
+pub fn stop_agents_extra(bot: &Bot) {
+    abandon_agents_suspended(bot);
+    bot.agent_workers.stop(bot);
+    for run in bot.runs.agents() {
+        match run.kind {
+            RunKind::Snippet => crate::script::stop_snippet(bot),
+            RunKind::Auto => crate::auto::stop(bot),
+            RunKind::Script => {}
+        }
     }
 }
 

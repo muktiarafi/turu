@@ -22,8 +22,8 @@
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
 //! | `POST /script/load?path=` | Load a script (relative to the scripts folder, or absolute). |
 //! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start), `run` (the run it started: `id`, `kind`, `holder`, `what`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
-//! | `POST /script/stop`, `/script/pause`, `/script/resume` | Stop also ends a Console snippet or Auto the agent holds, and the agent's script an auto-relogin holds (not started again). |
-//! | `POST /stop[?wait=]` | Stop what runs (`crate::runs`; the playlist too), or with the agent token only the agent's runs (`not_yours` otherwise); with `wait` (s, at most 30), answer once they've ended: `stopping`, `running`. |
+//! | `POST /script/stop`, `/script/pause`, `/script/resume` | Stop also ends a Console snippet or Auto the agent holds, the agent's script an auto-relogin holds (not started again), and the skill timer, drop grabber and quest turn-ins the agent started. |
+//! | `POST /stop[?wait=]` | Stop what runs (`crate::runs`; the playlist too), or with the agent token only the agent's runs (`not_yours` otherwise), and the skill timer, drop grabber and quest turn-ins the agent started; with `wait` (s, at most 30), answer once they've ended: `stopping`, `running`, `helpers` (of those, the ones stopped: `skills`, `drops`, `quests`). |
 //! | `GET /script/options` | The loaded script's Script Options: `options` (`none`, `saved` in `file`, or `defaults` when nothing was saved), `storage`, `file`, `dontPreconfigure`, and `categories` (`Options` first, then the groups), each with its `options`: `name`, `displayName`, `description`, `kind` (`bool`, `int`, `text`, `choice`), `default`, `choices`, `value`. |
 //! | `POST /script/options[?reset=1]` | Body `{"name": value, "Group": {"name": value}}`: set the loaded script's options and save them (all or none), after the defaults with `reset=1`. Answers as `GET`. |
 //! | `GET /scheduler/options?id=`, `POST /scheduler/options?id=[&reset=1]` | The same for a playlist entry's options (`options/Queue_<script>_<id>.cfg`). |
@@ -46,7 +46,10 @@
 //! | `GET /scripts/info?path=[&download=1]` | One script (`path` in the scripts folder): as a search row, with `maps`, `deps` and `options` (`categories` and the rest as `GET /script/options` answers them, read by running only the script's top level in a runtime of its own, where bot calls fail), or `optionsNote` when they couldn't be read (not downloaded: `download=1` downloads it with what it imports; for the agent token that's a change, under its lease and budget). |
 //! | `GET /cbo` | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`): `username`, `file`, `exists`, `entries` (`Key`: `Value`). |
 //! | `POST /cbo` | Body `{"Key": value}`: set those keys (a string, number or boolean on one line without `:`; `null` or `""` removes it), all or none; answers as `GET`. CoreBots reads them when a script starts. |
-//! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed: the `EquipReport`. |
+//! | `POST /call` | Body `{"method": "module.method", "args": [...]}`: one script API method (`bot/js/turu.ts`'s names) of the list `crate::agent::CALLS` holds, for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accepting, turning in and abandoning quests, drops, loading a shop and buying, banking, starting the skills, a boost, resting, leaving combat). Once logged in. Answers `method`, `value` and `failed` (a change that answered `false`: it didn't happen). For the agent: a shop item that costs AC answers `not_allowed` at the purchase unless `agent.json` allows it, `boosts.useBoost` takes a boost of the inventory only (`not_allowed` otherwise), `boosts.getBoostId` doesn't search the bank, and `bank.depositACMisc` banks at most 20. |
+//! | `GET /shop` | The shop the client has loaded: `loaded`, `id`, `name`, `items` (`id`, `shopItemId`, `name`, `quantity`, `maxStack`, `category`, `cost`, `ac`, `member`, `requirements`, `owned`). |
+//! | `GET /skills[?class=]` | The skill sets file's classes (those whose name contains `class`, at most 100) with their `modes`, `matched`, and whether the skill timer is `running`. |
+//! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed, out of combat first: the `EquipReport`. |
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
@@ -83,7 +86,7 @@
 //! | `invalid_body` | 400 | The body isn't the JSON the route takes, or a value in it is wrong. |
 //! | `unauthorized` | 401 | No `Authorization: Bearer` token, or the wrong one. |
 //! | `path_outside_data` | 403 | A playlist `path` outside the data folder. |
-//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`). |
+//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`); `/call` with a method off its list, or the agent buying an item that costs AC. |
 //! | `no_route` | 404 | No such route. |
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
@@ -128,7 +131,7 @@
 //! The Army window sends these to the clients it launched (`crate::army`), and to its own
 //! client through [`local`].
 
-use crate::agent::{self, Access, Scope};
+use crate::agent::{self, Access, CallAccess, Scope};
 use crate::api::{map, player, send, servers};
 use crate::auto::{self, AutoMode};
 use crate::host::HostError;
@@ -1298,7 +1301,7 @@ static ROUTES: &[Route] = &[
     ),
     Route::post("/script/stop", |r| {
         crate::script::stop(r.bot);
-        stop_agents_extra_runs(r.bot);
+        crate::runs::stop_agents_extra(r.bot);
         ok(script_state(r.bot))
     }),
     Route::post("/stop", stop_runs),
@@ -1335,7 +1338,17 @@ static ROUTES: &[Route] = &[
             (Ok(None), _) => return error(Code::MissingParameter, "id is missing"),
             (Err(e), _) | (_, Err(e)) => return e,
         };
-        r.bot.quests.register(r.bot, &[(id, reward)]);
+        let register = || {
+            r.bot.quests.register(r.bot, &[(id, reward)]);
+            Ok::<(), ()>(())
+        };
+        let _ = if r.scope == Scope::Agent {
+            r.bot
+                .agent_workers
+                .around(r.bot, "quests.register", register)
+        } else {
+            register()
+        };
         ok(json!({ "registered": r.bot.quests.registered() }))
     }),
     Route::get("/gear", |r| match gear::refresh(r.bot) {
@@ -1408,6 +1421,14 @@ static ROUTES: &[Route] = &[
         |r| read(reads::cbo(r.bot)),
         |r| read(reads::set_cbo(r.bot, r.body)),
     ),
+    Route::post("/call", call),
+    Route::get("/shop", |r| read(reads::shop(r.bot))),
+    Route::get("/skills", |r| {
+        ok(
+            serde_json::to_value(reads::skills(r.bot, r.query("class").as_deref()))
+                .unwrap_or(Value::Null),
+        )
+    }),
     Route::post("/auto/attack", |r| start_auto(r, AutoMode::Attack)),
     Route::post("/auto/hunt", |r| start_auto(r, AutoMode::Hunt)),
     Route::post("/auto/stop", |r| {
@@ -1584,6 +1605,27 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
         } else {
             access
         };
+    // `/call`'s access is its method's.
+    let mut called = String::new();
+    let access = if path == "/call" {
+        let call = match call_body(body) {
+            Ok(call) => call,
+            Err(e) => return e,
+        };
+        let Some(call_access) = agent::call_access(&call.method) else {
+            return error(
+                Code::NotAllowed,
+                format!("/call doesn't run {}", call.method),
+            );
+        };
+        called = format!(" {}", call.method);
+        match call_access {
+            CallAccess::Read => Access::Read,
+            CallAccess::Act => Access::Act,
+        }
+    } else {
+        access
+    };
     if path == "/log"
         && let Some(kind) = given("type")
         && !agent::log_allowed(&kind)
@@ -1668,7 +1710,7 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
                     json!({ "retryAfter": retry_after(refused.retry_after) }),
                 );
             }
-            bot.log(format!("[agent] {method} {path}"));
+            bot.log(format!("[agent] {method} {path}{called}"));
             user()
         }
     }
@@ -1799,6 +1841,8 @@ fn stop_runs(r: &Req) -> Reply {
                 RunKind::Auto => bot.auto.is_running(),
             })
     };
+    // The helpers the agent started aren't runs: they stop here (a run's own stop with it).
+    let helpers = bot.agent_workers.stop(bot);
     let deadline = std::time::Instant::now() + wait;
     while still() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -1806,20 +1850,8 @@ fn stop_runs(r: &Req) -> Reply {
     ok(json!({
         "stopping": targets,
         "running": bot.runs.all(),
+        "helpers": helpers,
     }))
-}
-
-/// The user's Stop Script also ends a snippet or Auto the agent holds, and the agent's script
-/// an auto-relogin holds (the agent's running script is the script, which `script::stop` ends).
-fn stop_agents_extra_runs(bot: &Bot) {
-    crate::runs::abandon_agents_suspended(bot);
-    for run in bot.runs.agents() {
-        match run.kind {
-            RunKind::Snippet => crate::script::stop_snippet(bot),
-            RunKind::Auto => auto::stop(bot),
-            RunKind::Script => {}
-        }
-    }
 }
 
 fn route(bot: &Arc<Bot>, scope: Scope, method: &str, path_and_query: &str, body: &[u8]) -> Reply {
@@ -1856,6 +1888,126 @@ fn route(bot: &Arc<Bot>, scope: Scope, method: &str, path_and_query: &str, body:
         }),
         None => wrong_method(route.allow()),
     }
+}
+
+/// `POST /call`'s body.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallBody {
+    method: String,
+    #[serde(default)]
+    args: Vec<Value>,
+}
+
+fn call_body(body: &[u8]) -> Result<CallBody, Reply> {
+    serde_json::from_slice(body).map_err(|e| {
+        error(
+            Code::InvalidBody,
+            format!("the body is {{\"method\": \"module.method\", \"args\": [...]}}: {e}"),
+        )
+    })
+}
+
+/// `POST /call`: one method of `agent::CALLS`, for either token (the agent's rules were applied
+/// in [`agent_route`]); for the agent, a shop item that costs AC is refused at the purchase.
+fn call(r: &Req) -> Reply {
+    let bot = r.bot;
+    let CallBody { method, args } = match call_body(r.body) {
+        Ok(call) => call,
+        Err(e) => return e,
+    };
+    let Some(access) = agent::call_access(&method) else {
+        return error(Code::NotAllowed, format!("/call doesn't run {method}"));
+    };
+    match player::logged_in(bot) {
+        Ok(true) => {}
+        Ok(false) => return error(Code::NotLoggedIn, "not logged in"),
+        Err(e) => return bot_error(e),
+    }
+    let value = match r.scope {
+        Scope::User => crate::api::dispatch(bot, &method, &args).map_err(bot_error),
+        Scope::Agent => bot
+            .agent_workers
+            .around(bot, &method, || agent_call(bot, &method, args)),
+    };
+    let value = match value {
+        Ok(value) => value,
+        Err(refused) => return refused,
+    };
+    let failed = access == CallAccess::Act && value == Value::Bool(false);
+    ok(serde_json::to_value(turu_api_types::CallReply {
+        method,
+        value,
+        failed,
+    })
+    .unwrap_or(Value::Null))
+}
+
+/// A `/call` for the agent: as the user's, but for the methods it holds to more.
+fn agent_call(bot: &Arc<Bot>, method: &str, mut args: Vec<Value>) -> Result<Value, Reply> {
+    match method {
+        "shops.buyItem" => return agent_buy(bot, crate::api::Args(&args)),
+        // A boost of the inventory, nothing else: `serverUseItem` uses any item it's given.
+        "boosts.useBoost" => {
+            let id = crate::api::Args(&args).i64(0).map_err(bot_error)?;
+            let items =
+                crate::api::inventory::items(bot, crate::api::inventory::Container::Inventory)
+                    .map_err(bot_error)?;
+            let boost = items.iter().find(|i| i.id == id).filter(|i| {
+                crate::api::boosts::BoostType::ALL
+                    .iter()
+                    .any(|b| b.matches(&i.name))
+            });
+            if boost.is_none() {
+                return Err(error(
+                    Code::NotAllowed,
+                    format!("item {id} isn't a boost in the inventory: the agent uses boosts only"),
+                ));
+            }
+        }
+        // The inventory only: the bank's would be moved with retries a Stop doesn't reach.
+        "boosts.getBoostId" => {
+            args.resize(2, Value::Null);
+            args[1] = Value::Bool(false);
+        }
+        "bank.depositACMisc" => {
+            let asked = crate::api::Args(&args).i64_or(0, 0);
+            let limit = if asked <= 0 {
+                agent::MAX_AC_MISC
+            } else {
+                asked.min(agent::MAX_AC_MISC)
+            };
+            args = vec![json!(limit)];
+        }
+        _ => {}
+    }
+    crate::api::dispatch(bot, method, &args).map_err(bot_error)
+}
+
+/// The agent's `shops.buyItem(item, quantity = -1, shopItemId = 0)`: the shop's entry is found
+/// now, at the purchase, and refused when it costs AC (unless `agent.json` allows it); then that
+/// entry, and no other, is bought by its IDs.
+fn agent_buy(bot: &Arc<Bot>, args: crate::api::Args) -> Result<Value, Reply> {
+    use crate::api::shops;
+    let which = args.name_or_id(0).map_err(bot_error)?;
+    let (quantity, shop_item_id) = (args.i64_or(1, -1), args.i64_or(2, 0));
+    let Some(item) = shops::find_item(bot, which, shop_item_id).map_err(bot_error)? else {
+        return Ok(Value::Bool(false));
+    };
+    let config = agent::AgentConfig::load(&bot.paths.agent_config_file());
+    if shops::is_paid_ac(&item) && !config.allow_ac_buy {
+        return Err(error(
+            Code::NotAllowed,
+            format!(
+                "{} costs {} AC: the agent doesn't buy with Adventure Coins (agent.json: allowAcBuy)",
+                item.item.name.trim(),
+                item.cost
+            ),
+        ));
+    }
+    shops::buy_resolved(bot, &item, quantity)
+        .map(Value::Bool)
+        .map_err(bot_error)
 }
 
 /// A read's answer (`crate::reads`), or what went wrong.

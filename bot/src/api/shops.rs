@@ -91,22 +91,64 @@ fn can_buy(bot: &Bot, item: &ShopItem, quantity: i64) -> BotResult<bool> {
     inventory::has_space_for_purchase(bot, item, space_for)
 }
 
+/// The loaded shop's entry for `which` (`shop_item_id <= 0` matches any), as [`buy_item`] picks
+/// it: by name ignoring case, or by item ID.
+pub fn find_item(bot: &Bot, which: NameOrId, shop_item_id: i64) -> BotResult<Option<ShopItem>> {
+    let shop_item_id = if shop_item_id <= 0 { -1 } else { shop_item_id };
+    Ok(items(bot)?.into_iter().find(|i| {
+        let item = match which {
+            NameOrId::Name(_) => item_matches(&i.item, which),
+            NameOrId::Id(id) => i.item.id == id,
+        };
+        item && (shop_item_id == -1 || i.shop_item_id == shop_item_id)
+    }))
+}
+
+/// The item costs AC (`bCoins` with a price): what the agent may not buy unless allowed
+/// (docs/AQW_MCP_PROPOSAL.md). A free AC-flagged item isn't.
+pub fn is_paid_ac(item: &ShopItem) -> bool {
+    item.item.coins && item.cost > 0
+}
+
 /// VibeSkua `BuyItem(name | id, shopItemId, quantity)`: from the loaded shop, through the
 /// `buyItemByName` / `buyItemByID` callbacks (`quantity` -1 buys one bundle), then waits
 /// (10 tries) for the `buyItem` answer. `shop_item_id <= 0` matches any. True when the
 /// purchase was confirmed.
 pub fn buy_item(bot: &Bot, which: NameOrId, quantity: i64, shop_item_id: i64) -> BotResult<bool> {
-    let shop_item_id = if shop_item_id <= 0 { -1 } else { shop_item_id };
-    let item = items(bot)?.into_iter().find(|i| match which {
-        NameOrId::Name(_) => item_matches(&i.item, which),
-        NameOrId::Id(id) => {
-            i.item.id == id && (shop_item_id == -1 || i.shop_item_id == shop_item_id)
-        }
-    });
-    let Some(item) = item else {
+    let Some(item) = find_item(bot, which, shop_item_id)? else {
         return Ok(false);
     };
-    if !can_buy(bot, &item, quantity)? {
+    // Turu: VibeSkua's buy by name ignores `shopItemId`, so of two entries with one name it buys
+    // the first. With a `shopItemId`, the entry it names is bought, by its item ID.
+    let which = match which {
+        NameOrId::Name(_) if shop_item_id > 0 => NameOrId::Id(item.item.id),
+        which => which,
+    };
+    // As VibeSkua sends it: -1 when no entry was named.
+    let shop_item_id = if shop_item_id <= 0 { -1 } else { shop_item_id };
+    buy(bot, &item, which, shop_item_id, quantity)
+}
+
+/// Buys exactly `item` (its item ID and `ShopItemID`), as resolved by [`find_item`].
+pub fn buy_resolved(bot: &Bot, item: &ShopItem, quantity: i64) -> BotResult<bool> {
+    buy(
+        bot,
+        item,
+        NameOrId::Id(item.item.id),
+        item.shop_item_id,
+        quantity,
+    )
+}
+
+/// `shop_item_id`: what `buyItemByID` is sent.
+fn buy(
+    bot: &Bot,
+    item: &ShopItem,
+    which: NameOrId,
+    shop_item_id: i64,
+    quantity: i64,
+) -> BotResult<bool> {
+    if !can_buy(bot, item, quantity)? {
         return Ok(false);
     }
     wait::for_action_cooldown(bot, "buyItem", 40)?;
@@ -156,10 +198,7 @@ pub fn dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
         "id" => ok(id(bot)?),
         "name" => ok(self::name(bot)?),
         "items" => ok(items(bot)?),
-        "load" => {
-            load(bot, args.i64(0)?)?;
-            ok(())
-        }
+        "load" => ok(load(bot, args.i64(0)?)?),
         "buyItem" => ok(buy_item(
             bot,
             args.name_or_id(0)?,

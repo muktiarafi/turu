@@ -276,8 +276,8 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /snapshot` | `since`, `slow` | What the web monitor polls: its sample, events, the process. |
 | `POST /update` | `stop` | Install the new release (below). |
 | `POST /script/load`, `/script/start` | `path`; `configure` for start | Load / start a script. |
-| `POST /script/stop`, `/script/pause`, `/script/resume` | | Stop also ends a snippet or Auto the agent holds, and the agent's script an auto-relogin holds (not started again). |
-| `POST /stop` | `wait` (seconds, at most 30) | Stop what runs (the playlist too); with the agent token, only the agent's runs. With `wait`, answers once they've ended. |
+| `POST /script/stop`, `/script/pause`, `/script/resume` | | Stop also ends a snippet or Auto the agent holds, the agent's script an auto-relogin holds (not started again), and the skill timer, drop grabber and quest turn-ins the agent started. |
+| `POST /stop` | `wait` (seconds, at most 30) | Stop what runs (the playlist too); with the agent token, only the agent's runs. Either way also the skill timer, drop grabber and quest turn-ins the agent started (`helpers`). With `wait`, answers once they've ended. |
 | `GET`/`POST /script/options` | body: values; `reset` | The loaded script's options. |
 | `GET`/`POST /game/options` | body: values | Options > Game. |
 | `POST /login`, `/relogin`, `/logout` | `server` | Log in if not logged in / log in again / log out. |
@@ -294,7 +294,10 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /scripts/search` | `q`, `tag`, `map`, `category`, `limit` (20, at most 100) | Search Scripts' scripts passing every filter. Fetches the index when it's over a day old. |
 | `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
 | `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
-| `POST /equip` | `item` (name or ID), `stop` | Equip an item. |
+| `POST /equip` | `item` (name or ID), `stop` | Equip an item, out of combat first. |
+| `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. Answers `method`, `value`, and `failed` when a change answered `false`. |
+| `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
+| `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
 | `POST /auto/attack`, `/auto/hunt`, `/auto/stop` | `class`, `mode` (Base), `maps` | Auto Attack / Hunt. |
 | `GET /scheduler` | | The playlist. |
 | `POST /scheduler/add`, `/remove`, `/move`, `/rename`, `/clear` | `path`; `id`; `id`, `by` (-1, 1); `id`, `name` | Edit it. |
@@ -317,8 +320,9 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   `/scripts/info`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
   `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
   `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/stop`,
-  `/tabs`. The reads answer any time, a paused script's included; `POST /cbo` and
-  `/scripts/info?download=1` (it writes scripts) are changes. Anything else answers 403 `not_allowed`, and
+  `/tabs`, `GET /shop`, `GET /skills` and `POST /call`. The reads answer any time, a paused
+  script's included; `POST /cbo` and `/scripts/info?download=1` (it writes scripts) are changes.
+  A `/call` is a read or a change by its method (the list marks which). Anything else answers 403 `not_allowed`, and
   so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
   (`path`, or the loaded script `/script/start` would run), and `configure=1` is ignored: no
   Script Options window.
@@ -336,11 +340,20 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   yours goes, its own or not: Stop is one flag for the whole bot, so it would stop yours too. Your
   Stop (Script Loader's, the web monitor's, `/script/stop`) also ends the agent's runs, its script
   an auto-relogin holds included (that one isn't started again).
+- **No AC.** A shop item that costs Adventure Coins (`bCoins` with a price) is refused at the
+  purchase with 403 `not_allowed`: the shop's entry is read then, not when the agent looked. A
+  free item flagged AC is bought.
+- **Boosts and banking.** It uses only boosts of the inventory (`boosts.useBoost` refuses any
+  other item: the game's `serverUseItem` uses whatever it's given), looks for them in the
+  inventory only, and banks at most 20 misc AC items a call.
+- **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
+  (`/call`, `/quest/register`) aren't runs: its `/stop` stops them, as your Stop does. A script
+  started afterwards takes them over (Auto, the skills and drops).
 - **Logged.** Each request that changes the game logs `[agent] <method> <route>` in the
-  script log.
+  script log (`/call` with its method).
 
 `<data>/agent.json` changes the limits: `{"actionsPerMinute": 20, "joinEverySeconds": 3,
-"allowCrowdedServers": false}`. No route writes it. The scope defends against a model talked
+"allowCrowdedServers": false, "allowAcBuy": false}`. No route writes it. The scope defends against a model talked
 into a bad call, not against an agent with a shell running as Turu's own user: that one can read
 `api-token`. Run Turu as another user, or in its container, for that.
 

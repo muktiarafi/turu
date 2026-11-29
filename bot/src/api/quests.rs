@@ -555,6 +555,19 @@ pub fn accept(bot: &Bot, id: i64) -> BotResult<bool> {
     is_in_progress(bot, id)
 }
 
+/// CoreBots' `AbandonQuest(id)`: gives up a quest in progress (`world.abandonQuest`), waits (20
+/// tries) until it isn't in progress, and stops turning it in automatically. False when it
+/// wasn't in progress, or still is.
+pub fn abandon(bot: &Bot, id: i64) -> BotResult<bool> {
+    bot.quests.unregister(&[id]);
+    if !is_in_progress(bot, id)? {
+        return Ok(false);
+    }
+    bot.flash
+        .call_game_function("world.abandonQuest", vec![id.into()])?;
+    wait::until(bot, || Ok(!is_in_progress(bot, id)?), 20)
+}
+
 /// VibeSkua `Accept(params ids)`: each one, sleeping `actionDelay` after it.
 pub fn accept_many(bot: &Bot, ids: &[i64]) -> BotResult<()> {
     let delay = bot.opts().action_delay.max(0) as u64;
@@ -858,6 +871,7 @@ pub fn dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
         "get" => ok(get(bot, args.i64(0)?)?),
         "accept" => ok(accept(bot, args.i64(0)?)?),
         "acceptMany" => ok(accept_many(bot, &ids(&args, 0))?),
+        "abandon" => ok(abandon(bot, args.i64(0)?)?),
         "ensureAccept" => ok(ensure_accept(bot, args.i64(0)?)?),
         "complete" => ok(complete(
             bot,

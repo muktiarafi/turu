@@ -87,6 +87,30 @@ impl Api {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, Failure> {
+        self.request(bot, reqwest::Method::GET, path, query, None)
+            .await
+    }
+
+    /// `POST <api><path>?<query>` with `body` as JSON (none when `None`), as `T`.
+    pub async fn post<T: DeserializeOwned>(
+        &self,
+        bot: &BotEntry,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<T, Failure> {
+        self.request(bot, reqwest::Method::POST, path, query, body)
+            .await
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        bot: &BotEntry,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<T, Failure> {
         let token = std::env::var(&bot.token_env)
             .ok()
             .map(|t| t.trim().to_owned())
@@ -114,16 +138,16 @@ impl Api {
             }
             _ => url,
         };
-        let response = self
-            .http
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| Failure::Unreachable {
-                api: bot.api.clone(),
-                error: e.to_string(),
-            })?;
+        let mut request = self.http.request(method, url).bearer_auth(token);
+        if let Some(body) = body {
+            request = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        }
+        let response = request.send().await.map_err(|e| Failure::Unreachable {
+            api: bot.api.clone(),
+            error: e.to_string(),
+        })?;
         let status = response.status().as_u16();
         let body = response
             .bytes()

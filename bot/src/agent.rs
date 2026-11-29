@@ -13,6 +13,12 @@
 //! * **Relogins.** Nothing the agent starts may relog on a crowded server: its runs and logins
 //!   need a quiet Relogin Server, and it can't set a crowded one, nor Relogin Fallback or Auto
 //!   Relogin Any (which pick any server), through the game options.
+//! * **Script API calls.** `POST /call` runs one method of [`CALLS`] (for either token): reads
+//!   any time, changes under the rules above. Nothing that loops until something happens (kills,
+//!   hunts, waits), sells, sends packets, reaches Flash or sets options is on it. A shop item
+//!   that costs AC isn't bought unless `agent.json` allows it, checked at the purchase.
+//! * **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
+//!   aren't runs, so its `/stop` stops them, as the user's Stop does ([`Workers`]).
 //!
 //! The full token keeps today's rules: none of this applies to it.
 //!
@@ -80,6 +86,10 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/equip", Access::Act),
     ("POST", "/bank/load", Access::Act),
     ("POST", "/cbo", Access::Act),
+    ("GET", "/shop", Access::Read),
+    ("GET", "/skills", Access::Read),
+    // Its access is the method's (`CALLS`), read from the body.
+    ("POST", "/call", Access::Read),
     ("POST", "/script/start", Access::Start),
     ("POST", "/auto/attack", Access::Start),
     ("POST", "/auto/hunt", Access::Start),
@@ -91,6 +101,264 @@ pub fn access(method: &str, path: &str) -> Option<Access> {
         .iter()
         .find(|(m, p, _)| *m == method && *p == path)
         .map(|(_, _, access)| *access)
+}
+
+/// What a script API method is to `POST /call`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallAccess {
+    /// Reads the client's own state (no request to the server, nothing a running script would
+    /// notice): allowed while anything runs.
+    Read,
+    /// Changes the game, or what the bot does: as [`Access::Act`]. A `false` answer is a failure.
+    Act,
+}
+
+/// The script API methods `POST /call` runs (`api::dispatch` names, as `bot/js/turu.ts` calls
+/// them). Each ends on its own within seconds (a cooldown, a few tries); none loops until
+/// something happens. Moves between maps, the bank's loading, quest registration, equipping and
+/// the options have routes of their own, with their own rules. Not here as reads: the quest
+/// checks that load the quest from the server first (`isUnlocked`, `isAvailable`, ...: `GET
+/// /quests` answers them), and `player.hasTarget` (it drops a dead target). For the agent,
+/// `boosts.useBoost` takes a boost of the inventory only, `boosts.getBoostId` doesn't search the
+/// bank, and `bank.depositACMisc` banks at most [`MAX_AC_MISC`] a call.
+pub const CALLS: &[(&str, CallAccess)] = &[
+    ("player.alive", CallAccess::Read),
+    ("player.inCombat", CallAccess::Read),
+    ("player.state", CallAccess::Read),
+    ("player.cell", CallAccess::Read),
+    ("player.pad", CallAccess::Read),
+    ("player.level", CallAccess::Read),
+    ("player.gold", CallAccess::Read),
+    ("player.health", CallAccess::Read),
+    ("player.maxHealth", CallAccess::Read),
+    ("player.mana", CallAccess::Read),
+    ("player.maxMana", CallAccess::Read),
+    ("player.currentClass", CallAccess::Read),
+    ("player.currentClassRank", CallAccess::Read),
+    ("map.name", CallAccess::Read),
+    ("map.cells", CallAccess::Read),
+    ("map.playerCount", CallAccess::Read),
+    ("quests.active", CallAccess::Read),
+    ("quests.registered", CallAccess::Read),
+    ("quests.get", CallAccess::Read),
+    ("quests.isInProgress", CallAccess::Read),
+    ("quests.canComplete", CallAccess::Read),
+    ("drops.current", CallAccess::Read),
+    ("drops.toPickup", CallAccess::Read),
+    ("drops.toPickupIds", CallAccess::Read),
+    ("drops.running", CallAccess::Read),
+    ("drops.exists", CallAccess::Read),
+    ("inventory.contains", CallAccess::Read),
+    ("inventory.getQuantity", CallAccess::Read),
+    ("inventory.freeSlots", CallAccess::Read),
+    ("tempInv.getQuantity", CallAccess::Read),
+    ("bank.loaded", CallAccess::Read),
+    ("bank.contains", CallAccess::Read),
+    ("bank.getQuantity", CallAccess::Read),
+    ("shops.isLoaded", CallAccess::Read),
+    ("shops.id", CallAccess::Read),
+    ("skills.timerRunning", CallAccess::Read),
+    ("boosts.enabled", CallAccess::Read),
+    ("boosts.isActive", CallAccess::Read),
+    ("map.jump", CallAccess::Act),
+    ("map.getMapItem", CallAccess::Act),
+    ("player.rest", CallAccess::Act),
+    ("combat.exit", CallAccess::Act),
+    ("combat.cancelTarget", CallAccess::Act),
+    ("quests.accept", CallAccess::Act),
+    ("quests.complete", CallAccess::Act),
+    ("quests.abandon", CallAccess::Act),
+    ("quests.unregisterQuests", CallAccess::Act),
+    ("drops.pickup", CallAccess::Act),
+    ("drops.pickupAll", CallAccess::Act),
+    ("drops.rejectAll", CallAccess::Act),
+    ("drops.rejectExcept", CallAccess::Act),
+    ("drops.add", CallAccess::Act),
+    ("drops.remove", CallAccess::Act),
+    ("drops.clear", CallAccess::Act),
+    ("drops.start", CallAccess::Act),
+    ("drops.stop", CallAccess::Act),
+    ("shops.load", CallAccess::Act),
+    ("shops.buyItem", CallAccess::Act),
+    ("inventory.toBank", CallAccess::Act),
+    ("bank.toInventory", CallAccess::Act),
+    ("bank.swap", CallAccess::Act),
+    ("bank.depositACMisc", CallAccess::Act),
+    ("skills.startAdvanced", CallAccess::Act),
+    ("skills.stop", CallAccess::Act),
+    ("boosts.getBoostId", CallAccess::Act),
+    ("boosts.useBoost", CallAccess::Act),
+];
+
+/// `method`'s access for `POST /call`; `None` when it isn't on [`CALLS`].
+pub fn call_access(method: &str) -> Option<CallAccess> {
+    CALLS
+        .iter()
+        .find(|(m, _)| *m == method)
+        .map(|(_, access)| *access)
+}
+
+/// The most items one agent `bank.depositACMisc` banks.
+pub const MAX_AC_MISC: i64 = 20;
+
+/// The helpers the agent started that outlive its call: the skill timer, the drop grabber and
+/// the registered quests' turn-ins. Its `/stop`, and the user's Stop, stop them; a run's start
+/// takes over those its end stops. No lock is held across a game call or a helper's stop.
+#[derive(Default)]
+pub struct Workers {
+    state: Mutex<WorkersState>,
+}
+
+/// The helpers, in [`Helper`] order.
+const HELPERS: [Helper; 3] = [Helper::Skills, Helper::Drops, Helper::Quests];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Helper {
+    Skills,
+    Drops,
+    Quests,
+}
+
+impl Helper {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Skills => "skills",
+            Self::Drops => "drops",
+            Self::Quests => "quests",
+        }
+    }
+
+    fn running(self, bot: &crate::Bot) -> bool {
+        match self {
+            Self::Skills => bot.skills.timer_running(),
+            Self::Drops => bot.drops.running(),
+            Self::Quests => !bot.quests.registered().is_empty(),
+        }
+    }
+
+    fn stop(self, bot: &crate::Bot) {
+        match self {
+            Self::Skills => bot.skills.stop(),
+            Self::Drops => bot.drops.stop(),
+            Self::Quests => bot.quests.unregister_all(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct WorkersState {
+    /// The agent's, by [`HELPERS`].
+    owned: [bool; 3],
+    /// Numbers the stops and take-overs in order: `last_stop` is the latest stop's,
+    /// `last_taken` each helper's latest take-over by a run (0: none yet).
+    seq: u64,
+    last_stop: u64,
+    last_taken: [u64; 3],
+}
+
+/// What one call starts (`Some(true)`) or stops (`Some(false)`), by [`HELPERS`].
+fn change_of(method: &str) -> [Option<bool>; 3] {
+    match method {
+        "skills.startAdvanced" => [Some(true), None, None],
+        "skills.stop" => [Some(false), None, None],
+        "drops.start" => [None, Some(true), None],
+        "drops.stop" => [None, Some(false), None],
+        // `/quest/register`: the quest runner, and the drop grabber it starts.
+        "quests.register" => [None, Some(true), Some(true)],
+        // The agent's quests end once none is left registered.
+        "quests.unregisterQuests" | "quests.abandon" => [None, None, Some(false)],
+        _ => [None; 3],
+    }
+}
+
+impl Workers {
+    /// Runs the agent's call `act`, which may start or stop a helper, and notes what it did. A
+    /// helper is the agent's when the call succeeded, it runs now and didn't before (the user's
+    /// isn't noted). A Stop while the call ran stops what it started; a run's start while it ran
+    /// keeps it the run's.
+    pub fn around<T, E>(
+        &self,
+        bot: &crate::Bot,
+        method: &str,
+        act: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let change = change_of(method);
+        if change == [None; 3] {
+            return act();
+        }
+        let (stopped_at, taken_at, was_owned) = {
+            let state = self.state.lock();
+            (state.last_stop, state.last_taken, state.owned)
+        };
+        let had = HELPERS.map(|h| h.running(bot));
+        let done = act()?;
+        let mut to_stop = Vec::new();
+        {
+            let mut state = self.state.lock();
+            for (i, helper) in HELPERS.into_iter().enumerate() {
+                // Started by this call: it didn't run before, or it was the agent's already (a
+                // second start, a second quest). One the user had running stays the user's.
+                let started = (!had[i] || was_owned[i]) && helper.running(bot);
+                match change[i] {
+                    Some(true) if started => {
+                        let taken = state.last_taken[i] != taken_at[i];
+                        let stopped = state.last_stop != stopped_at;
+                        if taken && state.last_taken[i] > state.last_stop {
+                            // A run started after any stop: the helper is the run's now.
+                        } else if stopped {
+                            to_stop.push(helper);
+                        } else if !taken {
+                            state.owned[i] = true;
+                        }
+                    }
+                    Some(false) if helper != Helper::Quests || !helper.running(bot) => {
+                        state.owned[i] = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for helper in to_stop {
+            helper.stop(bot);
+        }
+        Ok(done)
+    }
+
+    /// A run of `kind` started: it owns what its end stops (a script's: all three; Auto's: the
+    /// skills and drops; a snippet's: nothing yet), so the agent's `/stop` leaves those to it.
+    pub fn forget(&self, kind: crate::journal::RunKind) {
+        let taken: &[Helper] = match kind {
+            crate::journal::RunKind::Script => &HELPERS,
+            crate::journal::RunKind::Auto => &[Helper::Skills, Helper::Drops],
+            crate::journal::RunKind::Snippet => &[],
+        };
+        let mut state = self.state.lock();
+        state.seq += 1;
+        let seq = state.seq;
+        for helper in taken {
+            let i = *helper as usize;
+            state.owned[i] = false;
+            state.last_taken[i] = seq;
+        }
+    }
+
+    /// Stops the ones the agent started, and says which (`skills`, `drops`, `quests`).
+    pub fn stop(&self, bot: &crate::Bot) -> Vec<&'static str> {
+        let owned = {
+            let mut state = self.state.lock();
+            state.seq += 1;
+            state.last_stop = state.seq;
+            std::mem::take(&mut state.owned)
+        };
+        let mut stopped = Vec::new();
+        for (i, helper) in HELPERS.into_iter().enumerate() {
+            if owned[i] {
+                helper.stop(bot);
+                stopped.push(helper.name());
+            }
+        }
+        stopped
+    }
 }
 
 /// `/log` and `/events` give the agent the script log only: the debug log and the packets hold
@@ -122,6 +390,8 @@ pub struct AgentConfig {
     pub join_every_seconds: u32,
     /// Let the agent relog on the crowded servers.
     pub allow_crowded_servers: bool,
+    /// Let the agent buy shop items that cost Adventure Coins.
+    pub allow_ac_buy: bool,
 }
 
 impl Default for AgentConfig {
@@ -130,6 +400,7 @@ impl Default for AgentConfig {
             actions_per_minute: 20,
             join_every_seconds: 3,
             allow_crowded_servers: false,
+            allow_ac_buy: false,
         }
     }
 }
@@ -304,7 +575,7 @@ mod tests {
         let config = AgentConfig {
             actions_per_minute: 3,
             join_every_seconds: 3,
-            allow_crowded_servers: false,
+            ..AgentConfig::default()
         };
         assert!(budget.take(&config, true, at(0)).is_ok());
         let refused = budget.take(&config, true, at(1)).unwrap_err();
@@ -362,6 +633,123 @@ mod tests {
         };
         let body = serde_json::json!({ "reloginServer": "Twilly" });
         assert!(options_refusal(&quiet, body.as_object().unwrap(), &allowed).is_none());
+    }
+
+    #[test]
+    fn every_call_is_listed_once_and_none_loops_sells_or_sets_options() {
+        for (i, (method, _)) in CALLS.iter().enumerate() {
+            assert!(
+                CALLS[i + 1..].iter().all(|(m, _)| m != method),
+                "{method} twice"
+            );
+            let (module, name) = method.split_once('.').unwrap();
+            assert!(
+                !matches!(
+                    module,
+                    "kill"
+                        | "hunt"
+                        | "wait"
+                        | "send"
+                        | "flash"
+                        | "army"
+                        | "options"
+                        | "servers"
+                        | "handlers"
+                        | "config"
+                ),
+                "{method}"
+            );
+            assert!(
+                !name.starts_with("ensure") && !name.starts_with("sell") && name != "join",
+                "{method}"
+            );
+        }
+    }
+
+    fn bot() -> std::sync::Arc<crate::Bot> {
+        let root = std::env::temp_dir().join(format!(
+            "turu-unit-workers-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        crate::Bot::with_paths(crate::paths::Paths { root })
+    }
+
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The agent's registration of `id`, as `/quest/register` makes it.
+    fn register(bot: &std::sync::Arc<crate::Bot>, id: i64, during: impl FnOnce()) {
+        let _ = bot.agent_workers.around(bot, "quests.register", || {
+            during();
+            bot.quests.register(bot, &[(id, -1)]);
+            Ok::<(), ()>(())
+        });
+    }
+
+    #[test]
+    fn a_helper_started_again_while_the_agent_stops_is_stopped() {
+        let bot = bot();
+        register(&bot, 1, || {});
+        assert_eq!(bot.quests.registered(), [1]);
+        // A second quest while the agent's Stop runs: Stop ends the first, the call starts the
+        // runner again, and it's stopped as the call ends.
+        register(&bot, 2, || {
+            assert_eq!(bot.agent_workers.stop(&bot), ["drops", "quests"]);
+        });
+        assert!(bot.quests.registered().is_empty());
+        bot.drops.stop();
+    }
+
+    #[test]
+    fn a_run_started_after_a_stop_keeps_what_the_call_started() {
+        let bot = bot();
+        register(&bot, 1, || {
+            bot.agent_workers.stop(&bot);
+            bot.agent_workers.forget(crate::journal::RunKind::Script);
+        });
+        // The run's now: neither stopped nor the agent's.
+        assert_eq!(bot.quests.registered(), [1]);
+        assert!(bot.agent_workers.stop(&bot).is_empty());
+        bot.quests.unregister_all();
+        bot.drops.stop();
+    }
+
+    #[test]
+    fn the_agents_quests_end_when_none_is_left() {
+        let bot = bot();
+        let unregister = |id: i64| {
+            let _ = bot
+                .agent_workers
+                .around(&bot, "quests.unregisterQuests", || {
+                    bot.quests.unregister(&[id]);
+                    Ok::<(), ()>(())
+                });
+        };
+        register(&bot, 1, || {});
+        unregister(1);
+        // The user's quest afterwards isn't the agent's to stop.
+        bot.quests.register(&bot, &[(5, -1)]);
+        assert!(!bot.agent_workers.stop(&bot).contains(&"quests"));
+        assert_eq!(bot.quests.registered(), [5]);
+        bot.quests.unregister_all();
+        // One of two left: still the agent's.
+        register(&bot, 1, || {});
+        register(&bot, 2, || {});
+        unregister(1);
+        assert!(bot.agent_workers.stop(&bot).contains(&"quests"));
+        assert!(bot.quests.registered().is_empty());
+        bot.drops.stop();
+    }
+
+    #[test]
+    fn what_the_user_had_running_isnt_the_agents() {
+        let bot = bot();
+        bot.quests.register(&bot, &[(1, -1)]);
+        register(&bot, 2, || {});
+        assert!(!bot.agent_workers.stop(&bot).contains(&"quests"));
+        assert_eq!(bot.quests.registered().len(), 2);
+        bot.quests.unregister_all();
+        bot.drops.stop();
     }
 
     #[test]

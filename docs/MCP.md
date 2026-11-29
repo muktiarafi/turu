@@ -1,13 +1,14 @@
-# Turu's MCP server: an AI agent reading AQW
+# Turu's MCP server: an AI agent playing AQW
 
 `turu-mcp` lets an MCP client (Claude Code, Gemini CLI, Claude Desktop, ...) look at your
-character and plan through Turu: level, class and rank, bags, the map, quests and their
-requirements, and which scripts farm what. It's a small program the client starts over stdio. It
+character and plan through Turu (level, class and rank, bags, the map, quests and their
+requirements, which scripts farm what), and play by hand: move, take and turn in quests, pick up
+map items and drops, buy from shops with gold, bank, equip, use skills and boosts. It's a small program the client starts over stdio. It
 talks to a running Turu's control API with the **agent token**, so Turu itself decides what the
 agent may do (docs/HEADLESS.md, "Control API").
 
-This version only reads. Moving, quests, shops, hunts and running scripts come in later
-milestones (docs/AQW_MCP_PROPOSAL.md).
+Hunting monsters, enhancing, and running scripts as jobs come in later milestones
+(docs/AQW_MCP_PROPOSAL.md).
 
 Botting breaks AQW's rules and gets accounts banned, with or without an AI. Try it on an account
 you can lose.
@@ -83,6 +84,18 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `find_scripts` | `q`, `tag`, `map`, `category`, `limit`: scripts that farm what you're after. |
 | `script_info` | `path`, `download`: a script's description, maps, imports and options. |
 | `logs` | The script log's last lines (`last`, 50 by default), or the lines from `since` (the `next` of an earlier answer) to page through them all. |
+| `move_to` | `map` (with `cell`, `pad`) to join, `cell` alone to jump in this map, or `house`. |
+| `quests` | `action`: `active`, `accept`, `complete` (`count`, `reward`), `abandon`, `register` (turned in in the background), `unregister`; `id`. |
+| `drops` | `action`: `list`, `pickup` (`items`, else all), `reject` (all but `keep`), `whitelist` (picked up as they drop), `clear`. |
+| `get_map_item` | `id`, `quantity`: pick up a map item (`map_info` with `items` lists them). |
+| `equip` | `item`: an item or class, from the bank if needed, out of combat first. |
+| `bank` | `action`: `load`, `deposit` or `withdraw` an `item`, `deposit_ac_misc` (bank unused AC notes, items, resources and quest items, 20 at most). |
+| `shop` | `action`: `view`, `load` (`id`), `buy` (`item`, `quantity`, `shop_item_id`). |
+| `skills` | `action`: `list` the skill sets, `start` (`class`, `mode`; `equip` puts the class on first), `stop`. |
+| `boosts` | `action`: `status`, `use` (`kind`: Gold, Experience, Reputation, Class; from the inventory: withdraw one from the bank first). |
+| `settings` | `action`: `game`, `set_game`, `cbo`, `set_cbo` (`values`). |
+| `rest`, `exit_combat` | |
+| `stop` | Stop what the agent started: its run, the skills, the drop grabber, registered quests. Never yours. |
 
 Resources: `turu://status`, `turu://inventory`, and `turu://api` (Turu's script API,
 `bot/js/turu.ts`).
@@ -97,7 +110,11 @@ Turu enforces these, whatever the agent or this program does:
 
 - The agent token reaches only its routes; the debug and packet logs, the view models, updates
   and the scheduler aren't among them.
-- It can't act while you run something (your script, Auto, playlist) or during a relogin.
+- It can't act while you run something (your script, Auto, playlist) or during a relogin, and
+  its `stop` never stops yours. Your Stop ends what it started.
+- It makes at most 20 changes a minute, joins 3 s apart (`<data>/agent.json`).
+- It doesn't buy anything that costs Adventure Coins, sell, discard, send packets or run code of
+  its own, and never relogs on Twilly, Artix or Alteon.
 - It never sees a password: logins use the one Turu has.
 
 The limit: an agent that also has a shell running as your user can read the full `api-token`
@@ -105,5 +122,5 @@ from the data folder. To keep that out of reach, run Turu as another user or in 
 container, and give the agent only this server.
 
 Text from the game (item and quest names, log lines that quote chat) reaches the model. The
-server tells it such text is data, and nothing that spends, sells or runs code is on, so an
+server tells it such text is data, and nothing that spends AC, sells or runs code is on, so an
 instruction hidden in it has little to reach.

@@ -1047,6 +1047,11 @@ impl WorldFake {
                     self.queue(sim::sent(format!("%xt%zm%acceptQuest%{room}%{id}%")));
                 }
             }
+            "callGameFunction" if text(0) == "world.abandonQuest" => {
+                if let Some(id) = args.get(1).and_then(sim::num) {
+                    self.in_progress.lock().remove(&id);
+                }
+            }
             "callGameFunction" if text(0) == "world.tryQuestComplete" => {
                 if let Some(id) = args.get(1).and_then(sim::num) {
                     self.turn_in(id);
