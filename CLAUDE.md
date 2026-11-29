@@ -15,6 +15,9 @@ branches, setup, testing, pitfalls), `docs/ANDROID_PROPOSAL.md` (plan) and `docs
 (build, run); what of Turu's UI is native Android there, and why: `docs/ANDROID_NATIVE_UI.md`. Native
 windows on Android (Compose pages over view models, branch `native-ui`): `docs/NATIVE_UI_PROPOSAL.md`,
 "L4 and L5b so far" and its "Handover".
+The MCP server that lets an AI agent play AQW through Turu: `docs/AQW_MCP_HANDOVER.md` (start
+here: state, next milestone, how the work and its Gemini review loop are done, traps), and
+`docs/AQW_MCP_PROPOSAL.md` (design, milestones M0 to M7, measurements, review log).
 Turu Mas, the Android app on Adobe AIR: `docs/TURU_MAS.md` (build, release,
 license; how it came about: `docs/AIR_PROPOSAL.md`). Reference: `docs/VIBESKUA_SPEC.md` (VibeSkua's
 behaviour, Flash bridge, API and UI, surveyed from its source), `docs/SCRIPTING.md`

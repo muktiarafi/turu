@@ -1,7 +1,8 @@
 # An MCP server for Turu: letting an AI agent play AQW
 
-Status: proposal (2026-11-29), revision 3: two reviews by Gemini 4 Neon (High), and an
-implementation plan ("Milestones"). Nothing is built yet. What the review changed, and what it didn't, is at the end ("Review log").
+Status (2026-11-29): revision 3, two design reviews by Gemini 4 Neon (High), and an
+implementation plan ("Milestones"). M0, M1a and M1b are done and on `main`; M2 is next. Where
+the work stands and how to continue it: `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review log").
 
 ## The question
 
