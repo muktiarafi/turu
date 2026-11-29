@@ -1,8 +1,10 @@
 # An MCP server for Turu: letting an AI agent play AQW
 
-Status (2026-11-29): revision 3, two design reviews by Gemini 4 Neon (High), and an
-implementation plan ("Milestones"). M0, M1a and M1b are done and on `main`; M2 is next. Where
-the work stands and how to continue it: `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review log").
+Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and an
+implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
+still to do); M3a is next. Where the work stands and how to continue it:
+`docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
+log").
 
 ## The question
 
@@ -572,9 +574,54 @@ Tests, in a new `bot/tests/agent_scope.rs` and in `turu_shell`'s tests:
 Done when: those pass, the full-token behaviour is unchanged (the existing `control_api.rs`
 tests pass untouched), and HEADLESS.md and STATUS.md describe the agent token and the UI's Stop.
 
-### M2: read-only MCP (L)
+### M2: read-only MCP (L): built 2026-11-29, on `main`; live check to do
 
 An agent can describe the character, the bags, the map, a quest and the scripts for a goal.
+
+Built as planned (`bot/src/reads.rs`, `api_types/`, `mcp/`). What the plan left open:
+
+- **Hooks.** The repository and the map SWF reader are set for the process
+  (`reads::set_script_repo`, `set_map_item_scanner`, by the frontend's `start_api`); a bot's own
+  (`Bot::read_hooks`) win, so tests set theirs.
+- **`/quests`** loads every missing quest with one `world.showQuests` and waits up to 10 s in
+  all, not 20 s per quest as `ensureLoad`; at most 10 IDs a call. While anything runs it loads
+  nothing (the script's quest packets come first): those quests are `missing`, with a `note`.
+  Availability is decided from one read of the bags, membership and level, not per quest.
+  Rewards take their names from `oRewards` and their drop rates from `reward`, which has no
+  names.
+- **`/character`** is one `getMany` and one filtered read of the equipped items. Boosts are
+  listed by kind only: the unit of the game's `iBoost*` counters isn't checked yet. Item
+  descriptions (anyone's text) are left out of every reply. Drops waiting (the Observe table's
+  `status`) come with M3a's `drops`.
+- **`/quests/data`** takes `id` or `q`, never the whole index (at most 25 quests).
+- **`POST /cbo`** takes keys of letters, digits and `_`, and values on one line without `:`, so
+  no value can write another key. No CoreBots key chooses a server, so the relogin rule doesn't
+  reach it.
+- **A new code**, `fetch_failed` (502): a download the read needed failed. A file Turu couldn't
+  read or write is `internal`, a bad `POST /cbo` body `invalid_body`.
+- **Scripts.** `/scripts/info?download=1` is a change for the agent (lease, budget, `[agent]`
+  line). The index fetch and the downloads take the launch update's lock (`script-update`) and
+  Search Scripts' busy slot (`ScriptRepo::run_here`), so they never overlap either; a failed
+  fetch is tried again after 10 minutes, not a day. Files a download would write must stay in the
+  scripts folder once links are followed, checked before it runs. `repo.rs`, `cbo.rs` and
+  `map_items.rs` write through temporary files of their own process.
+- **`turu-mcp`** bounds each tool call to 150 s in all and ends it when the client cancels.
+
+Gemini 4 Neon (High) reviewed it in four rounds through `agy` until clean (the fourth on the last
+edits after round 3's clean verdict).
+
+- **Round 1** found reads with side effects nothing held back: `/scripts/info?download=1`
+  writing scripts as a read, `/quests` loading quests under a running script, and an empty map's
+  SWF downloaded again each time. It also found a failed index fetch that blocked retries for a
+  day, and an inventory read per quest. Reward names were lost (the game's `reward` has none), as
+  were `logs` lines read with `since`. Its claim that a desktop's tab clients get no hooks was
+  wrong: the shell starts them with `--api`.
+- **Round 2** found the new locks taken in the opposite order to Search Scripts' own tasks, and a
+  retry counted before the locks were held.
+- **`turu-mcp`**: the tools, the resources, `tab` naming a bot of the config (tab numbers wait for
+  M7). Its HTTP client has no TLS.
+- **Not done:** the live check through Claude Code on a made-up account. Instead, a test drives the
+  binary over stdio, both protocol openings, against a fake control API.
 
 - **Read routes:** `/character`, `/inventory` (never loads the bank itself), `/map`, and
   `/quests` (`ensureLoad` first).

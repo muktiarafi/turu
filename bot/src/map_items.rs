@@ -36,7 +36,18 @@ fn save(path: &Path, saved: &Saved) {
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir)?;
             }
-            fs::write(path, text)
+            // Through a file of this process's own: two tabs saving at once mustn't leave half a
+            // file.
+            static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let temp = path.with_extension(format!(
+                "{}-{}.tmp",
+                std::process::id(),
+                WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            fs::write(&temp, text)?;
+            fs::rename(&temp, path).inspect_err(|_| {
+                let _ = fs::remove_file(&temp);
+            })
         });
     if let Err(e) = written {
         tracing::warn!("Couldn't save {}: {e}", path.display());

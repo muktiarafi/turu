@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-29.
+what to read, how it was done and what to watch for. Updated 2026-11-30.
 
 ## Where it stands
 
@@ -11,8 +11,9 @@ what to read, how it was done and what to watch for. Updated 2026-11-29.
 | M0: spike and measurements | done; findings in the proposal's M0 section | (notes only) |
 | M1a: events and reads | done | `c2222ee29` |
 | M1b: the agent scope | done | `f58f737cf` |
-| **M2: read-only MCP** | **next** | |
-| M3a, M3b, M4, M5, M6, M7 | not started | |
+| M2: read-only MCP | done; live check to do (below) | `feat: Serve read-only MCP ...`, after `f91f8780a` |
+| **M3a: acting, direct** | **next** | |
+| M3b, M4, M5, M6, M7 | not started | |
 
 turu-scripts carries the `levelUp` type copy (`64b9267`, on its `main`).
 
@@ -47,20 +48,61 @@ turu-scripts carries the `levelUp` type copy (`64b9267`, on its `main`).
 docs/HEADLESS.md documents all of it for users: the "Control API" section and the `/events`
 table.
 
-## Next: M2
+## M2, built
 
-Read the proposal's M2 section; it is the plan. In short:
+What M2 added (the proposal's M2 section has the choices made and what each review round found):
 
-- **Read routes.** Add `/character`, `/inventory`, `/map`, `/quests`, `/quests/data`,
-  `/scripts/search`, `/scripts/info` and `/cbo`, and put each on `agent::ROUTES` (`Access::Read`,
-  or `Act` for `POST /cbo`).
-- **The `ScriptRepo` and map-item scanner hooks.** Both live in `turu_frontend` and need
-  registering into the control API.
-- **New crates.** `turu_api_types` and `turu_mcp` (binary `turu-mcp`, stdio, `rmcp` 3.12, the
-  official SDK from github.com/modelcontextprotocol/rust-sdk). Add both to the workspace and
-  to CI's fmt, clippy and nextest, plus a check that `turu_mcp` doesn't link `turu_bot`.
-- **Protocol.** Target 2026-07-28 (`server/discover`, `InputRequiredResult`); keep `initialize`
-  for older clients.
+- **Reads** (`bot/src/reads.rs`): `/character`, `/inventory`, `/map`, `/quests`, `/quests/data`,
+  `/scripts/search`, `/scripts/info`, `GET`/`POST /cbo`, on the agent's route list (`POST /cbo`
+  as a change). Tests: `bot/tests/reads.rs`.
+- **Types** (`api_types/`, crate `turu_api_types`): every new reply, `/status` and `/log`.
+- **`turu-mcp`** (`mcp/`, crate `turu_mcp`): seven read tools and three resources; the user
+  guide is docs/MCP.md. Tests: `mcp/tests/stdio.rs` runs the binary.
+- **CI** formats, lints and tests both crates, and checks `turu_mcp` links neither `turu_bot`
+  nor TLS. Turu Mas's own lockfile (`air/ane/rust/Cargo.lock`) has `turu_api_types` added.
+
+Gemini reviewed it in four rounds until `VERDICT: CLEAN` (the proposal's M2 section says what
+each round found).
+
+Left for M2: the live check on a made-up account on a quiet server, through Claude Code
+(`claude mcp add`, docs/MCP.md): the questions of the proposal's "Done when". Check on the way
+what only the game can tell, which the tests take on trust:
+
+- the unit of `objData.iBoost*` (`/character` lists boosts by kind until it's known);
+- `iCurCP` and `iCPToRank` in `/character`'s class;
+- `/map?items=1` on a map with items (the frontend's SWF reader through the hook);
+- `/map`'s cells (`map::cells`), and `/quests` loading a quest and reading `reward`'s rates.
+
+## Next: M3a
+
+Read the proposal's M3a section; it is the plan: `POST /call` for an allowlist of
+`api::dispatch` methods, the engine gaps it names (`quests.abandon`, a skill-set list,
+`bank.depositACMisc`, `shopItemId` when buying by name, the AC rule at buy time), and the act
+tools (`move_to`, `quests`, `drops`, `get_map_item`, `equip`, `bank`, `shop`, `skills`, `boosts`,
+`settings`, `rest`, `exit_combat`, `stop`). Branch `mcp-m3a` from `main`.
+
+Where M2 left the pieces it builds on:
+
+- **A route.** Add it to `control_api.rs`'s `ROUTES` table and its module doc table (every new
+  error `Code` too: `documents_every_error_code` checks), then to `agent::ROUTES` with its
+  `Access` (`Act` for anything that changes the game: the lease, the budget and the `[agent]`
+  line come with it in `agent_route`). A route that's a read for the user but writes for the
+  agent is special-cased at the top of `agent_route` (see `/scripts/info?download=1`). Keep
+  docs/HEADLESS.md's table and its agent "Routes" bullet in step.
+- **A reply.** A struct in `api_types/src/lib.rs` (camelCase, `Option` + `skip_serializing_if`
+  for what only some answers carry), built by the engine and read by `turu_mcp`. Tests read
+  replies back through `typed::<T>` in `bot/tests/reads.rs`, which fails when a field is lost.
+- **A tool.** In `mcp/src/server.rs`: an args struct (`JsonSchema`, doc comments become the
+  schema), a `#[tool]` method that wraps its work in `bounded(&ctx, ...)` (150 s deadline and
+  cancellation), and an answer through `answer(summary, body)` so `summary` comes first (never
+  through `json!`, which sorts keys). A summary function per reply in `mcp/src/summary.rs`.
+  `mcp/tests/stdio.rs` runs the binary against a fake control API: add the route to its
+  `reply` and the tool to `every_tool_and_resource_answers_summary_first`.
+- **The tools list.** The proposal says which tools are on by default and which are gated (M6);
+  M3a's are on by default, all through the engine's agent scope.
+- **A fake game for act tests.** `bot/tests/reads.rs`' `Game` is a small fake (paths, `getMany`,
+  `selectArrayObjects`, quests on `world.showQuests`). For moves, buys and banking the proposal
+  asks for the world fake (`bot/src/world_fake`, docs/REPLAY_TESTS_HANDOVER.md), not a tape.
 
 ## What M0 measured (decides M2's defaults)
 
@@ -76,18 +118,21 @@ Read the proposal's M2 section; it is the plan. In short:
 
 ## How the work is done here
 
-- **Branches.** One per milestone from `main` (`mcp-m2`, ...). The owner merged M1a and M1b by
-  fast-forward to `main`. Commit only when asked; push only when asked.
+- **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
+  by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7). Check every finding
-  in the code before acting on it.
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4). Check every
+  finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
+  so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
     folder with the diff and the last review> --print-timeout 1500s`.
   - **The prompt.** Name the files it may read (never the repository root's logs or txt files),
     say "edit nothing, run no shell commands", ask for ranked findings with file:line and a last
     line `VERDICT: CLEAN` or `VERDICT: CHANGES`.
   - **The diff.** Hand it as a file. List the paths explicitly, since the owner's own work may
-    be uncommitted in the same tree.
+    be uncommitted in the same tree. `git diff` leaves out new files: `git add -N` your own new
+    paths first, and `git reset -q -- <paths>` afterwards.
+  - **After a clean verdict**, edits still go to a short round on just them.
   - **Traps.** `agy -p` can return before its conversation finishes writing: wait until `agy
     conversations list` shows it idle (its title is "(untitled)" while active). Headless `agy`
     denies shell commands, file reads outside its workspace (add them with `--add-dir`) and MCP
@@ -95,9 +140,9 @@ Read the proposal's M2 section; it is the plan. In short:
 - **Measuring Claude Code.** Run `claude -p` with `env -i HOME="$HOME" PATH="$PATH" USER="$USER"`,
   so the desktop session's variables don't leak in. It uses `~/.claude`'s login, which the owner
   confirmed is their personal account; check `claude auth status` first, and don't use another.
-- **Checks before a milestone is done.** `cargo nextest run -p turu_bot`, `-p turu_shell`, `cargo
-  test -p turu_frontend --no-default-features`, `cargo fmt --check` on the three crates, and the
-  clippy command in CLAUDE.md with no warnings.
+- **Checks before a milestone is done.** `cargo nextest run -p turu_bot -p turu_shell -p
+  turu_api_types -p turu_mcp`, `cargo test -p turu_frontend --no-default-features`, `cargo fmt
+  --check` on those crates, and the clippy command in CLAUDE.md with no warnings.
 - **Push.** Over HTTPS with gh's credential helper (SSH is refused in sessions), turu-scripts
   first:
   `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c
@@ -105,6 +150,17 @@ Read the proposal's M2 section; it is the plan. In short:
 
 ## Traps met so far
 
+- **Search Scripts' locks.** Take `ScriptRepo`'s busy slot (`run_here`, `spawn`) before the
+  `script-update` lock other processes share, never the other way round.
+- **Reads that reach past the game** (downloads, quest loads) need their own throttle: the
+  lease covers only changes. `/scripts/info?download=1` is answered as a change for the agent.
+- **Fakes resolve less than the game.** The real `getMany` reads nested paths
+  (`world.questTree.<id>.reward`); a test fake must too (`resolve` in `bot/tests/reads.rs`), or a
+  read looks empty in tests only.
+- **The game's quest `reward` has no names** (only `ItemID`, `iQty`, `iRate`): names come from
+  `oRewards`.
+- **`shared_job::run_once` stamps `.done` even when its job failed**: don't use it for something
+  that must be retried.
 - **Staging part of a file.** When the owner has uncommitted work in a file you also changed
   (STATUS.md), stage only your hunks, then read the staged file (`git show :docs/STATUS.md`)
   before committing. Splitting hunks with `--unidiff-zero` garbled a paragraph once.

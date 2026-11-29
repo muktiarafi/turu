@@ -34,6 +34,7 @@ Turu builds on **ruffle-aqw** (`ruffle/`, submodule `muktiarafi/ruffle-aqw`, bra
 |---|---|
 | `bot/` | crate `turu_bot`: the engine. No dependency on Ruffle or the app crate. TLS is a feature (`native-tls` default, `rustls-tls`). |
 | `bot/js/turu.ts` | **The script API contract** (runtime + types, embedded). Rust implements each `"module.method"` it calls in `bot/src/api/<module>.rs`. Change both sides together. |
+| `api_types/`, `mcp/` | crates `turu_api_types` (the control API's replies as serde types, shared by the engine and the MCP server) and `turu_mcp` (binary `turu-mcp`: the MCP server over stdio, on the control API's agent token; docs/MCP.md). `turu_mcp` never depends on `turu_bot` (CI checks). |
 | `host/` | crate `turu_host`: Turu's own host SWF, `turu.swf`, the default (`docs/HOST_SWF_PROPOSAL.md`): its AS3 (`as3/`, package `turu.host`, written from `docs/VIBESKUA_SPEC.md`, not from VibeSkua's source) and its build with Ruffle's `asc.jar`. Rebuild and commit `bot/assets/turu.swf` after changing `as3/`; CI checks they match. |
 | `app/` | crate `turu`: the app. Started from ruffle-aqw's `desktop/` (Ruffle's frontend + Mugetsu's changes, marked `AQW build:`); Turu's code is the rest. |
 | `shell/` | crate `turu_shell`: the shells' logic without a window (docs/NATIVE_UI_PROPOSAL.md, L1). Android's: `slots::SlotShell`, the tab list over the slots (`android/src/slot_shell.rs` carries out its actions; Android takes the crate with `default-features = false`). The desktop's (the default `desktop` feature): the tabs' clients started and restarted, the tab list, Grid View, the clients' pictures on the shell's GPU and their pacing, the dialog queue, updates, Army launches, the monitor's peers. `app/src/shell.rs` is its winit front (the window, its GPU choice, input, rfd); the front carries out the `Action`s the shell returns. Takes `turu_frontend` without `ruffle`; tested with a fake client (`tests/shell.rs`). |
@@ -68,9 +69,10 @@ cargo build -p turu --no-default-features --features software_video,external_vid
 ./target/debug/turu                      # starts turu.swf -> AQW; log in with the game's own screen
 cargo nextest run -p turu_bot            # engine + script runtime tests (fake Flash host): ~25 s, `cargo test` ~30 s (see below)
 cargo nextest run -p turu_shell          # the desktop shell's logic with fake clients, no window: a few seconds
+cargo nextest run -p turu_api_types -p turu_mcp   # the MCP server: the binary over stdio against a fake control API
 cargo run -p turu_host                   # rebuild bot/assets/turu.swf from host/as3 (Java); `-- --check` as CI
 cargo test -p turu -p turu_frontend -p turu_egui --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen   # app + bot windows (see STATUS.md); cargo test here, not nextest (see below)
-cargo clippy -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu --all-targets --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen -- -D warnings -A clippy::redundant_clone   # see STATUS.md
+cargo clippy -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu -p turu_api_types -p turu_mcp --all-targets --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen -- -D warnings -A clippy::redundant_clone   # see STATUS.md
 cd android && ./gradlew assembleDebug   # Android APK (SDK, NDK 27, cargo-ndk: docs/ANDROID.md)
 cd android && ./gradlew :app:testDebugUnitTest   # the generated Kotlin types decode every model's view as Rust writes it
 air/app/build.sh --no-install           # Turu Mas APK (AIR SDK, JDK 17: docs/TURU_MAS.md)
@@ -87,7 +89,7 @@ Install it with `brew install cargo-nextest` or `cargo install cargo-nextest --l
 it, use `cargo test`. Keep `cargo test` for the app and frontend on macOS: the system checks each
 newly built test program at launch, and nextest launches one per test (over 100 s against
 seconds).
-CI runs all five crates (`turu_bot`, `turu`, `turu_frontend`, `turu_egui`, `turu_shell`) in one `cargo nextest run --profile ci` (ci.yml).
+CI runs all seven crates (`turu_bot`, `turu`, `turu_frontend`, `turu_egui`, `turu_shell`, `turu_api_types`, `turu_mcp`) in one `cargo nextest run --profile ci` (ci.yml).
 
 Release builds: Mugetsu's `../mugetsu/source/build-*.sh` flow (dist profile, PGO) applies;
 on macOS the feature set above is the one Mugetsu uses (Metal, fontconfig loaded at runtime).

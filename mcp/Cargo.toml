@@ -1,0 +1,26 @@
+[package]
+name = "turu_mcp"
+description = "Turu's MCP server: lets an AI agent read and play AQW through Turu's control API"
+authors.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+version.workspace = true
+
+[[bin]]
+name = "turu-mcp"
+path = "src/main.rs"
+
+# Not `turu_bot`: the engine would bring QuickJS, oxc, hyper and the keychain into a small stdio
+# server. CI checks it stays out (`cargo tree -p turu_mcp`).
+[dependencies]
+turu_api_types = { path = "../api_types" }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io", "macros", "schemars"] }
+schemars = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "time"] }
+# Plain HTTP to the control API on this machine (or through an SSH tunnel): no TLS.
+reqwest = { workspace = true, features = ["json"] }
+
+[lints]
+workspace = true

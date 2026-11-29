@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 
 /// The old dodge and boss gear keys and their current names (C# `MigrateCBOKeys`).
-const MIGRATIONS: [(&str, &str); 12] = [
+pub(crate) const MIGRATIONS: [(&str, &str); 12] = [
     ("HelmDodgeSelect", "Helm3Select"),
     ("ArmorDodgeSelect", "Armor3Select"),
     ("CapeDodgeSelect", "Cape3Select"),
@@ -82,5 +82,16 @@ fn write_lines(path: &Path, lines: &[String]) -> io::Result<()> {
     }
     let mut text = lines.join("\n");
     text.push('\n');
-    fs::write(path, text)
+    // Through a file of this process's own, so a script starting meanwhile never reads half a
+    // file.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = path.with_extension(format!(
+        "{}-{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::write(&temp, text)?;
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }

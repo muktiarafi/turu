@@ -286,6 +286,14 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /map/house` | | Join your house. |
 | `POST /quest/register` | `id`, `reward` | Register a quest to accept and turn in. |
 | `GET /gear`, `POST /bank/load` | `stop` for the bank | Inventory and bank. |
+| `GET /character` | | The character in two game calls: level, XP, gold, HP and MP, member, class and rank, equipped items, factions, boosts on, `runs`. |
+| `GET /inventory` | `container` (`inventory`, `temp`, `house`, `bank`, `all`), `q` (name or ID) | Each container's slots, used, items (at most 300) and how many matched. The bank's items only once it was loaded this session: this never loads it. |
+| `GET /map` | `players`, `items` | The map and room, your cell and pad, the cells, the monsters by cell, the player count; the names with `players=1`; with `items=1` the map's items, read from its file (downloaded once if the game hasn't it). |
+| `GET /quests` | `id` (up to 10, comma-separated) | Those quests, loaded into the game first when nothing runs (up to 10 s; else `note` says why some are `missing`), else the quests in progress: in progress, completable, unlocked, done before, done today, available, and what you have of each requirement. |
+| `GET /quests/data` | `id` or `q` | The game's quest data (`QuestData.json`) by ID or name: up to 25, with rewards and rates, gold, XP, what's needed to accept. Downloads the file the first time it's missing (about 20 MB, one bot at a time). |
+| `GET /scripts/search` | `q`, `tag`, `map`, `category`, `limit` (20, at most 100) | Search Scripts' scripts passing every filter. Fetches the index when it's over a day old. |
+| `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
+| `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
 | `POST /equip` | `item` (name or ID), `stop` | Equip an item. |
 | `POST /auto/attack`, `/auto/hunt`, `/auto/stop` | `class`, `mode` (Base), `maps` | Auto Attack / Hunt. |
 | `GET /scheduler` | | The playlist. |
@@ -304,10 +312,13 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 time) is for an AI agent, through Turu's MCP server (docs/AQW_MCP_PROPOSAL.md). The engine
 holds it to rules the full token doesn't have (`bot/src/agent.rs`):
 
-- **Routes.** Only these: `/status`, `/log` and `/events` (the script log only), `/gear`, `GET`
-  and `POST` `/game/options` and `/script/options`, `/script/load`, `/script/start`, `/login`,
-  `/map/join`, `/player/goto`, `/map/house`, `/quest/register`, `/equip`, `/bank/load`,
-  `/auto/attack`, `/auto/hunt`, `/stop`, `/tabs`. Anything else answers 403 `not_allowed`, and
+- **Routes.** Only these: `/status`, `/log` and `/events` (the script log only), `/gear`, the
+  reads (`/character`, `/inventory`, `/map`, `/quests`, `/quests/data`, `/scripts/search`,
+  `/scripts/info`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
+  `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
+  `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/stop`,
+  `/tabs`. The reads answer any time, a paused script's included; `POST /cbo` and
+  `/scripts/info?download=1` (it writes scripts) are changes. Anything else answers 403 `not_allowed`, and
   so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
   (`path`, or the loaded script `/script/start` would run), and `configure=1` is ignored: no
   Script Options window.
@@ -345,7 +356,7 @@ the logins, where the player is for the moves, the playlist for `/scheduler/*`. 
 `login_under_way`, `game_not_running`, `game_timeout`, ...), not on the message. A refused
 command answers 409, 503 means the game isn't running (still loading, or closing), 504 that it
 didn't answer in time, and a wrong method 405 with an `Allow` header. Yes/no parameters (`stop`,
-`configure`, `reset`, `slow`) take `1` or `true`. Playlist paths in `/scheduler/load?path=` and
+`configure`, `reset`, `slow`, `players`, `items`, `download`) take `1` or `true`. Playlist paths in `/scheduler/load?path=` and
 `/scheduler/save?path=` are relative to the data folder's `playlists` folder, or absolute inside
 the data folder.
 

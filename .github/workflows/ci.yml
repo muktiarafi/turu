@@ -68,6 +68,10 @@ jobs:
       - name: Check the bot engine's formatting
         run: cargo fmt -p turu_bot --check
 
+      # The control API's replies and the MCP server (docs/AQW_MCP_PROPOSAL.md).
+      - name: Check the MCP server's formatting
+        run: cargo fmt -p turu_api_types -p turu_mcp --check
+
       # turu_shell has its own rustfmt.toml (max_width = 120).
       - name: Check the shell library's formatting
         run: cargo fmt -p turu_shell --check
@@ -191,10 +195,24 @@ jobs:
           # Android's app takes only its slots (`SlotShell`), without the desktop shell.
           cargo check --locked -p turu_shell --no-default-features --all-targets
 
+      # The MCP server is a small stdio program over the control API (docs/AQW_MCP_PROPOSAL.md):
+      # it reads the replies' types, never the engine (QuickJS, oxc, hyper, the keychain), and
+      # speaks plain HTTP to Turu, so it links no TLS.
+      - name: Keep the MCP server off the engine
+        run: |
+          cargo tree --locked -p turu_mcp -e normal --prefix none > "$RUNNER_TEMP/mcp-tree.txt"
+          found=$(grep -E '^(turu_bot|rquickjs|oxc|keyring|native-tls|openssl|rustls) ' \
+            "$RUNNER_TEMP/mcp-tree.txt" | sort -u || true)
+          if [ -n "$found" ]; then
+            echo "::error::turu_mcp depends on $found"
+            exit 1
+          fi
+
       # redundant_clone is allowed as in CLAUDE.md: it flags clones that are needed.
       - name: Clippy
         run: |
-          cargo clippy --locked -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu --all-targets \
+          cargo clippy --locked -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu \
+            -p turu_api_types -p turu_mcp --all-targets \
             --no-default-features --features "$FEATURES" -- -D warnings -A clippy::redundant_clone
 
   # turu_android is empty off Android, so the Clippy job above never sees it: checked here for
@@ -320,6 +338,7 @@ jobs:
       - name: Test the bot engine, the app and the frontend
         run: |
           cargo nextest run --locked --profile ci -p turu_bot -p turu -p turu_frontend -p turu_egui -p turu_shell \
+            -p turu_api_types -p turu_mcp \
             --no-default-features --features "$FEATURES"
 
       - uses: actions/setup-node@v5

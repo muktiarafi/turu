@@ -1316,6 +1316,10 @@ pub fn start_api() {
     // The view models a native shell's screens read (`crate::models`).
     crate::models::register();
     if let Some((addr, token)) = api_settings() {
+        // What the reads (`/scripts/*`, `/map?items=1`) need from here: Search Scripts'
+        // repository and the map SWF reader.
+        turu_bot::reads::set_script_repo(script_repo().clone());
+        turu_bot::reads::set_map_item_scanner(&crate::map_items::scan);
         let started =
             token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, with_agent_token(token)));
         report_api(started);

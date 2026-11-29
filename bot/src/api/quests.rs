@@ -693,7 +693,7 @@ fn game_int(bot: &Bot, path: &str, args: Vec<crate::FlashArg>) -> BotResult<i64>
 }
 
 /// VibeSkua `IsDailyComplete`: `world.getAchievement(field, index) > 0`.
-fn daily_complete(bot: &Bot, quest: &Quest) -> BotResult<bool> {
+pub(crate) fn daily_complete(bot: &Bot, quest: &Quest) -> BotResult<bool> {
     Ok(game_int(
         bot,
         "world.getAchievement",
@@ -701,16 +701,22 @@ fn daily_complete(bot: &Bot, quest: &Quest) -> BotResult<bool> {
     )? > 0)
 }
 
+/// The quest chain's value at `quest`'s slot (`world.getQuestValue`); `None` without a slot.
+pub(crate) fn chain_value(bot: &Bot, quest: &Quest) -> BotResult<Option<i64>> {
+    if quest.slot < 0 {
+        return Ok(None);
+    }
+    game_int(bot, "world.getQuestValue", vec![quest.slot.into()]).map(Some)
+}
+
 /// VibeSkua `IsUnlocked`: the chain value reached `value - 1` (or the quest has no slot).
 fn unlocked(bot: &Bot, quest: &Quest) -> BotResult<bool> {
-    Ok(quest.slot < 0
-        || game_int(bot, "world.getQuestValue", vec![quest.slot.into()])? >= quest.value - 1)
+    Ok(chain_value(bot, quest)?.is_none_or(|v| v >= quest.value - 1))
 }
 
 /// VibeSkua `HasBeenCompleted`: the chain value reached `value`.
 fn completed_before(bot: &Bot, quest: &Quest) -> BotResult<bool> {
-    Ok(quest.slot < 0
-        || game_int(bot, "world.getQuestValue", vec![quest.slot.into()])? >= quest.value)
+    Ok(chain_value(bot, quest)?.is_none_or(|v| v >= quest.value))
 }
 
 /// VibeSkua `IsAvailable`: not done today, unlocked, membership, level, class points,
@@ -722,19 +728,36 @@ pub fn is_available(bot: &Bot, id: i64) -> BotResult<bool> {
     if daily_complete(bot, &quest)? || !unlocked(bot, &quest)? {
         return Ok(false);
     }
-    if quest.upgrade
-        && bot
+    // Read only for a member quest, as before: scripts ask in loops.
+    let member = !quest.upgrade
+        || bot
             .flash
             .get_or::<i64>("world.myAvatar.objData.iUpgDays", -1)?
-            < 0
-    {
+            >= 0;
+    if !member {
         return Ok(false);
     }
-    if bot
+    let level = bot
         .flash
-        .get_or::<i64>("world.myAvatar.dataLeaf.intLevel", 0)?
-        < quest.level
-    {
+        .get_or::<i64>("world.myAvatar.dataLeaf.intLevel", 0)?;
+    may_accept(bot, &quest, member, level, None)
+}
+
+/// The rest of [`is_available`], from what's read already (the control API's `/quests` reads
+/// them once for every quest): membership, level, class points, faction reputation and the
+/// accept requirements in `inv`. Without `inv`, the inventory is read only when the cheaper
+/// checks pass and the quest has accept requirements.
+pub(crate) fn may_accept(
+    bot: &Bot,
+    quest: &Quest,
+    member: bool,
+    level: i64,
+    inv: Option<&[crate::models::ItemBase]>,
+) -> BotResult<bool> {
+    if quest.upgrade && !member {
+        return Ok(false);
+    }
+    if level < quest.level {
         return Ok(false);
     }
     if quest.required_class_id > 0
@@ -755,11 +778,21 @@ pub fn is_available(bot: &Bot, id: i64) -> BotResult<bool> {
     {
         return Ok(false);
     }
-    let inv = inventory::items(bot, Container::Inventory)?;
+    if quest.accept_requirements.is_empty() {
+        return Ok(true);
+    }
+    let read;
+    let inv = match inv {
+        Some(inv) => inv,
+        None => {
+            read = inventory::items(bot, Container::Inventory)?;
+            &read
+        }
+    };
     Ok(quest
         .accept_requirements
         .iter()
-        .all(|r| inventory::contains_in(&inv, NameOrId::Name(&r.name), r.quantity)))
+        .all(|r| inventory::contains_in(inv, NameOrId::Name(&r.name), r.quantity)))
 }
 
 /// VibeSkua `UpdateQuest(id)`: tells the client (a fake `updateQuest` packet) that the

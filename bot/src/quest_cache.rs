@@ -388,13 +388,20 @@ impl QuestData {
 /// The cache file's quests; none when there is no file (VibeSkua `GetFromFileAsync`).
 pub fn read(path: &Path) -> io::Result<Vec<QuestData>> {
     match fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => Ok(Vec::new()),
-        Ok(text) => serde_json::from_str::<Option<Vec<QuestData>>>(&text)
-            .map(Option::unwrap_or_default)
-            .map_err(io::Error::other),
+        Ok(text) => parse(&text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// The cache file's text as quests; none when it's empty.
+pub fn parse(text: &str) -> io::Result<Vec<QuestData>> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Option<Vec<QuestData>>>(text)
+        .map(Option::unwrap_or_default)
+        .map_err(io::Error::other)
 }
 
 /// The cache file's quest IDs and names, in file order (what the Loader lists).
@@ -416,9 +423,18 @@ pub fn write(path: &Path, quests: &[QuestData]) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(quests).map_err(io::Error::other)?;
-    let temp = path.with_extension("json.tmp");
+    // A name of its own per write: two bots (or a bot and the Loader) writing at once mustn't
+    // write into each other's temporary file.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = path.with_extension(format!(
+        "json.{}-{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::write(&temp, text)?;
-    fs::rename(&temp, path)
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 /// `fetched` with the `existing` quests it lacks, sorted by ID: a quest loaded again replaces

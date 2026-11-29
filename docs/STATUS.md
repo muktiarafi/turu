@@ -316,7 +316,15 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   the web monitor's, `/script/stop`) also ends a snippet or Auto the agent holds, and its script
   an auto-relogin holds (then not restarted). The web monitor doesn't show whose a run is yet
   (M7's agent badge). A desktop shell
-  forwards the agent's requests to a tab with that tab's own agent token. The routes act on
+  forwards the agent's requests to a tab with that tab's own agent token. Aggregated reads
+  (`bot/src/reads.rs`, typed in the `turu_api_types` crate, as `/status` and `/log` now are):
+  `/character` (two game calls), `/inventory` (never loads the bank), `/map` (map items through
+  the frontend's SWF reader), `/quests` (loads the quests first), `/quests/data` (the quest data
+  as a compact index, downloaded once when missing), `/scripts/search` and `/scripts/info` (the
+  repository the frontend registers; the index is fetched when over a day old, also headless) and
+  `GET`/`POST /cbo`. `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
+  these, with the agent token: read-only tools so far (AQW_MCP_PROPOSAL.md, M2). Not yet checked
+  live through an MCP client on a game account. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).

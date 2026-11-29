@@ -37,6 +37,15 @@
 //! | `POST /map/house` | Go to your house. |
 //! | `POST /quest/register?id=[&reward=]` | Accept and turn in a quest in the background (`bot.quests.registerQuests`). |
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
+//! | `GET /character` | The character in two game calls (`crate::reads`): `username`, `level`, `xp`, `xpToLevel`, `gold`, `health`, `maxHealth`, `mana`, `maxMana`, `member`, `map`, `cell`, `class` (`name`, `rank`, `points`, `pointsToRank`), `equipped` (items), `factions` (`id`, `name`, `rank`, `rep`, `remainingRep`), `boosts` on (`gold`, `xp`, `rep`, `class`) and `runs`. Items here and below are `id`, `name`, `quantity`, `maxStack`, `category`, `equipped`, `member`, `ac`, `temp`, `enhancementLevel`. |
+//! | `GET /inventory[?container=][&q=]` | `inventory`, `temp`, `house` and `bank` (or the one `container` names), each with `slots` (none for temp), `used`, `items` (those whose name contains `q`, or with ID `q`; at most 300) and `matched`. The bank's `loaded` says whether it was loaded this session: its items are empty until then, and this never loads it. |
+//! | `GET /map[?players=1][&items=1]` | `map`, `room`, `cell`, `pad`, `cells`, `monsters` by cell (`id`, `mapId`, `name`, `level`, `hp`, `maxHp`, `alive`), `playerCount`; the players' names with `players=1`; with `items=1` the map's items (`id`, `questId`) read from its SWF, which may be downloaded once, or `mapItemsError`. |
+//! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) and `note` (why some weren't loaded: something runs). |
+//! | `GET /quests/data?id=\|q=` | Quests of the game's quest data (`QuestData.json`, downloaded the first time it's missing, one bot at a time) by ID or by name: `quests` (at most 25: `id`, `name`, `level`, `member`, `once`, `gold`, `xp`, the class and faction needed, `requirements`, `acceptRequirements`, `rewards` with their `rate`), `matched`, `total`, `downloaded`. |
+//! | `GET /scripts/search[?q=][&tag=][&map=][&category=][&limit=]` | Search Scripts' scripts (not the libraries) passing every filter, best first: `scripts` (`path`, `name`, `description` cut short, `tags`, `status`: `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local`, `removed`), `matched`, the index's `commit` and `fetched`. `limit` 20, at most 100. Fetches the index when it's over a day old. |
+//! | `GET /scripts/info?path=[&download=1]` | One script (`path` in the scripts folder): as a search row, with `maps`, `deps` and `options` (`categories` and the rest as `GET /script/options` answers them, read by running only the script's top level in a runtime of its own, where bot calls fail), or `optionsNote` when they couldn't be read (not downloaded: `download=1` downloads it with what it imports; for the agent token that's a change, under its lease and budget). |
+//! | `GET /cbo` | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`): `username`, `file`, `exists`, `entries` (`Key`: `Value`). |
+//! | `POST /cbo` | Body `{"Key": value}`: set those keys (a string, number or boolean on one line without `:`; `null` or `""` removes it), all or none; answers as `GET`. CoreBots reads them when a script starts. |
 //! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed: the `EquipReport`. |
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
@@ -61,8 +70,9 @@
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
-//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`) take `1` or `true`, `0` or
-//! `false`; anything else, like a number parameter that isn't one, answers 400.
+//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`, `players`, `items`, `download`)
+//! take `1` or `true`, `0` or `false`; anything else, like a number parameter that isn't one,
+//! answers 400.
 //!
 //! A failure is `{"error": "<for people>", "code": "<for programs>"}`:
 //!
@@ -100,6 +110,7 @@
 //! | `backing_off` | 429 | Agent token: its last run failed quickly; no run starts before `retryAfter` seconds. |
 //! | `game_error` | 500 | The game call failed. |
 //! | `internal` | 500 | Something failed in Turu (a file it couldn't write, ...). |
+//! | `fetch_failed` | 502 | What the route reads couldn't be downloaded (the quest data, a script, the scripts' index). |
 //! | `not_supported` | 501 | This client can't do it (update itself). |
 //! | `game_not_running` | 503 | The game isn't running: not loaded yet, or the app is closing. |
 //! | `no_tabs` | 503 | There's no tab. |
@@ -126,7 +137,7 @@ use crate::log::LogKind;
 use crate::monitor::hub::{PeerSource, Peers, Source, Sources};
 use crate::script::options::ScriptOptions;
 use crate::script::{OptionsSource, ScriptOptionsState};
-use crate::{Bot, BotError, butler, gear};
+use crate::{Bot, BotError, butler, gear, reads};
 use http_body_util::channel::Channel;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
@@ -517,12 +528,13 @@ enum Code {
     ReloginServer,
     RateLimited,
     BackingOff,
+    FetchFailed,
 }
 
 impl Code {
     /// Every code, for the test that the table above lists each.
     #[cfg(test)]
-    const ALL: [Code; 36] = [
+    const ALL: [Code; 37] = [
         Code::MissingParameter,
         Code::InvalidParameter,
         Code::InvalidBody,
@@ -559,6 +571,7 @@ impl Code {
         Code::ReloginServer,
         Code::RateLimited,
         Code::BackingOff,
+        Code::FetchFailed,
     ];
 
     fn status(self) -> u16 {
@@ -587,6 +600,7 @@ impl Code {
             Code::BodyTooLarge => 413,
             Code::RateLimited | Code::BackingOff => 429,
             Code::GameError | Code::Internal => 500,
+            Code::FetchFailed => 502,
             Code::NotSupported => 501,
             Code::GameNotRunning | Code::NoTabs => 503,
             Code::GameTimeout => 504,
@@ -631,6 +645,7 @@ impl Code {
             Code::ReloginServer => "relogin_server",
             Code::RateLimited => "rate_limited",
             Code::BackingOff => "backing_off",
+            Code::FetchFailed => "fetch_failed",
         }
     }
 }
@@ -1200,8 +1215,16 @@ impl Req<'_> {
 
 type Handler = fn(&Req) -> Reply;
 
-/// The yes/no parameters: `1` or `true`, `0` or `false`.
-const FLAGS: [&str; 4] = ["stop", "configure", "reset", "slow"];
+/// The yes/no parameters: `1` or `true`, `0` or `false` (the module's doc lists them).
+const FLAGS: [&str; 7] = [
+    "stop",
+    "configure",
+    "reset",
+    "slow",
+    "players",
+    "items",
+    "download",
+];
 
 /// A path and what answers each method on it.
 struct Route {
@@ -1335,6 +1358,56 @@ static ROUTES: &[Route] = &[
             Err(e) => gear_error(e),
         }
     }),
+    Route::get("/character", |r| read(reads::character(r.bot))),
+    Route::get("/inventory", |r| {
+        let which = r.query("container").unwrap_or_default();
+        let Some(which) = reads::Which::parse(&which) else {
+            return error(
+                Code::InvalidParameter,
+                format!("container is inventory, temp, house, bank or all, not {which}"),
+            );
+        };
+        read(reads::inventory(r.bot, &which, r.query("q").as_deref()))
+    }),
+    Route::get("/map", |r| {
+        read(reads::map(r.bot, r.flag("players"), r.flag("items")))
+    }),
+    Route::get("/quests", |r| match ids(r) {
+        Ok(ids) => read(reads::quests(r.bot, &ids)),
+        Err(e) => e,
+    }),
+    Route::get("/quests/data", |r| match ids(r) {
+        Ok(ids) => read(reads::quest_index(
+            &r.bot.paths,
+            &crate::quest_cache::HttpSource::from_env(),
+            &ids,
+            r.query("q").as_deref(),
+        )),
+        Err(e) => e,
+    }),
+    Route::get("/scripts/search", |r| {
+        let limit = match r.number::<usize>("limit") {
+            Ok(limit) => limit.unwrap_or(turu_api_types::ScriptSearch::DEFAULT_LIMIT),
+            Err(e) => return e,
+        };
+        let filter = reads::ScriptFilter {
+            q: r.query("q"),
+            tag: r.query("tag"),
+            map: r.query("map"),
+            category: r.query("category"),
+            limit,
+        };
+        read(reads::script_search(r.bot, &filter))
+    }),
+    Route::get("/scripts/info", |r| match r.query("path") {
+        Some(path) => read(reads::script_info(r.bot, &path, r.flag("download"))),
+        None => error(Code::MissingParameter, "path is missing"),
+    }),
+    Route::both(
+        "/cbo",
+        |r| read(reads::cbo(r.bot)),
+        |r| read(reads::set_cbo(r.bot, r.body)),
+    ),
     Route::post("/auto/attack", |r| start_auto(r, AutoMode::Attack)),
     Route::post("/auto/hunt", |r| start_auto(r, AutoMode::Hunt)),
     Route::post("/auto/stop", |r| {
@@ -1503,6 +1576,14 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             .map(|(_, v)| v.into_owned())
             .filter(|v| !v.is_empty())
     };
+    // A read that downloads scripts into the scripts folder changes what runs next: under the
+    // lease and the budget, as a change.
+    let access =
+        if path == "/scripts/info" && matches!(given("download").as_deref(), Some("1" | "true")) {
+            Access::Act
+        } else {
+            access
+        };
     if path == "/log"
         && let Some(kind) = given("type")
         && !agent::log_allowed(&kind)
@@ -1777,6 +1858,48 @@ fn route(bot: &Arc<Bot>, scope: Scope, method: &str, path_and_query: &str, body:
     }
 }
 
+/// A read's answer (`crate::reads`), or what went wrong.
+fn read<T: serde::Serialize>(result: Result<T, reads::ReadError>) -> Reply {
+    match result {
+        Ok(reply) => match serde_json::to_value(reply) {
+            Ok(body) => ok(body),
+            Err(e) => error(Code::Internal, e.to_string()),
+        },
+        Err(reads::ReadError::NotLoggedIn) => error(Code::NotLoggedIn, "not logged in"),
+        Err(reads::ReadError::Invalid(e)) => error(Code::InvalidParameter, e),
+        Err(reads::ReadError::NoScript(e)) => error(Code::NoScript, e),
+        Err(reads::ReadError::InvalidBody(e)) => error(Code::InvalidBody, e),
+        Err(reads::ReadError::Failed(e)) => error(Code::FetchFailed, e),
+        Err(reads::ReadError::Io(e)) => error(Code::Internal, e),
+        Err(reads::ReadError::NotSupported(e)) => error(Code::NotSupported, e),
+        Err(reads::ReadError::Game(e)) => bot_error(e),
+    }
+}
+
+/// `id=1,2,3`: the quest IDs asked for (at most [`reads::MAX_QUEST_IDS`]); none when missing.
+fn ids(r: &Req) -> Result<Vec<i64>, Reply> {
+    let Some(text) = r.query("id") else {
+        return Ok(Vec::new());
+    };
+    let ids: Option<Vec<i64>> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.parse().ok())
+        .collect();
+    match ids {
+        Some(ids) if ids.len() <= reads::MAX_QUEST_IDS => Ok(ids),
+        Some(_) => Err(error(
+            Code::InvalidParameter,
+            format!("at most {} quest IDs at once", reads::MAX_QUEST_IDS),
+        )),
+        None => Err(error(
+            Code::InvalidParameter,
+            format!("id is quest IDs separated by commas, not {text}"),
+        )),
+    }
+}
+
 fn update(r: &Req) -> Reply {
     if crate::updates::this_is_nightly() {
         return error(Code::NotSupported, crate::updates::NIGHTLY_NO_UPDATES);
@@ -1862,11 +1985,14 @@ fn log(r: &Req) -> Reply {
         Err(e) => return e,
     };
     let (lines, next) = r.bot.logs.get(kind).since(since);
-    let lines: Vec<Value> = lines
+    let lines = lines
         .iter()
-        .map(|l| json!({ "time": l.time.to_rfc3339(), "text": l.text }))
+        .map(|l| turu_api_types::LogLine {
+            time: l.time.to_rfc3339(),
+            text: l.text.clone(),
+        })
         .collect();
-    ok(json!({ "lines": lines, "next": next }))
+    ok(json!(turu_api_types::LogPage { lines, next }))
 }
 
 /// `/login` (`fresh`) and `/relogin`; one login at a time, an auto-relogin's included.
@@ -2034,78 +2160,98 @@ fn join_house(bot: &Bot) -> crate::BotResult<()> {
 
 /// Where `/events` should start to miss nothing from now on: `since_log` (the script log) and
 /// `since_news` (the journal). Run starts answer it, read before the run starts.
+fn cursor_of(bot: &Bot) -> turu_api_types::Cursor {
+    turu_api_types::Cursor {
+        log: bot.logs.get(LogKind::Script).since(u64::MAX).1,
+        news: bot.journal.next(),
+    }
+}
+
 fn cursor(bot: &Bot) -> Value {
-    json!({
-        "log": bot.logs.get(LogKind::Script).since(u64::MAX).1,
-        "news": bot.journal.next(),
-    })
+    json!(cursor_of(bot))
 }
 
 /// The script: what `/status` has as `script`, `/events` sends as `script`, and the `/script/*`
 /// commands answer. No game call.
-fn script_state(bot: &Bot) -> Value {
-    json!({
-        "path": bot.scripts.loaded(),
-        "status": bot.scripts.status().label(),
-        "running": bot.scripts.is_running(),
+fn script_state_of(bot: &Bot) -> turu_api_types::ScriptState {
+    turu_api_types::ScriptState {
+        path: bot
+            .scripts
+            .loaded()
+            .map(|p| p.to_string_lossy().into_owned()),
+        status: bot.scripts.status().label().to_owned(),
+        running: bot.scripts.is_running(),
         // Scripts > Scheduler: a stop here moves its playlist on to the next script.
-        "scheduler": {
-            "running": bot.scheduler.is_running(),
-            "summary": bot.scheduler.summary(),
+        scheduler: turu_api_types::SchedulerState {
+            running: bot.scheduler.is_running(),
+            summary: bot.scheduler.summary(),
         },
-    })
+    }
+}
+
+fn script_state(bot: &Bot) -> Value {
+    json!(script_state_of(bot))
 }
 
 fn status(bot: &Bot) -> Value {
+    json!(status_of(bot))
+}
+
+fn status_of(bot: &Bot) -> turu_api_types::Status {
     crate::runs::heal(bot);
     // First: news after it can only be newer than what the rest reads, so a watcher resuming
     // from it may see something twice but never misses it.
-    let cursor = cursor(bot);
-    let script = script_state(bot);
+    let cursor = cursor_of(bot);
+    let script = script_state_of(bot);
     let (stats, loaded, connected) = {
         let state = bot.state.lock();
         let s = &state.stats;
-        let stats = json!({
-            "kills": s.kills, "deaths": s.deaths, "drops": s.drops,
-            "questsAccepted": s.quests_accepted, "questsCompleted": s.quests_completed,
-            "relogins": s.relogins,
-            "runSeconds": s.started.map(|t| t.elapsed().as_secs()),
-        });
+        let stats = turu_api_types::Stats {
+            kills: s.kills,
+            deaths: s.deaths,
+            drops: s.drops,
+            quests_accepted: s.quests_accepted,
+            quests_completed: s.quests_completed,
+            relogins: s.relogins,
+            run_seconds: s.started.map(|t| t.elapsed().as_secs()),
+        };
         (stats, state.game_loaded, bot.flash.has_host())
     };
-    let mut status = json!({
-        "connected": connected,
-        "gameLoaded": loaded,
-        "relogging": bot.servers.is_relogging(),
-        "script": script,
-        "auto": bot.auto.mode().map(AutoMode::label),
-        "stats": stats,
-        "cursor": cursor,
+    let mut status = turu_api_types::Status {
+        connected,
+        game_loaded: loaded,
+        relogging: bot.servers.is_relogging(),
+        script,
+        auto: bot.auto.mode().map(|m| m.label().to_owned()),
+        stats,
+        cursor,
         // What runs and whose (`crate::runs`), a script an auto-relogin holds included.
-        "runs": bot.runs.all(),
+        runs: reads::run_infos(bot),
         // A newer Turu (`crate::updates`), or null.
-        "update": crate::updates::status_json(),
-    });
+        update: crate::updates::status_json(),
+        logged_in: None,
+        place: None,
+    };
     if !(connected && loaded) {
         return status;
     }
     let logged_in = player::logged_in(bot).unwrap_or(false);
-    status["loggedIn"] = json!(logged_in);
+    status.logged_in = Some(logged_in);
     if logged_in && player::world_loaded(bot).unwrap_or(false) {
-        let game = json!({
-            "playing": player::playing(bot).unwrap_or(false),
-            "username": player::username(bot).unwrap_or_default(),
-            "server": bot.servers.last_name(),
-            "map": map::name(bot).unwrap_or_default(),
-            "cell": player::cell(bot).unwrap_or_default(),
-            "pad": player::pad(bot).unwrap_or_default(),
-            "health": player::health(bot).unwrap_or_default(),
-            "maxHealth": player::max_health(bot).unwrap_or_default(),
-            "level": bot.flash.get_or::<i64>("world.myAvatar.dataLeaf.intLevel", 0).unwrap_or_default(),
+        status.place = Some(turu_api_types::Place {
+            playing: player::playing(bot).unwrap_or(false),
+            username: player::username(bot).unwrap_or_default(),
+            server: bot.servers.last_name(),
+            map: map::name(bot).unwrap_or_default(),
+            cell: player::cell(bot).unwrap_or_default(),
+            pad: player::pad(bot).unwrap_or_default(),
+            health: player::health(bot).unwrap_or_default(),
+            max_health: player::max_health(bot).unwrap_or_default(),
+            level: bot
+                .flash
+                .get_or::<i64>("world.myAvatar.dataLeaf.intLevel", 0)
+                .unwrap_or_default(),
         });
-        if let (Value::Object(status), Value::Object(game)) = (&mut status, game) {
-            status.extend(game);
-        }
     }
     status
 }

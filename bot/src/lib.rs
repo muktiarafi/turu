@@ -36,6 +36,7 @@ pub mod perf;
 pub mod player_packets;
 pub mod quest_cache;
 pub mod quick_scripts;
+pub mod reads;
 mod repeat_log;
 pub mod repo;
 pub mod runs;
@@ -109,6 +110,9 @@ pub struct Bot {
     pub runs: runs::Runs,
     /// The agent scope's budget of game changes (`crate::agent`).
     pub agent_budget: agent::Budget,
+    /// What the control API's reads need from the app (`crate::reads`): the script repository
+    /// and the map SWF reader, when this bot has its own.
+    pub read_hooks: reads::Hooks,
     pub scripts: script::ScriptManager,
     pub skills: skills::SkillRunner,
     /// The counter-attack pause (`Combat.StopAttacking`, `UltraBossHelper`).
@@ -181,6 +185,7 @@ impl Bot {
             journal,
             runs: runs::Runs::default(),
             agent_budget: agent::Budget::default(),
+            read_hooks: reads::Hooks::default(),
             scripts: script::ScriptManager::new(paths.clone()),
             skills: skills::SkillRunner::default(),
             combat: api::combat::CombatState::default(),

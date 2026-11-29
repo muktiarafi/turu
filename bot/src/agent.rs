@@ -51,7 +51,8 @@ pub enum Access {
 }
 
 /// The routes the agent scope may use, by method and path (`/events` is answered apart: the
-/// script log only, no view models).
+/// script log only, no view models). `GET /scripts/info?download=1` is answered as
+/// [`Access::Act`]: it writes scripts.
 pub const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/status", Access::Read),
     ("GET", "/log", Access::Read),
@@ -59,6 +60,14 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/game/options", Access::Read),
     ("GET", "/script/options", Access::Read),
     ("GET", "/tabs", Access::Read),
+    ("GET", "/character", Access::Read),
+    ("GET", "/inventory", Access::Read),
+    ("GET", "/map", Access::Read),
+    ("GET", "/quests", Access::Read),
+    ("GET", "/quests/data", Access::Read),
+    ("GET", "/scripts/search", Access::Read),
+    ("GET", "/scripts/info", Access::Read),
+    ("GET", "/cbo", Access::Read),
     ("POST", "/stop", Access::Stop),
     ("POST", "/script/load", Access::Act),
     ("POST", "/script/options", Access::Act),
@@ -70,6 +79,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/quest/register", Access::Act),
     ("POST", "/equip", Access::Act),
     ("POST", "/bank/load", Access::Act),
+    ("POST", "/cbo", Access::Act),
     ("POST", "/script/start", Access::Start),
     ("POST", "/auto/attack", Access::Start),
     ("POST", "/auto/hunt", Access::Start),

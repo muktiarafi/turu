@@ -1,0 +1,502 @@
+//! The control API's replies (`turu_bot::control_api`, docs/HEADLESS.md "Control API"), as
+//! types: the engine builds them and the MCP server (`turu_mcp`) reads them, without either
+//! writing JSON by hand. Serde only, so `turu_mcp` doesn't build the engine.
+//!
+//! Field names are the API's (camelCase). A field that only some answers carry is an `Option`
+//! left out when `None`. Unknown fields are ignored when reading, so an older `turu-mcp` reads a
+//! newer Turu's replies.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// A failure: `{"error": "<for people>", "code": "<for programs>"}`, and `retryAfter` (seconds)
+/// with `rate_limited` and `backing_off`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ApiError {
+    pub error: String,
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
+}
+
+/// Where `/events` resumes: `since_log` (the script log) and `since_news` (the journal).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cursor {
+    pub log: u64,
+    pub news: u64,
+}
+
+/// A run that started and hasn't ended (`turu_bot::runs::Run`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RunInfo {
+    pub id: u64,
+    /// `script`, `snippet` or `auto`.
+    pub kind: String,
+    /// `user` or `agent`.
+    pub holder: String,
+    /// The script's file name or the Auto mode; `None` for a snippet.
+    pub what: Option<String>,
+    /// It began again after an auto-relogin.
+    pub resumed: bool,
+}
+
+/// Scripts > Scheduler's playlist, as `/status` sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SchedulerState {
+    pub running: bool,
+    pub summary: String,
+}
+
+/// The loaded script: `/status`'s `script`, `/events`' `script`, and the `/script/*` answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScriptState {
+    pub path: Option<String>,
+    /// The Script Loader's status text (`[Running]`, `[Paused]`, ...).
+    pub status: String,
+    pub running: bool,
+    pub scheduler: SchedulerState,
+}
+
+/// What the bot counted since its stats were last reset.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Stats {
+    pub kills: u64,
+    pub deaths: u64,
+    pub drops: u64,
+    pub quests_accepted: u64,
+    pub quests_completed: u64,
+    pub relogins: u64,
+    pub run_seconds: Option<u64>,
+}
+
+/// Where the character is: `/status`'s fields once the world has loaded (all of them, or none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub playing: bool,
+    pub username: String,
+    pub server: String,
+    pub map: String,
+    pub cell: String,
+    pub pad: String,
+    pub health: i64,
+    pub max_health: i64,
+    pub level: i64,
+}
+
+/// `GET /status`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Status {
+    pub connected: bool,
+    pub game_loaded: bool,
+    pub relogging: bool,
+    pub script: ScriptState,
+    /// The Auto mode running, if any.
+    pub auto: Option<String>,
+    pub stats: Stats,
+    pub cursor: Cursor,
+    pub runs: Vec<RunInfo>,
+    /// A newer Turu (`version`, `current`, `url`, `download`, `prerelease`), or `null`.
+    pub update: Value,
+    /// Once the game has loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logged_in: Option<bool>,
+    /// Once logged in and the world has loaded.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+/// A line of a log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogLine {
+    /// RFC 3339.
+    pub time: String,
+    pub text: String,
+}
+
+/// `GET /log?type=&since=`: the lines from number `since`, and the number to ask from next.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogPage {
+    pub lines: Vec<LogLine>,
+    pub next: u64,
+}
+
+/// An item, in the few fields a player looks at (no description: anyone can write those).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ItemRow {
+    pub id: i64,
+    pub name: String,
+    pub quantity: i64,
+    pub max_stack: i64,
+    /// `sType`: `Class`, `Sword`, `Item`, `Quest Item`, ...
+    pub category: String,
+    pub equipped: bool,
+    /// Member-only.
+    pub member: bool,
+    /// Bought with Adventure Coins.
+    pub ac: bool,
+    pub temp: bool,
+    pub enhancement_level: i64,
+}
+
+/// The equipped class and its rank.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClassRank {
+    pub name: String,
+    pub rank: i64,
+    /// Class points into the current rank, and what the rank needs.
+    pub points: i64,
+    pub points_to_rank: i64,
+}
+
+/// A faction's reputation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FactionRank {
+    pub id: i64,
+    pub name: String,
+    pub rank: i64,
+    /// Reputation in all.
+    pub rep: i64,
+    /// What's left to the next rank.
+    pub remaining_rep: i64,
+}
+
+/// `GET /character`: the character in one read of its values and one of its equipped items.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Character {
+    pub username: String,
+    pub level: i64,
+    pub xp: i64,
+    pub xp_to_level: i64,
+    pub gold: i64,
+    pub health: i64,
+    pub max_health: i64,
+    pub mana: i64,
+    pub max_mana: i64,
+    pub member: bool,
+    pub map: String,
+    pub cell: String,
+    pub class: Option<ClassRank>,
+    pub equipped: Vec<ItemRow>,
+    pub factions: Vec<FactionRank>,
+    /// The boosts on now: `gold`, `xp`, `rep`, `class`.
+    pub boosts: Vec<String>,
+    pub runs: Vec<RunInfo>,
+}
+
+/// A container of `/inventory`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Container {
+    /// Its slots; `None` for the temp inventory, which has no limit.
+    pub slots: Option<i64>,
+    pub used: i64,
+    /// The bank only: whether it was loaded this session (its items are empty until then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<bool>,
+    /// The items `q` matched (all of them without `q`), at most [`Container::MAX_ITEMS`].
+    pub items: Vec<ItemRow>,
+    /// How many matched: more than `items` holds when cut.
+    pub matched: usize,
+}
+
+impl Container {
+    pub const MAX_ITEMS: usize = 300;
+}
+
+/// `GET /inventory[?container=][&q=]`: the containers asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Inventory {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<Container>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp: Option<Container>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub house: Option<Container>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank: Option<Container>,
+}
+
+/// A monster of the map.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MonsterRow {
+    pub id: i64,
+    /// `MonMapID`: this monster in this map.
+    pub map_id: i64,
+    pub name: String,
+    pub level: i64,
+    pub hp: i64,
+    pub max_hp: i64,
+    pub alive: bool,
+}
+
+/// A cell and the monsters in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CellMonsters {
+    pub cell: String,
+    pub monsters: Vec<MonsterRow>,
+}
+
+/// A map item (`map.getMapItem`) and the quest it's for (0 when none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MapItemRow {
+    pub id: i64,
+    pub quest_id: i64,
+}
+
+/// `GET /map[?players=1][&items=1]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MapInfo {
+    pub map: String,
+    /// `strAreaName`: the map with its room (`battleon-1234`).
+    pub room: String,
+    pub cell: String,
+    pub pad: String,
+    pub cells: Vec<String>,
+    /// The cells with monsters, in the order the map lists them.
+    pub monsters: Vec<CellMonsters>,
+    pub player_count: usize,
+    /// The players' names, with `players=1` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub players: Option<Vec<String>>,
+    /// With `items=1`: the map's items, read from its SWF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_items: Option<Vec<MapItemRow>>,
+    /// Why the map items couldn't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_items_error: Option<String>,
+}
+
+/// An item a quest needs, and how many of it the character has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Requirement {
+    pub id: i64,
+    pub name: String,
+    pub quantity: i64,
+    /// In the inventory and the temp inventory (the bank isn't counted).
+    pub have: i64,
+    pub temp: bool,
+}
+
+/// An item a quest gives.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Reward {
+    pub id: i64,
+    pub name: String,
+    pub quantity: i64,
+    /// The drop rate in percent, when the quest gives one of several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+}
+
+/// A quest as the game has it now, for this character.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuestState {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub member: bool,
+    /// Can be completed once only.
+    pub once: bool,
+    /// Accepted and in progress.
+    pub in_progress: bool,
+    /// Its turn-in requirements are met.
+    pub completable: bool,
+    /// The quest chain reached it.
+    pub unlocked: bool,
+    /// The quest chain went past it: done before.
+    pub completed_before: bool,
+    /// A daily quest that's done today.
+    pub daily_done: bool,
+    /// May be accepted now (not done today, unlocked, membership, level, class, reputation, accept
+    /// items).
+    pub available: bool,
+    pub requirements: Vec<Requirement>,
+    pub accept_requirements: Vec<Requirement>,
+    pub rewards: Vec<Reward>,
+}
+
+/// `GET /quests[?id=1,2]`: those quests, loaded first; without `id`, the quests in progress.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Quests {
+    pub quests: Vec<QuestState>,
+    /// IDs the game didn't load (no such quest), or that weren't loaded (`note` says why).
+    pub missing: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// An item of the quest index.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IndexItem {
+    pub id: i64,
+    pub name: String,
+    pub quantity: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub temp: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub member: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+}
+
+/// A quest of the game's quest data (`QuestData.json`), whoever plays.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IndexedQuest {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub member: bool,
+    pub once: bool,
+    pub gold: i64,
+    pub xp: i64,
+    /// A class needed to accept it, and its class points (0 when none).
+    pub required_class_id: i64,
+    pub required_class_points: i64,
+    /// A faction needed to accept it, and its reputation (0 when none).
+    pub required_faction_id: i64,
+    pub required_faction_rep: i64,
+    pub requirements: Vec<IndexItem>,
+    pub accept_requirements: Vec<IndexItem>,
+    pub rewards: Vec<IndexItem>,
+}
+
+/// `GET /quests/data?id=|q=`: quests of the quest data, by ID or name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuestIndex {
+    pub quests: Vec<IndexedQuest>,
+    /// How many matched: more than `quests` holds when cut.
+    pub matched: usize,
+    /// How many quests the data has.
+    pub total: usize,
+    /// The data was downloaded for this request.
+    pub downloaded: bool,
+}
+
+impl QuestIndex {
+    pub const MAX_QUESTS: usize = 25;
+}
+
+/// A script of the repository or the scripts folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptRow {
+    /// Relative to the scripts folder, with `/`: what `/script/start?path=` takes.
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    /// `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local` or `removed`.
+    pub status: String,
+}
+
+/// `GET /scripts/search[?q=][&tag=][&map=][&category=][&limit=]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptSearch {
+    pub scripts: Vec<ScriptRow>,
+    /// How many matched: more than `scripts` holds when cut at `limit`.
+    pub matched: usize,
+    /// The index's commit, and when it was fetched (RFC 3339; empty before the first fetch).
+    pub commit: String,
+    pub fetched: String,
+}
+
+impl ScriptSearch {
+    pub const DEFAULT_LIMIT: usize = 20;
+    pub const MAX_LIMIT: usize = 100;
+}
+
+/// `GET /scripts/info?path=[&download=1]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptDetails {
+    #[serde(flatten)]
+    pub script: ScriptRow,
+    /// The maps its source names in calls that take one.
+    pub maps: Vec<String>,
+    /// The repository files it imports.
+    pub deps: Vec<String>,
+    /// Its Script Options as `GET /script/options` answers them (`categories`, each with its
+    /// `options`: `name`, `kind`, `default`, `choices`, `value`, ...); `None` when they couldn't be
+    /// read (`optionsNote` says why).
+    pub options: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options_note: Option<String>,
+}
+
+/// `GET /cbo`, and `POST /cbo`'s answer: the CoreBots Options of the character logged in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Cbo {
+    pub username: String,
+    /// The file, relative to the data folder.
+    pub file: String,
+    /// There's a file (CoreBots uses its defaults without one).
+    pub exists: bool,
+    /// `Key: Value`, as CoreBots reads them (`SoloClassSelect`, `FarmClassSelect`, `PrivateRooms`, ...).
+    pub entries: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// `/status` before the game loads has no `loggedIn` and no place; afterwards both.
+    #[test]
+    fn status_leaves_out_what_it_doesnt_know() {
+        let status = Status::default();
+        let value = serde_json::to_value(&status).unwrap();
+        assert!(value.get("loggedIn").is_none() && value.get("map").is_none());
+        let status = Status {
+            logged_in: Some(true),
+            place: Some(Place {
+                map: "battleon".into(),
+                ..Place::default()
+            }),
+            ..Status::default()
+        };
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            (&value["loggedIn"], &value["map"]),
+            (&json!(true), &json!("battleon"))
+        );
+        let back: Status = serde_json::from_value(value).unwrap();
+        assert_eq!(back, status);
+    }
+
+    /// Fields a newer Turu adds are ignored.
+    #[test]
+    fn reads_replies_with_more_fields() {
+        let error: ApiError =
+            serde_json::from_value(json!({ "error": "x", "code": "busy", "runs": [] })).unwrap();
+        assert_eq!(error.code, "busy");
+    }
+}

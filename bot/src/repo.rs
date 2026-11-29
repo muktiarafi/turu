@@ -481,6 +481,8 @@ pub struct ScriptRepo {
     /// The last task's result, and whether it failed.
     message: Mutex<(String, bool)>,
     cancel: AtomicBool,
+    /// When [`Self::may_try`] last said yes.
+    last_try: Mutex<Option<std::time::Instant>>,
 }
 
 impl ScriptRepo {
@@ -506,6 +508,7 @@ impl ScriptRepo {
             busy: Mutex::new(None),
             message: Mutex::new((String::new(), false)),
             cancel: AtomicBool::new(false),
+            last_try: Mutex::new(None),
         });
         repo.rescan();
         repo
@@ -607,6 +610,44 @@ impl ScriptRepo {
             *self.busy.lock() = None;
             return false;
         }
+        true
+    }
+
+    /// Runs `work` on this thread, holding the busy slot as [`Self::spawn`]'s tasks do, so it
+    /// never overlaps one; `None` (nothing run) while another task runs. Take the slot before
+    /// any lock shared with other processes (`script-update`), as `spawn`'s tasks do.
+    pub fn run_here<T>(&self, task: &str, work: impl FnOnce(&ScriptRepo) -> T) -> Option<T> {
+        {
+            let mut busy = self.busy.lock();
+            if busy.is_some() {
+                return None;
+            }
+            *busy = Some(Progress {
+                task: task.to_owned(),
+                message: format!("{task}..."),
+                ..Default::default()
+            });
+        }
+        self.cancel.store(false, Ordering::Relaxed);
+        /// Frees the slot, also when `work` panics.
+        struct Free<'a>(&'a Mutex<Option<Progress>>);
+        impl Drop for Free<'_> {
+            fn drop(&mut self) {
+                *self.0.lock() = None;
+            }
+        }
+        let _free = Free(&self.busy);
+        Some(work(self))
+    }
+
+    /// Whether a fetch the caller chooses to make now is at least `every` after the last one it
+    /// asked about (and notes this one): retries after a failure stay spaced.
+    pub fn may_try(&self, every: std::time::Duration) -> bool {
+        let mut last = self.last_try.lock();
+        if last.is_some_and(|t| t.elapsed() < every) {
+            return false;
+        }
+        *last = Some(std::time::Instant::now());
         true
     }
 
@@ -821,7 +862,7 @@ impl ScriptRepo {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let temp = path.with_extension("turu-download");
+        let temp = temp_beside(&path, "turu-download");
         fs::write(&temp, bytes)
             .and_then(|()| fs::rename(&temp, &path))
             .map_err(|e| {
@@ -873,7 +914,7 @@ impl ScriptRepo {
                 return false;
             }
         };
-        let temp = path.with_extension("turu-download");
+        let temp = temp_beside(&path, "turu-download");
         if let Err(e) = fs::write(&temp, &bytes).and_then(|()| fs::rename(&temp, &path)) {
             let _ = fs::remove_file(&temp);
             tracing::warn!("Script download: couldn't write {TSCONFIG}: {e}");
@@ -1279,7 +1320,20 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
-    let temp = path.with_extension("json.tmp");
+    let temp = temp_beside(path, "json.tmp");
     fs::write(&temp, text)?;
-    fs::rename(&temp, path)
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
+/// A temporary file next to `path`, of this process and this write only: two tabs (or a tab and
+/// the control API) writing the same file at once don't write into each other's.
+fn temp_beside(path: &Path, extension: &str) -> PathBuf {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    path.with_extension(format!(
+        "{}-{}.{extension}",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ))
 }
