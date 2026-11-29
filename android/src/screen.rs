@@ -143,6 +143,9 @@ pub struct Screen {
     /// When the last draw for the game's frames started (a draw of the UI alone isn't one): what
     /// the game's own draws are paced by ([`Screen::step`], [`Screen::behind`]).
     picture_started: Instant,
+    /// How long a draw of a new picture holds the engine thread, averaged over the last few
+    /// ([`Screen::draw_picture`]): what [`Screen::behind`] weighs against the next frame.
+    draw_cost: Duration,
     /// When the UI wants drawing again (egui's repaint delay after the last draw), if it does.
     ui_due: Option<Instant>,
     /// Whether the surface's last `configure` worked, and when to try again if it didn't
@@ -306,6 +309,7 @@ impl Screen {
             refresh_millihertz: 0,
             draw_started: Instant::now(),
             picture_started: Instant::now(),
+            draw_cost: Duration::ZERO,
             ui_due: None,
             configured: false,
             retry_configure: Instant::now(),
@@ -634,13 +638,17 @@ impl Screen {
                 if self.picture_started.elapsed() < refresh.mul_f32(0.75) {
                     return self.next_ui_draw();
                 }
+                let new_picture = player.needs_render();
                 if self.behind(player) {
-                    crate::frame_perf::skipped();
+                    // Counted only when there was a picture to draw: a tick for an AS3 timer
+                    // alone runs no frame.
+                    if new_picture {
+                        crate::frame_perf::skipped();
+                    }
                     return self.next_ui_draw();
                 }
-                let new_picture = player.needs_render();
                 self.picture_started = Instant::now();
-                self.draw(player, new_picture);
+                self.draw_picture(player, new_picture);
                 self.next_ui_draw()
             }
             // Turu: the UI is drawn on its own between the game's frames when it asks (a touch,
@@ -654,7 +662,7 @@ impl Screen {
                     if new_picture {
                         self.picture_started = Instant::now();
                     }
-                    self.draw(player, new_picture);
+                    self.draw_picture(player, new_picture);
                 }
                 self.next_ui_draw()
             }
@@ -695,19 +703,40 @@ impl Screen {
         self.ui_due.map(|due| due.max(self.draw_started + UI_FRAME))
     }
 
-    /// Whether to skip this tick's draw because the game is behind: more than half a frame of
-    /// game time is already waiting to run. A phone that renders a crowded room in more than a
-    /// frame (50 ms on the emulator in battleon, 280 render passes) otherwise ran one game
-    /// frame per render (`Player::max_frames_per_tick` leaves no time to catch up), so the game
-    /// itself played at 15-18 FPS instead of 30, in slow motion. Skipping the draws that would
-    /// make the game later keeps it at full speed and draws as often as the rest of the time
-    /// allows (30 game frames and ~15 pictures a second there, not 18 and 18). A render that fits
-    /// in half a frame never skips; the screen is drawn at least every [`MAX_DRAW_GAP`].
+    /// [`Screen::draw`], timing how long a new picture holds the engine thread (handing it to the
+    /// render thread, waiting for that thread's last one, the UI) into [`Screen::draw_cost`].
+    fn draw_picture(&mut self, player: &mut Player, new_picture: bool) {
+        let started = Instant::now();
+        self.draw(player, new_picture);
+        if new_picture {
+            let took = started.elapsed();
+            self.draw_cost = if self.draw_cost.is_zero() {
+                took
+            } else {
+                (self.draw_cost * 3 + took) / 4
+            };
+        }
+    }
+
+    /// Whether to skip this tick's draw because the game is behind: the draw would still hold
+    /// the engine thread when the game's next frame is due ([`Screen::draw_cost`]). A phone that
+    /// renders a crowded room in more than a frame (50 ms on the emulator in battleon, 280
+    /// render passes) otherwise ran one game frame per render (`Player::max_frames_per_tick`
+    /// leaves no time to catch up), so the game itself played at 15-18 FPS instead of 30, in
+    /// slow motion. Skipping the draws that would make the game later keeps it at full speed and
+    /// draws as often as the rest of the time allows. A draw that fits before the next frame
+    /// never skips; the screen is drawn at least every [`MAX_DRAW_GAP`].
+    ///
+    /// Turu: the movie's own frame time (`time_til_next_movie_frame`), not `time_til_next_frame`,
+    /// which is clamped to the next AS3 timer: with "half a frame left" as the test, AQW's timers
+    /// falling due soon skipped 17-21 draws a second on the emulator in a light room (a render
+    /// ~5 ms), with nothing late. And the draw's own cost, not half a frame: in a crowded room
+    /// (a render ~30 ms) the movie's time against half a frame drew more, and the game's hitches
+    /// went up.
     fn behind(&self, player: &Player) -> bool {
         player.is_playing()
             && self.picture_started.elapsed() < MAX_DRAW_GAP
-            && player.time_til_next_frame() * 2
-                < Duration::from_secs_f64(1.0 / player.frame_rate().max(1.0))
+            && player.time_til_next_movie_frame() < self.draw_cost
     }
 
     /// A game running faster than 60 FPS (Options > Game > Set FPS) asks the activity for a display

@@ -362,9 +362,12 @@ and submitting those passes (`gpu_wait` 0.1 ms); the game's frames ~4-9 ms, the 
 under 1 ms. As the screen was drawn after every tick and Mugetsu's catch-up
 (`Player::max_frames_per_tick`) leaves no time when a render alone is longer than a frame, the game
 ran one frame per render: 14-19 FPS instead of 30, in slow motion. Now a tick's draw is skipped
-while more than half a frame of game time is already waiting (`Screen::behind`; drawn at least
-every 250 ms), which a render that fits in half a frame never does: 25-28 game FPS with 16-18
-pictures a second there. Also, cacheAsBitmap textures freed by objects that changed size are reused
+while it would still hold the engine thread when the game's next frame is due (`Screen::behind`:
+the time to the movie's next frame against the last draws' cost; drawn at least every 250 ms): 25-28
+game FPS with 16-18 pictures a second there. The test was "more than half a frame of game time
+waiting" until 2026-11-29, read from `time_til_next_frame`, which is clamped to the next AS3 timer:
+AQW's timers falling due soon skipped 17-21 draws a second in a light room (battleon on Alteon, 5-7
+players, a render ~4-5 ms) with nothing late; now 0.3-1 a second, 30 game FPS either way. Also, cacheAsBitmap textures freed by objects that changed size are reused
 at the same size for ~1 s (ruffle-aqw `TextureRecycler`): ~4.5 new textures a frame, ~1 ms each on
 the emulator's Vulkan, of which ~25% are now reused (`texture_create` 6-9 -> ~3 ms a render). A
 phone's balance between the CPU's command recording and the GPU's drawing (`gpu_wait`) isn't
