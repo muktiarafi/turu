@@ -51,9 +51,11 @@ Script Loader's SCRIPT LOG (and `console.log` goes there too).
 - **Handlers** (VibeSkua `Bot.Handlers`): `bot.handlers.register("name", 1000, () => ...)` runs
   every 1000 ms, `bot.handlers.once(...)` runs once after the delay, and `remove("name")` /
   `clear()` stop them. Returning `false` from the function removes it. A name in use is replaced.
-  Intervals are in milliseconds and run at 20 ms at the fastest. They run between your bot calls
-  and on time during `bot.sleep`, never inside another handler, but not while a single long engine wait
-  is blocking (such as `bot.wait.forMapLoad`); they run at the next call after it.
+  Intervals are in milliseconds and run at 20 ms at the fastest. They run on your script's
+  thread: between your bot calls, on time during `bot.sleep`, and during the engine's own waits
+  inside one bot call (`bot.kill.monster`, `bot.wait.forMapLoad`, a relogin), never inside
+  another handler (one that falls due meanwhile runs after it). They don't run while
+  `bot.showMessageBox` waits for an answer.
 - **Background tasks** (C#'s `Task.Run` and `new Thread`): `core/CoreTasks.ts` runs a generator
   function beside the script, stepped like a handler. `yield 500` waits 500 ms, `yield until(() =>
   cond, 10)` waits like `bot.wait.forTrue` and gives back whether `cond` came true:

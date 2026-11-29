@@ -4,10 +4,14 @@
 //! * `__turu(method, argsJson) -> resultJson`: `{"ok": value, "due": [handler names]}` or
 //!   `{"error": msg, "stopped": bool}`. The due handlers are the `bot.handlers` that must run now.
 //! * `__turuEvents() -> eventsJson`: events since the last poll, `[{"name", "data"}]`.
+//!
+//! JS gives the engine `__turuRunDueHandlers(names)` (runs `bot.handlers` from inside a long engine
+//! wait: `api::handlers::with_hook`) and `__turuScriptStopping(error)`.
 
 use super::loader::{ScriptLoader, ScriptResolver, TURU_MODULE, normalize};
 use crate::Bot;
-use crate::error::BotError;
+use crate::api::handlers;
+use crate::error::{BotError, BotResult};
 use crate::events::BotEvent;
 use parking_lot::Mutex;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Module, Object, Runtime};
@@ -85,16 +89,21 @@ fn install_natives(
 ) -> Result<(), RunError> {
     let globals = ctx.globals();
     let native_bot = bot.clone();
-    let turu = Function::new(ctx.clone(), move |method: String, args: String| -> String {
-        if let Some(on_log) = &on_log
-            && method == "log"
-            && let Ok(Value::Array(args)) = serde_json::from_str::<Value>(&args)
-            && let Some(Value::String(line)) = args.first()
-        {
-            on_log(line);
-        }
-        call(&native_bot, &method, &args)
-    })
+    let turu = Function::new(
+        ctx.clone(),
+        move |ctx: rquickjs::Ctx<'_>, method: String, args: String| -> String {
+            if let Some(on_log) = &on_log
+                && method == "log"
+                && let Ok(Value::Array(args)) = serde_json::from_str::<Value>(&args)
+                && let Some(Value::String(line)) = args.first()
+            {
+                on_log(line);
+            }
+            // A long engine wait in this call runs the handlers that fall due during it.
+            let mut hook = || run_due_handlers(&ctx, &native_bot);
+            handlers::with_hook(&mut hook, || call(&native_bot, &method, &args))
+        },
+    )
     .map_err(failed)?;
     globals.set("__turu", turu).map_err(failed)?;
     let events = Function::new(ctx.clone(), move || -> String {
@@ -223,6 +232,34 @@ fn script_stopping(bot: &Arc<Bot>, ctx: &rquickjs::Ctx<'_>, error: &RunError) {
         Err(_) if bot.should_exit() => {}
         Err(CaughtError::Exception(e)) if e.message().as_deref() == Some("ScriptStopped") => {}
         Err(e) => bot.log(format!("Error while the script was stopping: {e}")),
+    }
+}
+
+/// The hook of one `__turu` call ([`handlers::with_hook`]): runs the handlers due now through
+/// `turu.ts`'s `__turuRunDueHandlers`, from inside an engine wait. A handler's error is logged
+/// there; Stop ends the wait. False without the function (a snippet that didn't load `turu`).
+fn run_due_handlers(ctx: &rquickjs::Ctx<'_>, bot: &Bot) -> BotResult<bool> {
+    // Before `take_due`, which marks them running: without the function they wouldn't run.
+    let Ok(Some(run)) = ctx
+        .globals()
+        .get::<_, Option<Function>>("__turuRunDueHandlers")
+    else {
+        return Ok(false);
+    };
+    let due = bot.handlers.take_due(bot.control.now());
+    if due.is_empty() {
+        return Ok(true);
+    }
+    match run.call::<_, ()>((due,)).catch(ctx) {
+        Ok(()) => Ok(true),
+        Err(_) if bot.should_exit() => Err(BotError::Stopped),
+        Err(CaughtError::Exception(e)) if e.message().as_deref() == Some("ScriptStopped") => {
+            Err(BotError::Stopped)
+        }
+        Err(e) => {
+            bot.log(format!("Handlers failed: {e}"));
+            Ok(true)
+        }
     }
 }
 

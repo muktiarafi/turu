@@ -256,7 +256,11 @@ Startup sequence (same as VibeSkua):
   `{"error": "...", "stopped": bool}` and are rethrown as JS `Error` / `ScriptStopped`.
   A successful reply also lists `"due"`, the names of the `bot.handlers` that are due
   (`bot/src/api/handlers.rs` keeps their timers, the closures stay in JS); `turu.ts` runs them
-  before it returns the value.
+  before it returns the value. For the length of each `__turu` call the runtime also sets a
+  thread-local hook (`handlers::with_hook`): when the engine sleeps on the script thread inside
+  that call (`Bot::sleep`, `Bot::sleep_until`: every wait's tries), the sleep ends when a handler
+  falls due, runs it through the hook (`__turuRunDueHandlers`, re-entering JS on the same thread)
+  and sleeps on.
 * When `main` throws because it was stopped or failed (not when it returns), the runtime resets
   Stop and calls `__turuScriptStopping(error)` in the same JS context, which runs the
   `scriptStopping` handlers (VibeSkua `ScriptStopping`); a second Stop interrupts them.

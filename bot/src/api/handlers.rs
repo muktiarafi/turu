@@ -4,6 +4,11 @@
 //! The functions are JavaScript closures, so they stay in the script; the engine keeps their
 //! timing. After each bot call, [`HandlerRunner::take_due`] names the handlers that are due and
 //! `__turu` returns the names. `bot/js/turu.ts` runs them and reports back with `handlers.finish`.
+//!
+//! Inside one bot call the engine may wait a long time (`kill.monster`, `wait.forMapLoad`, a
+//! relogin). For those, the script runtime sets a [hook](with_hook) for the length of each call,
+//! and the engine's sleeps on the script thread ([`Bot::sleep`], [`Bot::sleep_until`]) end when a
+//! handler falls due, run it through the hook, and sleep on (docs/EVENT_WAITS_PROPOSAL.md, phase 5).
 
 use super::{Args, ok};
 use crate::Bot;
@@ -11,8 +16,120 @@ use crate::control::ClockTime;
 use crate::error::{BotError, BotResult};
 use parking_lot::Mutex;
 use serde_json::Value;
+use std::cell::Cell;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Runs the handlers that are due now (the script runtime's, which calls into JS). False when it
+/// can't run any (the script has no `turu.ts`): the sleep then goes on without handlers.
+pub(crate) type Hook<'a> = dyn FnMut() -> BotResult<bool> + 'a;
+
+thread_local! {
+    /// The hook of the bot call this thread is in, if any. Taken out while it runs.
+    static HOOK: Cell<Option<NonNull<Hook<'static>>>> = const { Cell::new(None) };
+}
+
+/// Lets the engine's sleeps on this thread run due handlers through `hook` while `f` runs.
+pub(crate) fn with_hook<R>(hook: &mut Hook<'_>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<NonNull<Hook<'static>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HOOK.with(|h| h.set(self.0));
+        }
+    }
+    let hook = NonNull::from(hook);
+    // SAFETY: only the lifetime changes (same fat pointer). The pointer is in the cell only
+    // while `f` runs (`Restore` puts the previous one back, also when unwinding), so it never
+    // outlives `hook`; and `run_due` takes it out of the cell while calling it, so there is
+    // never more than one `&mut` to it.
+    let hook: NonNull<Hook<'static>> = unsafe { std::mem::transmute(hook) };
+    let _restore = Restore(HOOK.with(|h| h.replace(Some(hook))));
+    f()
+}
+
+/// Whether a bot call's hook is set on this thread: a sleep here may run handlers.
+fn hooked() -> bool {
+    HOOK.with(|h| h.get().is_some())
+}
+
+/// Runs the handlers due now through the hook, if this thread has one. A handler's own wait
+/// finds none (it was taken out) unless the handler is in a bot call of its own, whose hook
+/// `turu.ts` answers by queueing the due handlers behind the one running. False when no
+/// handler can run here.
+fn run_due() -> BotResult<bool> {
+    let Some(mut hook) = HOOK.with(Cell::take) else {
+        return Ok(false);
+    };
+    struct PutBack(NonNull<Hook<'static>>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            HOOK.with(|h| h.set(Some(self.0)));
+        }
+    }
+    let _put_back = PutBack(hook);
+    // SAFETY: the pointer came from `with_hook`, whose `f` is still running (we're inside it),
+    // and it was taken out of the cell, so this is the only reference to the hook.
+    let hook = unsafe { hook.as_mut() };
+    hook()
+}
+
+impl Bot {
+    /// When a sleep until `deadline` should end to run handlers: the next one due.
+    fn handlers_wake(&self, deadline: ClockTime) -> ClockTime {
+        match self.handlers.next_due() {
+            Some(due) => deadline.min(due),
+            None => deadline,
+        }
+    }
+
+    /// `bot.sleep(ms)`: on the script thread, wakes early (and fails) when the script stops.
+    /// Inside a script's bot call, the handlers that fall due run during it.
+    // Turu: VibeSkua's handlers run on a 20 ms timer thread beside the script; Turu's are JS
+    // closures on the script's one QuickJS thread, so they run here, between two polls of a wait.
+    pub fn sleep(&self, ms: u64) -> BotResult<()> {
+        let control = &self.control;
+        if !hooked() {
+            return control.sleep(Duration::from_millis(ms));
+        }
+        let deadline = control.now() + Duration::from_millis(ms);
+        loop {
+            let now = control.now();
+            control.sleep(self.handlers_wake(deadline).since(now))?;
+            if control.now() >= deadline {
+                return Ok(());
+            }
+            if !run_due()? {
+                return control.sleep(deadline.since(control.now()));
+            }
+        }
+    }
+
+    /// [`ScriptControl::sleep_until`](crate::control::ScriptControl::sleep_until), running the
+    /// handlers that fall due during it as [`Bot::sleep`] does.
+    pub fn sleep_until(
+        &self,
+        deadline: ClockTime,
+        topics: crate::control::Topics,
+        mark: &crate::control::Mark,
+    ) -> BotResult<bool> {
+        let control = &self.control;
+        if !hooked() {
+            return control.sleep_until(deadline, topics, mark);
+        }
+        loop {
+            if control.sleep_until(self.handlers_wake(deadline), topics, mark)? {
+                return Ok(true);
+            }
+            if control.now() >= deadline {
+                return Ok(false);
+            }
+            if !run_due()? {
+                return control.sleep_until(deadline, topics, mark);
+            }
+        }
+    }
+}
 
 /// VibeSkua's timer runs the handlers every 20 ms, so a shorter interval wouldn't run any sooner.
 const MIN_INTERVAL: Duration = Duration::from_millis(20);

@@ -67,7 +67,6 @@ use parking_lot::{Mutex, RwLock};
 use settings::AppSettings;
 use state::GameState;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// `turu.swf`, Turu's host SWF (`host/`, docs/HOST_SWF_PROPOSAL.md): it loads the AQW client
 /// from game.aq.com and exposes the game to the bot through ExternalInterface.
@@ -280,11 +279,6 @@ impl Bot {
         character
             .or_else(|| self.servers.try_login_info_name())
             .filter(|n| !n.trim().is_empty())
-    }
-
-    /// `bot.sleep(ms)`: on the script thread, wakes early (and fails) when the script stops.
-    pub fn sleep(&self, ms: u64) -> BotResult<()> {
-        self.control.sleep(Duration::from_millis(ms))
     }
 
     pub fn should_exit(&self) -> bool {

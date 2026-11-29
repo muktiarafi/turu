@@ -524,7 +524,13 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   handler only sets flags; the target calls go through the bot's work thread.
 - **Handlers:** `bot.handlers` (VibeSkua `Bot.Handlers`). The engine times them
   (`bot/src/api/handlers.rs`) and the script runs them between bot calls; a `bot.sleep` ends its
-  slice when one falls due, so they keep their interval while the script sleeps. CoreBots' AFK and registered-quest handlers use it.
+  slice when one falls due, so they keep their interval while the script sleeps. Inside one bot
+  call, the engine's sleeps on the script thread (`Bot::sleep`, `Bot::sleep_until`) run them too,
+  through a hook the runtime sets for each `__turu` call, so they keep running through
+  `kill.monster`, `wait.forMapLoad` or a relogin (`docs/EVENT_WAITS_PROPOSAL.md`, phase 5).
+  CoreBots' AFK and registered-quest handlers use it. Not yet checked in game: a handler's
+  action can now land inside another action's `ActionDelay` (a quest turn-in during a kill), so
+  watch for the server's "too soon" warnings.
 - **Scripts:** TypeScript, run in QuickJS after oxc strips the types. Ported: the parts of
   CoreBots, CoreFarms, CoreAdvanced (shop buying, the merge-shop template, gear and enhancement)
   and CoreNation that the ported scripts and the FarmerJoe include tree reach (the Core boss kills,
@@ -1022,10 +1028,6 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   1.95 ms farming at /fotia, and, headless (debug build, GoldFarm at battlegrounde), the
   player's ticks from ~135 to ~93 ms/s. How those were measured and what each mark did: this
   file's history (`git log -S RUFFLE_DORMANT_AB -- docs/STATUS.md`).
-- **Handlers wait during one engine wait:** a handler doesn't run while a single Rust-side wait
-  is blocking (`bot.wait.forMapLoad`, `forCellChange`, `forActionCooldown`, `forFullyRested`,
-  ...); it runs at the next bot call after that. VibeSkua's timer thread runs them all the time.
-  Closing it needs the script's JS context inside those waits; the handler table is ready for it.
 - **Objects for Flash are new:** `FlashArg` carries arrays and objects now (`bot.flash.set(path,
   {})`, used by CoreStory's `preLoad`), but nothing has sent one in game yet. Equipping still goes
   through the `equipItem` packet (check consumables in game), and CoreBots' quest-limit handler
@@ -1165,6 +1167,10 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   against 46. Telling a few percent apart needs a fixed workload (one room, the same actions). The
   macOS app is signed ad hoc, not notarized.
 
+- **Handlers wait while a message box is open:** `bot.showMessageBox` and the Script Options
+  window wait for the user without the engine's sleeps (`script/mod.rs`), so `bot.handlers` don't
+  run until they're answered; VibeSkua's timer runs them meanwhile.
+
 ## Differences from VibeSkua
 
 Where Turu's behaviour differs from VibeSkua's C# on purpose, and why (`CLAUDE.md`: behaviour
@@ -1173,6 +1179,14 @@ is marked `Turu:` (`grep -rn 'Turu:' bot/src frontend/src`); in the scripts, fix
 marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known gaps" above, as
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
+
+- **Handlers run on the script's thread, at the engine's sleeps** (2026-11-29,
+  `bot/src/api/handlers.rs`): VibeSkua's 20 ms timer thread runs `Bot.Handlers` at any moment,
+  beside the script. Turu's handlers are JS closures, and QuickJS runs one thread, so they run
+  between bot calls, during `bot.sleep`, and inside a bot call whenever its engine wait sleeps
+  (between two polls of `kill.monster`'s death wait, say), never in the middle of a Flash call.
+  A handler that falls due while another one runs waits until that one has finished, where
+  VibeSkua's would run beside it.
 
 - **Other players' gear is freed while you stay in the map** (2026-11-28, ruffle-aqw's
   `Library::sweep_movie_libraries`): Flash keeps every class loaded into AQW's map domain

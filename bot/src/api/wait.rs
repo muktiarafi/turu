@@ -63,7 +63,7 @@ pub fn for_true_on(
             bot.sleep(sleep_ms)?;
             counter += 1;
         } else {
-            bot.control.sleep_until(try_ends, wake, &mark)?;
+            bot.sleep_until(try_ends, wake, &mark)?;
             let now = bot.control.now();
             if now >= try_ends {
                 counter += 1;
@@ -313,7 +313,7 @@ fn for_signal(
             return Ok(false);
         }
         // As VibeSkua's `AutoResetEvent.WaitOne`: asleep until the packet's signal.
-        bot.control.sleep_until(deadline, Topics::SIGNALS, &mark)?;
+        bot.sleep_until(deadline, Topics::SIGNALS, &mark)?;
     }
 }
 

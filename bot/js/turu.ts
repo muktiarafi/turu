@@ -1365,11 +1365,15 @@ function runHandler(name: string): void {
     if (!call<boolean>("handlers.finish", name)) handlerRuns.delete(name);
 }
 
+// Called by the engine during a long wait inside one bot call (`kill.monster`, `wait.forMapLoad`,
+// ...), with the handlers that fell due (bot/src/api/handlers.rs, `with_hook`).
+(globalThis as any).__turuRunDueHandlers = runDueHandlers;
+
 /**
- * `bot.handlers`: functions that run while your script makes bot calls, like VibeSkua's
- * `Bot.Handlers`. They run between your bot calls and during `bot.sleep`, never inside another
- * handler. They don't run while the engine is inside one long wait (such as
- * `bot.wait.forMapLoad`); they run at the next call after it.
+ * `bot.handlers`: functions that run while your script runs, like VibeSkua's `Bot.Handlers`.
+ * They run between your bot calls, during `bot.sleep` and during the engine's own waits inside
+ * one bot call (such as `bot.kill.monster` or `bot.wait.forMapLoad`), never inside another
+ * handler: one that falls due while a handler runs waits until it has finished.
  */
 export class Handlers {
     /**

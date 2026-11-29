@@ -7,7 +7,10 @@ Status: partly built, as M5a of `docs/HOST_SWF_PROPOSAL.md` (`120e4943a`; `kicke
 `fire`, `mark`, `sleep_until` in `control.rs`, with no Options switch); phase 3 for `forMapLoad`,
 `forCellChange` and the background checks, and `forPlayerPosition` too (the table below left it
 polling) (`wait::for_true_on`); a `waits:` line in the perf log. Not built: the computed
-`forActionCooldown`, Butler's class name on events, the other phase 3 waits, phases 4 and 5. The
+`forActionCooldown`, Butler's class name on events, the other phase 3 waits, phase 4. Phase 5 is
+built (2026-11-29), with its hook in `Bot::sleep` and `Bot::sleep_until` rather than in
+`ScriptControl::sleep_until` alone, so the polling waits (`for_true` without topics, the relogin's
+`Ctx::sleep`) run handlers too. The
 rest of this document is the proposal as written, when every wait polled. Touches
 `bot/src/control.rs`, `api/wait.rs`, `api/packets.rs`, `events.rs`, `api/player.rs`,
 `background.rs`, `api/kill.rs`, `api/hunt.rs`, `perf.rs`, `butler/mod.rs` and `script/runtime.rs`.
