@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-30.
+what to read, how it was done and what to watch for. Updated 2026-11-30 (M3b built).
 
 ## Where it stands
 
@@ -13,8 +13,9 @@ what to read, how it was done and what to watch for. Updated 2026-11-30.
 | M1b: the agent scope | done | `f58f737cf` |
 | M2: read-only MCP | done; live check to do (below) | `feat: Serve read-only MCP ...`, after `f91f8780a` |
 | M3a: acting, direct | done on branch `mcp-m3a`, not merged or pushed; live check to do (below) | `d265b16bc` on `mcp-m3a` |
-| **M3b: hunts and enhancing as runs** | **next** | |
-| M4, M5, M6, M7 | not started | |
+| M3b: hunts and enhancing as runs | built on branch `mcp-m3b` (cut from `mcp-m3a`), not committed; live check to do (below) | |
+| **M4: routines and jobs** | **next** | |
+| M5, M6, M7 | not started | |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
 M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
@@ -115,14 +116,39 @@ what only the game can tell, which the tests take on trust:
     item (refused) and a free AC-flagged one (bought);
   - the act tools' summaries reading right to the model, `busy` while your own script runs.
 
-## Next: M3b
+## M3b, built
 
-Read the proposal's M3b section: snippets as runs (deadline, own thread, `{value, display, logs}`,
-`script::finish`'s cleanup), `hunt` as a snippet run, `enhance` as a generated script. Branch
-`mcp-m3b` from `main` once the owner has merged `mcp-m3a` (else from `mcp-m3a`, and say so).
-Snippets and `hunt` are where `agent::Workers` meets runs: a snippet's start forgets nothing
-today (`Workers::forget`), because a snippet doesn't clean up yet; once M3b gives it
-`script::finish`'s cleanup, make it forget all three, as a script does.
+- **Snippet runs** (`bot/src/script/snippet.rs`): `snippet::start(bot, SnippetRun { source,
+  what, holder, deadline, after })` claims the snippet flag (refused beside a script, a snippet
+  or Auto), runs on its own thread, stops at its deadline (a watchdog on the bot's clock: outcome
+  `timedOut`, no back-off), cleans up as a script does, and is panic-safe. The Console's
+  `script::run_snippet` is unchanged (same thread, no deadline, no cleanup, same text).
+- **Engine-written scripts** (`script::start_generated(bot, Generated { path, after }, holder)`):
+  claimed before anything is loaded, the previous script put back by compare-and-set in `finish`,
+  the file deleted, never suspended or restarted by an auto-relogin (`script::is_generated`), not
+  in Recent Scripts.
+- **Routes** (`bot/src/routines.rs`): `POST /hunt` (typed fields; the snippet counts the game's
+  `monsterKilled` rewards, not calls), `POST /enhance` (CoreAdvanced's `enhanceItem`, fixed type
+  list, standard gold shops), `GET /runs/result` (kept by run ID, last 16; noted inside
+  `Runs::begin` via `Start::keeps_result`, filled in last, once the bot is free).
+- **`turu-mcp`**: `hunt` and `enhance` (`mcp/src/act.rs` `run_and_wait`: start, then poll
+  `/runs/result` within the 150 s call).
+- **Review**: Gemini 4 Neon (High), four rounds to `VERDICT: CLEAN` (the proposal's M3b section).
+- **Gaps**: no test kills a monster (the world fake's combat is a recording), so `hunt`'s kill
+  counting and `item` mode are tested only to their deadline; no test of a generated script under
+  a live auto-relogin.
+- **Left for M3b: the live check** (made-up account, quiet server): hunt 5 of a drop, enhance a
+  class with gold. Check on the way that `addGoldExp` with `typ: "m"` comes once per kill, that
+  `kill.monster` in a cell and `hunt.monster` behave in the real game as the generated loop
+  expects, and that CoreAdvanced's standard enhancement shops sell no AC-priced entries.
+
+## Next: M4
+
+Read the proposal's M4 section: `/script/start`'s JSON body, jobs (`run_script`, `job_status`,
+`wait_job` on `/events` cursors), `hunt` turning into a job past its deadline (M3b's
+`/runs/result` already keeps results by run ID), the four `agent/` scripts in turu-scripts, and
+`turu://docs/core`. Branch `mcp-m4` from `main` once the owner has merged `mcp-m3a` and `mcp-m3b`
+(else from `mcp-m3b`, and say so).
 
 ## Adding a route, a reply or a tool
 
@@ -169,7 +195,7 @@ How the pieces fit:
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5). Check every
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4). Check every
   finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
   so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
