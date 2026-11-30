@@ -13,11 +13,16 @@
 //! `boosts`, `settings`, `rest`, `exit_combat` and `stop`; runs (M3b): `hunt`, `enhance`. Jobs
 //! (M4, `jobs`): `run_script`, `wait_job`, `job_status`; resource `turu://docs/core`; prompts
 //! (`prompts`). The wiki (M5, `wiki`): `wiki_page`, `wiki_search`, and `quest`'s check against a
-//! wiki quest page. Every tool answers JSON whose first field is a one-line `summary`.
+//! wiki quest page. The gated tools (M6, `gated`, confirmed by the user through `confirm`): `sell`,
+//! `discard`, `relogin`, `send_packet`, `flash_call`, `snippet`, `run_goal`, and `shop`'s AC
+//! purchases, each listed only when the config's `allow` turns it on. Every tool answers JSON
+//! whose first field is a one-line `summary`.
 
 mod act;
 pub mod api;
 pub mod config;
+mod confirm;
+mod gated;
 pub mod jobs;
 pub mod prompts;
 pub mod server;

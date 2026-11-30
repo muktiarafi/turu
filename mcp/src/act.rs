@@ -5,18 +5,20 @@
 
 use crate::api::Failure;
 use crate::config::BotEntry;
-use crate::server::{TuruMcp, answer, bad_request, bounded, failed, refusal};
+use crate::confirm::Gate;
+use crate::server::{TuruMcp, answer, bad_request, bounded, failed, refusal, within};
 use crate::summary;
+use rmcp::handler::server::tool::{InputResponses, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
+use rmcp::model::{CallToolResponse, CallToolResult};
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::{tool, tool_router};
+use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use turu_api_types::{
-    CallReply, Cbo, EquipReport, Inventory, Quests, RunResult, RunStarted, Shop, Skills,
+    CallReply, Cbo, EquipReport, Inventory, Quests, RunResult, RunStarted, Shop, ShopRow, Skills,
 };
 
 /// The most repeats one tool call makes (map items): each counts against Turu's budget (20
@@ -28,7 +30,7 @@ const MAX_REPEATS: u32 = 10;
 const MAX_TURN_INS: u32 = 5;
 
 /// A name or an ID, as the game's items and monsters are given.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum NameOrId {
     Id(i64),
@@ -36,14 +38,14 @@ pub enum NameOrId {
 }
 
 impl NameOrId {
-    fn value(&self) -> Value {
+    pub(crate) fn value(&self) -> Value {
         match self {
             Self::Id(id) => json!(id),
             Self::Name(name) => json!(name),
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Self::Id(id) => id.to_string(),
             Self::Name(name) => name.clone(),
@@ -162,7 +164,7 @@ pub struct BankArgs {
     pub limit: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShopAction {
     /// The shop loaded now: its items with price, AC, member, requirements, and whether you own
@@ -171,11 +173,12 @@ pub enum ShopAction {
     /// Load shop `id` (you must be in its map), then view it.
     Load,
     /// Buy `item` from the loaded shop (`quantity`; `shop_item_id` picks one of two entries with
-    /// one name). Items that cost Adventure Coins are refused.
+    /// one name). Items that cost Adventure Coins are refused, unless AC purchases are turned on:
+    /// then the user is asked to confirm each.
     Buy,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ShopArgs {
     pub tab: Option<String>,
     pub action: ShopAction,
@@ -406,6 +409,33 @@ fn drop_rows(value: &Value) -> Vec<DropRow> {
         .unwrap_or_default()
 }
 
+/// The entry `buyItem` would take: by `shop_item_id` when given, else the first by ID or name
+/// (ignoring case), as Turu finds it.
+fn shop_entry<'a>(shop: &'a Shop, item: &NameOrId, shop_item_id: i64) -> Option<&'a ShopRow> {
+    shop.items.iter().find(|row| {
+        let item = match item {
+            NameOrId::Id(id) => row.id == *id,
+            NameOrId::Name(name) => row
+                .name
+                .trim()
+                .eq_ignore_ascii_case(&game_name(name.trim())),
+        };
+        item && (shop_item_id <= 0 || row.shop_item_id == shop_item_id)
+    })
+}
+
+/// The game's spelling of a name (its HTML entities decoded), as Turu's `game_name` makes it.
+fn game_name(name: &str) -> String {
+    name.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// An entry Turu refuses the agent unless AC purchases are on: AC with a price.
+fn is_paid_ac(row: &ShopRow) -> bool {
+    row.ac && row.cost > 0
+}
+
 fn names(items: &[NameOrId]) -> Value {
     Value::Array(items.iter().map(NameOrId::value).collect())
 }
@@ -428,15 +458,16 @@ const RESULT_MARGIN: Duration = Duration::from_secs(8);
 impl TuruMcp {
     /// Starts a run at `path` (`/hunt`, `/enhance`) and waits for its result within the tool
     /// call's time: the answer's summary from `summarize`.
-    async fn run_and_wait(
+    pub(crate) async fn run_and_wait(
         &self,
         bot: &BotEntry,
         path: &str,
         query: &[(&str, String)],
+        body: Option<&Value>,
         summarize: impl Fn(&RunStarted, Option<&RunResult>) -> String,
     ) -> CallToolResult {
         let begun = Instant::now();
-        let started = match self.api.post::<RunStarted>(bot, path, query, None).await {
+        let started = match self.api.post::<RunStarted>(bot, path, query, body).await {
             Ok(started) => started,
             Err(e) => return failed(&e),
         };
@@ -491,12 +522,12 @@ impl TuruMcp {
         }
     }
 
-    fn bot_for(&self, tab: Option<&str>) -> Result<&BotEntry, String> {
+    pub(crate) fn bot_for(&self, tab: Option<&str>) -> Result<&BotEntry, String> {
         self.config.bot(tab)
     }
 
     /// One script API method through `POST /call`.
-    async fn call(
+    pub(crate) async fn call(
         &self,
         bot: &BotEntry,
         method: &str,
@@ -507,7 +538,7 @@ impl TuruMcp {
     }
 
     /// [`Self::call`] as a tool's answer: `ok` says what happened, `not` what didn't.
-    async fn call_answer(
+    pub(crate) async fn call_answer(
         &self,
         bot: &BotEntry,
         method: &str,
@@ -880,6 +911,54 @@ impl TuruMcp {
         }
     }
 
+    /// Before `buy`: the loaded shop and the entry Turu would buy (matched as Turu matches it:
+    /// the name, and the `shop_item_id` when given). Refused when the shop can't be read or has no
+    /// such entry, so nothing is bought that wasn't looked at here; an entry that costs Adventure
+    /// Coins is refused unless AC purchases are on.
+    async fn buy_entry(&self, args: &ShopArgs) -> Result<(Shop, ShopRow), Box<CallToolResult>> {
+        let bot = self
+            .bot_for(args.tab.as_deref())
+            .map_err(|e| Box::new(bad_request(e)))?;
+        let item = need(args.item.as_ref(), "item", "buy").map_err(|e| Box::new(bad_request(e)))?;
+        if let Some(quantity) = args.quantity
+            && quantity != -1
+            && quantity < 1
+        {
+            return Err(Box::new(bad_request(
+                "quantity is 1 or more (-1 or left out: one purchase)".into(),
+            )));
+        }
+        let shop = self
+            .api
+            .get::<Shop>(bot, "/shop", &[])
+            .await
+            .map_err(|e| Box::new(failed(&e)))?;
+        let Some(row) = shop_entry(&shop, item, args.shop_item_id.unwrap_or(0)).cloned() else {
+            return Err(Box::new(refusal(
+                format!(
+                    "{} isn't in the loaded shop{}: see shop view.",
+                    item.text(),
+                    args.shop_item_id
+                        .map(|id| format!(" as entry {id}"))
+                        .unwrap_or_default()
+                ),
+                Some("failed"),
+            )));
+        };
+        if is_paid_ac(&row) && !self.config.allow.ac_buy {
+            return Err(Box::new(refusal(
+                format!(
+                    "{} costs {} AC: buying with Adventure Coins is off (turu-mcp's allow.acBuy, \
+                     and Turu's agent.json allowAcBuy).",
+                    row.name.trim(),
+                    row.cost
+                ),
+                Some("not_allowed"),
+            )));
+        }
+        Ok((shop, row))
+    }
+
     async fn shop_now(&self, args: ShopArgs) -> CallToolResult {
         let bot = match self.bot_for(args.tab.as_deref()) {
             Ok(bot) => bot,
@@ -1159,14 +1238,89 @@ impl TuruMcp {
     }
 
     /// Shops: `view` the loaded shop, `load` shop `id` (in its map), `buy` an `item` from it.
-    /// Turu refuses items that cost Adventure Coins.
+    /// Items that cost Adventure Coins are refused, unless AC purchases are turned on: then the
+    /// user is asked to confirm each.
     #[tool]
     async fn shop(
         &self,
-        Parameters(args): Parameters<ShopArgs>,
+        Parameters(mut args): Parameters<ShopArgs>,
+        RequestState(state): RequestState,
+        InputResponses(responses): InputResponses,
         ctx: RequestContext<RoleServer>,
-    ) -> CallToolResult {
-        bounded(&ctx, self.shop_now(args)).await
+    ) -> Result<CallToolResponse, ErrorData> {
+        if !matches!(args.action, ShopAction::Buy) {
+            if state.is_some() {
+                return Ok(refusal(
+                    "Only an AC purchase is confirmed: call shop again without the answer.".into(),
+                    Some("not_confirmed"),
+                )
+                .into());
+            }
+            return Ok(bounded(&ctx, self.shop_now(args)).await.into());
+        }
+        let found = match within(&ctx, self.buy_entry(&args)).await {
+            Ok(Ok(found)) => found,
+            Ok(Err(refused)) => return Ok((*refused).into()),
+            Err(ended) => return Ok((*ended).into()),
+        };
+        let (shop, row) = found;
+        // Exactly the entry looked at, by its ID.
+        args.shop_item_id = Some(row.shop_item_id);
+        // A retry carries an answer about an AC purchase: if the entry isn't one now, the shop
+        // changed under the question, and whatever was answered wasn't about this.
+        if state.is_some() && !is_paid_ac(&row) {
+            return Ok(refusal(
+                "The shop changed while the user was asked: nothing was bought; ask again.".into(),
+                Some("not_confirmed"),
+            )
+            .into());
+        }
+        if is_paid_ac(&row) {
+            let bot = self
+                .bot_for(args.tab.as_deref())
+                .map(|b| b.name.clone())
+                .unwrap_or_default();
+            let purchases = match args.quantity {
+                Some(q) if q >= 1 => format!("{q} of"),
+                _ => "one purchase of".into(),
+            };
+            let message = format!(
+                "Let the AI agent spend Adventure Coins on bot {bot}: buy {purchases} \"{}\" (item \
+                 {}, entry {}) from {} (shop {}), at {} AC per purchase of {}?",
+                row.name.trim(),
+                row.id,
+                row.shop_item_id,
+                shop.name.trim(),
+                shop.id,
+                row.cost,
+                row.quantity.max(1)
+            );
+            // The entry as shown: a shop that changed by the retry asks again.
+            let call = crate::confirm::call_of(
+                "shop",
+                &json!({ "args": &args, "shop": shop.id, "row": &row }),
+            );
+            let retry = crate::confirm::Retry { state, responses };
+            if let Gate::Answer(answer) = crate::confirm::ask(&ctx, &call, &message, retry).await {
+                return Ok(*answer);
+            }
+            // The user may have taken a while: the shop must still hold what they said yes to.
+            match within(&ctx, self.buy_entry(&args)).await {
+                Ok(Ok((now_shop, now_row))) if now_shop.id == shop.id && now_row == row => {}
+                Ok(Ok(_)) => {
+                    return Ok(refusal(
+                        "The shop changed while the user was asked: nothing was bought; ask \
+                         again."
+                            .into(),
+                        Some("not_confirmed"),
+                    )
+                    .into());
+                }
+                Ok(Err(refused)) => return Ok((*refused).into()),
+                Err(ended) => return Ok((*ended).into()),
+            }
+        }
+        Ok(bounded(&ctx, self.shop_now(args)).await.into())
     }
 
     /// Skills: `list` the classes with skill sets and their modes, `start` a class's skills in a
@@ -1260,7 +1414,8 @@ impl TuruMcp {
                 ("count", number(args.count)),
                 ("timeout", number(args.timeout)),
             ];
-            self.run_and_wait(bot, "/hunt", &query, summary::hunt).await
+            self.run_and_wait(bot, "/hunt", &query, None, summary::hunt)
+                .await
         })
         .await
     }
@@ -1283,7 +1438,7 @@ impl TuruMcp {
                 ("item", args.item.clone()),
                 ("type", args.kind.name().to_owned()),
             ];
-            self.run_and_wait(bot, "/enhance", &query, summary::enhance)
+            self.run_and_wait(bot, "/enhance", &query, None, summary::enhance)
                 .await
         })
         .await

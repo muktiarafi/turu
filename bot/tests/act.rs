@@ -16,8 +16,8 @@ use turu_bot::control_api::Tokens;
 use turu_bot::world_fake::{ShopStock, WorldFake};
 use turu_bot::{Bot, FlashArg, FlashHost, HostError};
 
-const FULL: &str = "full-token-full-token-full-token-0";
-const AGENT: &str = "agent-token-agent-token-agent-tok";
+pub(crate) const FULL: &str = "full-token-full-token-full-token-0";
+pub(crate) const AGENT: &str = "agent-token-agent-token-agent-tok";
 
 /// The world fake, with the game's inventory pools (`hasInventoryCategories`, which the tape
 /// didn't record) switched on or off, and the purchases' arguments kept.
@@ -49,8 +49,8 @@ impl FlashHost for Game {
     }
 }
 
-struct Turu {
-    bot: Arc<Bot>,
+pub(crate) struct Turu {
+    pub(crate) bot: Arc<Bot>,
     game: Arc<Game>,
     base: String,
 }
@@ -59,7 +59,7 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0)
 
 /// A bot on the world fake (from `bank_moves`' tape, a shop that sells "Fine Thread" for nothing),
 /// with its API, an agent budget that doesn't get in the way and a quiet relogin server.
-fn start() -> Turu {
+pub(crate) fn start() -> Turu {
     crate::common::data_dir();
     let dir = std::env::temp_dir().join(format!(
         "turu-test-act-{}-{}",
@@ -112,7 +112,13 @@ fn start() -> Turu {
 }
 
 impl Turu {
-    fn request(&self, token: &str, method: &str, route: &str, body: Option<Value>) -> (u16, Value) {
+    pub(crate) fn request(
+        &self,
+        token: &str,
+        method: &str,
+        route: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
         let client = Client::new();
         let url = format!("{}{route}", self.base);
         let request = match method {
@@ -130,7 +136,7 @@ impl Turu {
         )
     }
 
-    fn call_as(&self, token: &str, method: &str, args: Value) -> (u16, Value) {
+    pub(crate) fn call_as(&self, token: &str, method: &str, args: Value) -> (u16, Value) {
         self.request(
             token,
             "POST",
@@ -140,13 +146,13 @@ impl Turu {
     }
 
     /// The agent's `/call`, which must answer 200.
-    fn agent(&self, method: &str, args: Value) -> Value {
+    pub(crate) fn agent(&self, method: &str, args: Value) -> Value {
         let (code, reply) = self.call_as(AGENT, method, args.clone());
         assert_eq!(code, 200, "{method} {args}: {reply}");
         reply
     }
 
-    fn set(&self, path: &str, value: Value) {
+    pub(crate) fn set(&self, path: &str, value: Value) {
         self.bot.flash.set(path, value).unwrap();
     }
 
@@ -177,15 +183,14 @@ fn shop(items: &[(i64, i64, &str, bool, i64)]) -> Value {
 fn call_runs_only_its_list_for_either_token() {
     let turu = start();
     for token in [AGENT, FULL] {
+        // The gated methods (`send.packet`, `flash.*`, `shops.sellItem`) are tests/gated.rs'.
         for method in [
             "kill.forItem",
-            "send.packet",
-            "flash.call",
             "options.set",
             "map.join",
-            "shops.sellItem",
             "stop",
             "servers.relogin",
+            "send.whisper",
         ] {
             let (code, reply) = turu.call_as(token, method, json!([]));
             assert_eq!(

@@ -112,6 +112,27 @@ fn reply(path: &str) -> (u16, Value) {
                     "optionsWindow": false, "cursor": { "log": 3, "news": 9 },
                     "run": { "id": 41, "kind": "script", "holder": "agent", "what": "LevelTo.ts" } }),
         ),
+        "/inventory/discard" => (
+            200,
+            json!({ "id": 83003, "name": "Questwalker Junk", "discarded": 2, "quantityNow": 1,
+                    "done": true }),
+        ),
+        // `/status` after the login, as Turu answers it.
+        "/relogin" => {
+            let (_, mut status) = reply("/status");
+            status["server"] = json!("Yorumi");
+            (200, status)
+        }
+        "/snippet" => (
+            200,
+            json!({ "run": { "id": 61, "kind": "snippet", "holder": "agent", "what": "snippet" },
+                    "cursor": { "log": 3, "news": 9 }, "deadline": 60 }),
+        ),
+        "/script/run-source" => (
+            200,
+            json!({ "run": { "id": 62, "kind": "script", "holder": "agent", "what": "Goal.ts" },
+                    "cursor": { "log": 3, "news": 9 } }),
+        ),
         "/scripts/core-docs" => (
             200,
             json!({ "commit": "abc123", "text": "# Core libraries\n\n`Farm.experience(level)`\n" }),
@@ -260,8 +281,12 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
             body["args"]
         );
     }
-    // The JSON start is recorded with its body.
-    if path == "/script/start" && !body.is_null() {
+    // The JSON start (and the agent's code) is recorded with its body.
+    if matches!(
+        path.as_str(),
+        "/script/start" | "/snippet" | "/script/run-source"
+    ) && !body.is_null()
+    {
         log.lock().unwrap().push(format!("{target} {body}"));
     } else {
         log.lock().unwrap().push(target.clone());
@@ -276,6 +301,21 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
         (
             409,
             json!({ "error": "the agent's last run failed quickly", "code": "backing_off", "retryAfter": 30 }),
+        )
+    } else if path == "/inventory"
+        && target.contains("container=inventory")
+        && target.contains("q=")
+    {
+        // The gated tools' lookups: one junk item (83003) and one AC item (83001).
+        (
+            200,
+            json!({ "inventory": { "slots": 40, "used": 2, "matched": 2, "items": [
+                { "id": 83003, "name": "Questwalker Junk", "quantity": 3, "maxStack": 10,
+                  "category": "Item", "equipped": false, "member": false, "ac": false,
+                  "temp": false, "enhancementLevel": 0 },
+                { "id": 83001, "name": "Questwalker Token", "quantity": 1, "maxStack": 10,
+                  "category": "Item", "equipped": false, "member": false, "ac": true,
+                  "temp": false, "enhancementLevel": 0 } ] } }),
         )
     } else if target.contains("item=Ghost") {
         (200, json!({ "missing": ["Ghost Blade"] }))
@@ -387,6 +427,11 @@ fn run_result(target: &str, reads: &Reads) -> (u16, Value) {
     };
     match id {
         7 => reply("/runs/result"),
+        61 => (
+            200,
+            json!({ "runId": 61, "kind": "snippet", "what": "snippet", "done": true,
+                    "outcome": "finished", "value": 42, "display": "42", "logs": [] }),
+        ),
         // A hunt still going: noted, not done.
         50 => (
             200,
@@ -481,6 +526,10 @@ struct Client {
     next: u64,
     /// The notifications that came while waiting for answers.
     notifications: Vec<Value>,
+    /// What this client answers the server's elicitation requests (older sessions), and the
+    /// requests it got.
+    elicit_answer: Option<Value>,
+    elicited: Vec<Value>,
 }
 
 impl Client {
@@ -510,6 +559,8 @@ impl Client {
             stdout,
             next: 0,
             notifications: Vec::new(),
+            elicit_answer: None,
+            elicited: Vec::new(),
         }
     }
 
@@ -553,9 +604,22 @@ impl Client {
             );
             let message: Value = serde_json::from_str(&line)
                 .unwrap_or_else(|e| panic!("not JSON-RPC on stdout: {line:?}: {e}"));
-            if message["id"] == json!(id) {
+            if message["id"] == json!(id) && message.get("method").is_none() {
                 assert!(message.get("error").is_none(), "{message}");
                 return message["result"].clone();
+            }
+            // The server asking the user (an older session's elicitation).
+            if message.get("method").is_some() && message.get("id").is_some() {
+                self.elicited.push(message.clone());
+                let reply = match &self.elicit_answer {
+                    Some(answer) => {
+                        json!({ "jsonrpc": "2.0", "id": message["id"], "result": answer })
+                    }
+                    None => json!({ "jsonrpc": "2.0", "id": message["id"],
+                                    "error": { "code": -32601, "message": "no elicitation" } }),
+                };
+                self.send(reply);
+                continue;
             }
             if message.get("id").is_none() {
                 self.notifications.push(message);
@@ -1393,4 +1457,450 @@ fn the_wiki_tools_and_the_quest_check() {
             .any(|a| a.starts_with("/wiki/page?name=Smith")),
         "the page asked by its name"
     );
+}
+
+/// The gated tools (M6).
+const GATED: &[&str] = &[
+    "sell",
+    "discard",
+    "relogin",
+    "send_packet",
+    "flash_call",
+    "snippet",
+    "run_goal",
+];
+
+/// A client over a config allowing `allow` (`turu-mcp`'s `allow`), against `api`.
+fn allowing(api: &FakeApi, allow: Value, tag: &str) -> Client {
+    let dir = std::env::temp_dir().join(format!("turu-mcp-gated-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bots.json");
+    std::fs::write(
+        &file,
+        json!({ "bots": [{ "name": "main", "api": api.base }], "allow": allow }).to_string(),
+    )
+    .unwrap();
+    Client::spawn_with(
+        "http://127.0.0.1:1",
+        Some(TOKEN),
+        &["--config", file.to_str().unwrap()],
+        &[],
+    )
+}
+
+fn all_allowed() -> Value {
+    json!({ "acBuy": true, "sell": true, "discard": true, "relogin": true, "sendPacket": true,
+            "flashCall": true, "snippet": true, "runGoal": true })
+}
+
+/// A 2026-07-28 request's `_meta`, the client declaring form elicitation or not.
+fn meta(elicitation: bool) -> Value {
+    let capabilities = if elicitation {
+        json!({ "elicitation": { "form": {} } })
+    } else {
+        json!({})
+    };
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": capabilities,
+        "io.modelcontextprotocol/clientInfo": { "name": "turu-mcp-test", "version": "0" }
+    })
+}
+
+impl Client {
+    /// A 2026-07-28 `tools/call`, with a retry's state and answer when given: its raw result.
+    fn call_inline(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        meta: &Value,
+        state: Option<&str>,
+        answer: Option<Value>,
+    ) -> Value {
+        let mut params = json!({ "name": name, "arguments": arguments, "_meta": meta });
+        if let Some(state) = state {
+            params["requestState"] = json!(state);
+        }
+        if let Some(answer) = answer {
+            params["inputResponses"] = json!({ "confirm": answer });
+        }
+        self.request("tools/call", params)
+    }
+}
+
+fn text_of(result: &Value) -> Value {
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn yes() -> Value {
+    json!({ "action": "accept", "content": { "confirm": true } })
+}
+
+#[test]
+fn the_gated_tools_are_listed_only_when_allowed() {
+    let api = fake_api();
+    let names = |client: &mut Client| -> Vec<String> {
+        client.request("tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut client = Client::start(&api.base, Some(TOKEN));
+    let listed = names(&mut client);
+    for tool in GATED {
+        assert!(
+            !listed.iter().any(|n| n == tool),
+            "{tool} listed by default"
+        );
+    }
+    let mut client = Client::open(allowing(&api, json!({ "sell": true }), "one"));
+    let listed = names(&mut client);
+    assert!(listed.iter().any(|n| n == "sell"));
+    assert!(!listed.iter().any(|n| n == "snippet"));
+    let mut client = Client::open(allowing(&api, all_allowed(), "all"));
+    let listed = names(&mut client);
+    for tool in GATED {
+        assert!(listed.iter().any(|n| n == tool), "{tool} not listed");
+    }
+    assert!(api.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_gated_call_goes_only_on_the_users_yes_to_that_call() {
+    let api = fake_api();
+    let mut client = allowing(&api, all_allowed(), "inline");
+    let asking = meta(true);
+    let args = json!({ "item": "Questwalker Junk", "quantity": 2 });
+    let asked = client.call_inline("sell", args.clone(), &asking, None, None);
+    assert_eq!(asked["resultType"], "input_required", "{asked}");
+    let question = &asked["inputRequests"]["confirm"];
+    assert_eq!(question["method"], "elicitation/create", "{asked}");
+    let message = question["params"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("SELL 2 of \"Questwalker Junk\" (item 83003, you have 3)")
+            && message.contains("on bot main"),
+        "{message}"
+    );
+    let state = asked["requestState"].as_str().unwrap().to_owned();
+    // The item was looked up before asking; nothing changed.
+    let lookups = |api: &FakeApi| {
+        api.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| !a.starts_with("/inventory?"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(lookups(&api).is_empty());
+    // Every answer but a yes, and a yes to other arguments or another state, is a refusal.
+    let other = json!({ "item": "Questwalker Junk", "quantity": 3 });
+    for (arguments, state, answer) in [
+        (&args, state.as_str(), Some(json!({ "action": "decline" }))),
+        (&args, state.as_str(), Some(json!({ "action": "cancel" }))),
+        (
+            &args,
+            state.as_str(),
+            Some(json!({ "action": "accept", "content": { "confirm": false } })),
+        ),
+        (&args, state.as_str(), Some(json!({ "action": "accept" }))),
+        (&args, state.as_str(), None),
+        (&other, state.as_str(), Some(yes())),
+        (&args, "turu-confirm-v1:{}", Some(yes())),
+    ] {
+        let result = client.call_inline("sell", arguments.clone(), &asking, Some(state), answer);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(text_of(&result)["code"], "not_confirmed", "{result}");
+    }
+    assert!(lookups(&api).is_empty());
+    let result = client.call_inline("sell", args, &asking, Some(&state), Some(yes()));
+    assert_ne!(result["isError"], true, "{result}");
+    assert!(
+        text_of(&result)["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Sold")
+    );
+    // Sold by the ID the user was shown.
+    assert_eq!(lookups(&api), ["/call shops.sellItem [83003,2]"]);
+    // A client that can't ask the user gets a refusal, not a question.
+    let result = client.call_inline("sell", json!({ "item": 83003 }), &meta(false), None, None);
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(text_of(&result)["code"], "not_confirmed");
+    assert_eq!(lookups(&api).len(), 1);
+    // By ID, the user sees what it is, an AC item included.
+    let asked = client.call_inline("sell", json!({ "item": 83001 }), &asking, None, None);
+    let message = asked["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("\"Questwalker Token\" (item 83001, you have 1, an AC item)"),
+        "{message}"
+    );
+    // An item that isn't there isn't asked about.
+    let result = client.call_inline("sell", json!({ "item": 999 }), &asking, None, None);
+    assert_eq!(text_of(&result)["code"], "failed", "{result}");
+    assert_eq!(lookups(&api).len(), 1);
+}
+
+#[test]
+fn an_older_session_is_asked_through_an_elicitation_request() {
+    let api = fake_api();
+    let mut client = allowing(&api, all_allowed(), "legacy");
+    let init = client.request(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "capabilities": { "elicitation": {} },
+                "clientInfo": { "name": "turu-mcp-test", "version": "0" } }),
+    );
+    assert_eq!(init["serverInfo"]["name"], "turu-mcp");
+    client.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    client.elicit_answer = Some(json!({ "action": "decline" }));
+    let (said, error) = client.tool("discard", json!({ "item": "Questwalker Junk" }));
+    assert!(error, "{said}");
+    assert_eq!(said["code"], "not_confirmed");
+    assert_eq!(client.elicited.len(), 1);
+    assert_eq!(client.elicited[0]["method"], "elicitation/create");
+    assert!(
+        client.elicited[0]["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DISCARD (destroy) all of \"Questwalker Junk\" (item 83003")
+    );
+    let changes = |api: &FakeApi| {
+        api.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| !a.starts_with("/inventory?") && !a.starts_with("/game/options"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(changes(&api).is_empty());
+    client.elicit_answer = Some(json!({ "action": "accept", "content": { "confirm": true } }));
+    let (said, error) = client.tool(
+        "discard",
+        json!({ "item": "Questwalker Junk", "quantity": 2 }),
+    );
+    assert!(!error, "{said}");
+    assert_eq!(changes(&api), ["/inventory/discard?item=83003&quantity=2"]);
+    // Without the capability, nobody is asked and nothing is done.
+    let mut client = Client::open(allowing(&api, all_allowed(), "legacy-none"));
+    let (said, error) = client.tool("relogin", json!({}));
+    assert!(error && said["code"] == "not_confirmed", "{said}");
+    assert!(client.elicited.is_empty());
+    assert_eq!(changes(&api).len(), 1);
+}
+
+#[test]
+fn each_gated_tool_shows_the_user_what_it_sends_and_sends_it() {
+    let api = fake_api();
+    let mut client = allowing(&api, all_allowed(), "each");
+    let asking = meta(true);
+    let source =
+        "import { bot } from \"turu\";\nexport default function main(): void { bot.log(\"```\"); }";
+    let cases = [
+        (
+            "relogin",
+            json!({ "server": "Yorumi" }),
+            "on Yorumi",
+            "/relogin?server=Yorumi",
+        ),
+        (
+            "send_packet",
+            json!({ "packet": "%xt%zm%cmd%1%hello%", "type": "Xt" }),
+            "(as Xt)",
+            "/call send.packet [\"%xt%zm%cmd%1%hello%\",\"Xt\"]",
+        ),
+        (
+            "flash_call",
+            json!({ "action": "get", "target": "world.myAvatar.objData.intGold" }),
+            "world.myAvatar.objData.intGold",
+            "/call flash.get [\"world.myAvatar.objData.intGold\"]",
+        ),
+        (
+            "snippet",
+            json!({ "source": "20 + 22" }),
+            "20 + 22",
+            "/snippet {\"source\":\"20 + 22\"}",
+        ),
+        (
+            "run_goal",
+            json!({ "name": "Goal", "source": source }),
+            "bot.log(\"```\")",
+            "/script/run-source",
+        ),
+    ];
+    for (tool, args, shown, sent) in cases {
+        let asked = client.call_inline(tool, args.clone(), &asking, None, None);
+        let message = asked["inputRequests"]["confirm"]["params"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool}: {asked}"));
+        assert!(message.contains(shown), "{tool}: {message}");
+        let state = asked["requestState"].as_str().unwrap().to_owned();
+        let before = api.asked.lock().unwrap().len();
+        let result = client.call_inline(tool, args, &asking, Some(&state), Some(yes()));
+        assert_ne!(result["isError"], true, "{tool}: {result}");
+        let asked = api.asked.lock().unwrap();
+        assert!(
+            asked[before].starts_with(sent),
+            "{tool}: {:?}",
+            &asked[before..]
+        );
+        let said = text_of(&result);
+        match tool {
+            "snippet" => assert_eq!(said["summary"], "The snippet finished: 42."),
+            "run_goal" => assert_eq!(said["job"], 62, "{said}"),
+            "relogin" => {
+                assert_eq!(said["summary"], "Logged in again on Yorumi.", "{said}");
+                assert_eq!(said["map"], "battleon", "{said}");
+            }
+            _ => {}
+        }
+    }
+    // Arguments that can't run aren't put to the user.
+    for (tool, args) in [
+        ("run_goal", json!({ "name": "../Escape", "source": source })),
+        ("snippet", json!({ "source": "1", "timeout": 2 })),
+        ("send_packet", json!({ "packet": "a\nb" })),
+        ("flash_call", json!({ "action": "set", "target": "x" })),
+        ("sell", json!({ "item": "x", "quantity": 0 })),
+        // What would show other than it runs: a carriage return, an escape, a direction override.
+        ("snippet", json!({ "source": "bot.log(1);\r// hidden" })),
+        ("snippet", json!({ "source": "bot.log(1); // \u{1b}[2K" })),
+        (
+            "run_goal",
+            json!({ "name": "Goal", "source": "// \u{202e}evil" }),
+        ),
+        ("send_packet", json!({ "packet": "%xt%\u{2066}%" })),
+    ] {
+        let result = client.call_inline(tool, args, &asking, None, None);
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        assert_eq!(text_of(&result)["code"], "invalid_parameter", "{tool}");
+    }
+}
+
+#[test]
+fn an_ac_purchase_is_refused_unless_allowed_then_confirmed() {
+    let api = fake_api();
+    let asking = meta(true);
+    let buy = json!({ "action": "buy", "item": "Paid Thing", "quantity": 1 });
+    // Off: refused before Turu is asked to buy, and nobody is asked.
+    let mut client = Client::spawn(&api.base, Some(TOKEN));
+    let result = client.call_inline("shop", buy.clone(), &asking, None, None);
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(text_of(&result)["code"], "not_allowed");
+    assert_eq!(api.asked.lock().unwrap().as_slice(), ["/shop"]);
+    // A gold item is bought as before, unasked.
+    let result = client.call_inline(
+        "shop",
+        json!({ "action": "buy", "item": "Bronze Sword" }),
+        &asking,
+        None,
+        None,
+    );
+    assert_ne!(result["isError"], true, "{result}");
+    api.asked.lock().unwrap().clear();
+    // On: the user is asked, and the entry shown is the one bought.
+    let mut client = allowing(&api, json!({ "acBuy": true }), "ac");
+    let asked = client.call_inline("shop", buy.clone(), &asking, None, None);
+    let message = asked["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains(
+            "buy 1 of \"Paid Thing\" (item 10, entry 91) from Yulgar's Shop (shop 1), at 500 AC"
+        ),
+        "{message}"
+    );
+    let state = asked["requestState"].as_str().unwrap().to_owned();
+    // An answer that comes back for an entry that isn't an AC one now (the shop changed) buys
+    // nothing, a no included.
+    for answer in [json!({ "action": "decline" }), yes()] {
+        let result = client.call_inline(
+            "shop",
+            json!({ "action": "buy", "item": "Bronze Sword" }),
+            &asking,
+            Some(&state),
+            Some(answer),
+        );
+        assert_eq!(text_of(&result)["code"], "not_confirmed", "{result}");
+    }
+    let result = client.call_inline("shop", buy, &asking, Some(&state), Some(yes()));
+    // The fake refuses as Turu would without agent.json's allowAcBuy.
+    assert_eq!(text_of(&result)["code"], "not_allowed", "{result}");
+    let asked = api.asked.lock().unwrap();
+    assert_eq!(
+        asked.as_slice(),
+        [
+            "/shop",
+            "/shop",
+            "/shop",
+            "/shop",
+            "/shop",
+            "/call shops.buyItem [\"Paid Thing\",1,91]"
+        ]
+    );
+}
+
+#[test]
+fn a_purchase_turu_cant_be_shown_is_refused_before_anything_is_bought() {
+    // The shop can't be read: nothing is bought, AC or not.
+    let mut client = Client::spawn("http://127.0.0.1:1", Some(TOKEN));
+    let result = client.call_inline(
+        "shop",
+        json!({ "action": "buy", "item": "Bronze Sword" }),
+        &meta(true),
+        None,
+        None,
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    // An entry the shop hasn't (the name and its shop_item_id disagree) isn't bought, and with
+    // AC purchases on nobody is asked about one Turu wouldn't buy.
+    let api = fake_api();
+    let mut client = allowing(&api, json!({ "acBuy": true }), "mismatch");
+    let result = client.call_inline(
+        "shop",
+        json!({ "action": "buy", "item": "Paid Thing", "shop_item_id": 90 }),
+        &meta(true),
+        None,
+        None,
+    );
+    assert_eq!(text_of(&result)["code"], "failed", "{result}");
+    let result = client.call_inline(
+        "shop",
+        json!({ "action": "buy", "item": "Paid Thing", "quantity": 0 }),
+        &meta(true),
+        None,
+        None,
+    );
+    assert_eq!(text_of(&result)["code"], "invalid_parameter", "{result}");
+    assert!(
+        !api.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.starts_with("/call")),
+        "{:?}",
+        api.asked.lock().unwrap()
+    );
+}
+
+#[test]
+fn a_gated_tool_called_while_off_is_refused() {
+    let api = fake_api();
+    let mut client = Client::spawn(&api.base, Some(TOKEN));
+    for tool in GATED {
+        // Not listed, so not found: a protocol error, not a call.
+        client.next += 1;
+        let id = client.next;
+        client.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": tool, "arguments": {}, "_meta": meta(true) } }));
+        let mut line = String::new();
+        client.stdout.read_line(&mut line).unwrap();
+        let message: Value = serde_json::from_str(&line).unwrap();
+        assert!(message["error"].is_object(), "{tool}: {message}");
+    }
+    assert!(api.asked.lock().unwrap().is_empty());
 }

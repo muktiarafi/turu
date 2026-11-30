@@ -4,7 +4,7 @@ Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
 still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do);
 M3b is done on branch `mcp-m3b`, cut from `mcp-m3a` (`e86935538`, not merged yet; its live check
-to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 is next. Where the work stands and how to continue it:
+to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 (the gated tools) is done on branch `mcp-m6`, cut from `mcp-m5` (not merged yet; its live check to do); M7 is next. Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -1038,7 +1038,66 @@ Tests:
 Done when: those pass. The `farm_item` prompt's wiki step is switched on in whichever of M4 and
 M5 lands last.
 
-### M6: gated tools (M)
+### M6: gated tools (M): built 2026-11-30 on branch `mcp-m6` (from `mcp-m5`); live check to do
+
+Built as planned, in `bot/src/agent.rs` (the switches, `GATED_CALLS`, `GATED_ROUTES`),
+`bot/src/routines.rs` (`snippet`, `run_goal`), `bot/src/api/inventory.rs` (`discard`),
+`control_api.rs` (`/snippet`, `/script/run-source`, `/inventory/discard`, the agent's
+`/relogin`), `mcp/src/confirm.rs` and `mcp/src/gated.rs`. What the plan left open:
+
+- **Seven switches in `agent.json`**, one per kind of power rather than one per tool:
+  `allowSell`, `allowDiscard`, `allowRelogin`, `allowPackets` (`send.packet`,
+  `send.clientPacket`), `allowFlashCalls` (`flash.get`, `getMany`, `set`, `call`,
+  `callGameFunction`), `allowSnippets`, `allowRunGoal`; with M3a's `allowAcBuy`. Read at each
+  request. A gated method isn't on `CALLS`: `/call` runs it as a change, for the agent only once
+  its switch is on, so the lease, the budget and the `[agent]` line come with it.
+- **The sidecar's `allow`** has the same eight (`acBuy`, `sell`, `discard`, `relogin`,
+  `sendPacket`, `flashCall`, `snippet`, `runGoal`); a misspelt one is a config error. A gated
+  tool that isn't allowed isn't listed (`ToolRouter::remove_route`).
+- **Confirmation** (`confirm.rs`): a yes/no form whose message is written from the arguments,
+  whole (a packet, the Flash call as JSON, the code in a fence it can't close). On 2026-07-28 an
+  `InputRequiredResult` whose `requestState` is the call itself (tool and arguments as sorted
+  JSON): any `turu-mcp` process takes the retry, and a retry with other arguments is refused.
+  Older sessions get an elicitation request, cancelled with the call or after 120 s. Only
+  `accept` with `confirm: true` goes; anything else is `not_confirmed`, as is a client that
+  declared no form elicitation (M0's fallback: refuse). Checked headless with Claude Code 2.1.332:
+  it answers `cancel`, the call is refused.
+- **AC purchases** stay in `shop`: before a `buy` it reads `/shop`; an entry that costs AC is
+  refused unless `allow.acBuy`, else confirmed with its name, shop and price, and the confirmed
+  entry's `shopItemId` is what's bought (the engine still checks `allowAcBuy` at the purchase).
+- **`relogin`, not `server`.** One tool: the agent's `/relogin` names a server or goes to the
+  Relogin Server (never "the best one", which may be crowded), under the quiet-relogin rule.
+- **`discard`** is CoreBots' `TrashCan` (`removeItem` with the room, item and player IDs), not a
+  script API method (VibeSkua has none): `POST /inventory/discard`, refusing AC items (CoreBots
+  banks them), equipped items and favourites.
+- **`snippet`** is M3b's snippet run with a deadline (60 s, 5 to 1800), parsed before it starts,
+  16 KiB at most; its value comes back through `/runs/result` (`run_and_wait`), or a job.
+- **`run_goal`** writes `scripts/.agent/<account>/<name>-<pid>-<n>.ts` (the account's name, lower case;
+  inside the scripts folder so `../../core/CoreBots` imports work), runs it as M3b's generated
+  script (no restart after a relogin, the file deleted at its end) and answers a job. The agent
+  can't load or start a file of `scripts/.agent/` by its path, so a file left by a crash can't
+  run around the gate.
+
+**Review:** Gemini 4 Neon (High) through `agy`, three rounds to `VERDICT: CLEAN` plus a short
+final one on its last nits. Round 1 (5 BUG, 6 RISK): an AC purchase skipped the question when
+`/shop` couldn't be read or the name matched Turu's way but not the sidecar's (now every buy
+reads the shop, fails closed, buys the entry shown by its ID, and reads it again after the yes);
+an empty `server=` on the agent's `/relogin` reached "the best" server; `discard` read a failed
+inventory read as "none left"; a second `run_goal` of one name could overwrite or delete a
+running one's file (now `<name>-<pid>-<n>.ts`); control characters and direction overrides could
+disguise the code shown; `sell` and `discard` by ID showed a bare number (now the item's name,
+count, AC and equipped, from the inventory, and the resolved ID is what's confirmed and sent);
+the switch is re-checked under the gate; `/scripts/info` can't run `scripts/.agent/` files.
+Round 2 (4 BUG, 2 RISK), mostly in round 1's fixes: a typed relogin reply whose `playing`
+collided with `Place`'s and dropped the place; an answer to an AC question applied to a shop that
+had changed to a non-AC entry (now refused); the lookups before asking ran outside the deadline
+and cancellation; the Relogin Server and Flash arguments reached the question unchecked; the
+relogin rewrite read the options before the gate (now `relogin_query`, under it, unit-tested).
+Round 3: clean. Declined: a test of every switch alone (one table, unit-tested), the favourite
+discard and packet assertion (the world fake answers neither), the legacy 120 s timeout test, and
+one `bot.opts()` binding across the gated block (it's a read lock the login would need).
+
+### M6 as planned
 
 - **Tools:** `sell`, `discard`, AC `buy`, `relogin`/`server`, `send_packet`, `flash_call`,
   `snippet`, `run_goal`.

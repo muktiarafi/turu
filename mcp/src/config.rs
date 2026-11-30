@@ -7,8 +7,20 @@
 //! ```
 //!
 //! Tokens are read from the environment, never from the file, so the file can be shared. Fields
-//! of later milestones (`allow`, `reloginServer`, `waitCap`) are read when they're used; unknown
-//! ones are ignored.
+//! of later milestones (`reloginServer`, `waitCap`) are read when they're used; unknown ones are
+//! ignored.
+//!
+//! `allow` turns the gated tools on (docs/AQW_MCP_PROPOSAL.md, M6), each off by default and off
+//! without a file:
+//!
+//! ```json
+//! { "bots": [ ... ],
+//!   "allow": { "acBuy": false, "sell": false, "discard": false, "relogin": false,
+//!              "sendPacket": false, "flashCall": false, "snippet": false, "runGoal": false } }
+//! ```
+//!
+//! A tool turned on here is listed, and each call asks the user to confirm it; Turu still refuses
+//! it unless its own `agent.json` turns it on too.
 
 use serde::Deserialize;
 use std::path::Path;
@@ -33,10 +45,44 @@ fn default_token_env() -> String {
     DEFAULT_TOKEN_ENV.to_owned()
 }
 
+/// The gated tools turned on (`allow`): all off by default. An unknown name is an error, so a
+/// typo doesn't leave a tool off unnoticed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Allow {
+    /// `shop`'s `buy` of an item that costs Adventure Coins.
+    pub ac_buy: bool,
+    pub sell: bool,
+    pub discard: bool,
+    pub relogin: bool,
+    pub send_packet: bool,
+    pub flash_call: bool,
+    pub snippet: bool,
+    pub run_goal: bool,
+}
+
+impl Allow {
+    /// Whether the gated tool `name` is on (`false` for a name that isn't a gated tool's).
+    pub fn tool(&self, name: &str) -> bool {
+        match name {
+            "sell" => self.sell,
+            "discard" => self.discard,
+            "relogin" => self.relogin,
+            "send_packet" => self.send_packet,
+            "flash_call" => self.flash_call,
+            "snippet" => self.snippet,
+            "run_goal" => self.run_goal,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     pub bots: Vec<BotEntry>,
+    #[serde(default)]
+    pub allow: Allow,
 }
 
 impl Config {
@@ -52,6 +98,7 @@ impl Config {
                 api: api.trim().to_owned(),
                 token_env: default_token_env(),
             }],
+            allow: Allow::default(),
         };
         config.check().map_err(|e| format!("TURU_API_URL: {e}"))?;
         Ok(config)
@@ -126,6 +173,30 @@ mod tests {
             DEFAULT_TOKEN_ENV
         );
         assert!(config.bot(Some("other")).unwrap_err().contains("main, alt"));
+    }
+
+    #[test]
+    fn the_gated_tools_are_off_unless_allowed() {
+        let config =
+            Config::parse(r#"{ "bots": [ { "name": "main", "api": "http://127.0.0.1:9091" } ] }"#)
+                .unwrap();
+        assert_eq!(config.allow, Allow::default());
+        assert!(!config.allow.tool("sell"));
+        let config = Config::parse(
+            r#"{ "bots": [ { "name": "main", "api": "http://127.0.0.1:9091" } ],
+                 "allow": { "sell": true, "runGoal": true } }"#,
+        )
+        .unwrap();
+        assert!(config.allow.tool("sell") && config.allow.tool("run_goal"));
+        assert!(!config.allow.tool("snippet") && !config.allow.ac_buy);
+        // A misspelt switch is an error, not a tool left off quietly.
+        assert!(
+            Config::parse(
+                r#"{ "bots": [ { "name": "a", "api": "http://x" } ], "allow": { "sel": true } }"#
+            )
+            .is_err()
+        );
+        assert_eq!(Config::from_env().unwrap().allow, Allow::default());
     }
 
     #[test]

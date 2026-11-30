@@ -672,6 +672,20 @@ pub struct ScriptStarted {
     pub run: RunInfo,
 }
 
+/// `POST /inventory/discard`: what was thrown away.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiscardReport {
+    /// The item's ID and name.
+    pub id: i64,
+    pub name: String,
+    /// How many were asked to go, and how many are left in the inventory now.
+    pub discarded: i64,
+    pub quantity_now: i64,
+    /// Whether the inventory shows them gone.
+    pub done: bool,
+}
+
 /// What a hunt got (`POST /hunt`), read once it ended, stopped or timed out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

@@ -31,6 +31,7 @@ mod engine_b_items;
 mod engine_b_skills;
 mod ensure_complete;
 mod event_waits;
+mod gated;
 mod gear;
 mod handlers;
 mod host_swf;

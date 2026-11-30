@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-30 (M5 built).
+what to read, how it was done and what to watch for. Updated 2026-11-30 (M6 built).
 
 ## Where it stands
 
@@ -16,8 +16,8 @@ what to read, how it was done and what to watch for. Updated 2026-11-30 (M5 buil
 | M3b: hunts and enhancing as runs | done on branch `mcp-m3b` (cut from `mcp-m3a`), not merged or pushed; live check to do (below) | `e86935538` on `mcp-m3b` |
 | M4: routines and jobs | done on branch `mcp-m4` (cut from `mcp-m3b`), not merged or pushed; live check to do (below) | `feat: Run scripts as jobs ...` on `mcp-m4` |
 | M5: the wiki | done on branch `mcp-m5` (cut from `mcp-m4`), not merged or pushed; live check to do (below) | `feat: Read the AQW Wiki ...` on `mcp-m5` |
-| **M6: gated tools** | **next** | |
-| M7 | not started | |
+| M6: gated tools | done on branch `mcp-m6` (cut from `mcp-m5`), not merged or pushed; live check to do (below) | `feat: Gate ...` on `mcp-m6` |
+| **M7: several accounts and packaging** | **next** | |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
 M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
@@ -199,12 +199,45 @@ what only the game can tell, which the tests take on trust:
   NPC's quest page, `quest` with `wiki` on one of its quests, and a second read coming from the
   cache (`cached: true`); `<data>/wiki/pace.json` shows the requests a second or more apart.
 
-## Next: M6
+## M6, built
 
-M6, the gated tools (proposal's M6 section): each needs both the sidecar's `allow` and
-`agent.json`, and a confirmation through MCP elicitation (M0 measured clients answer `cancel`
-headless: the confirmation's look needs the owner at an interactive client). Branch `mcp-m6` from
-`main` once the owner has merged `mcp-m3a` to `mcp-m5` (else from `mcp-m5`, and say so).
+- **The engine** (`bot/src/agent.rs`): seven switches in `agent.json` (`allowSell`,
+  `allowDiscard`, `allowRelogin`, `allowPackets`, `allowFlashCalls`, `allowSnippets`,
+  `allowRunGoal`), all off. `GATED_CALLS` (`shops.sellItem`, `send.packet`, `send.clientPacket`,
+  `flash.*`) run through `/call` as changes; `GATED_ROUTES` (`/relogin`, `/inventory/discard`,
+  `/snippet`, `/script/run-source`) are in `ROUTES` too. `agent_route` refuses either with
+  `not_allowed` naming the switch, before the lease.
+- **New routes**: `POST /snippet` (`routines::snippet`: M3b's snippet run, parsed first),
+  `POST /script/run-source` (`routines::run_goal`: `scripts/.agent/<account>/<name>-<pid>-<n>.ts`, a
+  generated script), `POST /inventory/discard` (`inventory::discard`, CoreBots' `TrashCan`). The
+  agent's `/relogin` without `server` gets the Relogin Server put in the query.
+  `agent_script_refusal` refuses paths in `scripts/.agent/`.
+- **`turu-mcp`**: `allow` in the config (`config.rs` `Allow`); `confirm.rs` (elicitation:
+  `InputRequiredResult` with the call as its state on 2026-07-28, a cancellable request before);
+  `gated.rs` (the seven tools, each removed from the router unless allowed); `shop`'s AC buy in
+  `act.rs` (`buy_entry`).
+- **Tests**: `bot/tests/gated.rs` (switches, bad names and sources write nothing, the lease, a
+  left file not run by path, a snippet's value, relogin never crowded, discard's refusals),
+  `mcp/tests/stdio.rs` (listed only when allowed; only a yes to that call goes; an older session
+  asked by request; each tool's question shows what it sends; AC buy).
+- **Checked live, headless**: Claude Code 2.1.332 (`claude -p` with a `--mcp-config` allowing
+  `sell`) gets the question and answers `cancel`; the call is refused `not_confirmed`.
+- **Review**: Gemini 4 Neon (High) through `agy`, three rounds to `VERDICT: CLEAN` (the proposal's M6 notes say what each found).
+- **Gaps**: no test of `discard` removing an item (the world fake doesn't take items away: it
+  answers `done: false`), nor of a sale (`sellItem`'s wait). The confirmation hasn't been seen in
+  an interactive client (Claude Code or `agy`).
+- **Left for M6: the live check** (made-up account, quiet server, both switches on for one tool
+  at a time), in an interactive client: the question's look (the code fenced), a no refusing it,
+  a yes doing it: sell a junk item, discard one, relog on a quiet server, a `flash_call` `get`, a
+  short `snippet`, a `run_goal` that logs and ends (its file gone afterwards), an AC item refused
+  with `allowAcBuy` off.
+
+## Next: M7
+
+M7 (proposal's M7 section): several bots in one config with routing by `tab`, desktop tabs
+through `/tabs/<n>/`, the gated `army` tool, the agent badge if the owner wants it, and
+packaging (`turu-mcp` in the release and the Docker image). Branch `mcp-m7` from `main` once the
+owner has merged `mcp-m3a` to `mcp-m6` (else from `mcp-m6`, and say so).
 
 ## Adding a route, a reply or a tool
 
@@ -251,7 +284,7 @@ How the pieces fit:
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6, M5 7). Check every
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6, M5 7, M6 3 plus a short final one). Check every
   finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
   so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
@@ -284,6 +317,10 @@ How the pieces fit:
     - **Cap the loop at about three rounds plus a short final one,** going further only while
       a round finds a real BUG; leave RISK and NIT items that are out of the threat model for
       the owner, and say so.
+  - **Read access.** Since M6 headless `agy` denies `read_file` too: pass `--settings <file>`
+    with `{"permissions":{"allow":["read_file(<repo>/**)","read_file(<scratch>/**)",
+    "list_dir(<repo>/**)","grep_search(<repo>/**)"]}}` (read-only tools only; not
+    `--dangerously-skip-permissions`).
   - **Traps.** `agy -p` can return before its conversation finishes writing: wait until `agy
     conversations list` shows it idle (its title is "(untitled)" while active). Headless `agy`
     denies shell commands, file reads outside its workspace (add them with `--add-dir`) and MCP

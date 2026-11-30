@@ -280,7 +280,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /stop` | `wait` (seconds, at most 30) | Stop what runs (the playlist too); with the agent token, only the agent's runs. Either way also the skill timer, drop grabber and quest turn-ins the agent started (`helpers`). With `wait`, answers once they've ended. |
 | `GET`/`POST /script/options` | body: values; `reset` | The loaded script's options. |
 | `GET`/`POST /game/options` | body: values | Options > Game. |
-| `POST /login`, `/relogin`, `/logout` | `server` | Log in if not logged in / log in again / log out. |
+| `POST /login`, `/relogin`, `/logout` | `server` | Log in if not logged in / log in again / log out. For the agent token, `/relogin` is gated (below) and goes to `server` or else the Relogin Server, never a crowded one. |
 | `POST /map/join` | `map`, `cell` (Enter), `pad` (Spawn) | Join a map, or jump in the one you're in. |
 | `POST /player/goto` | `name` | Go to a player. |
 | `POST /map/house` | | Join your house. |
@@ -298,9 +298,12 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
 | `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
 | `POST /equip` | `item` (name or ID), `stop` | Equip an item, out of combat first. |
-| `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. Answers `method`, `value`, and `failed` when a change answered `false`. |
+| `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. The gated methods (`GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.get`, `flash.getMany`, `flash.set`, `flash.call`, `flash.callGameFunction`) run as changes, for the agent token only once `agent.json` turns them on. Answers `method`, `value`, and `failed` when a change answered `false`. |
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
+| `POST /snippet` | body: `{"source": "...", "timeout": seconds}` | TypeScript as the Console takes it (`bot` in scope, 16 KiB at most), run as a snippet run with a deadline (60 s; 5 to 1800: outcome `timedOut`) that cleans up as a script does. Not started when it doesn't parse (400). Answers `run`, `cursor` and `deadline`; its end and last value at `/runs/result`. Gated for the agent token (`allowSnippets`). |
+| `POST /script/run-source` | body: `{"name": "...", "source": "..."}` | A script (16 KiB at most) written to `scripts/.agent/<account>/<name>-<pid>-<n>.ts`, run once as a script and deleted when it ends; a bad name (letters, digits, `-`, `_`) or a source that doesn't parse writes nothing (400). An auto-relogin doesn't start it again. Answers `run` and `cursor`. Gated for the agent token (`allowRunGoal`). |
+| `POST /inventory/discard` | `item`, `quantity` (all) | Throw an inventory item away as CoreBots' `TrashCan` does (out of combat, then the game's `removeItem` packet); not an AC item (bank it), an equipped one or a favourite (400). Answers `id`, `name`, `discarded`, `quantityNow`, `done`. Gated for the agent token (`allowDiscard`). |
 | `POST /auto/attack`, `/auto/hunt`, `/auto/stop` | `class`, `mode` (Base), `maps` | Auto Attack / Hunt. |
 | `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 1800) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
 | `POST /enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`) | Enhance one inventory item with a gold enhancement through CoreAdvanced's enhancer (the scripts' `core/`; `no_script` without them), as a script run, even with CoreBots Options' DisableAutoEnhance on; the script loaded before is loaded again afterwards. Answers `run` and `cursor`; the end is at `/runs/result`. |
@@ -326,7 +329,8 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   `/scripts/info`, `/scripts/core-docs`, `/wiki/page`, `/wiki/search`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
   `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
   `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/hunt`,
-  `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills` and `POST /call`. The reads answer any time, a paused
+  `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills` and `POST /call`,
+  and the gated `/relogin`, `/inventory/discard`, `/snippet` and `/script/run-source` (below). The reads answer any time, a paused
   script's included; `POST /cbo` and `/scripts/info?download=1` (it writes scripts) are changes.
   A `/call` is a read or a change by its method (the list marks which). Anything else answers 403 `not_allowed`, and
   so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
@@ -348,8 +352,8 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   Stop (Script Loader's, the web monitor's, `/script/stop`) also ends the agent's runs, its script
   an auto-relogin holds included (that one isn't started again).
 - **No AC.** A shop item that costs Adventure Coins (`bCoins` with a price) is refused at the
-  purchase with 403 `not_allowed`: the shop's entry is read then, not when the agent looked. A
-  free item flagged AC is bought.
+  purchase with 403 `not_allowed` unless `agent.json`'s `allowAcBuy`: the shop's entry is read
+  then, not when the agent looked. A free item flagged AC is bought.
 - **Boosts and banking.** It uses only boosts of the inventory (`boosts.useBoost` refuses any
   other item: the game's `serverUseItem` uses whatever it's given), looks for them in the
   inventory only, and banks at most 20 misc AC items a call.
@@ -359,6 +363,16 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   agent's hunt ends, its skills, drops, registered quests and options are cleaned up as after a
   script; your own Console snippets keep what they start, as before. A hunt may run up to 30
   minutes: past one tool call, `turu-mcp` hands it back as a job.
+- **Gated tools.** Selling (`shops.sellItem`), discarding (`/inventory/discard`), relogging
+  (`/relogin`), packets (`send.packet`, `send.clientPacket`), Flash calls (`flash.*`), snippets
+  (`/snippet`) and scripts of its own (`/script/run-source`) answer 403 `not_allowed` unless
+  `agent.json` turns their switch on: `allowSell`, `allowDiscard`, `allowRelogin`,
+  `allowPackets`, `allowFlashCalls`, `allowSnippets`, `allowRunGoal` (all off). Once on, each is
+  a change under the rules above (snippets and its scripts are runs, with the back-off and the
+  quiet-relogin rule), and `turu-mcp` asks you to confirm every call (docs/MCP.md). A Flash
+  call, a snippet or a script of the agent's can do anything a script can, reading your login
+  included: turn those on only for an agent you'd trust with it. The agent can't load or start
+  a file of `scripts/.agent/` by its path.
 - **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
   (`/call`, `/quest/register`) aren't runs: its `/stop` stops them, as your Stop does. A script
   started afterwards takes them over (Auto, the skills and drops).
@@ -366,7 +380,9 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   script log (`/call` with its method).
 
 `<data>/agent.json` changes the limits: `{"actionsPerMinute": 20, "joinEverySeconds": 3,
-"allowCrowdedServers": false, "allowAcBuy": false}`. No route writes it. The scope defends against a model talked
+"allowCrowdedServers": false, "allowAcBuy": false, "allowSell": false, "allowDiscard": false,
+"allowRelogin": false, "allowPackets": false, "allowFlashCalls": false, "allowSnippets": false,
+"allowRunGoal": false}`. No route writes it, and it's read at each request. The scope defends against a model talked
 into a bad call, not against an agent with a shell running as Turu's own user: that one can read
 `api-token`. Run Turu as another user, or in its container, for that.
 

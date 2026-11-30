@@ -106,6 +106,34 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `wait_job` | `job`, `cursor`, `until` (`death`, `level`, `item` with `name` and `quantity`, `log`: text in a log line), `timeout` (s, 130 at most): waits until the job ends or something in `until` happens, then says why, with the new log lines and the next `cursor`. Call it again with that cursor while the job runs. |
 | `job_status` | `job`: running, done (and how it ended), or unknown to Turu (it keeps the last 16 of the agent's runs until it restarts). |
 
+### Gated tools
+
+Off unless you turn them on, in **both** places: `turu-mcp`'s config (`allow`, below) lists the
+tool, and Turu's `<data>/agent.json` lets it through (docs/HEADLESS.md, "Gated tools"). Then the
+client asks you to confirm **every** call, showing what it will do in full (the packet, the Flash
+call, the code). A "no", a cancel, or nobody there to answer (a headless client answers cancel)
+refuses the call; so does a client that can't ask (it declared no form elicitation).
+
+| Tool | `allow` | `agent.json` | What |
+|---|---|---|---|
+| `shop` `buy` of an AC item | `acBuy` | `allowAcBuy` | Buy an entry that costs Adventure Coins; the entry you confirmed (by its `shopItemId`) is the one bought. |
+| `sell` | `sell` | `allowSell` | `item`, `quantity` (1; -1 for all): sell to the loaded shop. |
+| `discard` | `discard` | `allowDiscard` | `item`, `quantity` (all): destroy an inventory item (not an AC or equipped one). |
+| `relogin` | `relogin` | `allowRelogin` | `server` (the Relogin Server): log out and in again, never on Twilly, Artix or Alteon. |
+| `send_packet` | `sendPacket` | `allowPackets` | `packet`, `type` (`String`, `Xt`): a raw packet to the game's server. |
+| `flash_call` | `flashCall` | `allowFlashCalls` | `action` (`get`, `set`, `call`, `call_game_function`), `target`, `args`, `value`. |
+| `snippet` | `snippet` | `allowSnippets` | `source`, `timeout` (s, 60; 5 to 1800): TypeScript as the Console takes it; answers its value, or a job. |
+| `run_goal` | `runGoal` | `allowRunGoal` | `name`, `source`: a script of the agent's (importing `../../core/CoreBots`), run as a job and deleted when it ends. |
+
+```json
+{ "bots": [ { "name": "main", "api": "http://127.0.0.1:9091" } ],
+  "allow": { "sell": true, "snippet": true } }
+```
+
+A Flash call, a snippet or a script of the agent's can do anything a script can, your login
+included: turn those on only for an agent you'd trust with your account, and read the code before
+you say yes.
+
 Resources: `turu://status`, `turu://inventory`, `turu://api` (Turu's script API,
 `bot/js/turu.ts`), and `turu://docs/core` (CoreBots', CoreFarms' and CoreAdvanced's entry points,
 generated in the scripts repository as `core-api.md`).
@@ -129,14 +157,18 @@ Turu enforces these, whatever the agent or this program does:
 - It can't act while you run something (your script, Auto, playlist) or during a relogin, and
   its `stop` never stops yours. Your Stop ends what it started.
 - It makes at most 20 changes a minute, joins 3 s apart (`<data>/agent.json`).
-- It doesn't buy anything that costs Adventure Coins, sell, discard, send packets or run code of
-  its own, and never relogs on Twilly, Artix or Alteon.
-- It never sees a password: logins use the one Turu has.
+- It doesn't buy anything that costs Adventure Coins, sell, discard, relog, send packets, reach
+  Flash or run code of its own, unless you turn that tool on in both places and confirm each call
+  ("Gated tools"). It never relogs on Twilly, Artix or Alteon.
+- It never sees a password: logins use the one Turu has. (A Flash call, a snippet or a script of
+  its own, once you turn them on and confirm one, can read what the game holds, the login
+  included.)
 
 The limit: an agent that also has a shell running as your user can read the full `api-token`
 from the data folder. To keep that out of reach, run Turu as another user or in its Docker
 container, and give the agent only this server.
 
 Text from the game (item and quest names, log lines that quote chat) reaches the model. The
-server tells it such text is data, and nothing that spends AC, sells or runs code is on, so an
-instruction hidden in it has little to reach.
+server tells it such text is data, and nothing that spends AC, sells or runs code is on unless you
+turn it on, and then each call waits for your yes, so an instruction hidden in it has little to
+reach.

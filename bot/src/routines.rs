@@ -252,6 +252,9 @@ pub struct Enhance {
     pub kind: String,
 }
 
+/// Numbers the goal scripts this process writes, so two never share a file.
+static NEXT_GOAL: AtomicU64 = AtomicU64::new(1);
+
 /// Numbers the enhancer scripts this process writes, so two never share a file.
 static NEXT_ENHANCER: AtomicU64 = AtomicU64::new(1);
 
@@ -321,6 +324,138 @@ pub fn enhance(
     let generated = crate::script::Generated {
         path: path.clone(),
         after,
+    };
+    let run = crate::script::start_generated(bot, generated, holder).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        Refused::Busy(e)
+    })?;
+    Ok(RunResultStart {
+        run,
+        deadline: None,
+    })
+}
+
+/// The longest snippet or goal script the agent may send (the body's limit is 64 KiB): what the
+/// user confirms is shown whole, so it stays readable.
+pub const MAX_AGENT_SOURCE: usize = 16 * 1024;
+/// The longest a goal script's name may be.
+const LONGEST_GOAL_NAME: usize = 64;
+
+/// `POST /snippet`'s fields: TypeScript of the agent's, as the Console takes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snippet {
+    pub source: String,
+    pub timeout: Option<Duration>,
+}
+
+fn check_source(source: &str) -> Result<(), Refused> {
+    if source.trim().is_empty() || source.len() > MAX_AGENT_SOURCE {
+        return Err(Refused::Invalid(format!(
+            "source is empty or over {MAX_AGENT_SOURCE} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// `POST /snippet` (gated): the agent's snippet as a snippet run with a deadline (as a hunt's:
+/// 60 s by default, 5 s to 30 min), cleaning up as a script does. It doesn't start when it
+/// doesn't parse. Its value is at `GET /runs/result`.
+pub fn snippet(
+    bot: &Arc<Bot>,
+    snippet: &Snippet,
+    holder: Holder,
+) -> Result<RunResultStart, Refused> {
+    check_source(&snippet.source)?;
+    let timeout = snippet.timeout.unwrap_or(HUNT_TIMEOUT);
+    if !(HUNT_TIMEOUT_MIN..=HUNT_TIMEOUT_MAX).contains(&timeout) {
+        return Err(Refused::Invalid(format!(
+            "timeout is from {} to {} seconds",
+            HUNT_TIMEOUT_MIN.as_secs(),
+            HUNT_TIMEOUT_MAX.as_secs()
+        )));
+    }
+    crate::script::transpile::transpile_snippet(&snippet.source).map_err(Refused::Invalid)?;
+    logged_in(bot)?;
+    let run = snippet::start(
+        bot,
+        SnippetRun {
+            source: snippet.source.clone(),
+            what: Some("snippet".into()),
+            holder,
+            deadline: Some(timeout),
+            after: None,
+        },
+    )
+    .map_err(Refused::Busy)?;
+    Ok(RunResultStart {
+        run,
+        deadline: Some(timeout.as_secs()),
+    })
+}
+
+/// `POST /script/run-source`'s fields: a script of the agent's (`export default function
+/// main()`, importing the Core libraries as any script does).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Goal {
+    /// Its file name, without `.ts`: letters, digits, `-` and `_`.
+    pub name: String,
+    pub source: String,
+}
+
+/// The folder a bot's goal scripts are written to: `scripts/.agent/<account>/`, one per account
+/// so accounts sharing a data folder don't overwrite each other's.
+fn goal_dir(bot: &Bot) -> Result<std::path::PathBuf, Refused> {
+    let user = crate::api::player::username(bot).map_err(|e| Refused::Failed(e.to_string()))?;
+    let user: String = user
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(LONGEST_GOAL_NAME)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if user.is_empty() {
+        return Err(Refused::Failed(
+            "the account's name couldn't be read".into(),
+        ));
+    }
+    Ok(crate::script::agent_goals_dir(bot).join(user))
+}
+
+/// `POST /script/run-source` (gated): writes the agent's script to
+/// `scripts/.agent/<account>/<name>-<pid>-<n>.ts` and runs it as a script run, like any script (no
+/// deadline: follow it as a job), deleted when it ends. A bad name or source writes nothing. An
+/// auto-relogin doesn't start it again, and the agent can't load or start it by its path.
+pub fn run_goal(bot: &Arc<Bot>, goal: &Goal, holder: Holder) -> Result<RunResultStart, Refused> {
+    let name = goal.name.trim();
+    let plain = !name.is_empty()
+        && name.len() <= LONGEST_GOAL_NAME
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if !plain {
+        return Err(Refused::Invalid(format!(
+            "name is 1 to {LONGEST_GOAL_NAME} letters, digits, '-' or '_', starting with a letter or digit"
+        )));
+    }
+    check_source(&goal.source)?;
+    crate::script::transpile::transpile(&goal.source, Path::new(&format!("{name}.ts")))
+        .map_err(Refused::Invalid)?;
+    logged_in(bot)?;
+    let dir = goal_dir(bot)?;
+    // A file of its own, so a second goal of that name (another process, a refused start)
+    // never overwrites or deletes a running one's; nor is it a Windows device name.
+    let path = dir.join(format!(
+        "{name}-{}-{}.ts",
+        std::process::id(),
+        NEXT_GOAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, &goal.source))
+        .map_err(|e| Refused::Failed(format!("couldn't write {}: {e}", path.display())))?;
+    let generated = crate::script::Generated {
+        path: path.clone(),
+        after: Box::new(|_, _, _| {}),
     };
     let run = crate::script::start_generated(bot, generated, holder).map_err(|e| {
         let _ = std::fs::remove_file(&path);

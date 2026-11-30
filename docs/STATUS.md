@@ -345,7 +345,13 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   `job_status`; the `agent/` scripts in turu-scripts; `turu://docs/core`; four prompts), and the
   AQW Wiki (M5: `wiki_page`, `wiki_search`, and `quest` checking a wiki quest page against the
   game's data, over the engine's `/wiki/page` and `/wiki/search`: pages by exact title, kept 7
-  days, one request a second). Not yet checked live through an MCP client on a game account. The routes act on
+  days, one request a second), and the gated tools (M6: `sell`, `discard`, `relogin`,
+  `send_packet`, `flash_call`, `snippet`, `run_goal`, and `shop`'s AC purchases), each off
+  unless both `turu-mcp`'s `allow` and Turu's `agent.json` turn it on, and confirmed by the user
+  through MCP elicitation on every call (a headless client's cancel refuses it); the engine's
+  `/snippet`, `/script/run-source` (scripts in `scripts/.agent/`, deleted when they end) and
+  `/inventory/discard` back them. Not yet checked live through an MCP client on a game account,
+  and the confirmation not yet seen in an interactive client. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).

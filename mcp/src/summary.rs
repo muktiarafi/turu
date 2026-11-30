@@ -332,7 +332,7 @@ pub fn shop(shop: &Shop) -> String {
     let ac = shop.items.iter().filter(|i| i.ac && i.cost > 0).count();
     let owned = shop.items.iter().filter(|i| i.owned).count();
     format!(
-        "{} (shop {}): {}, {ac} costing AC (not for the agent), {owned} owned.",
+        "{} (shop {}): {}, {ac} costing AC (refused unless AC purchases are turned on), {owned} owned.",
         shop.name,
         shop.id,
         plural(shop.items.len(), "item", "items")

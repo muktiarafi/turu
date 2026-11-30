@@ -17,6 +17,11 @@
 //!   any time, changes under the rules above. Nothing that loops until something happens (kills,
 //!   hunts, waits), sells, sends packets, reaches Flash or sets options is on it. A shop item
 //!   that costs AC isn't bought unless `agent.json` allows it, checked at the purchase.
+//! * **Gated tools.** Selling, discarding, relogging, packets, Flash calls, snippets and the
+//!   agent's own scripts ([`GATED_CALLS`], [`GATED_ROUTES`]) are refused unless their
+//!   [`Switch`] is on in `agent.json` (all off by default); `turu-mcp` also asks the user to
+//!   confirm each call. Once on, a Flash call, a snippet or a script of the agent's reaches
+//!   anything the game holds, the login included.
 //! * **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
 //!   aren't runs, so its `/stop` stops them, as the user's Stop does ([`Workers`]).
 //!
@@ -99,6 +104,11 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/hunt", Access::Start),
     ("POST", "/enhance", Access::Start),
     ("GET", "/runs/result", Access::Read),
+    // Gated (`GATED_ROUTES`): refused unless agent.json turns their switch on.
+    ("POST", "/relogin", Access::Act),
+    ("POST", "/inventory/discard", Access::Act),
+    ("POST", "/snippet", Access::Start),
+    ("POST", "/script/run-source", Access::Start),
 ];
 
 /// The agent scope's access to `method path`; `None` when it isn't allowed.
@@ -202,6 +212,102 @@ pub fn call_access(method: &str) -> Option<CallAccess> {
         .iter()
         .find(|(m, _)| *m == method)
         .map(|(_, access)| *access)
+}
+
+/// A gated tool (docs/AQW_MCP_PROPOSAL.md, M6): what spends, destroys, relogs, sends packets,
+/// reaches Flash or runs the agent's own code. Off unless `agent.json` turns it on (and
+/// `turu-mcp`'s config, which also asks the user to confirm each call); then under the lease and
+/// the budget as any change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// `shops.sellItem`.
+    Sell,
+    /// `POST /inventory/discard`.
+    Discard,
+    /// `POST /relogin`, on a quiet server.
+    Relogin,
+    /// `send.packet`, `send.clientPacket`.
+    Packets,
+    /// `flash.*`: anything the game holds, the login included.
+    FlashCalls,
+    /// `POST /snippet`: TypeScript of the agent's.
+    Snippets,
+    /// `POST /script/run-source`: a script of the agent's.
+    RunGoal,
+}
+
+impl Switch {
+    /// Its name in `agent.json`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Sell => "allowSell",
+            Self::Discard => "allowDiscard",
+            Self::Relogin => "allowRelogin",
+            Self::Packets => "allowPackets",
+            Self::FlashCalls => "allowFlashCalls",
+            Self::Snippets => "allowSnippets",
+            Self::RunGoal => "allowRunGoal",
+        }
+    }
+
+    pub fn on(self, config: &AgentConfig) -> bool {
+        match self {
+            Self::Sell => config.allow_sell,
+            Self::Discard => config.allow_discard,
+            Self::Relogin => config.allow_relogin,
+            Self::Packets => config.allow_packets,
+            Self::FlashCalls => config.allow_flash_calls,
+            Self::Snippets => config.allow_snippets,
+            Self::RunGoal => config.allow_run_goal,
+        }
+    }
+}
+
+/// The script API methods `POST /call` runs for the agent only when their [`Switch`] is on, as
+/// changes ([`CallAccess::Act`]). Apart from [`CALLS`], which never holds them.
+pub const GATED_CALLS: &[(&str, Switch)] = &[
+    ("shops.sellItem", Switch::Sell),
+    ("send.packet", Switch::Packets),
+    ("send.clientPacket", Switch::Packets),
+    ("flash.get", Switch::FlashCalls),
+    ("flash.getMany", Switch::FlashCalls),
+    ("flash.set", Switch::FlashCalls),
+    ("flash.call", Switch::FlashCalls),
+    ("flash.callGameFunction", Switch::FlashCalls),
+];
+
+/// The routes the agent may use only when their [`Switch`] is on (they're in [`ROUTES`] too).
+pub const GATED_ROUTES: &[(&str, &str, Switch)] = &[
+    ("POST", "/relogin", Switch::Relogin),
+    ("POST", "/inventory/discard", Switch::Discard),
+    ("POST", "/snippet", Switch::Snippets),
+    ("POST", "/script/run-source", Switch::RunGoal),
+];
+
+/// The switch `method` needs for `POST /call`, if it's a gated one.
+pub fn gated_call(method: &str) -> Option<Switch> {
+    GATED_CALLS
+        .iter()
+        .find(|(m, _)| *m == method)
+        .map(|(_, switch)| *switch)
+}
+
+/// The switch the route needs, if it's a gated one.
+pub fn gated_route(method: &str, path: &str) -> Option<Switch> {
+    GATED_ROUTES
+        .iter()
+        .find(|(m, p, _)| *m == method && *p == path)
+        .map(|(_, _, switch)| *switch)
+}
+
+/// Why the agent may not use a gated tool now: its switch is off. `None` when it may.
+pub fn gate_refusal(switch: Switch, config: &AgentConfig) -> Option<String> {
+    (!switch.on(config)).then(|| {
+        format!(
+            "this is a gated tool: turn on {} in agent.json to let the agent use it",
+            switch.key()
+        )
+    })
 }
 
 /// The most items one agent `bank.depositACMisc` banks.
@@ -406,6 +512,14 @@ pub struct AgentConfig {
     pub allow_crowded_servers: bool,
     /// Let the agent buy shop items that cost Adventure Coins.
     pub allow_ac_buy: bool,
+    /// The gated tools ([`Switch`]): each off unless turned on here, and in `turu-mcp`'s config.
+    pub allow_sell: bool,
+    pub allow_discard: bool,
+    pub allow_relogin: bool,
+    pub allow_packets: bool,
+    pub allow_flash_calls: bool,
+    pub allow_snippets: bool,
+    pub allow_run_goal: bool,
 }
 
 impl Default for AgentConfig {
@@ -415,6 +529,13 @@ impl Default for AgentConfig {
             join_every_seconds: 3,
             allow_crowded_servers: false,
             allow_ac_buy: false,
+            allow_sell: false,
+            allow_discard: false,
+            allow_relogin: false,
+            allow_packets: false,
+            allow_flash_calls: false,
+            allow_snippets: false,
+            allow_run_goal: false,
         }
     }
 }
@@ -765,6 +886,49 @@ mod tests {
         assert_eq!(bot.quests.registered().len(), 2);
         bot.quests.unregister_all();
         bot.drops.stop();
+    }
+
+    #[test]
+    fn gated_calls_and_routes_are_apart_from_the_open_ones() {
+        for (method, _) in GATED_CALLS {
+            assert!(call_access(method).is_none(), "{method} is open in CALLS");
+            assert_eq!(
+                GATED_CALLS.iter().filter(|(m, _)| m == method).count(),
+                1,
+                "{method} twice"
+            );
+        }
+        for (method, path, _) in GATED_ROUTES {
+            assert!(
+                access(method, path).is_some(),
+                "{method} {path} isn't routed"
+            );
+        }
+        // Off by default, each named by its own key.
+        let config = AgentConfig::default();
+        let mut keys = Vec::new();
+        for switch in GATED_CALLS
+            .iter()
+            .map(|(_, s)| *s)
+            .chain(GATED_ROUTES.iter().map(|(_, _, s)| *s))
+        {
+            assert!(gate_refusal(switch, &config).is_some());
+            keys.push(switch.key());
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), 7);
+        let on: AgentConfig = serde_json::from_str(
+            r#"{"allowSell":true,"allowDiscard":true,"allowRelogin":true,"allowPackets":true,
+               "allowFlashCalls":true,"allowSnippets":true,"allowRunGoal":true}"#,
+        )
+        .unwrap();
+        for (_, switch) in GATED_CALLS {
+            assert!(gate_refusal(*switch, &on).is_none());
+        }
+        for (_, _, switch) in GATED_ROUTES {
+            assert!(gate_refusal(*switch, &on).is_none());
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /tabs` | The tabs: `id`, `label` and `default` (the one the routes without `/tabs/<id>` act on). |
-//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
+//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `snippet` for a `/snippet` run, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
 //! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
@@ -31,7 +31,7 @@
 //! | `GET /game/options` | The bot options (Options > Game). |
 //! | `POST /game/options` | Body `{"name": value, ...}`: set options (until the script stops, as scripts do). |
 //! | `POST /login[?server=]` | Log in (the remembered login), on `server` or the best one. |
-//! | `POST /logout`, `POST /relogin[?server=]` | |
+//! | `POST /logout`, `POST /relogin[?server=]` | For the agent, `/relogin` is gated (`allowRelogin` in `agent.json`), on `server` or else the Relogin Server, never a crowded one. |
 //! | `POST /map/join?map=[&cell=][&pad=]` | Join `map` (or jump, when you're in it already), at `cell` (Enter) and `pad` (Spawn). |
 //! | `POST /player/goto?name=` | Go to a player (`/goto`). |
 //! | `POST /map/house` | Go to your house. |
@@ -49,7 +49,10 @@
 //! | `GET /scripts/info?path=[&download=1]` | One script (`path` in the scripts folder): as a search row, with `maps`, `deps` and `options` (`categories` and the rest as `GET /script/options` answers them, read by running only the script's top level in a runtime of its own, where bot calls fail), or `optionsNote` when they couldn't be read (not downloaded: `download=1` downloads it with what it imports; for the agent token that's a change, under its lease and budget). |
 //! | `GET /cbo` | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`): `username`, `file`, `exists`, `entries` (`Key`: `Value`). |
 //! | `POST /cbo` | Body `{"Key": value}`: set those keys (a string, number or boolean on one line without `:`; `null` or `""` removes it), all or none; answers as `GET`. CoreBots reads them when a script starts. |
-//! | `POST /call` | Body `{"method": "module.method", "args": [...]}`: one script API method (`bot/js/turu.ts`'s names) of the list `crate::agent::CALLS` holds, for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accepting, turning in and abandoning quests, drops, loading a shop and buying, banking, starting the skills, a boost, resting, leaving combat). Once logged in. Answers `method`, `value` and `failed` (a change that answered `false`: it didn't happen). For the agent: a shop item that costs AC answers `not_allowed` at the purchase unless `agent.json` allows it, `boosts.useBoost` takes a boost of the inventory only (`not_allowed` otherwise), `boosts.getBoostId` doesn't search the bank, and `bank.depositACMisc` banks at most 20. |
+//! | `POST /call` | Body `{"method": "module.method", "args": [...]}`: one script API method (`bot/js/turu.ts`'s names) of the list `crate::agent::CALLS` holds, for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accepting, turning in and abandoning quests, drops, loading a shop and buying, banking, starting the skills, a boost, resting, leaving combat). Once logged in. Answers `method`, `value` and `failed` (a change that answered `false`: it didn't happen). The gated methods (`crate::agent::GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.*`) run as changes; for the agent each only once `agent.json` turns its switch on (`allowSell`, `allowPackets`, `allowFlashCalls`). For the agent: a shop item that costs AC answers `not_allowed` at the purchase unless `agent.json` allows it, `boosts.useBoost` takes a boost of the inventory only (`not_allowed` otherwise), `boosts.getBoostId` doesn't search the bank, and `bank.depositACMisc` banks at most 20. |
+//! | `POST /snippet` | Body `{"source": "...", "timeout": seconds}`: TypeScript as the Console takes it, run as a snippet run with a deadline (60 s, 5 to 1800: outcome `timedOut`) that cleans up as a script does; not started when it doesn't parse (`invalid_parameter`) or is over 16 KiB. Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline`; its end and value at `/runs/result`. Gated for the agent (`allowSnippets`). |
+//! | `POST /script/run-source` | Body `{"name": "...", "source": "..."}`: a script (`export default function main()`, importing the Core libraries) written to `scripts/.agent/<account>/<name>-<pid>-<n>.ts`, run as a script run and deleted when it ends; a bad name (letters, digits, `-`, `_`), a source that doesn't parse or is over 16 KiB writes nothing. An auto-relogin doesn't start it again, and the agent can't load or start a file of `scripts/.agent/` by its path. Answers `run` and `cursor`; its outcome at `/runs/result`. Gated for the agent (`allowRunGoal`). |
+//! | `POST /inventory/discard?item=[&quantity=]` | Throw `quantity` (all) of an inventory item away, as CoreBots' `TrashCan` (out of combat, then `removeItem`); not an AC item (bank it), an equipped one or a favourite (`invalid_parameter`). Answers `id`, `name`, `discarded`, `quantityNow`, `done`. Gated for the agent (`allowDiscard`). |
 //! | `GET /shop` | The shop the client has loaded: `loaded`, `id`, `name`, `items` (`id`, `shopItemId`, `name`, `quantity`, `maxStack`, `category`, `cost`, `ac`, `member`, `requirements`, `owned`). |
 //! | `GET /skills[?class=]` | The skill sets file's classes (those whose name contains `class`, at most 100) with their `modes`, `matched`, and whether the skill timer is `running`. |
 //! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed, out of combat first: the `EquipReport`. |
@@ -92,7 +95,7 @@
 //! | `invalid_body` | 400 | The body isn't the JSON the route takes, or a value in it is wrong. |
 //! | `unauthorized` | 401 | No `Authorization: Bearer` token, or the wrong one. |
 //! | `path_outside_data` | 403 | A playlist `path` outside the data folder. |
-//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`); `/call` with a method off its list, or the agent buying an item that costs AC. |
+//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`); `/call` with a method off its list, the agent buying an item that costs AC, a gated tool whose switch is off in `agent.json`, or a script of `scripts/.agent/` by its path. |
 //! | `no_route` | 404 | No such route. |
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
@@ -1455,6 +1458,9 @@ static ROUTES: &[Route] = &[
     Route::post("/auto/attack", |r| start_auto(r, AutoMode::Attack)),
     Route::post("/auto/hunt", |r| start_auto(r, AutoMode::Hunt)),
     Route::post("/hunt", start_hunt),
+    Route::post("/snippet", start_snippet),
+    Route::post("/script/run-source", start_goal),
+    Route::post("/inventory/discard", discard),
     Route::post("/enhance", start_enhance),
     Route::get("/runs/result", run_result),
     Route::post("/auto/stop", |r| {
@@ -1620,7 +1626,7 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
     let given = |name: &str| {
         url.query_pairs()
             .find(|(k, _)| k == name)
-            .map(|(_, v)| v.into_owned())
+            .map(|(_, v)| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     };
     // A read that downloads scripts into the scripts folder changes what runs next: under the
@@ -1631,6 +1637,8 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
         } else {
             access
         };
+    // The gated tool's switch, if this is one (re-checked under the gate).
+    let mut switch: Option<agent::Switch> = None;
     // `/call`'s access is its method's.
     let mut called = String::new();
     let access = if path == "/call" {
@@ -1638,11 +1646,24 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             Ok(call) => call,
             Err(e) => return e,
         };
-        let Some(call_access) = agent::call_access(&call.method) else {
-            return error(
-                Code::NotAllowed,
-                format!("/call doesn't run {}", call.method),
-            );
+        let call_access = match (
+            agent::call_access(&call.method),
+            agent::gated_call(&call.method),
+        ) {
+            (Some(access), _) => access,
+            (None, Some(gate)) => {
+                if let Some(why) = agent::gate_refusal(gate, &agent_config(bot)) {
+                    return error(Code::NotAllowed, format!("{}: {why}", call.method));
+                }
+                switch = Some(gate);
+                CallAccess::Act
+            }
+            (None, None) => {
+                return error(
+                    Code::NotAllowed,
+                    format!("/call doesn't run {}", call.method),
+                );
+            }
         };
         called = format!(" {}", call.method);
         match call_access {
@@ -1652,6 +1673,15 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
     } else {
         access
     };
+    // Checked here, and again under the gate below with the agent.json read there.
+    if switch.is_none() {
+        switch = agent::gated_route(method, &path);
+    }
+    if let Some(switch) = switch
+        && let Some(why) = agent::gate_refusal(switch, &agent_config(bot))
+    {
+        return error(Code::NotAllowed, format!("{method} {path}: {why}"));
+    }
     if path == "/log"
         && let Some(kind) = given("type")
         && !agent::log_allowed(&kind)
@@ -1663,7 +1693,8 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
     }
     // `/script/start`'s path in the query or in its JSON body (checked again after a download).
     let script_path = match path.as_str() {
-        "/script/load" => given("path"),
+        // `/scripts/info` runs a script's top level to read its options.
+        "/script/load" | "/scripts/info" => given("path"),
         "/script/start" => match start_body(body) {
             Ok(Some(start)) => start
                 .path
@@ -1690,15 +1721,24 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             "the agent token can't stop a script (stop=1)",
         );
     }
-    let user = || route(bot, Scope::Agent, method, path_and_query, body);
+    // The agent's relogin goes to a server it names, else to the Relogin Server: never to "the
+    // best one", which may be crowded. Checked below with the login's rules.
+    let user = |forwarded: &str| route(bot, Scope::Agent, method, forwarded, body);
     match access {
-        Access::Read => user(),
+        Access::Read => user(path_and_query),
         Access::Stop => {
             bot.log(format!("[agent] {method} {path}"));
-            user()
+            user(path_and_query)
         }
         Access::Act | Access::Start => {
             let _one_at_a_time = bot.runs.agent_gate();
+            // The agent's relogin, read under the gate as the rules below read the options.
+            let (forwarded, relogin_on) = if path == "/relogin" {
+                let (query, server) = relogin_query(&url, &bot.opts().relogin_server);
+                (format!("{path}?{query}"), Some(server))
+            } else {
+                (path_and_query.to_owned(), None)
+            };
             if let Some(busy) = busy(bot) {
                 return busy;
             }
@@ -1711,7 +1751,13 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             {
                 return refused;
             }
-            let config = agent::AgentConfig::load(&bot.paths.agent_config_file());
+            let config = agent_config(bot);
+            // agent.json may have changed while this waited for the gate.
+            if let Some(switch) = switch
+                && let Some(why) = agent::gate_refusal(switch, &config)
+            {
+                return error(Code::NotAllowed, format!("{method} {path}{called}: {why}"));
+            }
             let now = bot.control.now();
             if access == Access::Start
                 && let Some(left) = bot.runs.backoff_left(now)
@@ -1722,15 +1768,16 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
                     json!({ "retryAfter": retry_after(left) }),
                 );
             }
-            if (access == Access::Start || path == "/login")
+            let logs_in = matches!(path.as_str(), "/login" | "/relogin");
+            if (access == Access::Start || logs_in)
                 && let Some(why) = agent::relogin_refusal(&bot.opts(), &config)
             {
                 return error(Code::ReloginServer, why);
             }
-            if path == "/login"
+            if logs_in
                 && !config.allow_crowded_servers
-                && let Some(server) = given("server")
-                && agent::is_crowded(&server)
+                && let Some(server) = relogin_on.clone().or_else(|| given("server"))
+                && (server.is_empty() || agent::is_crowded(&server))
             {
                 return error(
                     Code::ReloginServer,
@@ -1753,20 +1800,59 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
                 );
             }
             bot.log(format!("[agent] {method} {path}{called}"));
-            user()
+            user(&forwarded)
         }
     }
 }
 
+/// The agent's `/relogin` query: every `server` taken out, then exactly one put in: the first
+/// named (trimmed) when it isn't blank, else the Relogin Server. Answers the query and that
+/// server, so a blank or repeated `server` never reaches "the best one".
+fn relogin_query(url: &reqwest::Url, relogin_server: &str) -> (String, String) {
+    let named = url
+        .query_pairs()
+        .find(|(k, _)| k == "server")
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let server = named.unwrap_or_else(|| relogin_server.trim().to_owned());
+    let rest: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "server")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let mut url = url.clone();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(rest)
+        .append_pair("server", &server);
+    (url.query().unwrap_or_default().to_owned(), server)
+}
+
+/// `<data>/agent.json`, read now.
+fn agent_config(bot: &Bot) -> agent::AgentConfig {
+    agent::AgentConfig::load(&bot.paths.agent_config_file())
+}
+
 /// The agent runs scripts from the scripts folder only (the repository's and the ones Search
-/// Scripts downloaded), not any file a path can reach: 403 for one outside it.
+/// Scripts downloaded), not any file a path can reach: 403 for one outside it. Nor its own
+/// scripts' folder (`scripts/.agent/`): those run only through the gated
+/// `/script/run-source`, and a file left there (a crash) mustn't run around the gate.
 fn agent_script_refusal(bot: &Bot, given: &Path) -> Option<Reply> {
     let scripts = bot.paths.scripts_dir();
     let found = crate::script::resolve(&scripts, given)?;
-    let inside = match (found.canonicalize(), scripts.canonicalize()) {
-        (Ok(found), Ok(scripts)) => found.starts_with(scripts),
-        _ => false,
+    let (inside, goals) = match (found.canonicalize(), scripts.canonicalize()) {
+        (Ok(found), Ok(scripts)) => (
+            found.starts_with(&scripts),
+            found.starts_with(scripts.join(crate::script::AGENT_GOALS)),
+        ),
+        _ => (false, false),
     };
+    if goals {
+        return Some(error(
+            Code::NotAllowed,
+            "the agent's own scripts run through /script/run-source only",
+        ));
+    }
     (!inside).then(|| {
         error(
             Code::NotAllowed,
@@ -1958,7 +2044,10 @@ fn call(r: &Req) -> Reply {
         Ok(call) => call,
         Err(e) => return e,
     };
-    let Some(access) = agent::call_access(&method) else {
+    // A gated method runs as a change (for the agent, only once `agent_route` let it through).
+    let Some(access) =
+        agent::call_access(&method).or_else(|| agent::gated_call(&method).map(|_| CallAccess::Act))
+    else {
         return error(Code::NotAllowed, format!("/call doesn't run {method}"));
     };
     match player::logged_in(bot) {
@@ -1989,6 +2078,16 @@ fn call(r: &Req) -> Reply {
 fn agent_call(bot: &Arc<Bot>, method: &str, mut args: Vec<Value>) -> Result<Value, Reply> {
     match method {
         "shops.buyItem" => return agent_buy(bot, crate::api::Args(&args)),
+        // A count the game would be sent as is: 1 or more, or -1 for all.
+        "shops.sellItem" => {
+            let quantity = crate::api::Args(&args).i64_or(1, 1);
+            if quantity == 0 || quantity < -1 {
+                return Err(error(
+                    Code::InvalidParameter,
+                    "shops.sellItem's quantity is 1 or more, or -1 for all",
+                ));
+            }
+        }
         // A boost of the inventory, nothing else: `serverUseItem` uses any item it's given.
         "boosts.useBoost" => {
             let id = crate::api::Args(&args).i64(0).map_err(bot_error)?;
@@ -2036,7 +2135,7 @@ fn agent_buy(bot: &Arc<Bot>, args: crate::api::Args) -> Result<Value, Reply> {
     let Some(item) = shops::find_item(bot, which, shop_item_id).map_err(bot_error)? else {
         return Ok(Value::Bool(false));
     };
-    let config = agent::AgentConfig::load(&bot.paths.agent_config_file());
+    let config = agent_config(bot);
     if shops::is_paid_ac(&item) && !config.allow_ac_buy {
         return Err(error(
             Code::NotAllowed,
@@ -2406,6 +2505,97 @@ fn start_hunt(r: &Req) -> Reply {
         crate::routines::hunt(r.bot, &hunt, holder_of(r.scope)),
         cursor,
     )
+}
+
+/// `POST /snippet`'s and `POST /script/run-source`'s body.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceBody {
+    #[serde(default)]
+    name: Option<String>,
+    source: String,
+    #[serde(default)]
+    timeout: Option<u64>,
+}
+
+fn source_body(body: &[u8], named: bool) -> Result<SourceBody, Reply> {
+    let shape = if named {
+        "{\"name\": \"...\", \"source\": \"...\"}"
+    } else {
+        "{\"source\": \"...\", \"timeout\": seconds}"
+    };
+    let parsed: SourceBody = serde_json::from_slice(body)
+        .map_err(|e| error(Code::InvalidBody, format!("the body is {shape}: {e}")))?;
+    if named != parsed.name.is_some() || (named && parsed.timeout.is_some()) {
+        return Err(error(Code::InvalidBody, format!("the body is {shape}")));
+    }
+    Ok(parsed)
+}
+
+/// `POST /snippet`: a snippet as a run with a deadline, answered at once (gated for the agent).
+fn start_snippet(r: &Req) -> Reply {
+    let body = match source_body(r.body, false) {
+        Ok(body) => body,
+        Err(e) => return e,
+    };
+    let cursor = cursor_of(r.bot);
+    run_started(
+        crate::routines::snippet(
+            r.bot,
+            &crate::routines::Snippet {
+                source: body.source,
+                timeout: body.timeout.map(Duration::from_secs),
+            },
+            holder_of(r.scope),
+        ),
+        cursor,
+    )
+}
+
+/// `POST /script/run-source`: a script written from the body, run once and deleted (gated for
+/// the agent).
+fn start_goal(r: &Req) -> Reply {
+    let body = match source_body(r.body, true) {
+        Ok(body) => body,
+        Err(e) => return e,
+    };
+    let cursor = cursor_of(r.bot);
+    run_started(
+        crate::routines::run_goal(
+            r.bot,
+            &crate::routines::Goal {
+                name: body.name.unwrap_or_default(),
+                source: body.source,
+            },
+            holder_of(r.scope),
+        ),
+        cursor,
+    )
+}
+
+/// `POST /inventory/discard?item=[&quantity=]`: throw an inventory item away (gated for the
+/// agent).
+fn discard(r: &Req) -> Reply {
+    let Some(item) = r.query("item") else {
+        return error(Code::MissingParameter, "item is missing");
+    };
+    let quantity = match r.number::<i64>("quantity") {
+        Ok(quantity) => quantity,
+        Err(e) => return e,
+    };
+    match player::logged_in(r.bot) {
+        Ok(true) => {}
+        Ok(false) => return error(Code::NotLoggedIn, "not logged in"),
+        Err(e) => return bot_error(e),
+    }
+    let which = gear::name_or_id(&item);
+    match crate::api::inventory::discard(r.bot, which, quantity) {
+        Ok(report) => ok(json!(report)),
+        Err(crate::api::inventory::DiscardRefused::Refused(why)) => {
+            error(Code::InvalidParameter, why)
+        }
+        Err(crate::api::inventory::DiscardRefused::Game(e)) => bot_error(e),
+    }
 }
 
 /// `POST /enhance`: one item enhanced by CoreAdvanced's enhancer as a script run.
@@ -2896,6 +3086,35 @@ fn set_options(bot: &Bot, body: &[u8]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_relogin_names_one_server() {
+        let query = |q: &str| {
+            relogin_query(
+                &reqwest::Url::parse(&format!("http://turu/relogin{q}")).unwrap(),
+                " Yorumi ",
+            )
+        };
+        assert_eq!(query(""), ("server=Yorumi".into(), "Yorumi".into()));
+        assert_eq!(query("?server="), ("server=Yorumi".into(), "Yorumi".into()));
+        assert_eq!(
+            query("?server=%20%20"),
+            ("server=Yorumi".into(), "Yorumi".into())
+        );
+        // The first named one, and only it: a later one can't slip past the check.
+        assert_eq!(
+            query("?server=Gravelyn&server=Twilly"),
+            ("server=Gravelyn".into(), "Gravelyn".into())
+        );
+        assert_eq!(
+            query("?server=&server=Twilly"),
+            ("server=Yorumi".into(), "Yorumi".into())
+        );
+        assert_eq!(
+            query("?x=1&server=%20Gravelyn%20"),
+            ("x=1&server=Gravelyn".into(), "Gravelyn".into())
+        );
+    }
 
     /// Every route the agent scope doesn't list answers 403 for the agent, whatever its method.
     #[test]

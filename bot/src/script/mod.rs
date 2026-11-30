@@ -670,10 +670,19 @@ pub type GeneratedAfter =
 /// Whether `path` is a script the engine wrote for one run ([`Generated`]): an auto-relogin
 /// doesn't start one again.
 pub fn is_generated(bot: &Bot, path: &Path) -> bool {
-    path.starts_with(normalize(
-        &std::path::absolute(bot.paths.agent_runs_dir()).unwrap_or(bot.paths.agent_runs_dir()),
-    ))
+    [bot.paths.agent_runs_dir(), agent_goals_dir(bot)]
+        .into_iter()
+        .any(|dir| path.starts_with(normalize(&std::path::absolute(&dir).unwrap_or(dir))))
 }
+
+/// Where the agent's own scripts are written (`routines::run_goal`): `scripts/.agent/`, inside
+/// the scripts folder so they import the Core libraries as any script does.
+pub fn agent_goals_dir(bot: &Bot) -> PathBuf {
+    bot.paths.scripts_dir().join(AGENT_GOALS)
+}
+
+/// [`agent_goals_dir`]'s name in the scripts folder.
+pub const AGENT_GOALS: &str = ".agent";
 
 /// What was loaded before a [`Generated`] script, to load again.
 struct LoadedBefore {

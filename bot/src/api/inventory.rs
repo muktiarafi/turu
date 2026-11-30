@@ -11,6 +11,7 @@ use crate::host::FlashArg;
 use crate::models::{ItemBase, ShopItem, game_name};
 use serde_json::Value;
 use std::sync::Arc;
+use turu_api_types as api_types;
 
 /// `world.myAvatar.items`.
 pub fn inventory_items(bot: &Bot) -> BotResult<Vec<ItemBase>> {
@@ -322,6 +323,86 @@ pub fn has_categories(bot: &Bot) -> BotResult<bool> {
 /// VibeSkua `CanBank`: classes can't be banked when the client has inventory pools.
 pub fn can_bank(bot: &Bot, item: &ItemBase) -> BotResult<bool> {
     Ok(!item.is_class() || !has_categories(bot)?)
+}
+
+/// Why [`discard`] throws nothing away.
+#[derive(Debug)]
+pub enum DiscardRefused {
+    /// Not in the inventory, equipped, an AC item, a favourite, or a quantity it hasn't.
+    Refused(String),
+    Game(BotError),
+}
+
+impl From<BotError> for DiscardRefused {
+    fn from(e: BotError) -> Self {
+        Self::Game(e)
+    }
+}
+
+/// Throws `quantity` (all when `None`) of an inventory item away, as CoreBots' `TrashCan`: out
+/// of combat first, then the game's `removeItem` packet. Not an item that costs AC (CoreBots
+/// banks those instead), a temp item (they aren't in the inventory), a favourite, or one that's
+/// equipped. Not a script API method: the control API's `POST /inventory/discard` only.
+pub fn discard(
+    bot: &Bot,
+    which: NameOrId,
+    quantity: Option<i64>,
+) -> Result<api_types::DiscardReport, DiscardRefused> {
+    let refused = |why: String| Err(DiscardRefused::Refused(why));
+    let Some(item) = get_item(bot, Container::Inventory, which)? else {
+        return refused("no such item in the inventory".into());
+    };
+    let name = item.name.trim().to_owned();
+    if item.coins {
+        return refused(format!(
+            "{name} is an AC item: bank it instead (CoreBots banks AC items rather than discard them)"
+        ));
+    }
+    if item.equipped {
+        return refused(format!("{name} is equipped: put something else on first"));
+    }
+    if is_favorited(bot, item.id)? {
+        return refused(format!("{name} is a favourite"));
+    }
+    let count = quantity.unwrap_or(item.quantity);
+    if count < 1 || count > item.quantity {
+        return refused(format!(
+            "quantity is from 1 to {} (what you have of {name})",
+            item.quantity
+        ));
+    }
+    // CoreBots' `TrashCan` leaves combat first.
+    super::combat::exit(bot)?;
+    let room = map::room_id(bot)?;
+    let player: i64 = bot.flash.get_or("world.myAvatar.uid", 0)?;
+    if player <= 0 {
+        return refused("the player's ID couldn't be read".into());
+    }
+    // Turu: CoreBots' packet (`TrashCan`); VibeSkua has no discard of its own.
+    bot.flash.send_packet(&format!(
+        "%xt%zm%removeItem%{room}%{}%{player}%{count}%",
+        item.id
+    ))?;
+    // The item found, by its ID: a read that fails is an error, not "none left".
+    let this = NameOrId::Id(item.id);
+    let left = || -> BotResult<i64> {
+        Ok(quantity_in(
+            &matching(bot, Container::Inventory, this)?,
+            this,
+        ))
+    };
+    let target = item.quantity - count;
+    // Up to 2 s for the inventory to show it; what it shows then is the answer (a Stop ends the
+    // wait early).
+    wait::for_true(bot, || Ok(left()? <= target), None, 20, 100)?;
+    let quantity_now = left()?;
+    Ok(api_types::DiscardReport {
+        id: item.id,
+        name,
+        discarded: count,
+        quantity_now,
+        done: quantity_now <= target,
+    })
 }
 
 /// `isFavoriteItem(id)` (AQW Lite favourites).
