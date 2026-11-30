@@ -4,7 +4,7 @@ Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
 still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do);
 M3b is done on branch `mcp-m3b`, cut from `mcp-m3a` (`e86935538`, not merged yet; its live check
-to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 (the gated tools) is done on branch `mcp-m6`, cut from `mcp-m5` (not merged yet; its live check to do); M7 is next. Where the work stands and how to continue it:
+to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 (the gated tools) is done on branch `mcp-m6`, cut from `mcp-m5` (not merged yet; its live check to do); M7 (several accounts and packaging) is done on branch `mcp-m7`, cut from `mcp-m6` (not merged yet; its live check to do). Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -1117,7 +1117,51 @@ Tests:
 
 Done when: those pass, and live, each gated tool works only after the user confirms it.
 
-### M7: several accounts and packaging (M)
+### M7: several accounts and packaging (M): built 2026-11-30 on branch `mcp-m7` (from `mcp-m6`); live check to do
+
+Built in `mcp/src/config.rs` (`Config::bot`), `mcp/src/army.rs`, `bot/src/updates.rs`,
+`.github/workflows/release.yml`, the `Dockerfile` and `docker/mcp-smoke-test.sh`. What the plan
+left open:
+
+- **`tab`** names a bot, `<name>/<n>` (tab `n` of a desktop with tabs) or a bare number (a tab of
+  the first bot). Resolved once, in `Config::bot`, into an entry named `<name>/<n>` whose API is
+  `<api>/tabs/<n>`, so every tool, `wait_job`'s stream included, reaches the tab unchanged, and a
+  gated question names it. A tab is digits only (the shell's ids are numbers), so nothing else
+  reaches the path. `tabs` lists each bot's tabs (`GET /tabs`, already on the agent's routes).
+  The shell's side (each tab's agent token) was built in M1b and is tested there
+  (`a_shell_forwards_the_agent_as_the_agent`, now with a gated route refused by the tab).
+- **`army`** is one action on 2 to 8 bots at once: `status`, `stop`, `move_to` (one map and
+  private room) and `run_script` (one script and its options, a job each), in parallel, each
+  bot's answer kept apart and a split party said first. Moves and starts ask the user, naming
+  every bot. **Its gate is the sidecar's alone** (`allow.army`, and the yes), not two switches
+  as the plan has it: each bot is sent what a single tool would send, under that bot's own agent
+  scope, so the engine can't tell an army from separate calls and an `agent.json` switch would
+  guard nothing. It never reaches the script API's `bot.army` (the army scripts' sync log and
+  the accounts list) nor launches accounts, which would need passwords.
+- **Packaging.** `turu-mcp` is built in the release's build job (a cargo step of its own: Turu's
+  features aren't its) and shipped inside the existing archives, beside `turu`, and in
+  `Turu.app/Contents/MacOS/` (lipo'd, signed before the bundle, the bundle checked with
+  `codesign --verify --deep --strict`); no asset of its own, since the release job and Turu's
+  updater both take `turu-*`. The updater replaced only `turu` on Linux and Windows, so it now
+  puts the package's `turu-mcp` beside it too (`replace_beside`: copied in, swapped by renames;
+  a failure is logged and leaves Turu's update standing). The Docker image has it on the `PATH`.
+- **The smoke test** (`docker/mcp-smoke-test.sh`) starts a headless Turu without a login and asks
+  `status` through `turu-mcp`, against local programs (a scratch data folder) or the image.
+  CI's `docker.yml` builds the image and runs it, on pushes to `main` that touch the image's
+  files and by hand: a whole Turu build is too long for every pull request.
+- **Not built:** the agent badge (still an open question below, for the owner), and Android.
+
+**Review:** Gemini 4 Neon (High) through `agy`, two rounds to `VERDICT: CLEAN` plus a short
+final one on its nits. Round 1 (9 BUG): the updater left Linux without `turu-mcp` between two
+renames and stuck Windows on a locked `.old` (now one rename on Unix, unique aside names on
+Windows); an army could hit one bot twice as its bare name and its default tab (now refused);
+the army's deadline discarded the bots that had answered (now a slot each, its own deadline, a
+`timeout` result, and an error when none succeeded); the smoke test could pass a broken image
+or stall through `pipefail` and `grep -q` (now a Python client parses the JSON-RPC); bot names
+and API addresses weren't checked (now they are, and normalized); `tabs` waited on bots one by
+one; two tests passed without what they named. Round 2: clean.
+
+### M7 as planned
 
 - **Several bots:** several bots in the config; desktop tabs through `/tabs/<n>/` (the shell's
   side was built in M1b); the gated `army` tool.

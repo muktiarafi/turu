@@ -187,6 +187,9 @@ jobs:
           fi
           cargo build --locked --package turu --profile dist --target ${{ matrix.target }} \
             --no-default-features --features "$FEATURES"
+          # The MCP server (docs/MCP.md), shipped beside Turu: a crate of its own, without Turu's
+          # features.
+          cargo build --locked --package turu_mcp --profile dist --target ${{ matrix.target }}
         env:
           TURU_VERSION: ${{ needs.version.outputs.version }}
           CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
@@ -217,7 +220,7 @@ jobs:
             npx -y @sentry/cli@3.8.1 debug-files upload "${files[@]}"
           fi
           if [[ "$RUNNER_OS" == Linux ]]; then
-            strip --strip-debug "$bin/turu"
+            strip --strip-debug "$bin/turu" "$bin/turu-mcp"
           fi
 
       - name: Package
@@ -227,11 +230,11 @@ jobs:
           bin=target/${{ matrix.target }}/dist
           .github/scripts/turu-package-common.sh package
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$bin/turu.exe" package/
+            cp "$bin/turu.exe" "$bin/turu-mcp.exe" package/
             (cd package && 7z a "../turu-$VERSION-${{ matrix.name }}.zip" .)
           else
-            cp "$bin/turu" package/
-            chmod +x package/turu
+            cp "$bin/turu" "$bin/turu-mcp" package/
+            chmod +x package/turu package/turu-mcp
             # The launcher entry and its icon: ./install-desktop.sh adds Turu to the app menu.
             cp .github/linux/turu.desktop .github/linux/turu.png .github/linux/turu-512.png \
               .github/linux/install-desktop.sh package/
@@ -249,7 +252,9 @@ jobs:
         if: runner.os == 'macOS'
         with:
           name: bin-${{ matrix.name }}
-          path: target/${{ matrix.target }}/dist/turu
+          path: |
+            target/${{ matrix.target }}/dist/turu
+            target/${{ matrix.target }}/dist/turu-mcp
           if-no-files-found: error
 
   macos-app:
@@ -277,7 +282,9 @@ jobs:
           .github/scripts/turu-package-common.sh package
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           lipo -create -output "$app/Contents/MacOS/turu" bin/aarch64/turu bin/x86_64/turu
-          chmod +x "$app/Contents/MacOS/turu"
+          # The MCP server (docs/MCP.md), beside Turu in the bundle: replaced with it by updates.
+          lipo -create -output "$app/Contents/MacOS/turu-mcp" bin/aarch64/turu-mcp bin/x86_64/turu-mcp
+          chmod +x "$app/Contents/MacOS/turu" "$app/Contents/MacOS/turu-mcp"
 
           # iconutil wants a folder named *.iconset.
           cp -R app/assets/Assets.xcassets/RuffleMacIcon.iconset Turu.iconset
@@ -323,8 +330,11 @@ jobs:
           PLIST
           plutil -lint "$app/Contents/Info.plist"
 
-          # Ad-hoc signature: enough for macOS to run it; not notarized (see README.txt).
+          # Ad-hoc signature: enough for macOS to run it; not notarized (see README.txt). The
+          # second program first: the bundle's signature covers it as signed code.
+          codesign --force --sign - --timestamp=none "$app/Contents/MacOS/turu-mcp"
           codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --deep --strict "$app"
 
           # --norsrc: no AppleDouble ("._") files in the zip.
           ditto -c -k --norsrc package "turu-$VERSION-macos-universal.zip"

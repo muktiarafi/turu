@@ -73,6 +73,14 @@ pub(crate) fn answer<T: Serialize>(summary: String, body: T) -> CallToolResult {
     }
 }
 
+/// [`answer`] as a tool error: what was tried is still said, `summary` first.
+pub(crate) fn answer_failed<T: Serialize>(summary: String, body: T) -> CallToolResult {
+    match serde_json::to_string(&Answer { summary, body }) {
+        Ok(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+        Err(e) => failed(&Failure::Unreadable(e.to_string())),
+    }
+}
+
 /// A tool error: `summary` first too, then the API's `code` when it answered one.
 #[derive(Serialize)]
 struct Refusal<'a> {
@@ -99,7 +107,8 @@ fn flag(value: Option<bool>) -> String {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StatusArgs {
-    /// Which bot (its name in turu-mcp's config); the first when left out.
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
     pub tab: Option<String>,
 }
 
@@ -291,6 +300,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         match self.read_status(bot).await {
             Ok(body) => answer(summary::status(&body.status, body.character.as_ref()), body),
             Err(e) => failed(&e),
@@ -302,6 +312,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let q = args.q.filter(|q| !q.trim().is_empty());
         let filtered = q.is_some();
         match self.read_inventory(bot, args.container, q).await {
@@ -316,6 +327,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let ids = args.ids.unwrap_or_default();
         let ids_text = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         let q = args.q.filter(|q| !q.trim().is_empty());
@@ -402,6 +414,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let query = [
             ("type", "script".to_owned()),
             (
@@ -434,7 +447,8 @@ impl TuruMcp {
             + Self::act_router()
             + Self::job_router()
             + Self::wiki_router()
-            + Self::gated_router();
+            + Self::gated_router()
+            + Self::army_router();
         // A gated tool the config doesn't turn on isn't listed at all.
         for tool in crate::gated::GATED_TOOLS {
             if !config.allow.tool(tool) {
@@ -483,6 +497,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             let query = [("players", flag(args.players)), ("items", flag(args.items))];
             match self.api.get::<MapInfo>(bot, "/map", &query).await {
                 Ok(map) => answer(summary::map(&map), map),
@@ -519,6 +534,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             let query = [
                 ("q", args.q.unwrap_or_default()),
                 ("tag", args.tag.unwrap_or_default()),
@@ -555,6 +571,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             let query = [("path", args.path), ("download", flag(args.download))];
             match self
                 .api
@@ -686,19 +703,19 @@ impl TuruMcp {
             "turu://docs/core" => {
                 let docs: CoreDocs = self
                     .api
-                    .get(first?, "/scripts/core-docs", &[])
+                    .get(&first?, "/scripts/core-docs", &[])
                     .await
                     .map_err(failure)?;
                 (docs.text, "text/markdown")
             }
             "turu://status" => {
-                let body = self.read_status(first?).await.map_err(failure)?;
+                let body = self.read_status(&first?).await.map_err(failure)?;
                 let summary = summary::status(&body.status, body.character.as_ref());
                 (resource(summary, body)?, "application/json")
             }
             "turu://inventory" => {
                 let inv = self
-                    .read_inventory(first?, None, None)
+                    .read_inventory(&first?, None, None)
                     .await
                     .map_err(failure)?;
                 (

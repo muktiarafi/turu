@@ -142,6 +142,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         if args.name.trim().is_empty() {
             return bad_request("give the page's name".into());
         }
@@ -160,6 +161,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         if args.q.trim().is_empty() {
             return bad_request("give a name to search for".into());
         }

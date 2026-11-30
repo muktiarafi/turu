@@ -55,7 +55,8 @@ impl NameOrId {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MoveArgs {
-    /// Which bot (its name in turu-mcp's config); the first when left out.
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
     pub tab: Option<String>,
     /// The map to join (`battleon`, or `battleon-1234` for a room). Left out: jump to `cell` in
     /// the map you're in.
@@ -522,7 +523,7 @@ impl TuruMcp {
         }
     }
 
-    pub(crate) fn bot_for(&self, tab: Option<&str>) -> Result<&BotEntry, String> {
+    pub(crate) fn bot_for(&self, tab: Option<&str>) -> Result<BotEntry, String> {
         self.config.bot(tab)
     }
 
@@ -601,6 +602,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let place = if args.house == Some(true) {
             self.api.post::<Value>(bot, "/map/house", &[], None).await
         } else if let Some(map) = args.map {
@@ -652,6 +654,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         if let QuestAction::Active = args.action {
             return match self.api.get::<Quests>(bot, "/quests", &[]).await {
                 Ok(quests) => answer(summary::quests(Some(&quests), None), quests),
@@ -731,6 +734,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let items = args.items.unwrap_or_default();
         match args.action {
             DropAction::List => {
@@ -832,6 +836,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let times = args.quantity.unwrap_or(1).clamp(1, MAX_REPEATS);
         let id = args.id;
         let done = self
@@ -845,6 +850,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         match args.action {
             BankAction::Load => {
                 if let Err(e) = self.api.post::<Value>(bot, "/bank/load", &[], None).await {
@@ -930,7 +936,7 @@ impl TuruMcp {
         }
         let shop = self
             .api
-            .get::<Shop>(bot, "/shop", &[])
+            .get::<Shop>(&bot, "/shop", &[])
             .await
             .map_err(|e| Box::new(failed(&e)))?;
         let Some(row) = shop_entry(&shop, item, args.shop_item_id.unwrap_or(0)).cloned() else {
@@ -964,6 +970,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         match args.action {
             ShopAction::View => {}
             ShopAction::Load => {
@@ -1018,6 +1025,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         match args.action {
             SkillAction::List => {
                 let query = [("class", args.class.unwrap_or_default())];
@@ -1070,6 +1078,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         match args.action {
             BoostAction::Status => {
                 match self
@@ -1122,6 +1131,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let values = args.values.map(Value::Object);
         match args.action {
             SettingsAction::Game => match self.api.get::<Value>(bot, "/game/options", &[]).await {
@@ -1221,6 +1231,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             self.equip_now(bot, &args.item.text()).await.1
         })
         .await
@@ -1368,6 +1379,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             self.call_answer(
                 bot,
                 "player.rest",
@@ -1395,6 +1407,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             let text = |v: &Option<String>| v.clone().unwrap_or_default();
             let number = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
             let query = [
@@ -1434,6 +1447,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             let query = [
                 ("item", args.item.clone()),
                 ("type", args.kind.name().to_owned()),
@@ -1456,6 +1470,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             self.call_answer(
                 bot,
                 "combat.exit",
@@ -1481,6 +1496,7 @@ impl TuruMcp {
                 Ok(bot) => bot,
                 Err(e) => return bad_request(e),
             };
+            let bot = &bot;
             let query = [("wait", "8".to_owned())];
             match self.api.post::<Value>(bot, "/stop", &query, None).await {
                 Ok(body) => answer(summary::stopped(&body), body),

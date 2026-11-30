@@ -583,6 +583,17 @@ fn a_shell_forwards_the_agent_as_the_agent() {
     // The agent reaches the tab as the agent: the tab refuses what the agent can't do.
     assert_eq!(agent("GET", &base, "/status").0, 200);
     assert_eq!(agent("GET", &base, "/scheduler").1["code"], "not_allowed");
+    // A gated tool through a tab is the tab's to refuse (its agent.json has no switch on).
+    let (code, body) = agent("POST", &base, "/tabs/1/inventory/discard?item=x");
+    assert_eq!(
+        (code, &body["code"]),
+        (403, &json!("not_allowed")),
+        "{body}"
+    );
+    assert!(
+        body["error"].as_str().unwrap().contains("allowDiscard"),
+        "{body}"
+    );
     // The user reaches it as the user.
     assert_eq!(full("GET", &base, "/scheduler", None).0, 200);
     // A tab without an agent token refuses the agent at the shell.

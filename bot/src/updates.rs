@@ -641,6 +641,20 @@ pub mod install {
                 let mut out = std::fs::File::create(&path).map_err(|e| e.to_string())?;
                 std::io::copy(&mut exe, &mut out)
                     .map_err(|e| format!("couldn't unpack turu.exe: {e}"))?;
+                drop(exe);
+                // The MCP server beside it, when the package has one (from 0.4 on).
+                let name = mcp_server(target);
+                match zip.by_name(name) {
+                    Ok(mut mcp) => {
+                        let mut out =
+                            std::fs::File::create(dir.join(name)).map_err(|e| e.to_string())?;
+                        std::io::copy(&mut mcp, &mut out)
+                            .map_err(|e| format!("couldn't unpack {name}: {e}"))?;
+                    }
+                    // A package from before it shipped.
+                    Err(zip::result::ZipError::FileNotFound) => {}
+                    Err(e) => return Err(format!("couldn't read {name} in the package: {e}")),
+                }
                 path
             }
             Target::MacOs => {
@@ -692,8 +706,88 @@ pub mod install {
         }
         self_replace::self_replace(&staged.program)
             .map_err(|e| format!("couldn't replace {}: {e}", exe.display()))?;
+        // The MCP server shipped beside Turu (docs/MCP.md) goes with it, so the two stay one
+        // version. (On macOS it's in the bundle, which is replaced whole.) Turu's update stands
+        // if this fails: the log says so.
+        let name = mcp_server(staged.target);
+        if let (Some(staged_dir), Some(exe_dir)) = (staged.program.parent(), exe.parent())
+            && let Err(e) = replace_beside(staged_dir, exe_dir, name)
+        {
+            tracing::warn!("Update: Turu is updated, but {name} isn't: {e}");
+        }
         // The path, not `current_exe` again: on Linux that now names the replaced file.
         Ok(Relaunch::Program(exe))
+    }
+
+    /// The MCP server's file name in a package for `target`.
+    fn mcp_server(target: Target) -> &'static str {
+        match target {
+            Target::WindowsX64 => "turu-mcp.exe",
+            _ => "turu-mcp",
+        }
+    }
+
+    /// Puts `name` from `staged_dir` in `exe_dir`, when the package has it: copied in under a
+    /// name of its own, then swapped in. On Unix by one rename over it (a running copy keeps its
+    /// open file, and the program is never missing); on Windows, where a running program can be
+    /// moved but not replaced, the old one is moved aside under a name of its own first, and
+    /// those left by earlier updates are removed when nothing runs them. Answers whether there
+    /// was one to put.
+    fn replace_beside(staged_dir: &Path, exe_dir: &Path, name: &str) -> Result<bool, String> {
+        let new = staged_dir.join(name);
+        if !new.is_file() {
+            return Ok(false);
+        }
+        let target = exe_dir.join(name);
+        let incoming = exe_dir.join(format!(".{name}.{}.update", std::process::id()));
+        let _ = std::fs::remove_file(&incoming);
+        if let Err(e) = std::fs::copy(&new, &incoming) {
+            let _ = std::fs::remove_file(&incoming);
+            return Err(format!("couldn't copy it to {}: {e}", incoming.display()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&incoming, std::fs::Permissions::from_mode(0o755));
+        }
+        #[cfg(windows)]
+        {
+            // Earlier updates' old copies, where nothing runs them now.
+            let aside = format!(".{name}.");
+            if let Ok(entries) = std::fs::read_dir(exe_dir) {
+                for entry in entries.flatten() {
+                    let file = entry.file_name().to_string_lossy().into_owned();
+                    if file.starts_with(&aside) && file.ends_with(".old") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+            if target.exists() {
+                let old = exe_dir.join(format!(
+                    ".{name}.{}-{}.old",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos())
+                ));
+                if let Err(e) = std::fs::rename(&target, &old) {
+                    let _ = std::fs::remove_file(&incoming);
+                    return Err(format!("couldn't move {} aside: {e}", target.display()));
+                }
+                if let Err(e) = std::fs::rename(&incoming, &target) {
+                    let _ = std::fs::rename(&old, &target);
+                    let _ = std::fs::remove_file(&incoming);
+                    return Err(format!("couldn't put it in place: {e}"));
+                }
+                let _ = std::fs::remove_file(&old);
+                return Ok(true);
+            }
+        }
+        if let Err(e) = std::fs::rename(&incoming, &target) {
+            let _ = std::fs::remove_file(&incoming);
+            return Err(format!("couldn't put it in place: {e}"));
+        }
+        Ok(true)
     }
 
     /// Copies `new` next to `bundle` with `ditto`, then swaps them by renames (the running
@@ -759,11 +853,40 @@ pub mod install {
         }
 
         #[test]
+        fn the_mcp_server_beside_turu_is_replaced_with_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let (staged, installed) = (dir.path().join("staged"), dir.path().join("installed"));
+            std::fs::create_dir_all(&staged).unwrap();
+            std::fs::create_dir_all(&installed).unwrap();
+            // A package without one: nothing to do, nothing touched.
+            assert!(!replace_beside(&staged, &installed, "turu-mcp").unwrap());
+            std::fs::write(staged.join("turu-mcp"), b"new").unwrap();
+            // Not installed before: put in.
+            assert!(replace_beside(&staged, &installed, "turu-mcp").unwrap());
+            assert_eq!(std::fs::read(installed.join("turu-mcp")).unwrap(), b"new");
+            // Installed: replaced, and nothing left beside it.
+            std::fs::write(installed.join("turu-mcp"), b"old").unwrap();
+            std::fs::write(staged.join("turu-mcp"), b"newer").unwrap();
+            assert!(replace_beside(&staged, &installed, "turu-mcp").unwrap());
+            assert_eq!(std::fs::read(installed.join("turu-mcp")).unwrap(), b"newer");
+            let mut left: Vec<_> = std::fs::read_dir(&installed)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            left.sort();
+            assert_eq!(left, ["turu-mcp"]);
+        }
+
+        #[test]
         fn stages_the_windows_zip() {
             let dir = tempfile::tempdir().unwrap();
             let archive = dir.path().join("turu-9.0.0-windows-x86_64.zip");
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-            for (name, body) in [("README.txt", &b"readme"[..]), ("turu.exe", b"new")] {
+            for (name, body) in [
+                ("README.txt", &b"readme"[..]),
+                ("turu.exe", b"new"),
+                ("turu-mcp.exe", b"mcp"),
+            ] {
                 zip.start_file(name, zip::write::SimpleFileOptions::default())
                     .unwrap();
                 zip.write_all(body).unwrap();
@@ -771,6 +894,10 @@ pub mod install {
             zip.finish().unwrap();
             let staged = stage(&archive, &dir.path().join("staged"), Target::WindowsX64).unwrap();
             assert_eq!(std::fs::read(&staged.program).unwrap(), b"new");
+            assert_eq!(
+                std::fs::read(dir.path().join("staged/turu-mcp.exe")).unwrap(),
+                b"mcp"
+            );
             assert!(stage(&archive, &dir.path().join("x"), Target::AndroidArm64).is_err());
         }
 

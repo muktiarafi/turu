@@ -16,7 +16,8 @@
 //! ```json
 //! { "bots": [ ... ],
 //!   "allow": { "acBuy": false, "sell": false, "discard": false, "relogin": false,
-//!              "sendPacket": false, "flashCall": false, "snippet": false, "runGoal": false } }
+//!              "sendPacket": false, "flashCall": false, "snippet": false, "runGoal": false,
+//!              "army": false } }
 //! ```
 //!
 //! A tool turned on here is listed, and each call asks the user to confirm it; Turu still refuses
@@ -59,6 +60,8 @@ pub struct Allow {
     pub flash_call: bool,
     pub snippet: bool,
     pub run_goal: bool,
+    /// `army`: one action on several bots at once.
+    pub army: bool,
 }
 
 impl Allow {
@@ -72,6 +75,7 @@ impl Allow {
             "flash_call" => self.flash_call,
             "snippet" => self.snippet,
             "run_goal" => self.run_goal,
+            "army" => self.army,
             _ => false,
         }
     }
@@ -92,45 +96,75 @@ impl Config {
             .ok()
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_API.to_owned());
-        let config = Self {
+        Self {
             bots: vec![BotEntry {
                 name: "main".into(),
-                api: api.trim().to_owned(),
+                api,
                 token_env: default_token_env(),
             }],
             allow: Allow::default(),
-        };
-        config.check().map_err(|e| format!("TURU_API_URL: {e}"))?;
-        Ok(config)
+        }
+        .checked()
+        .map_err(|e| format!("TURU_API_URL: {e}"))
     }
 
     /// The file's bots, checked: at least one, names unique, each API an `http://` URL.
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        config.check()?;
-        Ok(config)
+        config.checked()
     }
 
-    fn check(&self) -> Result<(), String> {
-        let config = self;
-        if config.bots.is_empty() {
+    /// Checked, and each API written one way (`http://host:port`, no trailing `/`):
+    /// * a name is what `tab` takes whole: not empty, no `/` (that names a tab), not only digits
+    ///   (a bare number is a tab), no spaces around it, no control characters;
+    /// * an API is a plain `http://` address of a Turu, with no path, query or fragment: a
+    ///   desktop's tabs are reached with `tab`, not by a path here.
+    fn checked(mut self) -> Result<Self, String> {
+        if self.bots.is_empty() {
             return Err("list at least one bot in \"bots\"".into());
         }
-        for (i, bot) in config.bots.iter().enumerate() {
-            if config.bots[..i]
-                .iter()
-                .any(|b| b.name.eq_ignore_ascii_case(&bot.name))
+        for i in 0..self.bots.len() {
+            let bot = &self.bots[i];
+            let name = bot.name.as_str();
+            if name.is_empty()
+                || name.trim() != name
+                || name.contains('/')
+                || name.bytes().all(|b| b.is_ascii_digit())
+                || name.chars().any(char::is_control)
             {
-                return Err(format!("two bots are named {}", bot.name));
-            }
-            if !bot.api.starts_with("http://") {
                 return Err(format!(
-                    "{}: the API is a plain http:// URL (use an SSH tunnel to reach another machine)",
-                    bot.name
+                    "the bot name {name:?} must be a word: not empty, no '/', not only digits, \
+                     no spaces around it"
                 ));
             }
+            if self.bots[..i]
+                .iter()
+                .any(|b| b.name.eq_ignore_ascii_case(name))
+            {
+                return Err(format!("two bots are named {name}"));
+            }
+            let api = match reqwest::Url::parse(bot.api.trim()) {
+                Ok(url)
+                    if url.scheme() == "http"
+                        && url.has_host()
+                        && matches!(url.path(), "" | "/")
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none() =>
+                {
+                    url.as_str().trim_end_matches('/').to_owned()
+                }
+                _ => {
+                    return Err(format!(
+                        "{name}: the API is a plain http://host:port, with no path (use an SSH \
+                         tunnel to reach another machine, and `tab` for a desktop's tabs)"
+                    ));
+                }
+            };
+            self.bots[i].api = api;
         }
-        Ok(())
+        Ok(self)
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -138,25 +172,62 @@ impl Config {
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The bot a tool's `tab` names (its name, ignoring case), or the first.
-    pub fn bot(&self, tab: Option<&str>) -> Result<&BotEntry, String> {
-        match tab.map(str::trim).filter(|t| !t.is_empty()) {
-            None => self.bots.first().ok_or_else(|| "no bot configured".into()),
-            Some(name) => self
+    /// The bot a tool's `tab` names, or the first:
+    ///
+    /// * a bot's name (ignoring case): that bot;
+    /// * `<name>/<n>`: tab `n` of that bot, a desktop with tabs (its `/tabs/<n>/` routes);
+    /// * `<n>`, a number (no bot's name is one): tab `n` of the first bot.
+    ///
+    /// A tab's entry is named `<name>/<n>` (what a confirmation shows) and its `api` is the
+    /// tab's, `<api>/tabs/<n>`, so every route of it reaches that tab. A tab is a number only:
+    /// nothing else can change the path.
+    pub fn bot(&self, tab: Option<&str>) -> Result<BotEntry, String> {
+        let Some(tab) = tab.map(str::trim).filter(|t| !t.is_empty()) else {
+            return self
                 .bots
+                .first()
+                .cloned()
+                .ok_or_else(|| "no bot configured".into());
+        };
+        let named = |name: &str| {
+            self.bots
                 .iter()
-                .find(|b| b.name.eq_ignore_ascii_case(name))
-                .ok_or_else(|| {
-                    let names: Vec<&str> = self.bots.iter().map(|b| b.name.as_str()).collect();
-                    format!("no bot named {name}: {}", names.join(", "))
-                }),
+                .find(|b| b.name.eq_ignore_ascii_case(name.trim()))
+        };
+        if let Some(bot) = named(tab) {
+            return Ok(bot.clone());
+        }
+        let (bot, id) = match tab.rsplit_once('/') {
+            Some((name, id)) => (named(name), id.trim()),
+            None => (self.bots.first(), tab),
+        };
+        let is_tab = is_tab_id(id);
+        match bot {
+            Some(bot) if is_tab => Ok(BotEntry {
+                name: format!("{}/{id}", bot.name),
+                api: format!("{}/tabs/{id}", bot.api),
+                token_env: bot.token_env.clone(),
+            }),
+            _ => {
+                let names: Vec<&str> = self.bots.iter().map(|b| b.name.as_str()).collect();
+                Err(format!(
+                    "no bot named {tab}: {} (or <name>/<tab number> for a desktop's tab)",
+                    names.join(", ")
+                ))
+            }
         }
     }
+}
+
+/// A tab's id as a desktop's shell makes them: a number (at most 10 digits).
+pub fn is_tab_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn reads_the_bots_and_picks_one() {
@@ -173,6 +244,39 @@ mod tests {
             DEFAULT_TOKEN_ENV
         );
         assert!(config.bot(Some("other")).unwrap_err().contains("main, alt"));
+    }
+
+    #[test]
+    fn a_tab_is_reached_under_its_bots_api() {
+        let config = Config::parse(
+            r#"{ "bots": [ { "name": "desk", "api": "http://127.0.0.1:9091/" },
+                          { "name": "alt", "api": "http://127.0.0.1:9092", "tokenEnv": "ALT" } ] }"#,
+        )
+        .unwrap();
+        let tab = config.bot(Some("alt/3")).unwrap();
+        assert_eq!(
+            (tab.name.as_str(), tab.api.as_str(), tab.token_env.as_str()),
+            ("alt/3", "http://127.0.0.1:9092/tabs/3", "ALT")
+        );
+        // A bare number is the first bot's tab.
+        assert_eq!(
+            config.bot(Some(" 2 ")).unwrap().api,
+            "http://127.0.0.1:9091/tabs/2"
+        );
+        // Nothing but a number can follow: no other path, query or encoding.
+        for tab in [
+            "alt/../status",
+            "alt/2/x",
+            "alt/2?x=1",
+            "alt/%32",
+            "alt/2#",
+            "alt/",
+            "nobody/2",
+            "alt/-1",
+            "alt/12345678901",
+        ] {
+            assert!(config.bot(Some(tab)).is_err(), "{tab}");
+        }
     }
 
     #[test]
@@ -212,5 +316,25 @@ mod tests {
             )
             .is_err()
         );
+        for (name, api) in [
+            ("desk/2", "http://127.0.0.1:9091"),
+            ("", "http://127.0.0.1:9091"),
+            (" main ", "http://127.0.0.1:9091"),
+            ("42", "http://127.0.0.1:9091"),
+            ("main", "http://127.0.0.1:9091/tabs/1"),
+            ("main", "http://127.0.0.1:9091/?x=1"),
+            ("main", "http://127.0.0.1:9091/#x"),
+            ("main", "http://user:pw@127.0.0.1:9091"),
+            ("main", "127.0.0.1:9091"),
+        ] {
+            let text = json!({ "bots": [{ "name": name, "api": api }] }).to_string();
+            assert!(Config::parse(&text).is_err(), "{name:?} {api:?}");
+        }
+        // One way of writing an address, so a trailing slash or space makes no second bot.
+        let config = Config::parse(
+            r#"{ "bots": [ { "name": "main", "api": " http://127.0.0.1:9091/ " } ] }"#,
+        )
+        .unwrap();
+        assert_eq!(config.bots[0].api, "http://127.0.0.1:9091");
     }
 }

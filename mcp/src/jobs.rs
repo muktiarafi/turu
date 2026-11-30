@@ -44,7 +44,8 @@ const NEWS: [&str; 7] = ["run", "death", "quest", "map", "item", "level", "sessi
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunScriptArgs {
-    /// The bot (its name in turu-mcp's config); the first when left out.
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
     pub tab: Option<String>,
     /// The script's path in the scripts folder, as `find_scripts` lists it (`farm/GoldFarm.ts`).
     pub path: String,
@@ -226,6 +227,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         if args.path.trim().is_empty() {
             return bad_request("give the script's path".into());
         }
@@ -262,6 +264,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let state = match self.standing(bot, args.job, 0).await {
             Ok(Standing::Done(result)) => JobState {
                 job: args.job,
@@ -296,6 +299,7 @@ impl TuruMcp {
             Ok(bot) => bot,
             Err(e) => return bad_request(e),
         };
+        let bot = &bot;
         let until = args.until.unwrap_or_default();
         if let Some(log) = &until.log
             && (log.trim().is_empty() || log.len() > MAX_PATTERN)

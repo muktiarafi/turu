@@ -17,13 +17,15 @@ you can lose.
 
 ## Install
 
-Build it from this repository:
+It comes with Turu: `turu-mcp` (`turu-mcp.exe`) beside `turu` in the release packages, inside
+`Turu.app/Contents/MacOS/` on macOS, and in the Docker image (`/opt/turu/turu-mcp`, on the
+`PATH`). Turu's updates replace it with Turu. Or build it from this repository:
 
 ```bash
 cargo build --release -p turu_mcp
 ```
 
-The program is `target/release/turu-mcp`. It doesn't build Turu's engine, so it's quick.
+The program is then `target/release/turu-mcp`. It doesn't build Turu's engine, so it's quick.
 
 ## Start Turu with its control API
 
@@ -69,9 +71,33 @@ holding its token:
             { "name": "alt",  "api": "http://127.0.0.1:9092", "tokenEnv": "TURU_AGENT_TOKEN_ALT" } ] }
 ```
 
-Every tool takes `tab`, the bot's name; the first one is used without it. Tokens stay in the
-environment, never in the file. The API is plain `http://`: reach another machine through an SSH
-tunnel (`ssh -L 9091:127.0.0.1:9091 host`), not over the network.
+Every tool takes `tab`: a bot's name; `<name>/<n>`, tab `n` of a desktop Turu with tabs (its
+`--api` reaches them all); or a bare number, a tab of the first bot. So a bot's name has no `/`
+and isn't only digits, and its `api` is a plain `http://host:port`, with no path. The first bot is used
+without it. `tabs` lists what each bot holds, as `tab` names them. A question a gated tool asks
+names the bot and tab it's for. Tokens stay in the environment, never in the file. The API is
+plain `http://`: reach another machine through an SSH tunnel (`ssh -L 9091:127.0.0.1:9091
+host`), not over the network.
+
+A desktop forwards each tab's requests with that tab's own agent token, so every tab applies its
+own rules, and its `agent.json` is the data folder's, shared by the tabs.
+
+One agent per account is simplest. For a party (bosses that need several), the gated `army`
+tool sends one action to several bots at once (below); name each of a desktop's tabs there as
+`<name>/<n>`, since the bare name is its default tab.
+
+### In Docker
+
+`turu-mcp` reads its token from the environment, never from the data folder, so give it the
+container's agent token. With the image's compose file, a client's command is:
+
+```bash
+docker compose exec -T main sh -c 'TURU_AGENT_TOKEN="$(cat /data/agent-token)" exec turu-mcp'
+```
+
+or `docker exec -i -e TURU_AGENT_TOKEN=<token> <container> turu-mcp` with a token you set as
+the container's `TURU_AGENT_TOKEN`. Or run `turu-mcp` outside the container against the
+published control API (`127.0.0.1:9091`).
 
 ## Tools
 
@@ -101,6 +127,7 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `hunt` | `monster`; `map`, `cell` (kill there, else hunt through the map), `item` with `quantity` (and `temp`) or `count`, `timeout` (s, 60; 5 to 1800): starts the class's skill set, picks the item up, waits for the end and says what it got. Turu stops it at `timeout`. A hunt still going when the call's time is up comes back as a job to follow with `wait_job`. |
 | `enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`): a gold enhancement through CoreAdvanced (needs the scripts), then what the item has. |
 | `rest`, `exit_combat` | |
+| `tabs` | The configured Turus and their tabs, as `tab` names them (`desk/2`). |
 | `stop` | Stop what the agent started: its run, the skills, the drop grabber, registered quests. Never yours. |
 | `run_script` | `path`, `options` (by name, as `script_info` lists them), `reset_options`, `download`: start a script as a job. Answers `job` and `cursor`; a wrong option starts nothing. |
 | `wait_job` | `job`, `cursor`, `until` (`death`, `level`, `item` with `name` and `quantity`, `log`: text in a log line), `timeout` (s, 130 at most): waits until the job ends or something in `until` happens, then says why, with the new log lines and the next `cursor`. Call it again with that cursor while the job runs. |
@@ -108,7 +135,8 @@ Each answers JSON whose first field, `summary`, is the gist.
 
 ### Gated tools
 
-Off unless you turn them on, in **both** places: `turu-mcp`'s config (`allow`, below) lists the
+Off unless you turn them on, in **both** places (`army` in `turu-mcp`'s only: it sends each bot
+what a single tool would, under that bot's own rules, so Turu has nothing more to allow): `turu-mcp`'s config (`allow`, below) lists the
 tool, and Turu's `<data>/agent.json` lets it through (docs/HEADLESS.md, "Gated tools"). Then the
 client asks you to confirm **every** call, showing what it will do in full (the packet, the Flash
 call, the code). A "no", a cancel, or nobody there to answer (a headless client answers cancel)
@@ -124,6 +152,7 @@ refuses the call; so does a client that can't ask (it declared no form elicitati
 | `flash_call` | `flashCall` | `allowFlashCalls` | `action` (`get`, `set`, `call`, `call_game_function`), `target`, `args`, `value`. |
 | `snippet` | `snippet` | `allowSnippets` | `source`, `timeout` (s, 60; 5 to 1800): TypeScript as the Console takes it; answers its value, or a job. |
 | `run_goal` | `runGoal` | `allowRunGoal` | `name`, `source`: a script of the agent's (importing `../../core/CoreBots`), run as a job and deleted when it ends. |
+| `army` | `army` | (none: each bot's own rules) | `bots` (2 to 8, as `tab` names them), `action`: `status`, `stop`, `move_to` (`map`, `room`, `cell`, `pad`: one map and private room for all), `run_script` (`path`, `options`: a job on each, followed with `wait_job` and that bot's `tab`). Moves and starts ask you, naming every bot. When some fail, the party is split: the summary says so first. |
 
 ```json
 { "bots": [ { "name": "main", "api": "http://127.0.0.1:9091" } ],

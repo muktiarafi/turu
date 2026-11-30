@@ -1,0 +1,38 @@
+# The headless image builds, and turu-mcp in it answers through Turu's control API
+# (docker/mcp-smoke-test.sh). A whole Turu build: run when the image's own files change, and by
+# hand, not on every pull request.
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - Cargo.toml
+      - Cargo.lock
+      - docker/**
+      - mcp/**
+      - api_types/**
+      - .github/workflows/docker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Image and turu-mcp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # ruffle/ (ruffle-aqw) holds the Flash player's crates; the image needs no other submodule.
+      - run: git submodule update --init --depth 1 ruffle
+
+      # `release` builds faster than the packages' `dist`; what's checked is that they run.
+      - name: Build the image
+        run: docker build --build-arg PROFILE=release -t turu .
+
+      - name: Ask turu-mcp in it
+        run: docker/mcp-smoke-test.sh docker turu

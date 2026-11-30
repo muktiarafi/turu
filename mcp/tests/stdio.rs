@@ -272,6 +272,14 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
     reader.read_exact(&mut body).unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let mut target = first.split(' ').nth(1).unwrap_or("/").to_owned();
+    // A desktop's tab: `/tabs/<id>/<route>`, answered as the route and recorded with the tab.
+    let mut tab = String::new();
+    if let Some(rest) = target.strip_prefix("/tabs/")
+        && let Some(at) = rest.find('/')
+    {
+        tab = format!("/tabs/{}", &rest[..at]);
+        target = rest[at..].to_owned();
+    }
     let path = target.split('?').next().unwrap_or("/").to_owned();
     // A call is recorded with its method and arguments.
     if path == "/call" {
@@ -287,15 +295,27 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
         "/script/start" | "/snippet" | "/script/run-source"
     ) && !body.is_null()
     {
-        log.lock().unwrap().push(format!("{target} {body}"));
+        log.lock().unwrap().push(format!("{tab}{target} {body}"));
     } else {
-        log.lock().unwrap().push(target.clone());
+        log.lock().unwrap().push(format!("{tab}{target}"));
     }
     let path = path.as_str();
     let (status, body) = if !authorized {
         (
             401,
             json!({ "error": "wrong token", "code": "unauthorized" }),
+        )
+    } else if tab == "/tabs/9" && path != "/status" {
+        // Tab 9's user runs a script.
+        (
+            409,
+            json!({ "error": "Farm.ts runs (the user's script)", "code": "busy" }),
+        )
+    } else if path == "/tabs" {
+        (
+            200,
+            json!({ "tabs": [{ "id": "1", "label": "Questwalker", "default": true },
+                             { "id": "2", "label": "Pathfinder", "default": false }] }),
         )
     } else if target.contains("id=9999") {
         (
@@ -689,10 +709,18 @@ fn every_tool_and_resource_answers_summary_first() {
             "skills",
             "status",
             "stop",
+            "tabs",
             "wait_job",
             "wiki_page",
             "wiki_search"
         ]
+    );
+
+    let (tabs, error) = client.tool("tabs", json!({}));
+    assert!(!error);
+    assert_eq!(
+        tabs["summary"],
+        "1 bot configured, 1 answering, 2 tabs in all."
     );
 
     let (status, error) = client.tool("status", json!({}));
@@ -1468,6 +1496,7 @@ const GATED: &[&str] = &[
     "flash_call",
     "snippet",
     "run_goal",
+    "army",
 ];
 
 /// A client over a config allowing `allow` (`turu-mcp`'s `allow`), against `api`.
@@ -1490,7 +1519,7 @@ fn allowing(api: &FakeApi, allow: Value, tag: &str) -> Client {
 
 fn all_allowed() -> Value {
     json!({ "acBuy": true, "sell": true, "discard": true, "relogin": true, "sendPacket": true,
-            "flashCall": true, "snippet": true, "runGoal": true })
+            "flashCall": true, "snippet": true, "runGoal": true, "army": true })
 }
 
 /// A 2026-07-28 request's `_meta`, the client declaring form elicitation or not.
@@ -1903,4 +1932,152 @@ fn a_gated_tool_called_while_off_is_refused() {
         assert!(message["error"].is_object(), "{tool}: {message}");
     }
     assert!(api.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_desktops_tab_is_reached_through_its_bot() {
+    let api = fake_api();
+    let mut client = Client::open(allowing(&api, all_allowed(), "tabs"));
+    let asking = meta(true);
+    // The tabs each configured Turu holds, as `tab` names them.
+    let (tabs, error) = client.tool("tabs", json!({}));
+    assert!(!error, "{tabs}");
+    assert_eq!(tabs["bots"][0]["tabs"][1]["tab"], "main/2", "{tabs}");
+    // A read, a gated call (its question names the tab) and a job's wait reach tab 2.
+    let (_, error) = client.tool("map_info", json!({ "tab": "main/2" }));
+    assert!(!error);
+    let asked = client.call_inline(
+        "sell",
+        json!({ "tab": "main/2", "item": 83003 }),
+        &asking,
+        None,
+        None,
+    );
+    let message = asked["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("on bot main/2"), "{message}");
+    let (_, error) = client.tool("job_status", json!({ "tab": "2", "job": 41 }));
+    assert!(!error);
+    // A job still running: its wait follows tab 2's events.
+    let (_, error) = client.tool(
+        "wait_job",
+        json!({ "tab": "main/2", "job": 52, "cursor": { "log": 3, "news": 9 }, "timeout": 5 }),
+    );
+    assert!(!error);
+    let asked = api.asked.lock().unwrap().clone();
+    for want in [
+        "/tabs",
+        "/tabs/2/map",
+        "/tabs/2/inventory?container=inventory&q=83003",
+        "/tabs/2/runs/result?id=41&wait=0",
+    ] {
+        assert!(asked.iter().any(|a| a == want), "{want}: {asked:?}");
+    }
+    assert!(
+        asked.iter().any(|a| a.starts_with("/tabs/2/events?")),
+        "{asked:?}"
+    );
+    assert!(
+        asked.iter().filter(|a| a.starts_with("/tabs/2/")).count() >= 4,
+        "{asked:?}"
+    );
+    // Nothing but a tab number reaches the path.
+    let (refused, error) = client.tool("status", json!({ "tab": "main/../status" }));
+    assert!(error && refused["code"] == "invalid_parameter", "{refused}");
+}
+
+#[test]
+fn an_army_moves_and_starts_several_bots_on_one_yes() {
+    let api = fake_api();
+    let mut client = allowing(&api, all_allowed(), "army");
+    let asking = meta(true);
+    // Reads and stops go without asking.
+    let result = client.call_inline(
+        "army",
+        json!({ "bots": ["main/1", "main/2"], "action": "status" }),
+        &asking,
+        None,
+        None,
+    );
+    assert_eq!(text_of(&result)["summary"], "Read all 2 bots.", "{result}");
+    // A move names every bot, the map and the room.
+    let args = json!({ "bots": ["main/1", "main/2"], "action": "move_to", "map": "battleon",
+                       "room": 12345 });
+    let asked = client.call_inline("army", args.clone(), &asking, None, None);
+    let message = asked["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("move 2 bots (main/1, main/2) to battleon-12345"),
+        "{message}"
+    );
+    let state = asked["requestState"].as_str().unwrap().to_owned();
+    let declined = client.call_inline(
+        "army",
+        args.clone(),
+        &asking,
+        Some(&state),
+        Some(json!({ "action": "decline" })),
+    );
+    assert_eq!(text_of(&declined)["code"], "not_confirmed");
+    assert!(
+        !api.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("/map/join"))
+    );
+    let moved = client.call_inline("army", args, &asking, Some(&state), Some(yes()));
+    assert_eq!(text_of(&moved)["summary"], "Moved all 2 bots.", "{moved}");
+    // Sent at once: in either order.
+    let mut joins: Vec<String> = api
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|a| a.contains("/map/join"))
+        .cloned()
+        .collect();
+    joins.sort();
+    assert_eq!(
+        joins,
+        [
+            "/tabs/1/map/join?map=battleon-12345&cell=Enter&pad=Spawn",
+            "/tabs/2/map/join?map=battleon-12345&cell=Enter&pad=Spawn"
+        ]
+    );
+    // A start where one bot is busy: the split party is said first.
+    let args = json!({ "bots": ["main/1", "main/9", "main/2"], "action": "run_script",
+                       "path": "agent/LevelTo.ts", "options": { "level": 40 } });
+    let asked = client.call_inline("army", args.clone(), &asking, None, None);
+    let state = asked["requestState"].as_str().unwrap().to_owned();
+    let started = client.call_inline("army", args, &asking, Some(&state), Some(yes()));
+    let said = text_of(&started);
+    assert!(
+        said["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Started the script on 2 of 3 bots; not main/9 (busy)."),
+        "{said}"
+    );
+    assert_eq!(said["results"][0]["job"], 41, "{said}");
+    // What can't be an army isn't asked about.
+    for args in [
+        json!({ "bots": ["main"], "action": "status" }),
+        json!({ "bots": ["main", "MAIN"], "action": "status" }),
+        // The bare name is the default tab, maybe tab 1 itself.
+        json!({ "bots": ["main", "main/1"], "action": "status" }),
+        json!({ "bots": ["main/2", "2"], "action": "status" }),
+        json!({ "bots": ["main/1", "main/2"], "action": "move_to", "map": "battleon-1" }),
+        json!({ "bots": ["main/1", "main/2"], "action": "move_to", "map": "battleon" }),
+        json!({ "bots": ["main/1", "main/2"], "action": "stop", "path": "x.ts" }),
+    ] {
+        let result = client.call_inline("army", args.clone(), &asking, None, None);
+        assert_eq!(
+            text_of(&result)["code"],
+            "invalid_parameter",
+            "{args}: {result}"
+        );
+    }
 }

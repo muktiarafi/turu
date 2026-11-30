@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-30 (M6 built).
+what to read, how it was done and what to watch for. Updated 2026-11-30 (M7 built: every milestone is built).
 
 ## Where it stands
 
@@ -17,7 +17,7 @@ what to read, how it was done and what to watch for. Updated 2026-11-30 (M6 buil
 | M4: routines and jobs | done on branch `mcp-m4` (cut from `mcp-m3b`), not merged or pushed; live check to do (below) | `feat: Run scripts as jobs ...` on `mcp-m4` |
 | M5: the wiki | done on branch `mcp-m5` (cut from `mcp-m4`), not merged or pushed; live check to do (below) | `feat: Read the AQW Wiki ...` on `mcp-m5` |
 | M6: gated tools | done on branch `mcp-m6` (cut from `mcp-m5`), not merged or pushed; live check to do (below) | `f377bbef4` on `mcp-m6` |
-| **M7: several accounts and packaging** | **next** | |
+| M7: several accounts and packaging | done on branch `mcp-m7` (cut from `mcp-m6`), not merged or pushed; live check to do (below) | `feat: Reach desktop tabs ...` on `mcp-m7` |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
 M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
@@ -232,12 +232,44 @@ what only the game can tell, which the tests take on trust:
   short `snippet`, a `run_goal` that logs and ends (its file gone afterwards), an AC item refused
   with `allowAcBuy` off.
 
-## Next: M7
+## M7, built
 
-M7 (proposal's M7 section): several bots in one config with routing by `tab`, desktop tabs
-through `/tabs/<n>/`, the gated `army` tool, the agent badge if the owner wants it, and
-packaging (`turu-mcp` in the release and the Docker image). Branch `mcp-m7` from `main` once the
-owner has merged `mcp-m3a` to `mcp-m6` (else from `mcp-m6`, and say so).
+- **`tab`** (`mcp/src/config.rs` `Config::bot`): a bot's name, `<name>/<n>` (tab `n` of a
+  desktop) or a bare number (the first bot's tab `n`), resolved into an entry named `<name>/<n>`
+  whose `api` is `<api>/tabs/<n>`: every tool reaches the tab with no change of its own, and
+  gated questions name it. Tab ids are digits only. `tabs` (`mcp/src/army.rs`) lists each bot's.
+- **`army`** (`mcp/src/army.rs`, gated by `allow.army` and the yes only: see the proposal's M7
+  notes for why there's no `agent.json` switch): `status`, `stop`, `move_to` (map + private
+  room), `run_script` on 2 to 8 bots in parallel; a split party is said first.
+- **Packaging**: `release.yml` builds `turu_mcp` in its own step and ships it in the archives and
+  the macOS bundle (signed before the bundle); `bot/src/updates.rs` `replace_beside` updates it
+  with Turu on Linux and Windows; the `Dockerfile` builds it into `/opt/turu` with a link on the
+  `PATH`; `docker/mcp-smoke-test.sh` (local programs or the image) and `.github/workflows/
+  docker.yml` (pushes to `main` touching the image's files, and by hand).
+- **Tests**: `config.rs` (tab resolution and what's refused), `mcp/tests/stdio.rs`
+  (`a_desktops_tab_is_reached_through_its_bot`, `an_army_moves_and_starts_several_bots_on_one_yes`,
+  `tabs` in the every-tool test), `bot/tests/agent_scope.rs` (a gated route through the shell is
+  the tab's to refuse), `updates.rs` (`the_mcp_server_beside_turu_is_replaced_with_it`, the
+  Windows zip's `turu-mcp.exe`).
+- **Review**: Gemini 4 Neon (High) through `agy`, two rounds to `VERDICT: CLEAN` (the
+  proposal's M7 notes say what round 1 found).
+- **Checked here**: `docker/mcp-smoke-test.sh local target/debug/turu target/debug/turu-mcp`
+  passes (a headless Turu with a scratch data folder, no login), and fails with a wrong token.
+  The image wasn't built here (colima wasn't running).
+- **Left for M7**: the live check (one agent on two made-up accounts at once, one headless and one
+  a desktop tab, quiet server), the Docker workflow's first run, and a release built with
+  `turu-mcp` in it (the workflow's packaging steps run only in CI).
+
+## Next
+
+Every milestone is built. Left, all for the owner or a live session:
+
+- Merge `mcp-m3a` to `mcp-m7` (each cut from the one before), after the live checks above.
+- The live checks of M2 to M7 (each section above), on made-up accounts on a quiet server, and
+  the confirmation's look in an interactive client (M6).
+- The open questions in the proposal: the agent badge in the web monitor and Army Control (M7
+  left it for the owner), `run_goal`'s worth, the agent scope's reach on a desktop.
+- Android: the sidecar over `adb forward` to a slot's API, a proposal of its own.
 
 ## Adding a route, a reply or a tool
 
@@ -284,7 +316,7 @@ How the pieces fit:
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6, M5 7, M6 3 plus a short final one). Check every
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6, M5 7, M6 3 plus a short final one, M7 2 plus a short final one). Check every
   finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
   so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
@@ -321,6 +353,8 @@ How the pieces fit:
     with `{"permissions":{"allow":["read_file(<repo>/**)","read_file(<scratch>/**)",
     "list_dir(<repo>/**)","grep_search(<repo>/**)"]}}` (read-only tools only; not
     `--dangerously-skip-permissions`).
+  - **Hidden folders.** `agy`'s read grants don't match inside `~/.cargo` (a dot folder):
+    copy what it must read (rmcp's source) into the review folder and name that.
   - **Traps.** `agy -p` can return before its conversation finishes writing: wait until `agy
     conversations list` shows it idle (its title is "(untitled)" while active). Headless `agy`
     denies shell commands, file reads outside its workspace (add them with `--add-dir`) and MCP
@@ -369,7 +403,6 @@ How the pieces fit:
 - **Wikidot numbers every tab set from 0** (`wiki-tab-0-<n>`): a tab's name is the nearest tab
   list's, not looked up by the id.
 - **Known gaps (stated in the proposal).**
-  - No test of the desktop shell's per-tab agent tokens.
   - No integration test of the user's Stop ending an agent's Auto.
   - No `busy` test during a live auto-relogin or a running playlist.
   - The web monitor doesn't show whose a run is (M7's badge).

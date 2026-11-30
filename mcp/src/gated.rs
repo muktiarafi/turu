@@ -33,6 +33,7 @@ pub const GATED_TOOLS: &[&str] = &[
     "flash_call",
     "snippet",
     "run_goal",
+    "army",
 ];
 
 /// The longest snippet or script source (Turu's limit too): the user reads it whole.
@@ -42,7 +43,8 @@ const MAX_TEXT: usize = 2048;
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SellArgs {
-    /// Which bot (its name in turu-mcp's config); the first when left out.
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
     pub tab: Option<String>,
     /// The inventory item, by name or ID. A shop must be loaded (`shop` `load`).
     pub item: NameOrId,
@@ -126,15 +128,15 @@ pub struct GoalArgs {
 
 /// What a gated call was checked into: its bot, the question, and what was resolved for it (an
 /// item's ID, the Relogin Server), which the confirmation is given for and the call then uses.
-struct Prepared {
-    bot: BotEntry,
-    message: String,
-    resolved: Value,
+pub(crate) struct Prepared {
+    pub(crate) bot: BotEntry,
+    pub(crate) message: String,
+    pub(crate) resolved: Value,
 }
 
-type Checked = Result<Prepared, Box<CallToolResult>>;
+pub(crate) type Checked = Result<Prepared, Box<CallToolResult>>;
 
-fn invalid(why: impl Into<String>) -> Box<CallToolResult> {
+pub(crate) fn invalid(why: impl Into<String>) -> Box<CallToolResult> {
     Box::new(bad_request(why.into()))
 }
 
@@ -146,7 +148,7 @@ fn is_bidi(c: char) -> bool {
     )
 }
 
-fn plain(what: &str, text: &str) -> Result<(), Box<CallToolResult>> {
+pub(crate) fn plain(what: &str, text: &str) -> Result<(), Box<CallToolResult>> {
     if text.trim().is_empty()
         || text.len() > MAX_TEXT
         || text.chars().any(|c| c.is_control() || is_bidi(c))
@@ -160,7 +162,7 @@ fn plain(what: &str, text: &str) -> Result<(), Box<CallToolResult>> {
 
 /// Code shown to the user must read as it runs: no control characters but newlines and tabs
 /// (a carriage return or an escape could hide a line in a terminal), no direction overrides.
-fn source(text: &str) -> Result<(), Box<CallToolResult>> {
+pub(crate) fn source(text: &str) -> Result<(), Box<CallToolResult>> {
     if text.trim().is_empty() || text.len() > MAX_SOURCE {
         return Err(invalid(format!(
             "source is empty or over {MAX_SOURCE} bytes"
@@ -179,7 +181,7 @@ fn source(text: &str) -> Result<(), Box<CallToolResult>> {
 }
 
 /// `text` in a Markdown code block the text can't close early.
-fn fenced(text: &str, language: &str) -> String {
+pub(crate) fn fenced(text: &str, language: &str) -> String {
     let mut fence = "```".to_owned();
     while text.contains(&fence) {
         fence.push('`');
@@ -227,7 +229,7 @@ impl TuruMcp {
     /// A gated call: checked (`prepared`), confirmed by the user for these arguments and what was
     /// resolved for them, then `work` (given the bot and the resolved value) within the tool
     /// call's deadline.
-    async fn gated<F>(
+    pub(crate) async fn gated<F>(
         &self,
         ctx: &RequestContext<RoleServer>,
         tool: &str,
@@ -270,7 +272,7 @@ impl TuruMcp {
     }
 
     fn bot_entry(&self, tab: Option<&str>) -> Result<BotEntry, Box<CallToolResult>> {
-        self.bot_for(tab).cloned().map_err(invalid)
+        self.bot_for(tab).map_err(invalid)
     }
 
     /// The inventory item `item` names, as Turu finds it (the first by ID, or by name ignoring

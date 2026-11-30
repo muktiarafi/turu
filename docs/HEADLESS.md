@@ -140,6 +140,14 @@ sudo systemctl enable --now turu@main
 journalctl -u turu@main -f
 ```
 
+An AI agent on that machine reaches it through `turu-mcp` (docs/MCP.md), shipped beside `turu`:
+give the agent's client `/opt/turu/turu-mcp`, with `TURU_API_URL` `http://` and the account's
+`TURU_API` (`http://127.0.0.1:9091`) and
+`TURU_AGENT_TOKEN` its agent token (`/var/lib/turu/agent-token`, or one you set in the env file).
+Keep `TURU_API_TOKEN` and the env file out of the agent's reach: the agent's user shouldn't be
+`turu` (see "Control API", the agent token's limit). For several accounts, list each instance's
+API in a `turu-mcp` config (docs/MCP.md, "Several accounts").
+
 ## Docker
 
 The `Dockerfile` builds Turu from this checkout (with the `ruffle` submodule checked out) and
@@ -185,6 +193,10 @@ docker run --rm --env-file docker/main.env -v turu-data:/data turu --exit-on-scr
 * `restart: on-failure`, as the service above ("Stopping and restarting"). `POST /update`
   replaces the binary inside the container, which lasts until the container is recreated;
   rebuild the image to keep a new version.
+* `turu-mcp`, the MCP server an AI agent uses (docs/MCP.md), is in the image:
+  `docker compose exec -T main sh -c 'TURU_AGENT_TOKEN="$(cat /data/agent-token)" exec turu-mcp'`
+  is an MCP client's command for it. `docker/mcp-smoke-test.sh docker turu` checks the two
+  answer each other (CI's Docker workflow runs it).
 
 ## Several accounts
 

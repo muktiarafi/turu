@@ -672,6 +672,31 @@ pub struct ScriptStarted {
     pub run: RunInfo,
 }
 
+/// `GET /tabs`: a Turu's tabs (one for a headless Turu), the first the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tabs {
+    pub tabs: Vec<TabRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TabRow {
+    /// What `/tabs/<id>/<route>` takes.
+    pub id: String,
+    pub label: String,
+    pub default: bool,
+}
+
+/// `POST /stop`: the runs it stopped, those still running, and the agent's helpers it stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Stopped {
+    pub stopping: Vec<RunInfo>,
+    pub running: Vec<RunInfo>,
+    pub helpers: Vec<String>,
+}
+
 /// `POST /inventory/discard`: what was thrown away.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
