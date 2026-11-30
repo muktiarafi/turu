@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-30 (M4 built).
+what to read, how it was done and what to watch for. Updated 2026-11-30 (M5 built).
 
 ## Where it stands
 
@@ -15,7 +15,8 @@ what to read, how it was done and what to watch for. Updated 2026-11-30 (M4 buil
 | M3a: acting, direct | done on branch `mcp-m3a`, not merged or pushed; live check to do (below) | `d265b16bc` on `mcp-m3a` |
 | M3b: hunts and enhancing as runs | done on branch `mcp-m3b` (cut from `mcp-m3a`), not merged or pushed; live check to do (below) | `e86935538` on `mcp-m3b` |
 | M4: routines and jobs | done on branch `mcp-m4` (cut from `mcp-m3b`), not merged or pushed; live check to do (below) | `feat: Run scripts as jobs ...` on `mcp-m4` |
-| **M5: the wiki**, then M6 | **next** (M5 needs nothing of M4) | |
+| M5: the wiki | done on branch `mcp-m5` (cut from `mcp-m4`), not merged or pushed; live check to do (below) | `feat: Read the AQW Wiki ...` on `mcp-m5` |
+| **M6: gated tools** | **next** | |
 | M7 | not started | |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
@@ -174,11 +175,36 @@ what only the game can tell, which the tests take on trust:
   shows `relogin: true` and the job goes on, and that `turu://docs/core` answers once
   turu-scripts' `core-api.md` is pushed (it 404s until then: `fetch_failed`).
 
-## Next: M5, then M6
+## M5, built
 
-M5 (the wiki) needs nothing of M4 and M0's fixtures are in `tools/mcp-spike/` (check the wiki's
-licence before committing them). Then M6, the gated tools. Branch `mcp-m5` from `main` once the
-owner has merged `mcp-m3a`, `mcp-m3b` and `mcp-m4` (else from `mcp-m4`, and say so).
+- **The engine reads the wiki** (`bot/src/wiki.rs`, `Bot::wiki`): `GET /wiki/page?name=&kind=`
+  and `GET /wiki/search?q=`, reads for the agent token. Not in the sidecar: CI keeps `turu_mcp`
+  free of TLS, and the wiki is HTTPS only.
+  - Pages by exact title (`page_name`: letters and digits, the rest `-`), a disambiguation
+    page's `kind` picking its page, a missing name tried again with `kind` after it.
+  - Kept 7 days in `<data>/wiki/pages/`, missing pages too; one request a second and the
+    back-off after 403/429 shared by every process on the data folder (`<data>/wiki/wiki.lock`
+    and `pace.json`); 512 KB a page.
+  - The reader is a small tokenizer: fields (bold `Label:`), sections, links to wiki pages only,
+    disambiguation by heading, quest tabs' "Items Required".
+- **`turu-mcp`** (`mcp/src/wiki.rs`): `wiki_page`, `wiki_search`, and `quest`'s `wiki` (a quest
+  page checked against the game's data: `disagrees` true, false or `null`). Prompts and
+  INSTRUCTIONS look things up on the wiki first.
+- **Fixtures**: `bot/tests/wiki/` (M0's pages, CC BY-SA 3.0, with a README). `tools/mcp-spike/`
+  can go now that they're copied.
+- **Gaps**: no title index (`wiki_search` finds exact titles only: the crawl of
+  `system:list-all-pages` is for the owner to decide, proposal's M5 notes); no live fetch was
+  made in M5 (only M0's saved pages).
+- **Left for M5: the live check**: through an MCP client, `wiki_page` on a class, an item and an
+  NPC's quest page, `quest` with `wiki` on one of its quests, and a second read coming from the
+  cache (`cached: true`); `<data>/wiki/pace.json` shows the requests a second or more apart.
+
+## Next: M6
+
+M6, the gated tools (proposal's M6 section): each needs both the sidecar's `allow` and
+`agent.json`, and a confirmation through MCP elicitation (M0 measured clients answer `cancel`
+headless: the confirmation's look needs the owner at an interactive client). Branch `mcp-m6` from
+`main` once the owner has merged `mcp-m3a` to `mcp-m5` (else from `mcp-m5`, and say so).
 
 ## Adding a route, a reply or a tool
 
@@ -225,7 +251,7 @@ How the pieces fit:
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6). Check every
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6, M5 7). Check every
   finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
   so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
@@ -280,6 +306,10 @@ How the pieces fit:
 - **The world fake's player is at the caps** (level 100, rank 10 classes, 93 million gold): a
   script that ends "already there" proves little in the draft run; give it a goal above (as
   `DRAFT_OPTIONS` does for `agent/FarmGold.ts`).
+- **TLS stays out of `turu_mcp`** (CI's "Keep the MCP server off the engine"): anything that
+  reaches the internet (the wiki) lives in the engine behind a control API route.
+- **Wikidot numbers every tab set from 0** (`wiki-tab-0-<n>`): a tab's name is the nearest tab
+  list's, not looked up by the id.
 - **Known gaps (stated in the proposal).**
   - No test of the desktop shell's per-tab agent tokens.
   - No integration test of the user's Stop ending an agent's Auto.
@@ -288,11 +318,8 @@ How the pieces fit:
 
 ## Files outside the repository (on the owner's machine)
 
-- **`tools/mcp-spike/`** (untracked): the M0 probe server (rmcp 3.12) and the wiki fixtures
-  M5 needs (`fixtures/wiki/*.html`).
-  - Its findings are in the proposal, so the spike itself can go.
-  - The fixtures are AQW Wiki pages: check the wiki's licence before committing them as test
-    data, else fetch them again at one request a second (the slugs are in the proposal's M0
-    section).
+- **`tools/mcp-spike/`** (untracked): the M0 probe server (rmcp 3.12). Its findings are in the
+  proposal, and its wiki fixtures are now `bot/tests/wiki/` (CC BY-SA 3.0, checked in M5), so it
+  can go.
 - **`docs/AQW_MCP_REVIEW_GEMINI.md` and `docs/AQW_MCP_REVIEW_GEMINI_2.md`** (untracked): Gemini's
   two design reviews. The proposal's review log summarizes them.
