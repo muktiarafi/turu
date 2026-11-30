@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-30 (M3b built).
+what to read, how it was done and what to watch for. Updated 2026-11-30 (M4 built).
 
 ## Where it stands
 
@@ -13,14 +13,17 @@ what to read, how it was done and what to watch for. Updated 2026-11-30 (M3b bui
 | M1b: the agent scope | done | `f58f737cf` |
 | M2: read-only MCP | done; live check to do (below) | `feat: Serve read-only MCP ...`, after `f91f8780a` |
 | M3a: acting, direct | done on branch `mcp-m3a`, not merged or pushed; live check to do (below) | `d265b16bc` on `mcp-m3a` |
-| M3b: hunts and enhancing as runs | built on branch `mcp-m3b` (cut from `mcp-m3a`), not committed; live check to do (below) | |
-| **M4: routines and jobs** | **next** | |
-| M5, M6, M7 | not started | |
+| M3b: hunts and enhancing as runs | done on branch `mcp-m3b` (cut from `mcp-m3a`), not merged or pushed; live check to do (below) | `e86935538` on `mcp-m3b` |
+| M4: routines and jobs | done on branch `mcp-m4` (cut from `mcp-m3b`), not merged or pushed; live check to do (below) | `feat: Run scripts as jobs ...` on `mcp-m4` |
+| **M5: the wiki**, then M6 | **next** (M5 needs nothing of M4) | |
+| M7 | not started | |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
 M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
 on its `main`, not pushed). `d265b16bc` points the submodule at `cb3f5cd`: push turu-scripts
-first, then turu-next (the push command below checks it).
+first, then turu-next (the push command below checks it). M4's scripts (`agent/`,
+`CoreAdvanced.farmRep`, `tools/build-core-docs.mjs`, `core-api.md`, the CI step) are
+turu-scripts' `78103f4` (on its `main`, not pushed), which `mcp-m4` points the submodule at.
 
 ## What's built
 
@@ -142,13 +145,40 @@ what only the game can tell, which the tests take on trust:
   `kill.monster` in a cell and `hunt.monster` behave in the real game as the generated loop
   expects, and that CoreAdvanced's standard enhancement shops sell no AC-priced entries.
 
-## Next: M4
+## M4, built
 
-Read the proposal's M4 section: `/script/start`'s JSON body, jobs (`run_script`, `job_status`,
-`wait_job` on `/events` cursors), `hunt` turning into a job past its deadline (M3b's
-`/runs/result` already keeps results by run ID), the four `agent/` scripts in turu-scripts, and
-`turu://docs/core`. Branch `mcp-m4` from `main` once the owner has merged `mcp-m3a` and `mcp-m3b`
-(else from `mcp-m3b`, and say so).
+- **`POST /script/start`'s JSON body** (`control_api.rs` `prepare_start`): `{path, download,
+  options, resetOptions}`, checked whole before the options file is written and the script
+  loaded. The agent's scripts-folder check reads the body's `path` (and again after a download);
+  the web monitor refuses a `/script/start` with a body or a `path` in its query, decoded.
+- **Job results** (`runs.rs` `note_end`): every run of the agent's that ends leaves its outcome
+  at `/runs/result` (noted before it leaves the runs and before the journal's `ended`); hunts
+  and enhances keep their fuller result.
+- **`GET /scripts/core-docs`** (`repo.rs` `core_docs`): turu-scripts' `core-api.md` at the
+  index's commit, kept in `<data>/scripts-core-api.json`.
+- **`turu-mcp`** (`mcp/src/jobs.rs`): `run_script`, `wait_job` (`/events` from a cursor as
+  server-sent events: journal kinds move the news cursor, a `gap` resets it to `resumeAt` and
+  asks for the end, an unknown job is said so), `job_status`; `hunt` past its call hands back its
+  job; resource `turu://docs/core`; prompts (`mcp/src/prompts.rs`).
+- **turu-scripts**: `agent/LevelTo.ts`, `RankClass.ts`, `FarmRep.ts`, `FarmGold.ts`;
+  `CoreAdvanced.farmRep`; `tools/build-core-docs.mjs` and its CI check. The draft run takes
+  `agent/` (`DRAFT_FILTER=agent/`).
+- **Review**: Gemini 4 Neon (High) through `agy` (the proposal's M4 section has the rounds).
+- **Gaps**: the world fake's player is at the caps (level 100, classes rank 10, 93 million gold),
+  so `LevelTo` and `RankClass` only reach their early ends in the draft run; `hunt` handing back
+  a job isn't driven end to end (its summary is tested).
+- **Left for M4: the live check** (made-up account, quiet server, Relogin Server set): through
+  an MCP client, `run_script` each `agent/` script with a small goal (a level or two, a class to
+  rank 10, a rep rank, some gold), follow it with `wait_job` to its end, then `status`. Check on
+  the way that `wait_job`'s cursor survives a `turu-mcp` restart, that a relogin during a job
+  shows `relogin: true` and the job goes on, and that `turu://docs/core` answers once
+  turu-scripts' `core-api.md` is pushed (it 404s until then: `fetch_failed`).
+
+## Next: M5, then M6
+
+M5 (the wiki) needs nothing of M4 and M0's fixtures are in `tools/mcp-spike/` (check the wiki's
+licence before committing them). Then M6, the gated tools. Branch `mcp-m5` from `main` once the
+owner has merged `mcp-m3a`, `mcp-m3b` and `mcp-m4` (else from `mcp-m4`, and say so).
 
 ## Adding a route, a reply or a tool
 
@@ -195,7 +225,7 @@ How the pieces fit:
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
 - **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4). Check every
+  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6). Check every
   finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
   so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
   - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
@@ -243,6 +273,13 @@ How the pieces fit:
   scripts there.
 - **Stop is one flag per bot** (`ScriptControl`): stopping one runner stops whatever else runs on
   that bot. The agent's `/stop` is refused while a user run goes for that reason.
+- **`/events` mixes counters.** The web monitor's `event` frames carry a `seq` of their own:
+  only the journal's kinds move a news cursor.
+- **Check a query as the control API decodes it.** A raw `contains("path=")` let `%70ath=`
+  through the web monitor; parse with `reqwest::Url` and compare decoded names.
+- **The world fake's player is at the caps** (level 100, rank 10 classes, 93 million gold): a
+  script that ends "already there" proves little in the draft run; give it a goal above (as
+  `DRAFT_OPTIONS` does for `agent/FarmGold.ts`).
 - **Known gaps (stated in the proposal).**
   - No test of the desktop shell's per-tab agent tokens.
   - No integration test of the user's Stop ending an agent's Auto.
