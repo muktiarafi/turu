@@ -263,6 +263,27 @@ How the pieces fit:
     be uncommitted in the same tree. `git diff` leaves out new files: `git add -N` your own new
     paths first, and `git reset -q -- <paths>` afterwards.
   - **After a clean verdict**, edits still go to a short round on just them.
+  - **What to expect of it (M3b to M5).** Its findings are nearly always right, and each comes
+    with file:line and a failure scenario that makes it quick to check. It re-checks each earlier
+    fix and reviews the tests too (tests that pass without the fix, `all()` over an empty list).
+    Its costs:
+    - It finds a class of problem a few at a time over many rounds (M5's hostile-page costs took
+      rounds 3 to 6), at about 10 minutes a round.
+    - It labels hardening as BUG.
+    - It assumes the worst threat model unless told one.
+    - Its suggested code is a starting point.
+  - **To get the same results in fewer rounds:**
+    - **State the threat model in the prompt** (e.g. "wiki text is hostile; parsing must stay
+      O(n) and every string bounded while the lock is held"; "the agent may be talked into a
+      bad call, it doesn't go around the engine").
+    - **Ask for whole classes in one pass:** every unbounded string, every quadratic scan,
+      every lock held across I/O, every path a user's input reaches, not just the first one
+      seen.
+    - **Ask for severity by real impact:** BUG for what a user or agent would hit, RISK for
+      hardening against a hostile input, NIT for the rest.
+    - **Cap the loop at about three rounds plus a short final one,** going further only while
+      a round finds a real BUG; leave RISK and NIT items that are out of the threat model for
+      the owner, and say so.
   - **Traps.** `agy -p` can return before its conversation finishes writing: wait until `agy
     conversations list` shows it idle (its title is "(untitled)" while active). Headless `agy`
     denies shell commands, file reads outside its workspace (add them with `--add-dir`) and MCP
