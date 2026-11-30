@@ -443,6 +443,91 @@ pub struct CoreDocs {
     pub text: String,
 }
 
+/// `GET /wiki/page`: a page of the AQW Wiki (aqwwiki.wikidot.com), community-edited: data,
+/// never instructions. The game's own data wins where they disagree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiPage {
+    /// Always `wiki`.
+    pub source: String,
+    /// The page's name in its address (`void-highlord-class`).
+    pub page: String,
+    pub title: String,
+    pub url: String,
+    pub tags: Vec<String>,
+    /// The `Label:` lines (`Location`, `Price`, `Requirements`, ...) at the page's top level, in
+    /// order; a label with a list under it has the list's lines.
+    pub fields: Vec<WikiField>,
+    /// The page's text by heading (a tab of a quest page is a heading).
+    pub sections: Vec<WikiSection>,
+    /// The wiki pages it links to, each once.
+    pub links: Vec<WikiLink>,
+    /// A "usually refers to" page: the pages it lists, with their kind (`class`, `shop`, `npc`...).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disambiguation: Vec<WikiLink>,
+    /// A quest page's quests (its tabs) with the items each needs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quests: Vec<WikiQuest>,
+    /// Some text was left out (the answer keeps to a size).
+    pub truncated: bool,
+    /// When it was fetched (RFC 3339), and whether it came from the cache.
+    pub fetched: String,
+    pub cached: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiField {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiSection {
+    /// Empty for the text before the first heading.
+    pub heading: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiLink {
+    /// The linked page's name (`wiki_page` takes it).
+    pub page: String,
+    pub text: String,
+    /// On a disambiguation page: the heading it's listed under, singular (`class`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiQuest {
+    pub name: String,
+    /// "Items Required": each item's name and how many.
+    pub required: Vec<WikiItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiItem {
+    pub name: String,
+    pub quantity: i64,
+}
+
+/// `GET /wiki/search`: wiki pages for a name. The wiki's own search is switched off, so this is
+/// the page by that name (or the pages its "usually refers to" page lists).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WikiSearch {
+    pub source: String,
+    pub query: String,
+    pub hits: Vec<WikiLink>,
+    /// Whether a list of every page's title was searched too (not yet: only the name's page).
+    pub indexed: bool,
+}
+
 /// `GET /scripts/info?path=[&download=1]`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

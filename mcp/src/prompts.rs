@@ -9,7 +9,10 @@ const PLAY_LOOP: &str = "\
 Play AdventureQuest Worlds through Turu's tools, in this loop:
 1. `status`: where the character is, its level, class, gold, and whether anything runs (if the \
 user's own script runs, report it and wait: never stop it).
-2. For a quest or an item, `quest` (the game's own data) for exact IDs and requirements.
+2. For a quest or an item, `wiki_page` for where it comes from (the AQW Wiki: an item's \
+Location, Price and Requirements, an NPC's quest page), then `quest` (the game's own data) for \
+exact IDs and requirements; give `quest` the wiki's quest page as `wiki` to see where they differ: \
+the game wins.
 3. `find_scripts` for a script that reaches the goal, then `script_info` for its options. The \
 scripts in `agent/` (`agent/LevelTo.ts`, `agent/RankClass.ts`, `agent/FarmRep.ts`, \
 `agent/FarmGold.ts`) cover the usual long goals.
@@ -128,8 +131,10 @@ pub fn get(name: &str, arguments: Option<&Map<String, Value>>) -> Result<GetProm
             let quantity = argument("quantity").unwrap_or_else(|| "1".into());
             format!(
                 "The goal: have {quantity} of \"{item}\". Check `inventory` (and the bank) first. \
-                 Find where it comes from: `quest` searches the game's quests by name and lists \
-                 their rewards; `find_scripts` with its name may find a script that farms it. \
+                 Find where it comes from: `wiki_page` with its name (its Location, Price, the \
+                 monsters that drop it, the quest that rewards it), then `quest` for that quest's \
+                 exact ID and requirements in the game's data; `find_scripts` with its name may \
+                 find a script that farms it. \
                  Prefer a script (`run_script`); for a plain monster drop, `hunt` with `item` and \
                  `quantity`. Report the count from a fresh `inventory`."
             )

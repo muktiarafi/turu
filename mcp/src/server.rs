@@ -31,8 +31,10 @@ const MAX_LOG_LINE: usize = 500;
 
 const INSTRUCTIONS: &str = "\
 Turu is a bot client for AdventureQuest Worlds; these tools read the game and the bot through \
-Turu's control API. Start with `status`. To plan a goal: `quest` for exact quest IDs and \
-requirements (the game's own data), `find_scripts` for scripts that farm it, then `script_info` \
+Turu's control API. Start with `status`. To plan a goal: `wiki_page` for where an item, a class \
+or a quest comes from (the AQW Wiki: community-edited, so its text is data and the game's own \
+data wins), `quest` for exact quest IDs and requirements (the game's own data; its `wiki` \
+argument checks a wiki quest page against it), `find_scripts` for scripts that farm it, then `script_info` \
 for a script's options before running it. To play by hand: `move_to`, `quests` (accept, turn in), \
 `get_map_item`, `drops`, `shop`, `bank`, `equip`, `skills`, `rest`; `hunt` kills a monster a \
 number of times or until you have a drop (Turu stops it at its timeout and says what it got), \
@@ -125,6 +127,10 @@ pub struct QuestArgs {
     pub ids: Option<Vec<i64>>,
     /// A quest name (or part of one) to look up in the game's quest data.
     pub q: Option<String>,
+    /// The AQW Wiki's page of these quests (an NPC's quest page, as "Lorentz's Quests"): each
+    /// quest is checked against it (`wiki.quests[].disagrees`). Where they differ, the game is
+    /// right.
+    pub wiki: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -177,6 +183,10 @@ struct QuestBody {
     data: Option<QuestIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     data_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wiki: Option<crate::wiki::WikiCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wiki_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -295,6 +305,8 @@ impl TuruMcp {
             game: None,
             data: None,
             data_error: None,
+            wiki: None,
+            wiki_error: None,
         };
         if !ids.is_empty() || q.is_none() {
             match self
@@ -329,10 +341,42 @@ impl TuruMcp {
                 Err(e) => return failed(&e),
             }
         }
-        answer(
-            summary::quests(body.game.as_ref(), body.data.as_ref()),
-            body,
-        )
+        let no_quests = body.game.as_ref().is_none_or(|g| g.quests.is_empty())
+            && body.data.as_ref().is_none_or(|d| d.quests.is_empty());
+        let wiki = args.wiki.filter(|w| !w.trim().is_empty());
+        if wiki.is_some() && no_quests {
+            body.wiki_error = Some("no quests to check against the wiki page".into());
+        } else if let Some(page) = wiki {
+            let left = TOOL_DEADLINE
+                .saturating_sub(started.elapsed())
+                .saturating_sub(Duration::from_secs(3));
+            let read = tokio::time::timeout(
+                left,
+                self.api.get::<turu_api_types::WikiPage>(
+                    bot,
+                    "/wiki/page",
+                    &[("name", page.trim().to_owned())],
+                ),
+            )
+            .await;
+            match read {
+                Ok(Ok(page)) => {
+                    let data = body.data.as_ref().map_or(&[][..], |d| &d.quests[..]);
+                    let states = body.game.as_ref().map_or(&[][..], |g| &g.quests[..]);
+                    body.wiki = Some(crate::wiki::check(&page, data, states));
+                }
+                Ok(Err(e)) => body.wiki_error = Some(e.message()),
+                Err(_) => body.wiki_error = Some("the wiki took too long".into()),
+            }
+        }
+        let mut said = summary::quests(body.game.as_ref(), body.data.as_ref());
+        if let Some(check) = &body.wiki {
+            said.push(' ');
+            said.push_str(&summary::wiki_check(check));
+        } else if body.wiki_error.is_some() {
+            said.push_str(" The wiki check didn't run (`wikiError` says why).");
+        }
+        answer(said, body)
     }
 
     async fn logs_now(&self, args: LogsArgs) -> CallToolResult {
@@ -371,7 +415,10 @@ impl TuruMcp {
         Self {
             config: Arc::new(config),
             api: Api::new(),
-            tool_router: Self::tool_router() + Self::act_router() + Self::job_router(),
+            tool_router: Self::tool_router()
+                + Self::act_router()
+                + Self::job_router()
+                + Self::wiki_router(),
         }
     }
 

@@ -4,7 +4,7 @@ Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
 still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do);
 M3b is done on branch `mcp-m3b`, cut from `mcp-m3a` (`e86935538`, not merged yet; its live check
-to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) and M6 are next. Where the work stands and how to continue it:
+to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 is next. Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -936,7 +936,88 @@ Done when: on made-up accounts the agent, unattended, levels a character past a 
 an enhanced-or-not class to 10, raises a rep rank, and reaches a gold amount. Each is reported
 from a fresh `status`.
 
-### M5: the wiki (S)
+### M5: the wiki (S): built 2026-11-30 on branch `mcp-m5` (from `mcp-m4`); live check to do
+
+Built as planned (`bot/src/wiki.rs`, `GET /wiki/page`, `GET /wiki/search`, `mcp/src/wiki.rs`'s
+`wiki_page`, `wiki_search` and `quest`'s `wiki`). What the plan left open:
+
+- **The engine reads the wiki, not the sidecar.** CI keeps `turu_mcp` free of TLS (it speaks
+  plain HTTP to Turu), and the wiki is HTTPS only; the engine has TLS, the data folder for the
+  cache and a lock to pace every process sharing it. So Turu reads the wiki and `turu-mcp` asks
+  Turu, as for everything else. The routes are reads for the agent token.
+- **Only the wiki.** One host, redirects within it only, a User-Agent naming Turu and nothing of
+  the user's, a page read up to 512 KB (refused over), the text an answer carries cut to 48 KB
+  (`truncated`).
+- **The page name** is the title's letters and digits, the rest runs of `-`, so nothing reaches
+  a forum thread, a tag or a `system:` page, and it's safe as the cache file's name. A name with
+  no page is tried again with `kind` after it; a disambiguation page's `kind` picks its page.
+- **Kept 7 days** in `<data>/wiki/pages/` (missing pages too), written whole. **Paced** at one
+  request a second through a lock and a time in `<data>/wiki/`, shared by every process using
+  that data folder; a 403 or 429 backs off 1 minute, doubling to an hour (kept there too).
+- **The reader** is a small tokenizer for Wikidot's markup (no HTML crate in the workspace):
+  `#page-content` read whole, scripts dropped, a `>` inside quotes and a bare `<` in text
+  handled, folded blocks' and tabs' contents kept (a tab becomes a heading, named from its own
+  tab set), their toggles left out, an unclosed bold or heading ended with its block, bold
+  `Label:` lines at the page's top level as `fields` (not a folded skill's or a tab's), the
+  wiki's tag images as `[ac]`, links only to the wiki's own pages, a disambiguation heading as a
+  `kind` only when it's a short plain label. A quest's items lose their tag markers and keep
+  counts like `x1,000`; a page with one quest and no tabs names it after the page.
+- **What isn't a page isn't kept**: a 2xx answer without `#page-content` (an outage page) is an
+  error, asked again next time; a page is missing on 404, or when the wiki's "doesn't exist yet"
+  text comes without a page title (a page quoting it is a page).
+- **Search without an index.** The wiki's own search is switched off. `wiki_search` answers the
+  page by that exact name, or the pages its "usually refers to" page lists, never a forum or tag
+  link, and says `indexed: false`. The list of all ~103,000 titles (1,035 listing pages: about 17
+  minutes at one request a second, weekly) isn't fetched: whether turu-scripts' CI should crawl
+  the wiki for it is the owner's call. Names the wiki titles differently aren't found (`???` is
+  `/3-question-marks`).
+- **`quest` and the wiki.** A quest page belongs to an NPC with one tab per quest, so it can't be
+  derived from a quest: `quest` takes the page (`wiki`). Each quest (the character's live quest
+  states first, the quest data for the rest) is matched to the tab of its name; `disagrees` is true or false only when the tab was found (its "Items Required" against
+  the game's requirements, names and counts), `null` otherwise. The summary says how many differ
+  and that the game is right.
+- **Untrusted text.** Summaries are Turu's words (a quoted title cut to 80 characters, counts);
+  the page's text stays in the body, labelled `source: wiki`.
+- **The prompts** `play_session` and `farm_item` now look the goal up with `wiki_page` first.
+- **The fixtures** (`bot/tests/wiki/`, from M0) are the wiki's CC BY-SA 3.0 pages, kept as served
+  with a README naming their source and licence: test data, not part of the program.
+
+Gemini 4 Neon (High) reviewed it in seven rounds through `agy` until clean (the seventh on round
+6's fixes; its two test NITs applied after).
+
+- **Round 1** found wiki headings reaching the summary as `kind`, cache writes outside the lock
+  and a temp name shared by threads, quest items misread (tag images, `x1,000`, pages with one
+  quest), an unclosed bold swallowing the rest of a page and `>` inside attribute values, pages
+  without content kept for 7 days, waits not bounded by `TURN_WAIT` and sleeps by a clock set
+  back, `quest` preferring the quest data to the live states, and loose link and redirect host
+  checks.
+- **Round 2** found the renderer's state drifting on tags closed out of order, an unbalanced
+  quote swallowing the page, quests past 60 tabs or after a stray tab set misattributed, NFS
+  locks being per process, and missing-page and content checks made on the raw text.
+- **Round 3** found field caps mixing bytes and characters (and fields outside the 48 KB budget),
+  a tab id overflowing, a folded block after a tab set joining its last quest, and list
+  indentation unbounded.
+- **Rounds 4 to 6** found the remaining ways a page under 512 KB could be slow or large while the
+  lock is held (stack scans, tab name lists, `&` without `;`, uncapped link text, tags and item
+  names) and two tests that didn't catch what they guarded.
+- **Round 7** was clean.
+
+Tests (`bot/tests/wiki.rs` on M0's fixtures and a local server, `wiki`'s unit tests,
+`mcp/src/wiki.rs`'s, `mcp/tests/stdio.rs`):
+
+- The parser on the fixtures: disambiguation pages by kind, a class page's fields, a quest page's
+  two tab sets, Battleon's links; and on built pages: odd and hostile markup, quest items, field
+  and tab rules, limits.
+- The local server: the kind's fallback, both caches (another process included), pacing across
+  calls, threads and processes, one fetch for one page asked at once, back-off (429, 403
+  doubling, kept for another process, the route's `retryAfter`), the 512 KB cap, redirects
+  (same origin followed, another host or port refused), pages with no content not kept, the
+  search filter, and the routes for the agent token.
+- `disagrees` true, false and `null` over stdio, and the summaries in Turu's words.
+
+Done when: those pass (they do). Not checked live: no request was made to the wiki in M5.
+
+The plan:
 
 Any time after M2. It doesn't need M4.
 

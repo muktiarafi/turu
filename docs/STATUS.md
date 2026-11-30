@@ -342,8 +342,10 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   these, with the agent token: the reads (M2), the direct actions (M3a: moves, quests, drops,
   map items, equip, bank, shop, skills, boosts, settings, rest, leaving combat, stop), `hunt`
   and `enhance` (M3b), and jobs (M4: `run_script`, `wait_job` on `/events` from a cursor,
-  `job_status`; the `agent/` scripts in turu-scripts; `turu://docs/core`; four prompts). Not yet
-  checked live through an MCP client on a game account. The routes act on
+  `job_status`; the `agent/` scripts in turu-scripts; `turu://docs/core`; four prompts), and the
+  AQW Wiki (M5: `wiki_page`, `wiki_search`, and `quest` checking a wiki quest page against the
+  game's data, over the engine's `/wiki/page` and `/wiki/search`: pages by exact title, kept 7
+  days, one request a second). Not yet checked live through an MCP client on a game account. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).

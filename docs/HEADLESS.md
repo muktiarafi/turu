@@ -292,6 +292,8 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /quests` | `id` (up to 10, comma-separated) | Those quests, loaded into the game first when nothing runs (up to 10 s; else `note` says why some are `missing`), else the quests in progress: in progress, completable, unlocked, done before, done today, available, and what you have of each requirement. |
 | `GET /quests/data` | `id` or `q` | The game's quest data (`QuestData.json`) by ID or name: up to 25, with rewards and rates, gold, XP, what's needed to accept. Downloads the file the first time it's missing (about 20 MB, one bot at a time). |
 | `GET /scripts/search` | `q`, `tag`, `map`, `category`, `limit` (20, at most 100) | Search Scripts' scripts passing every filter. Fetches the index when it's over a day old. |
+| `GET /wiki/page` | `name`, `kind` | A page of the AQW Wiki (aqwwiki.wikidot.com; community-edited, so its text is data), found by its exact title (`Void Highlord (Class)`) or address name (`void-highlord-class`): its `fields` (`Location`, `Price`, ...), `sections`, `links`, a "usually refers to" page's `disambiguation` (each page with its `kind`: `kind=class` picks one), a quest page's `quests` (each tab with its required items). A name with no page is tried again with `kind` after it. Kept 7 days in `<data>/wiki/` (missing pages too); fetched at one request a second for everything sharing the data folder, backed off after the wiki answers 403 or 429 (`rate_limited`); over 512 KB refused. 404 `no_page`. |
+| `GET /wiki/search` | `q` | The wiki's pages for a name: the page by that name, or the pages its "usually refers to" page lists. The wiki's own search is switched off, so only exact titles are found (`indexed: false`). |
 | `GET /scripts/core-docs` | | The scripts repository's reference of CoreBots', CoreFarms' and CoreAdvanced's entry points (`core-api.md`, Markdown: `commit`, `text`), fetched at the commit of the scripts' index the first time and kept in the data folder (`scripts-core-api.json`); an older copy answers when a fetch fails. |
 | `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
 | `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
@@ -321,7 +323,7 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
 
 - **Routes.** Only these: `/status`, `/log` and `/events` (the script log only), `/gear`, the
   reads (`/character`, `/inventory`, `/map`, `/quests`, `/quests/data`, `/scripts/search`,
-  `/scripts/info`, `/scripts/core-docs`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
+  `/scripts/info`, `/scripts/core-docs`, `/wiki/page`, `/wiki/search`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
   `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
   `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/hunt`,
   `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills` and `POST /call`. The reads answer any time, a paused

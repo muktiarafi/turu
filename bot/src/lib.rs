@@ -58,6 +58,7 @@ pub mod testing;
 pub mod updates;
 pub mod vitals;
 pub mod webhooks;
+pub mod wiki;
 pub mod world_fake;
 
 pub use error::{BotError, BotResult};
@@ -111,6 +112,8 @@ pub struct Bot {
     pub runs: runs::Runs,
     /// The agent scope's budget of game changes (`crate::agent`).
     pub agent_budget: agent::Budget,
+    /// The AQW Wiki reader (`/wiki/page`, `/wiki/search`).
+    pub wiki: wiki::Wiki,
     /// The skill timer, drop grabber and quest turn-ins the agent started (`agent::Workers`).
     pub agent_workers: agent::Workers,
     /// What the control API's reads need from the app (`crate::reads`): the script repository
@@ -188,6 +191,7 @@ impl Bot {
             journal,
             runs: runs::Runs::default(),
             agent_budget: agent::Budget::default(),
+            wiki: wiki::Wiki::default(),
             agent_workers: agent::Workers::default(),
             read_hooks: reads::Hooks::default(),
             scripts: script::ScriptManager::new(paths.clone()),

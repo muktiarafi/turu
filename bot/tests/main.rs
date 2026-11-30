@@ -74,3 +74,4 @@ fn every_test_file_is_a_module() {
         }
     }
 }
+mod wiki;

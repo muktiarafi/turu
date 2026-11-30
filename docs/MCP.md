@@ -2,7 +2,8 @@
 
 `turu-mcp` lets an MCP client (Claude Code, Gemini CLI, Claude Desktop, ...) look at your
 character and plan through Turu (level, class and rank, bags, the map, quests and their
-requirements, which scripts farm what), and play by hand: move, take and turn in quests, pick up
+requirements, which scripts farm what, the AQW Wiki's pages: Turu reads the wiki, so the
+sidecar needs no internet access), and play by hand: move, take and turn in quests, pick up
 map items and drops, buy from shops with gold, bank, equip, use skills and boosts. It's a small program the client starts over stdio. It
 talks to a running Turu's control API with the **agent token**, so Turu itself decides what the
 agent may do (docs/HEADLESS.md, "Control API").
@@ -81,9 +82,11 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `status` | Where and who: level, class and rank, HP, gold, map and cell, equipped items, factions, boosts, what runs and whose. |
 | `inventory` | `container` (`inventory`, `temp`, `house`, `bank`, `all`), `q`: slots used and the items. The bank shows once it was loaded this session. |
 | `map_info` | The map's cells and monsters, the player count; `players` for names, `items` for the map's items. |
-| `quest` | `ids`: their state for you (in progress, ready, unlocked, done today, available) and what you have of each requirement, plus the game's quest data. `q`: the quest data by name. Neither: the quests in progress. |
+| `quest` | `ids`: their state for you (in progress, ready, unlocked, done today, available) and what you have of each requirement, plus the game's quest data. `q`: the quest data by name. Neither: the quests in progress. `wiki`: a wiki quest page (an NPC's, as "Lorentz's Quests") each quest is checked against: `disagrees` true or false, `null` where the page hasn't that quest; the game is right. |
 | `find_scripts` | `q`, `tag`, `map`, `category`, `limit`: scripts that farm what you're after. |
 | `script_info` | `path`, `download`: a script's description, maps, imports and options. |
+| `wiki_page` | `name`, `kind`: a page of the AQW Wiki (community-edited: data, and the game's data wins), by its exact title: fields (Location, Price, Requirements...), sections, links, a "usually refers to" page's choices by kind, a quest page's quests and what each needs. Kept 7 days, read at one request a second. |
+| `wiki_search` | `q`: the wiki's pages for a name (the page by that name, or the pages its "usually refers to" page lists). The wiki's own search is off, so only exact titles are found. |
 | `logs` | The script log's last lines (`last`, 50 by default), or the lines from `since` (the `next` of an earlier answer) to page through them all. |
 | `move_to` | `map` (with `cell`, `pad`) to join, `cell` alone to jump in this map, or `house`. |
 | `quests` | `action`: `active`, `accept`, `complete` (`count`, `reward`), `abandon`, `register` (turned in in the background), `unregister`; `id`. |

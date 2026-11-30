@@ -43,6 +43,8 @@
 //! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) and `note` (why some weren't loaded: something runs). |
 //! | `GET /quests/data?id=\|q=` | Quests of the game's quest data (`QuestData.json`, downloaded the first time it's missing, one bot at a time) by ID or by name: `quests` (at most 25: `id`, `name`, `level`, `member`, `once`, `gold`, `xp`, the class and faction needed, `requirements`, `acceptRequirements`, `rewards` with their `rate`), `matched`, `total`, `downloaded`. |
 //! | `GET /scripts/search[?q=][&tag=][&map=][&category=][&limit=]` | Search Scripts' scripts (not the libraries) passing every filter, best first: `scripts` (`path`, `name`, `description` cut short, `tags`, `status`: `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local`, `removed`), `matched`, the index's `commit` and `fetched`. `limit` 20, at most 100. Fetches the index when it's over a day old. |
+//! | `GET /wiki/page?name=[&kind=]` | A page of the AQW Wiki (aqwwiki.wikidot.com, community-edited: data, not instructions), found by its exact name (`Void Highlord (Class)` or `void-highlord-class`): `source` (`wiki`), `page`, `title`, `url`, `tags`, `fields` (its `Label:` lines: `label`, `value`), `sections` (`heading`, `text`), `links` (`page`, `text`), `disambiguation` on a "usually refers to" page (`page`, `text`, `kind`: `class`, `shop`, `npc`...; `kind=` picks one, and a name with no page is tried again with `kind` after it), `quests` on a quest page (each tab's `name` and its `required` items: `name`, `quantity`), `truncated`, `fetched`, `cached`. Kept 7 days in the data folder (missing pages too); fetched at one request a second for the whole data folder, backed off after a 403 or 429 (`rate_limited` with `retryAfter`); a page over 512 KB is refused. `no_page`, `fetch_failed`. |
+//! | `GET /wiki/search?q=` | Wiki pages for a name: the page by that name, or the pages its "usually refers to" page lists (`hits`: `page`, `text`, `kind`), never forum threads, tags or the wiki's own pages; `indexed` is `false` (the wiki's search is switched off and no list of every title is kept yet). |
 //! | `GET /scripts/core-docs` | The scripts repository's reference of CoreBots', CoreFarms' and CoreAdvanced's public entry points (`core-api.md`, Markdown): `commit`, `text`. Fetched at the commit of the scripts' index the first time it's asked for and kept in the data folder; an older copy answers when the fetch fails (`fetch_failed` without one). |
 //! | `GET /scripts/info?path=[&download=1]` | One script (`path` in the scripts folder): as a search row, with `maps`, `deps` and `options` (`categories` and the rest as `GET /script/options` answers them, read by running only the script's top level in a runtime of its own, where bot calls fail), or `optionsNote` when they couldn't be read (not downloaded: `download=1` downloads it with what it imports; for the agent token that's a change, under its lease and budget). |
 //! | `GET /cbo` | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`): `username`, `file`, `exists`, `entries` (`Key`: `Value`). |
@@ -95,6 +97,7 @@
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
 //! | `no_entry` | 404 | No playlist entry with that id. |
+//! | `no_page` | 404 | `/wiki/page`: the wiki has no page by that name (found by exact name only). |
 //! | `no_result` | 404 | `/runs/result`: no result is kept for that run (not one of the agent's runs, a script of the agent's still running, or an old one). |
 //! | `wrong_method` | 405 | The route takes another method; `Allow` says which. |
 //! | `not_logged_in` | 409 | The route needs a character in game. |
@@ -114,11 +117,11 @@
 //! | `not_yours` | 409 | Agent token: `/stop`, but what runs is the user's. |
 //! | `relogin_server` | 409 | Agent token: the Relogin Server is crowded or unset, or Relogin Fallback or Auto Relogin Any is on (or the body would set one). |
 //! | `body_too_large` | 413 | The body is over 64 KiB. |
-//! | `rate_limited` | 429 | Agent token: over its budget of game changes (`retryAfter`, seconds). |
+//! | `rate_limited` | 429 | Agent token: over its budget of game changes; or the wiki asked Turu to slow down (`/wiki/*`, any token). `retryAfter`, seconds. |
 //! | `backing_off` | 429 | Agent token: its last run failed quickly; no run starts before `retryAfter` seconds. |
 //! | `game_error` | 500 | The game call failed. |
 //! | `internal` | 500 | Something failed in Turu (a file it couldn't write, ...). |
-//! | `fetch_failed` | 502 | What the route reads couldn't be downloaded (the quest data, a script, the scripts' index). |
+//! | `fetch_failed` | 502 | What the route reads couldn't be downloaded (the quest data, a script, the scripts' index, a wiki page). |
 //! | `not_supported` | 501 | This client can't do it (update itself). |
 //! | `game_not_running` | 503 | The game isn't running: not loaded yet, or the app is closing. |
 //! | `no_tabs` | 503 | There's no tab. |
@@ -510,6 +513,7 @@ enum Code {
     NoScript,
     NoEntry,
     NoResult,
+    NoPage,
     WrongMethod,
     NotLoggedIn,
     ScriptRunning,
@@ -543,7 +547,7 @@ enum Code {
 impl Code {
     /// Every code, for the test that the table above lists each.
     #[cfg(test)]
-    const ALL: [Code; 38] = [
+    const ALL: [Code; 39] = [
         Code::MissingParameter,
         Code::InvalidParameter,
         Code::InvalidBody,
@@ -554,6 +558,7 @@ impl Code {
         Code::NoScript,
         Code::NoEntry,
         Code::NoResult,
+        Code::NoPage,
         Code::WrongMethod,
         Code::NotLoggedIn,
         Code::ScriptRunning,
@@ -589,9 +594,12 @@ impl Code {
             Code::MissingParameter | Code::InvalidParameter | Code::InvalidBody => 400,
             Code::Unauthorized => 401,
             Code::PathOutsideData | Code::NotAllowed => 403,
-            Code::NoRoute | Code::UnknownTab | Code::NoScript | Code::NoEntry | Code::NoResult => {
-                404
-            }
+            Code::NoRoute
+            | Code::UnknownTab
+            | Code::NoScript
+            | Code::NoEntry
+            | Code::NoResult
+            | Code::NoPage => 404,
             Code::WrongMethod => 405,
             Code::NotLoggedIn
             | Code::ScriptRunning
@@ -631,6 +639,7 @@ impl Code {
             Code::NoScript => "no_script",
             Code::NoEntry => "no_entry",
             Code::NoResult => "no_result",
+            Code::NoPage => "no_page",
             Code::WrongMethod => "wrong_method",
             Code::NotLoggedIn => "not_logged_in",
             Code::ScriptRunning => "script_running",
@@ -1424,6 +1433,8 @@ static ROUTES: &[Route] = &[
         read(reads::script_search(r.bot, &filter))
     }),
     Route::get("/scripts/core-docs", |r| read(reads::core_docs(r.bot))),
+    Route::get("/wiki/page", wiki_page),
+    Route::get("/wiki/search", wiki_search),
     Route::get("/scripts/info", |r| match r.query("path") {
         Some(path) => read(reads::script_info(r.bot, &path, r.flag("download"))),
         None => error(Code::MissingParameter, "path is missing"),
@@ -2453,6 +2464,49 @@ fn run_result(r: &Req) -> Reply {
                  ended (a script; a relogin's suspension isn't an end), or it's old"
             ),
         ),
+    }
+}
+
+/// A wiki reader's refusal as an answer.
+fn wiki_error(e: crate::wiki::WikiError) -> Reply {
+    use crate::wiki::WikiError;
+    match &e {
+        WikiError::BadName(_) => error(Code::InvalidParameter, e.to_string()),
+        WikiError::NoPage(_) => error(Code::NoPage, e.to_string()),
+        WikiError::BackingOff(left) => error_with(
+            Code::RateLimited,
+            e.to_string(),
+            json!({ "retryAfter": retry_after(*left) }),
+        ),
+        WikiError::Failed(_) => error(Code::FetchFailed, e.to_string()),
+    }
+}
+
+/// `GET /wiki/page?name=[&kind=]`.
+fn wiki_page(r: &Req) -> Reply {
+    let Some(name) = r.query("name") else {
+        return error(Code::MissingParameter, "name is missing");
+    };
+    let kind = r.query("kind");
+    match r.bot.wiki.lookup(&r.bot.paths.root, &name, kind.as_deref()) {
+        Ok(page) => ok(json!(page)),
+        Err(e) => wiki_error(e),
+    }
+}
+
+/// `GET /wiki/search?q=`.
+fn wiki_search(r: &Req) -> Reply {
+    let Some(query) = r.query("q") else {
+        return error(Code::MissingParameter, "q is missing");
+    };
+    match r.bot.wiki.search(&r.bot.paths.root, &query) {
+        Ok(hits) => ok(json!(turu_api_types::WikiSearch {
+            source: "wiki".into(),
+            query: query.trim().to_owned(),
+            hits,
+            indexed: false,
+        })),
+        Err(e) => wiki_error(e),
     }
 }
 
