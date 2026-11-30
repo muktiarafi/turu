@@ -16,7 +16,7 @@ what to read, how it was done and what to watch for. Updated 2026-11-30 (M6 buil
 | M3b: hunts and enhancing as runs | done on branch `mcp-m3b` (cut from `mcp-m3a`), not merged or pushed; live check to do (below) | `e86935538` on `mcp-m3b` |
 | M4: routines and jobs | done on branch `mcp-m4` (cut from `mcp-m3b`), not merged or pushed; live check to do (below) | `feat: Run scripts as jobs ...` on `mcp-m4` |
 | M5: the wiki | done on branch `mcp-m5` (cut from `mcp-m4`), not merged or pushed; live check to do (below) | `feat: Read the AQW Wiki ...` on `mcp-m5` |
-| M6: gated tools | done on branch `mcp-m6` (cut from `mcp-m5`), not merged or pushed; live check to do (below) | `feat: Gate ...` on `mcp-m6` |
+| M6: gated tools | done on branch `mcp-m6` (cut from `mcp-m5`), not merged or pushed; live check to do (below) | `f377bbef4` on `mcp-m6` |
 | **M7: several accounts and packaging** | **next** | |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
