@@ -21,7 +21,7 @@
 //! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
 //! | `POST /script/load?path=` | Load a script (relative to the scripts folder, or absolute). |
-//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start), `run` (the run it started: `id`, `kind`, `holder`, `what`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
+//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). With a JSON body `{path, download, options, resetOptions}` (and no `path` in the query) it is one step: `download` fetches `path` with what it imports first, `options` are values as `POST /script/options` takes them (`resetOptions` puts the rest back to their defaults first); a bad path, download or option starts nothing, loads nothing and saves nothing (`invalid_body`, `no_script`, `fetch_failed`), and only then are the options saved, the script loaded and started. Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start), `run` (the run it started: `id`, `kind`, `holder`, `what`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
 //! | `POST /script/stop`, `/script/pause`, `/script/resume` | Stop also ends a Console snippet or Auto the agent holds, the agent's script an auto-relogin holds (not started again), and the skill timer, drop grabber and quest turn-ins the agent started. |
 //! | `POST /stop[?wait=]` | Stop what runs (`crate::runs`; the playlist too), or with the agent token only the agent's runs (`not_yours` otherwise), and the skill timer, drop grabber and quest turn-ins the agent started; with `wait` (s, at most 30), answer once they've ended: `stopping`, `running`, `helpers` (of those, the ones stopped: `skills`, `drops`, `quests`). |
 //! | `GET /script/options` | The loaded script's Script Options: `options` (`none`, `saved` in `file`, or `defaults` when nothing was saved), `storage`, `file`, `dontPreconfigure`, and `categories` (`Options` first, then the groups), each with its `options`: `name`, `displayName`, `description`, `kind` (`bool`, `int`, `text`, `choice`), `default`, `choices`, `value`. |
@@ -43,6 +43,7 @@
 //! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) and `note` (why some weren't loaded: something runs). |
 //! | `GET /quests/data?id=\|q=` | Quests of the game's quest data (`QuestData.json`, downloaded the first time it's missing, one bot at a time) by ID or by name: `quests` (at most 25: `id`, `name`, `level`, `member`, `once`, `gold`, `xp`, the class and faction needed, `requirements`, `acceptRequirements`, `rewards` with their `rate`), `matched`, `total`, `downloaded`. |
 //! | `GET /scripts/search[?q=][&tag=][&map=][&category=][&limit=]` | Search Scripts' scripts (not the libraries) passing every filter, best first: `scripts` (`path`, `name`, `description` cut short, `tags`, `status`: `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local`, `removed`), `matched`, the index's `commit` and `fetched`. `limit` 20, at most 100. Fetches the index when it's over a day old. |
+//! | `GET /scripts/core-docs` | The scripts repository's reference of CoreBots', CoreFarms' and CoreAdvanced's public entry points (`core-api.md`, Markdown): `commit`, `text`. Fetched at the commit of the scripts' index the first time it's asked for and kept in the data folder; an older copy answers when the fetch fails (`fetch_failed` without one). |
 //! | `GET /scripts/info?path=[&download=1]` | One script (`path` in the scripts folder): as a search row, with `maps`, `deps` and `options` (`categories` and the rest as `GET /script/options` answers them, read by running only the script's top level in a runtime of its own, where bot calls fail), or `optionsNote` when they couldn't be read (not downloaded: `download=1` downloads it with what it imports; for the agent token that's a change, under its lease and budget). |
 //! | `GET /cbo` | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`): `username`, `file`, `exists`, `entries` (`Key`: `Value`). |
 //! | `POST /cbo` | Body `{"Key": value}`: set those keys (a string, number or boolean on one line without `:`; `null` or `""` removes it), all or none; answers as `GET`. CoreBots reads them when a script starts. |
@@ -53,9 +54,9 @@
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
-//! | `POST /hunt?monster=[&map=][&cell=][&pad=][&item=][&quantity=][&temp=1][&count=][&timeout=]` | Kill `monster` ("A\|B", "*") as a Console snippet run (`crate::routines`): join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, then kill `count` (1) or until you have `quantity` (1) of `item` (its drops taken, `temp` for the temp inventory). Stopped after `timeout` seconds (60, 5 to 120: outcome `timedOut`). It cleans up as a script does (skills, drops, options). Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline` at once; its end is at `/runs/result`. |
+//! | `POST /hunt?monster=[&map=][&cell=][&pad=][&item=][&quantity=][&temp=1][&count=][&timeout=]` | Kill `monster` ("A\|B", "*") as a Console snippet run (`crate::routines`): join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, then kill `count` (1) or until you have `quantity` (1) of `item` (its drops taken, `temp` for the temp inventory). Stopped after `timeout` seconds (60, 5 to 1800: outcome `timedOut`). It cleans up as a script does (skills, drops, options). Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline` at once; its end is at `/runs/result`. |
 //! | `POST /enhance?item=&type=` | Enhance one inventory item with a gold enhancement: `type` is `Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker` or `Lucky`, through CoreAdvanced's enhancer (the standard enhancement shops) as a script run, past CoreBots Options' DisableAutoEnhance; the script loaded before is loaded again afterwards. Needs the scripts' `core/CoreAdvanced.ts` (`no_script`). Answers `run` and `cursor` at once; its end is at `/runs/result`. |
-//! | `GET /runs/result?id=[&wait=]` | How a `/hunt` or `/enhance` run ended (the last 16 kept), waiting up to `wait` seconds (at most 30) for it: `runId`, `kind`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, a snippet's `value` (JSON) and `display` (text), its `logs` (`bot.log` lines), and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (`level` and `pattern`, before and after, `enhanced`). `no_result` for another run. Reads the bot only. |
+//! | `GET /runs/result?id=[&wait=]` | How a run of the agent's ended (the last 16 kept: its `/hunt`s and `/enhance`s, and the outcome of its other runs, scripts included, once ended; a run an auto-relogin suspended hasn't), waiting up to `wait` seconds (at most 30) for it: `runId`, `kind`, `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, a snippet's `value` (JSON) and `display` (text), its `logs` (`bot.log` lines), and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (`level` and `pattern`, before and after, `enhanced`). `no_result` for another run. Reads the bot only. |
 //! | `GET /scheduler` | The Scheduler's playlist: whether it runs, the summary, the current entry and each entry (id, name, path, status, seconds). |
 //! | `POST /scheduler/add?path=` | Add a script at the end (found as `/script/load` finds it). |
 //! | `POST /scheduler/remove?id=`, `/scheduler/move?id=&by=-1\|1`, `/scheduler/rename?id=&name=`, `/scheduler/clear` | Edit the playlist. |
@@ -94,7 +95,7 @@
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
 //! | `no_entry` | 404 | No playlist entry with that id. |
-//! | `no_result` | 404 | `/runs/result`: no result is kept for that run (not a `/hunt` or `/enhance` run, or an old one). |
+//! | `no_result` | 404 | `/runs/result`: no result is kept for that run (not one of the agent's runs, a script of the agent's still running, or an old one). |
 //! | `wrong_method` | 405 | The route takes another method; `Allow` says which. |
 //! | `not_logged_in` | 409 | The route needs a character in game. |
 //! | `script_running` | 409 | A script runs (`stop=1` stops it first, where the route takes it). |
@@ -1422,6 +1423,7 @@ static ROUTES: &[Route] = &[
         };
         read(reads::script_search(r.bot, &filter))
     }),
+    Route::get("/scripts/core-docs", |r| read(reads::core_docs(r.bot))),
     Route::get("/scripts/info", |r| match r.query("path") {
         Some(path) => read(reads::script_info(r.bot, &path, r.flag("download"))),
         None => error(Code::MissingParameter, "path is missing"),
@@ -1648,9 +1650,23 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             format!("the agent token reads the script log only, not {kind}"),
         );
     }
-    if matches!(path.as_str(), "/script/start" | "/script/load")
-        && let Some(script) = given("path")
-        && let Some(refused) = agent_script_refusal(bot, Path::new(&script))
+    // `/script/start`'s path in the query or in its JSON body (checked again after a download).
+    let script_path = match path.as_str() {
+        "/script/load" => given("path"),
+        "/script/start" => match start_body(body) {
+            Ok(Some(start)) => start
+                .path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned),
+            Ok(None) => given("path"),
+            Err(e) => return e,
+        },
+        _ => None,
+    };
+    if let Some(script) = &script_path
+        && let Some(refused) = agent_script_refusal(bot, Path::new(script))
     {
         return refused;
     }
@@ -1678,7 +1694,7 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             // Without a path, `/script/start` runs the loaded script: from the folder too, read
             // after the gate, as the start will read it.
             if path == "/script/start"
-                && given("path").is_none()
+                && script_path.is_none()
                 && let Some(loaded) = bot.scripts.loaded()
                 && let Some(refused) = agent_script_refusal(bot, &loaded)
             {
@@ -2092,12 +2108,53 @@ fn update(r: &Req) -> Reply {
     }
 }
 
+/// `POST /script/start`'s JSON form: everything checked before anything is loaded, saved or
+/// started.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct StartBody {
+    /// The script to load and start; the loaded one when missing.
+    path: Option<String>,
+    /// Download `path` and what it imports from the repository first (as `/scripts/info`'s
+    /// `download=1`).
+    #[serde(default)]
+    download: bool,
+    /// Option values, as `POST /script/options`' body.
+    options: Option<Value>,
+    /// Put every option back to its default first (as `POST /script/options?reset=1`).
+    #[serde(default)]
+    reset_options: bool,
+}
+
+/// The JSON form of `/script/start`, when the body isn't empty.
+fn start_body(body: &[u8]) -> Result<Option<StartBody>, Reply> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice(body).map(Some).map_err(|e| {
+        error(
+            Code::InvalidBody,
+            format!("the body isn't /script/start's JSON form ({{path, download, options, resetOptions}}): {e}"),
+        )
+    })
+}
+
 fn start_script(r: &Req) -> Reply {
     let bot = r.bot;
-    if let Some(path) = r.query("path")
-        && let Err(e) = load(bot, &path)
-    {
-        return e;
+    match start_body(r.body) {
+        Err(e) => return e,
+        Ok(Some(body)) => {
+            if let Err(e) = prepare_start(r, body) {
+                return e;
+            }
+        }
+        Ok(None) => {
+            if let Some(path) = r.query("path")
+                && let Err(e) = load(bot, &path)
+            {
+                return e;
+            }
+        }
     }
     let cursor = cursor(bot);
     // The agent's runs never open the Script Options window or message boxes on a desktop.
@@ -2392,7 +2449,8 @@ fn run_result(r: &Req) -> Reply {
         None => error(
             Code::NoResult,
             format!(
-                "no result is kept for run {id}: it isn't a /hunt or /enhance run, or it's old"
+                "no result is kept for run {id}: it isn't one of the agent's runs, it hasn't \
+                 ended (a script; a relogin's suspension isn't an end), or it's old"
             ),
         ),
     }
@@ -2642,6 +2700,109 @@ fn edited(bot: &Bot, result: Result<(), String>) -> Reply {
     match result {
         Ok(()) => ok(scheduler(bot)),
         Err(e) => error(Code::SchedulerRefused, e),
+    }
+}
+
+/// The JSON form's steps before the start: download, check the options against the script's
+/// declaration, then save them and load the script. Nothing is saved or loaded unless every check
+/// passed; only the start itself can still be refused after (the user started something in
+/// between), leaving the script loaded with its options saved.
+fn prepare_start(r: &Req, body: StartBody) -> Result<(), Reply> {
+    let bot = r.bot;
+    if r.query("path").is_some() {
+        return Err(error(
+            Code::InvalidBody,
+            "give the path in the query or in the body, not both",
+        ));
+    }
+    if bot.scripts.is_running() || bot.scripts.is_snippet_running() || bot.auto.is_running() {
+        return Err(error(
+            Code::ScriptRunning,
+            "a script, a snippet or Auto is running; stop it first",
+        ));
+    }
+    let path = match body
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(path) => {
+            if body.download
+                && let Err(e) = reads::script_info(bot, path, true)
+            {
+                return Err(read::<()>(Err(e)));
+            }
+            let Some(found) = crate::script::resolve(&bot.paths.scripts_dir(), Path::new(path))
+            else {
+                return Err(error(Code::NoScript, format!("no script at {path}")));
+            };
+            // The agent's path was checked before the download, when the file was there.
+            if r.scope == Scope::Agent
+                && let Some(refused) = agent_script_refusal(bot, &found)
+            {
+                return Err(refused);
+            }
+            Some(found)
+        }
+        None if body.download => {
+            return Err(error(Code::InvalidBody, "download needs a path"));
+        }
+        None if bot.scripts.loaded().is_none() => {
+            return Err(error(Code::NoScript, "no script is loaded"));
+        }
+        None => None,
+    };
+    let edited = if body.options.is_some() || body.reset_options {
+        let state = match &path {
+            Some(path) => bot.scripts.read_options(path, None),
+            None => bot.scripts.options(),
+        };
+        let options = match state {
+            ScriptOptionsState::Loaded(options) => options,
+            ScriptOptionsState::NoOptions => {
+                return Err(error(Code::InvalidBody, "the script declares no options"));
+            }
+            ScriptOptionsState::Failed(e) => {
+                return Err(error(
+                    Code::InvalidBody,
+                    format!("the script's options couldn't be read: {e}"),
+                ));
+            }
+        };
+        let values = body.options.map(|v| v.to_string()).unwrap_or_default();
+        match edit_options(options, body.reset_options, values.as_bytes()) {
+            Ok(edited) => Some(edited),
+            Err(e) => return Err(error(Code::InvalidBody, e)),
+        }
+    } else {
+        None
+    };
+    match (path, edited) {
+        (Some(path), edited) => {
+            if let Some(edited) = edited {
+                edited.save().map_err(|e| {
+                    error(
+                        Code::OptionsRefused,
+                        format!("couldn't save {}: {e}", edited.path().display()),
+                    )
+                })?;
+            }
+            if bot.scripts.is_running() {
+                return Err(error(
+                    Code::ScriptRunning,
+                    "a script is running; stop it first",
+                ));
+            }
+            // Reads the options just saved.
+            bot.scripts.load(&path);
+            Ok(())
+        }
+        (None, Some(edited)) => bot
+            .scripts
+            .save_options(edited)
+            .map_err(|e| error(Code::OptionsRefused, e)),
+        (None, None) => Ok(()),
     }
 }
 

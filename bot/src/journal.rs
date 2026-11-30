@@ -72,6 +72,18 @@ pub enum RunEnd {
 }
 
 impl RunEnd {
+    /// The journal's `outcome`: `finished`, `stopped`, `timedOut` or `failed`; `None` for
+    /// [`RunEnd::Relogin`], which isn't an end.
+    pub fn outcome(&self) -> Option<&'static str> {
+        match self {
+            Self::Finished => Some("finished"),
+            Self::Stopped => Some("stopped"),
+            Self::Relogin => None,
+            Self::TimedOut => Some("timedOut"),
+            Self::Failed(_) => Some("failed"),
+        }
+    }
+
     /// A script stopped: by an auto-relogin that will start it again, else by Stop.
     pub fn script_stopped(bot: &crate::Bot) -> Self {
         if bot
@@ -186,12 +198,13 @@ impl Journal {
             "holder": run.holder,
             "what": run.what,
         });
-        let (state, outcome, error) = match end {
-            RunEnd::Finished => ("ended", Some("finished"), None),
-            RunEnd::Stopped => ("ended", Some("stopped"), None),
-            RunEnd::Relogin => ("suspended", None, None),
-            RunEnd::TimedOut => ("ended", Some("timedOut"), None),
-            RunEnd::Failed(e) => ("ended", Some("failed"), Some(e.as_str())),
+        let (state, outcome) = match end.outcome() {
+            Some(outcome) => ("ended", Some(outcome)),
+            None => ("suspended", None),
+        };
+        let error = match end {
+            RunEnd::Failed(e) => Some(e.as_str()),
+            _ => None,
         };
         let mut data = base;
         data["state"] = json!(state);

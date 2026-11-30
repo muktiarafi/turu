@@ -48,6 +48,25 @@ const MAX_ZIPPED_FILE: u64 = 16 * 1024 * 1024;
 /// The repository's TypeScript settings, downloaded next to the scripts for code editors.
 const TSCONFIG: &str = "tsconfig.json";
 
+/// The reference of CoreBots', CoreFarms' and CoreAdvanced's public entry points the repository
+/// generates (`tools/build-core-docs.mjs`, checked fresh by its CI), for an AI agent.
+pub const CORE_DOCS: &str = "core-api.md";
+
+/// The largest [`CORE_DOCS`] read.
+const MAX_CORE_DOCS: usize = 1024 * 1024;
+
+/// How long after a failed fetch of [`CORE_DOCS`] the next may be tried.
+const CORE_DOCS_RETRY: Duration = Duration::from_secs(60);
+
+/// [`CORE_DOCS`] as last fetched, in the data folder's `scripts-core-api.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CoreDocs {
+    /// The index's commit it was fetched at.
+    pub commit: String,
+    pub text: String,
+}
+
 /// The repository's `index.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -483,6 +502,8 @@ pub struct ScriptRepo {
     cancel: AtomicBool,
     /// When [`Self::may_try`] last said yes.
     last_try: Mutex<Option<std::time::Instant>>,
+    /// When a fetch of [`CORE_DOCS`] last failed.
+    core_docs_failed: Mutex<Option<std::time::Instant>>,
 }
 
 impl ScriptRepo {
@@ -509,6 +530,7 @@ impl ScriptRepo {
             message: Mutex::new((String::new(), false)),
             cancel: AtomicBool::new(false),
             last_try: Mutex::new(None),
+            core_docs_failed: Mutex::new(None),
         });
         repo.rescan();
         repo
@@ -661,6 +683,56 @@ impl ScriptRepo {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// [`CORE_DOCS`] at the index's commit: the copy kept in the data folder when it's from that
+    /// commit, else fetched (one try a minute) and kept. When the fetch fails, an older copy
+    /// answers if there is one. Blocks on the network.
+    pub fn core_docs(&self) -> Result<CoreDocs, String> {
+        let commit = self.data.lock().cache.index.commit.clone();
+        let file = self.paths.root.join("scripts-core-api.json");
+        let kept: Option<CoreDocs> = read_json(&file).filter(|d: &CoreDocs| !d.text.is_empty());
+        if commit.is_empty() {
+            return kept.ok_or_else(|| "the script list hasn't been fetched yet".into());
+        }
+        if let Some(kept) = kept.as_ref().filter(|d| d.commit == commit) {
+            return Ok(kept.clone());
+        }
+        let failed_lately = self
+            .core_docs_failed
+            .lock()
+            .is_some_and(|t| t.elapsed() < CORE_DOCS_RETRY);
+        let fetched = if failed_lately {
+            Err("its last fetch failed a moment ago".to_owned())
+        } else {
+            self.remote.file(&commit, CORE_DOCS).and_then(|bytes| {
+                if bytes.len() > MAX_CORE_DOCS {
+                    return Err(format!("{CORE_DOCS} is over {} KB", MAX_CORE_DOCS / 1024));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|e| format!("{CORE_DOCS} isn't UTF-8: {e}"))?;
+                if text.trim().is_empty() {
+                    return Err(format!("{CORE_DOCS} is empty"));
+                }
+                Ok(text)
+            })
+        };
+        match fetched {
+            Ok(text) => {
+                *self.core_docs_failed.lock() = None;
+                let docs = CoreDocs { commit, text };
+                if let Err(e) = write_json(&file, &docs) {
+                    tracing::warn!("Scripts: couldn't keep {CORE_DOCS}: {e}");
+                }
+                Ok(docs)
+            }
+            Err(e) => {
+                if !failed_lately {
+                    *self.core_docs_failed.lock() = Some(std::time::Instant::now());
+                }
+                kept.ok_or_else(|| format!("couldn't fetch {CORE_DOCS}: {e}"))
+            }
+        }
     }
 
     /// Fetches the index (VibeSkua `RefreshScriptsAsync`). When the network fails the cached

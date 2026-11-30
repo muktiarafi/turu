@@ -601,7 +601,13 @@ fn repo_for(bot: &Bot) -> Arc<ScriptRepo> {
             ),
         ],
     };
-    let files = HashMap::from([("farm/GoldFarm.ts".to_owned(), GOLD_SCRIPT.to_owned())]);
+    let files = HashMap::from([
+        ("farm/GoldFarm.ts".to_owned(), GOLD_SCRIPT.to_owned()),
+        (
+            repo::CORE_DOCS.to_owned(),
+            "# Core\n`Farm.gold(amount)`\n".to_owned(),
+        ),
+    ]);
     let repo = ScriptRepo::new(bot.paths.clone(), Box::new(FakeRemote { index, files }));
     *bot.read_hooks.script_repo.write() = Some(repo.clone());
     repo
@@ -874,4 +880,76 @@ fn cbo_keeps_one_of_each_key() {
     );
     let (code, body) = set(json!(["not", "an", "object"]));
     assert_eq!((code, body["code"].as_str()), (400, Some("invalid_body")));
+}
+
+/// `/scripts/core-docs` fetches the reference at the index's commit (the index first, when never
+/// fetched), keeps it, and answers the kept copy when a later fetch fails.
+#[test]
+fn core_docs_are_fetched_with_the_index_and_kept() {
+    let (bot, _game, base) = start();
+    repo_for(&bot);
+    let docs: turu_api_types::CoreDocs = typed(get(&base, "/scripts/core-docs"));
+    assert_eq!(docs.commit, "abc123");
+    assert!(docs.text.contains("Farm.gold"), "{}", docs.text);
+    assert!(bot.paths.root.join("scripts-core-api.json").is_file());
+    // A repository without the file, at another commit: the kept copy answers.
+    let mut index = Index {
+        version: repo::INDEX_VERSION,
+        commit: "def456".into(),
+        ..Index::default()
+    };
+    index.generated = "2026-11-30T00:00:00Z".into();
+    let empty = ScriptRepo::new(
+        bot.paths.clone(),
+        Box::new(FakeRemote {
+            index,
+            files: HashMap::new(),
+        }),
+    );
+    empty.refresh().unwrap();
+    *bot.read_hooks.script_repo.write() = Some(empty);
+    let docs: turu_api_types::CoreDocs = typed(get(&base, "/scripts/core-docs"));
+    assert_eq!(docs.commit, "abc123", "the older copy");
+}
+
+/// `/script/start`'s JSON form downloads the script first (with `download`), saves its options
+/// and starts it; one not in the repository starts and downloads nothing.
+#[test]
+fn a_json_start_downloads_the_script_first() {
+    let (bot, _game, base) = start();
+    repo_for(&bot);
+    let start = |body: Value| call("POST", &format!("{base}/script/start"), FULL, Some(body));
+    let (code, body) = start(json!({ "path": "farm/Nowhere", "download": true }));
+    assert_eq!((code, &body["code"]), (404, &json!("no_script")), "{body}");
+    assert!(bot.scripts.loaded().is_none());
+
+    let (code, body) = start(json!({ "path": "farm/GoldFarm", "download": true,
+                                     "options": { "amount": 5 } }));
+    assert_eq!(code, 200, "{body}");
+    // As turu-mcp's `run_script` reads it, every field kept.
+    let started: turu_api_types::ScriptStarted = typed((code, body.clone()));
+    assert_eq!(started.options, "saved");
+    assert!(started.run.id > 0, "{body}");
+    assert_eq!(
+        (started.run.kind.as_str(), started.run.holder.as_str()),
+        ("script", "user"),
+        "{body}"
+    );
+    assert_eq!(started.run.what.as_deref(), Some("GoldFarm.ts"));
+    assert_eq!(
+        serde_json::to_value(started.cursor).unwrap(),
+        body["cursor"]
+    );
+    assert!(bot.paths.scripts_dir().join("farm/GoldFarm.ts").is_file());
+    let started = Instant::now();
+    while bot.scripts.is_running() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the script didn't end"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(bot.logs.script.text().contains("gold"));
+    let saved = std::fs::read_to_string(bot.paths.script_options_file("GoldFarm")).unwrap();
+    assert!(saved.contains("amount=5"), "{saved}");
 }

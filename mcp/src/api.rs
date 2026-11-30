@@ -103,6 +103,19 @@ impl Api {
             .await
     }
 
+    /// `GET <api><path>?<query>` left open, for a stream (`/events`): the response once its
+    /// headers came, read until `timeout` from now.
+    pub async fn open(
+        &self,
+        bot: &BotEntry,
+        path: &str,
+        query: &[(&str, String)],
+        timeout: Duration,
+    ) -> Result<reqwest::Response, Failure> {
+        self.send(bot, reqwest::Method::GET, path, query, None, Some(timeout))
+            .await
+    }
+
     async fn request<T: DeserializeOwned>(
         &self,
         bot: &BotEntry,
@@ -111,6 +124,24 @@ impl Api {
         query: &[(&str, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<T, Failure> {
+        let response = self.send(bot, method, path, query, body, None).await?;
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| Failure::Unreadable(e.to_string()))?;
+        serde_json::from_slice(&body).map_err(|e| Failure::Unreadable(e.to_string()))
+    }
+
+    /// The request, answered with a 2xx (any other status is a [`Failure::Refused`]).
+    async fn send(
+        &self,
+        bot: &BotEntry,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+        timeout: Option<Duration>,
+    ) -> Result<reqwest::Response, Failure> {
         let token = std::env::var(&bot.token_env)
             .ok()
             .map(|t| t.trim().to_owned())
@@ -139,6 +170,9 @@ impl Api {
             _ => url,
         };
         let mut request = self.http.request(method, url).bearer_auth(token);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         if let Some(body) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -149,18 +183,18 @@ impl Api {
             error: e.to_string(),
         })?;
         let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(response);
+        }
         let body = response
             .bytes()
             .await
             .map_err(|e| Failure::Unreadable(e.to_string()))?;
-        if !(200..300).contains(&status) {
-            let error = serde_json::from_slice::<ApiError>(&body).unwrap_or_else(|_| ApiError {
-                error: String::from_utf8_lossy(&body).chars().take(300).collect(),
-                code: "http".into(),
-                retry_after: None,
-            });
-            return Err(Failure::Refused { status, error });
-        }
-        serde_json::from_slice(&body).map_err(|e| Failure::Unreadable(e.to_string()))
+        let error = serde_json::from_slice::<ApiError>(&body).unwrap_or_else(|_| ApiError {
+            error: String::from_utf8_lossy(&body).chars().take(300).collect(),
+            code: "http".into(),
+            retry_after: None,
+        });
+        Err(Failure::Refused { status, error })
     }
 }

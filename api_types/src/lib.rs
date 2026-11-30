@@ -434,6 +434,15 @@ impl ScriptSearch {
     pub const MAX_LIMIT: usize = 100;
 }
 
+/// `GET /scripts/core-docs`: the scripts repository's reference of CoreBots', CoreFarms' and
+/// CoreAdvanced's public entry points (Markdown), at the commit of the scripts' index.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CoreDocs {
+    pub commit: String,
+    pub text: String,
+}
+
 /// `GET /scripts/info?path=[&download=1]`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -564,6 +573,20 @@ pub struct RunStarted {
     pub deadline: Option<u64>,
 }
 
+/// `POST /script/start`: the script state, where its options came from, and the run it started
+/// with where `/events` resumes to follow it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptStarted {
+    #[serde(flatten)]
+    pub script: ScriptState,
+    /// `none`, `defaults`, `saved` or `failed`.
+    pub options: String,
+    pub options_window: bool,
+    pub cursor: Cursor,
+    pub run: RunInfo,
+}
+
 /// What a hunt got (`POST /hunt`), read once it ended, stopped or timed out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -601,14 +624,17 @@ pub struct EnhanceReport {
     pub enhanced: bool,
 }
 
-/// `GET /runs/result`: how a run the agent started with typed fields ended, kept for the last
-/// few such runs.
+/// `GET /runs/result`: how a run of the agent's ended (its hunts and enhances with what they
+/// got, its scripts with their outcome), kept for the last few such runs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunResult {
     pub run_id: u64,
-    /// `script` or `snippet`.
+    /// `script`, `snippet` or `auto`.
     pub kind: String,
+    /// The script's file name or the snippet run's name (`hunt`), when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
     /// It ended, and the rest is known.
     pub done: bool,
     /// `finished`, `stopped`, `timedOut` (its deadline stopped it) or `failed`; empty until done.

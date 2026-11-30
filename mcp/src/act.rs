@@ -281,7 +281,8 @@ pub struct HuntArgs {
     pub temp: Option<bool>,
     /// Without `item`: how many to kill (default 1).
     pub count: Option<u64>,
-    /// Seconds before Turu stops the hunt and reports what it got (default 60, 5 to 120).
+    /// Seconds before Turu stops the hunt and reports what it got (default 60, 5 to 1800). A
+    /// hunt still going when this call's time is up comes back as a job for `wait_job`.
     pub timeout: Option<u64>,
 }
 

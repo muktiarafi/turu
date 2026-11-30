@@ -275,7 +275,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /events` | `logs` (as `type`, comma-separated); `since_log`, `since_news` | Server-sent events (below). |
 | `GET /snapshot` | `since`, `slow` | What the web monitor polls: its sample, events, the process. |
 | `POST /update` | `stop` | Install the new release (below). |
-| `POST /script/load`, `/script/start` | `path`; `configure` for start | Load / start a script. |
+| `POST /script/load`, `/script/start` | `path`; `configure` for start | Load / start a script. `/script/start` also takes a JSON body `{path, download, options, resetOptions}` (no `path` in the query then): one step that downloads `path` with what it imports (`download`), saves `options` for it (as `POST /script/options` takes them; `resetOptions` puts the rest to their defaults first), loads and starts it. A bad path, download or option starts, loads and saves nothing. The web monitor's Start sends no body. |
 | `POST /script/stop`, `/script/pause`, `/script/resume` | | Stop also ends a snippet or Auto the agent holds, the agent's script an auto-relogin holds (not started again), and the skill timer, drop grabber and quest turn-ins the agent started. |
 | `POST /stop` | `wait` (seconds, at most 30) | Stop what runs (the playlist too); with the agent token, only the agent's runs. Either way also the skill timer, drop grabber and quest turn-ins the agent started (`helpers`). With `wait`, answers once they've ended. |
 | `GET`/`POST /script/options` | body: values; `reset` | The loaded script's options. |
@@ -292,6 +292,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /quests` | `id` (up to 10, comma-separated) | Those quests, loaded into the game first when nothing runs (up to 10 s; else `note` says why some are `missing`), else the quests in progress: in progress, completable, unlocked, done before, done today, available, and what you have of each requirement. |
 | `GET /quests/data` | `id` or `q` | The game's quest data (`QuestData.json`) by ID or name: up to 25, with rewards and rates, gold, XP, what's needed to accept. Downloads the file the first time it's missing (about 20 MB, one bot at a time). |
 | `GET /scripts/search` | `q`, `tag`, `map`, `category`, `limit` (20, at most 100) | Search Scripts' scripts passing every filter. Fetches the index when it's over a day old. |
+| `GET /scripts/core-docs` | | The scripts repository's reference of CoreBots', CoreFarms' and CoreAdvanced's entry points (`core-api.md`, Markdown: `commit`, `text`), fetched at the commit of the scripts' index the first time and kept in the data folder (`scripts-core-api.json`); an older copy answers when a fetch fails. |
 | `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
 | `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
 | `POST /equip` | `item` (name or ID), `stop` | Equip an item, out of combat first. |
@@ -299,9 +300,9 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
 | `POST /auto/attack`, `/auto/hunt`, `/auto/stop` | `class`, `mode` (Base), `maps` | Auto Attack / Hunt. |
-| `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 120) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
+| `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 1800) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
 | `POST /enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`) | Enhance one inventory item with a gold enhancement through CoreAdvanced's enhancer (the scripts' `core/`; `no_script` without them), as a script run, even with CoreBots Options' DisableAutoEnhance on; the script loaded before is loaded again afterwards. Answers `run` and `cursor`; the end is at `/runs/result`. |
-| `GET /runs/result` | `id`, `wait` (s, at most 30) | How a `/hunt` or `/enhance` run ended (the last 16): `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, `logs`, and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (level and pattern before and after, `enhanced`). 404 `no_result` for other runs. |
+| `GET /runs/result` | `id`, `wait` (s, at most 30) | How one of the agent's runs ended (the last 16 kept; its scripts' too, by outcome, once ended: a script an auto-relogin stopped hasn't), so a restarted `turu-mcp` finds how its job ended: `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, `logs`, and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (level and pattern before and after, `enhanced`). 404 `no_result` for other runs. |
 | `GET /scheduler` | | The playlist. |
 | `POST /scheduler/add`, `/remove`, `/move`, `/rename`, `/clear` | `path`; `id`; `id`, `by` (-1, 1); `id`, `name` | Edit it. |
 | `POST /scheduler/load`, `/scheduler/save` | `path`, or the playlist as the body for load | Load / save a playlist file. |
@@ -320,15 +321,16 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
 
 - **Routes.** Only these: `/status`, `/log` and `/events` (the script log only), `/gear`, the
   reads (`/character`, `/inventory`, `/map`, `/quests`, `/quests/data`, `/scripts/search`,
-  `/scripts/info`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
+  `/scripts/info`, `/scripts/core-docs`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
   `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
   `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/hunt`,
   `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills` and `POST /call`. The reads answer any time, a paused
   script's included; `POST /cbo` and `/scripts/info?download=1` (it writes scripts) are changes.
   A `/call` is a read or a change by its method (the list marks which). Anything else answers 403 `not_allowed`, and
   so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
-  (`path`, or the loaded script `/script/start` would run), and `configure=1` is ignored: no
-  Script Options window.
+  (`path` in the query or in `/script/start`'s JSON body, checked again after a download, or
+  the loaded script `/script/start` would run), and `configure=1` is ignored: no Script Options
+  window.
 - **Nothing under you.** A request that changes the game answers 409 `busy` while anything runs
   (your script, snippet, Auto or playlist, or the agent's own run), and during an auto-relogin.
   Such requests are handled one at a time. Your own requests keep today's rules.
@@ -353,7 +355,8 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   fields; the agent can't send code of its own. A hunt that names a map counts as a join for the
   budget. A hunt stopped by its own `timeout` doesn't count as a failure for the back-off. When the
   agent's hunt ends, its skills, drops, registered quests and options are cleaned up as after a
-  script; your own Console snippets keep what they start, as before.
+  script; your own Console snippets keep what they start, as before. A hunt may run up to 30
+  minutes: past one tool call, `turu-mcp` hands it back as a job.
 - **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
   (`/call`, `/quest/register`) aren't runs: its `/stop` stops them, as your Stop does. A script
   started afterwards takes them over (Auto, the skills and drops).

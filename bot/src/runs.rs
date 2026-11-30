@@ -91,8 +91,9 @@ pub struct Runs {
     state: Mutex<State>,
     /// Held while an agent request that changes the game is handled: one at a time per bot.
     gate: Mutex<()>,
-    /// How the runs the agent started with typed fields (`/hunt`, `/enhance`) ended, the last
-    /// [`KEPT_RESULTS`]: noted (not done) when each starts, filled in when it ends.
+    /// How the agent's runs ended, the last [`KEPT_RESULTS`]: those started with typed fields
+    /// (`/hunt`, `/enhance`) noted (not done) when each starts and filled in when it ends, the
+    /// others' outcome added when they end ([`Runs::note_end`]).
     results: Mutex<std::collections::VecDeque<turu_api_types::RunResult>>,
     result_filled: parking_lot::Condvar,
 }
@@ -121,7 +122,7 @@ impl Runs {
         }
         state.active.retain(|r| r.kind != start.kind);
         let replaced = if start.kind == RunKind::Script {
-            state.suspended.take()
+            self.end_suspended(&mut state)
         } else {
             None
         };
@@ -137,7 +138,7 @@ impl Runs {
         };
         if start.keeps_result {
             // Under the state's lock: no one reads the run before its result is noted.
-            self.expect_result(run.id, run.kind);
+            self.expect_result(run.id, run.kind, run.what.as_deref());
         }
         state.active.push(run.clone());
         Some((run, replaced))
@@ -179,6 +180,14 @@ impl Runs {
         self.state.lock().abandoned
     }
 
+    /// The suspended run taken because it won't resume: it ends as stopped, its result noted
+    /// while the state's lock is held, so a reader never finds it in neither.
+    fn end_suspended(&self, state: &mut State) -> Option<Run> {
+        let run = state.suspended.take()?;
+        self.note_end(&run, &RunEnd::Stopped);
+        Some(run)
+    }
+
     /// A Stop of the suspended run (`/stop`): taken, and the relogin's restart skipped.
     fn stop_suspended(&self, id: u64) -> Option<Run> {
         let mut state = self.state.lock();
@@ -186,7 +195,7 @@ impl Runs {
             return None;
         }
         state.abandoned = true;
-        state.suspended.take()
+        self.end_suspended(&mut state)
     }
 
     /// The run of `kind` ends; answers it (`None` if none was running). A [`RunEnd::Relogin`]
@@ -200,6 +209,8 @@ impl Runs {
             state.suspended = Some(run.clone());
             return Some(run);
         }
+        // Before the run leaves the list (the lock held): a reader never finds it in neither.
+        self.note_end(&run, end);
         if run.holder == Holder::Agent {
             let quick = now.since(run.started) < QUICK_FAILURE;
             if matches!(end, RunEnd::Failed(_)) && quick {
@@ -221,7 +232,7 @@ impl Runs {
         if id.is_some_and(|id| state.suspended.as_ref().is_some_and(|s| s.id != id)) {
             return None;
         }
-        state.suspended.take()
+        self.end_suspended(&mut state)
     }
 
     /// The user stops the agent's script during a relogin (`stopping`: while the relogin is
@@ -241,7 +252,7 @@ impl Runs {
             return None;
         }
         state.abandoned = true;
-        state.suspended.take()
+        self.end_suspended(&mut state)
     }
 
     /// The suspended run when nothing can resume it any more: no relogin going, stopping or
@@ -251,7 +262,7 @@ impl Runs {
         if relogin_going || state.restart_pending > 0 {
             return None;
         }
-        state.suspended.take()
+        self.end_suspended(&mut state)
     }
 
     /// Runs going now.
@@ -307,7 +318,7 @@ impl Runs {
 
     /// Run `id` of `kind` started and will leave a result: [`Runs::result`] says it isn't done
     /// until [`Runs::put_result`] fills it in. Through [`Start::keeps_result`].
-    fn expect_result(&self, id: u64, kind: RunKind) {
+    fn expect_result(&self, id: u64, kind: RunKind, what: Option<&str>) {
         let mut results = self.results.lock();
         if results.len() >= KEPT_RESULTS {
             results.pop_front();
@@ -315,8 +326,42 @@ impl Runs {
         results.push_back(turu_api_types::RunResult {
             run_id: id,
             kind: kind.name().into(),
+            what: what.map(str::to_owned),
             ..Default::default()
         });
+    }
+
+    /// The agent's run ended: its outcome, for a restarted `turu-mcp` to find by run ID, unless a
+    /// result is already noted for it ([`Start::keeps_result`]: its runner fills that in). A
+    /// suspended run hasn't ended.
+    fn note_end(&self, run: &Run, end: &RunEnd) {
+        let Some(outcome) = end.outcome() else {
+            return;
+        };
+        if run.holder != Holder::Agent {
+            return;
+        }
+        let mut results = self.results.lock();
+        if results.iter().any(|r| r.run_id == run.id) {
+            return;
+        }
+        if results.len() >= KEPT_RESULTS {
+            results.pop_front();
+        }
+        results.push_back(turu_api_types::RunResult {
+            run_id: run.id,
+            kind: run.kind.name().into(),
+            what: run.what.clone(),
+            done: true,
+            outcome: outcome.into(),
+            error: match end {
+                RunEnd::Failed(e) => Some(e.clone()),
+                _ => None,
+            },
+            ..Default::default()
+        });
+        drop(results);
+        self.result_filled.notify_all();
     }
 
     /// A run's result, done (`done` is set here).
@@ -324,7 +369,12 @@ impl Runs {
         result.done = true;
         let mut results = self.results.lock();
         match results.iter_mut().find(|r| r.run_id == result.run_id) {
-            Some(slot) => *slot = result,
+            Some(slot) => {
+                if result.what.is_none() {
+                    result.what = slot.what.take();
+                }
+                *slot = result;
+            }
             None => {
                 if results.len() >= KEPT_RESULTS {
                     results.pop_front();
@@ -395,7 +445,7 @@ pub fn started(bot: &Bot, kind: RunKind, what: Option<&str>, holder: Holder) -> 
 pub fn start(bot: &Bot, start: Start<'_>) -> Option<Run> {
     let (run, replaced) = bot.runs.begin(start, bot.control.now())?;
     if let Some(replaced) = replaced {
-        bot.journal.run_ended(&replaced, &RunEnd::Stopped);
+        journal_end(bot, &replaced, &RunEnd::Stopped);
     }
     bot.journal.run_started(&run);
     // What the run's end stops is its own now: the agent's `/stop` leaves it to the run.
@@ -403,10 +453,18 @@ pub fn start(bot: &Bot, start: Start<'_>) -> Option<Run> {
     Some(run)
 }
 
+/// A run ended (or was suspended, [`RunEnd::Relogin`]) in the journal; an agent's run that ended
+/// leaves its outcome for `/runs/result`, unless it keeps a fuller one of its own.
+fn journal_end(bot: &Bot, run: &Run, end: &RunEnd) {
+    // Before the journal's `ended`, so a watcher reading the result after it finds it.
+    bot.runs.note_end(run, end);
+    bot.journal.run_ended(run, end);
+}
+
 /// A run ends: in the journal, or, for a script an auto-relogin stopped, suspended to resume.
 pub fn ended(bot: &Bot, kind: RunKind, end: &RunEnd) {
     if let Some(run) = bot.runs.end(kind, end, bot.control.now()) {
-        bot.journal.run_ended(&run, end);
+        journal_end(bot, &run, end);
     }
 }
 
@@ -430,7 +488,7 @@ pub fn stop_agents_extra(bot: &Bot) {
 /// relogin stopped; `None` for whichever is suspended).
 pub fn relogin_gave_up(bot: &Bot, id: Option<u64>) {
     if let Some(run) = bot.runs.abandon_suspended(id) {
-        bot.journal.run_ended(&run, &RunEnd::Stopped);
+        journal_end(bot, &run, &RunEnd::Stopped);
     }
 }
 
@@ -444,14 +502,14 @@ pub fn abandon_agents_suspended(bot: &Bot) {
             .stopping_for_relogin
             .load(std::sync::atomic::Ordering::Acquire);
     if let Some(run) = bot.runs.abandon_if_agents(stopping) {
-        bot.journal.run_ended(&run, &RunEnd::Stopped);
+        journal_end(bot, &run, &RunEnd::Stopped);
     }
 }
 
 /// `/stop` of the suspended run `id`: it ends, and the relogin won't start it again.
 pub fn stop_suspended(bot: &Bot, id: u64) {
     if let Some(run) = bot.runs.stop_suspended(id) {
-        bot.journal.run_ended(&run, &RunEnd::Stopped);
+        journal_end(bot, &run, &RunEnd::Stopped);
     }
 }
 
@@ -464,7 +522,7 @@ pub fn heal(bot: &Bot) {
             .stopping_for_relogin
             .load(std::sync::atomic::Ordering::Acquire);
     if let Some(run) = bot.runs.take_stranded(going) {
-        bot.journal.run_ended(&run, &RunEnd::Stopped);
+        journal_end(bot, &run, &RunEnd::Stopped);
     }
 }
 

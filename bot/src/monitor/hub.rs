@@ -67,11 +67,20 @@ pub const COMMANDS: [&str; 12] = [
 ];
 
 /// A command or a read the monitor may pass on: a listed POST, or `GET /log` and
-/// `GET /script/options`.
-pub fn allowed_route(post: bool, route: &str) -> bool {
+/// `GET /script/options`. `/script/start` only starts what is loaded: no `path`, in the query or
+/// in a body (its JSON form).
+pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     let path = route.split('?').next().unwrap_or_default();
+    // The query as the control API reads it: names decoded (`%70ath` is `path`).
+    let names_path = || {
+        reqwest::Url::parse(&format!("http://turu{route}")).map_or(true, |url| {
+            url.query_pairs().any(|(name, _)| name == "path")
+        })
+    };
     if post {
-        COMMANDS.contains(&path) && (path != "/script/start" || !route.contains("path="))
+        COMMANDS.contains(&path)
+            && (path != "/script/start"
+                || (!names_path() && body.iter().all(u8::is_ascii_whitespace)))
     } else {
         matches!(path, "/log" | "/script/options")
     }
@@ -766,7 +775,7 @@ impl Hub {
     /// answer: in this process for a tab, over HTTP for an Army client, through the queue for a
     /// remote one. Blocks up to a couple of minutes (a login).
     pub fn run(&self, control: Control, post: bool, route: &str, body: &[u8]) -> (u16, Value) {
-        if !allowed_route(post, route) {
+        if !allowed_route(post, route, body) {
             return (403, json!({ "error": "the monitor doesn't pass that on" }));
         }
         match control {
@@ -1573,15 +1582,31 @@ mod tests {
 
     #[test]
     fn checks_routes() {
-        assert!(allowed_route(true, "/script/stop"));
-        assert!(allowed_route(true, "/map/join?map=battleon"));
-        assert!(!allowed_route(true, "/script/start?path=/tmp/evil.ts"));
-        assert!(!allowed_route(true, "/game/options"));
-        assert!(allowed_route(false, "/log?type=script&since=0"));
-        assert!(!allowed_route(false, "/script/stop"));
-        assert!(allowed_route(false, "/script/options"));
-        assert!(allowed_route(true, "/script/options?reset=1"));
-        assert!(!allowed_route(false, "/scheduler/options?id=1"));
+        assert!(allowed_route(true, "/script/stop", b""));
+        assert!(allowed_route(true, "/map/join?map=battleon", b""));
+        assert!(allowed_route(true, "/script/start", b" "));
+        assert!(!allowed_route(true, "/script/start?path=/tmp/evil.ts", b""));
+        assert!(!allowed_route(
+            true,
+            "/script/start?%70ath=/tmp/evil.ts",
+            b""
+        ));
+        assert!(allowed_route(true, "/script/start?configure=1", b""));
+        assert!(!allowed_route(
+            true,
+            "/script/start",
+            br#"{"path":"/tmp/evil.ts"}"#
+        ));
+        assert!(!allowed_route(true, "/game/options", b""));
+        assert!(allowed_route(false, "/log?type=script&since=0", b""));
+        assert!(!allowed_route(false, "/script/stop", b""));
+        assert!(allowed_route(false, "/script/options", b""));
+        assert!(allowed_route(
+            true,
+            "/script/options?reset=1",
+            br#"{"a":1}"#
+        ));
+        assert!(!allowed_route(false, "/scheduler/options?id=1", b""));
     }
 
     #[test]

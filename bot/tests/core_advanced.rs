@@ -102,3 +102,24 @@ fn a_requirement_the_shop_doesnt_sell_goes_to_find_ingredients() {
     assert!(!log.contains("A Note"), "{log}");
     assert!(!log.contains("Guild Insignia"), "{log}");
 }
+
+/// `farmRep` (agent/FarmRep.ts's) throws for a faction CoreFarms has no farm for, and for a rank
+/// out of 1 to 10, instead of ending quietly as `getItemReq`'s farming does.
+#[test]
+fn farm_rep_fails_for_an_unknown_faction() {
+    for (name, call, error) in [
+        (
+            "repnone",
+            r#"Adv.farmRep("Questwalker's Fan Club", 5);"#,
+            "CoreFarms has no farm for the Questwalker's Fan Club reputation",
+        ),
+        (
+            "reprank",
+            r#"Adv.farmRep("Good", 11);"#,
+            "rank is 1 to 10, not 11",
+        ),
+    ] {
+        let log = run_merge(name, "[]", call);
+        assert!(log.contains(error), "{name}: {log}");
+    }
+}

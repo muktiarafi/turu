@@ -333,11 +333,17 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   snippet run Turu writes, stopped at its `timeout`: outcome `timedOut`) and `POST /enhance` (one
   item, a gold enhancement through CoreAdvanced's enhancer as a script run) answer their run at
   once; `GET /runs/result` says how each ended and what it got. A hunt cleans up as a script does
-  (skills, drops, quests, options); the Console's snippets don't, as before.
+  (skills, drops, quests, options); the Console's snippets don't, as before. `POST /script/start`
+  also takes a JSON body `{path, download, options, resetOptions}`: one step that starts, loads
+  and saves nothing unless every check passed (the web monitor's Start sends no body and can't
+  name a path in one). The agent's runs leave how they ended at `/runs/result`, its scripts
+  included, and `GET /scripts/core-docs` serves the scripts repository's `core-api.md`.
   `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
   these, with the agent token: the reads (M2), the direct actions (M3a: moves, quests, drops,
-  map items, equip, bank, shop, skills, boosts, settings, rest, leaving combat, stop) and `hunt`
-  and `enhance` (M3b). Not yet checked live through an MCP client on a game account. The routes act on
+  map items, equip, bank, shop, skills, boosts, settings, rest, leaving combat, stop), `hunt`
+  and `enhance` (M3b), and jobs (M4: `run_script`, `wait_job` on `/events` from a cursor,
+  `job_status`; the `agent/` scripts in turu-scripts; `turu://docs/core`; four prompts). Not yet
+  checked live through an MCP client on a game account. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).

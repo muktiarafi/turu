@@ -693,3 +693,174 @@ fn stop_ends_a_suspended_run_for_good() {
         bot.runs.restart_pending(false);
     }
 }
+
+/// A script in the bot's scripts folder declaring options saved in `storage`.
+fn options_script(bot: &Bot, storage: &str) -> std::path::PathBuf {
+    let dir = bot.paths.scripts_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Opts.ts");
+    std::fs::write(
+        &path,
+        format!(
+            r#"import {{ bot, defineScriptOptions, option }} from "turu";
+export const scriptOptions = defineScriptOptions("{storage}", [
+    option.bool("Buy", "Buy potions", "Buys them first"),
+    option.int("Count", "How many", "", 3),
+]);
+export default function main(): void {{ bot.log(`buy=${{bot.config.get("Buy")}} count=${{bot.config.get("Count")}}`); }}
+"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// `POST /script/start`'s JSON form: a bad path, field or option starts, loads and saves
+/// nothing; a good one saves the options, loads and starts in one request.
+#[test]
+fn script_start_takes_a_json_body_in_one_step() {
+    let (bot, base) = start();
+    let storage = format!("StartBody{}", std::process::id());
+    options_script(&bot, &storage);
+    let file = bot.paths.script_options_file(&storage);
+    let start = |body: Value| full("POST", &base, "/script/start", Some(body));
+    let nothing_happened = |bot: &Bot| {
+        assert!(bot.scripts.loaded().is_none(), "a script was loaded");
+        assert!(!file.exists(), "options were saved");
+        assert!(runs(bot).is_empty(), "a run started");
+    };
+    for (body, code) in [
+        (
+            json!({ "path": "Opts", "options": { "Buy": true, "Count": "many" } }),
+            "invalid_body",
+        ),
+        (
+            json!({ "path": "Opts", "options": { "Nope": 1 } }),
+            "invalid_body",
+        ),
+        (json!({ "path": "Opts", "colour": "red" }), "invalid_body"),
+        (json!({ "path": "Missing" }), "no_script"),
+        (json!({ "download": true }), "invalid_body"),
+        (json!({ "options": { "Buy": true } }), "no_script"),
+    ] {
+        let (status, answer) = start(body.clone());
+        assert_eq!(
+            (status >= 400, &answer["code"]),
+            (true, &json!(code)),
+            "{body}: {answer}"
+        );
+        nothing_happened(&bot);
+    }
+    // The path in the query and in the body.
+    let (status, answer) = full(
+        "POST",
+        &base,
+        "/script/start?path=Opts",
+        Some(json!({ "path": "Opts" })),
+    );
+    assert_eq!((status, &answer["code"]), (400, &json!("invalid_body")));
+    nothing_happened(&bot);
+
+    let (status, answer) = start(json!({ "path": "Opts", "options": { "Buy": true } }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["options"], "saved");
+    assert_eq!(answer["run"]["holder"], "user");
+    wait_for("the script finished", || !bot.scripts.is_running());
+    assert!(bot.logs.script.text().contains("buy=true count=3"));
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("Options:Buy=True")
+    );
+
+    // Without a path: the loaded script, its options put back to their defaults first.
+    let (status, answer) = start(json!({ "resetOptions": true, "options": { "Count": 5 } }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the script finished", || !bot.scripts.is_running());
+    assert!(bot.logs.script.text().contains("buy=false count=5"));
+    let _ = std::fs::remove_file(&file);
+}
+
+/// The agent's path is checked in the body as in the query: never a script outside the scripts
+/// folder.
+#[test]
+fn the_agent_starts_nothing_outside_the_scripts_folder_through_the_body() {
+    let (bot, base) = start();
+    quiet_server(&base);
+    let outside = bot.paths.root.join("Outside.ts");
+    std::fs::write(
+        &outside,
+        "import { bot } from \"turu\";\nexport default function main(): void { bot.log(\"out\"); }\n",
+    )
+    .unwrap();
+    let (code, body) = call(
+        "POST",
+        &format!("{base}/script/start"),
+        AGENT,
+        Some(json!({ "path": outside.display().to_string() })),
+    );
+    assert_eq!(
+        (code, &body["code"]),
+        (403, &json!("not_allowed")),
+        "{body}"
+    );
+    assert!(bot.scripts.loaded().is_none());
+    // Inside, it runs as the agent's.
+    script(&bot, "Inside.ts", "bot.log(\"in\");");
+    let (code, body) = call(
+        "POST",
+        &format!("{base}/script/start"),
+        AGENT,
+        Some(json!({ "path": "Inside" })),
+    );
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["run"]["holder"], "agent");
+}
+
+/// The agent's script runs leave their outcome at `/runs/result`, so a restarted `turu-mcp`
+/// finds how its job ended; the user's don't.
+#[test]
+fn the_agents_scripts_leave_their_outcome() {
+    let (bot, base) = start();
+    quiet_server(&base);
+    script(&bot, "Fails.ts", "throw new Error(\"no potions\");");
+    script(&bot, "Ends.ts", "bot.log(\"done\");");
+    let run_of = |path: &str, token: &str| {
+        let (code, body) = call(
+            "POST",
+            &format!("{base}/script/start"),
+            token,
+            Some(json!({ "path": path })),
+        );
+        assert_eq!(code, 200, "{body}");
+        let id = body["run"]["id"].as_u64().unwrap();
+        wait_for("the script ended", || !bot.scripts.is_running());
+        id
+    };
+    let id = run_of("Fails", AGENT);
+    let (code, result) = agent("GET", &base, &format!("/runs/result?id={id}&wait=5"));
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(
+        (
+            &result["done"],
+            &result["kind"],
+            &result["what"],
+            &result["outcome"]
+        ),
+        (
+            &json!(true),
+            &json!("script"),
+            &json!("Fails.ts"),
+            &json!("failed")
+        )
+    );
+    assert!(
+        result["error"].as_str().unwrap().contains("no potions"),
+        "{result}"
+    );
+
+    // The user's start isn't held back by the agent's back-off.
+    let user = run_of("Ends", FULL);
+    let (code, result) = agent("GET", &base, &format!("/runs/result?id={user}"));
+    assert_eq!((code, &result["code"]), (404, &json!("no_result")));
+}

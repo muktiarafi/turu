@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use turu_api_types::{EnhanceReport, HuntReport};
 
-/// A hunt's deadline when none is given, and the longest allowed: well under `turu-mcp`'s 150 s
-/// per tool call, which also waits for the stop, the cleanup and the count read.
+/// A hunt's deadline when none is given (it fits in one of `turu-mcp`'s tool calls), and the
+/// longest allowed: a hunt past a tool call becomes a job the agent follows with `wait_job`.
 pub const HUNT_TIMEOUT: Duration = Duration::from_secs(60);
-pub const HUNT_TIMEOUT_MAX: Duration = Duration::from_secs(120);
+pub const HUNT_TIMEOUT_MAX: Duration = Duration::from_secs(30 * 60);
 pub const HUNT_TIMEOUT_MIN: Duration = Duration::from_secs(5);
 /// The most kills (`count`) or items (`quantity`) one hunt asks for.
 pub const HUNT_COUNT_MAX: u64 = 1000;
@@ -403,7 +403,7 @@ mod tests {
         );
         assert!(hunt(|h| h.quantity = Some(3)).is_err());
         assert!(hunt(|h| h.count = Some(0)).is_err());
-        assert!(hunt(|h| h.timeout = Some(Duration::from_secs(600))).is_err());
+        assert!(hunt(|h| h.timeout = Some(Duration::from_secs(1801))).is_err());
     }
 
     /// Names can't break out of their string: quotes, backslashes and line ends stay text.

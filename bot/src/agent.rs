@@ -73,6 +73,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/quests/data", Access::Read),
     ("GET", "/scripts/search", Access::Read),
     ("GET", "/scripts/info", Access::Read),
+    ("GET", "/scripts/core-docs", Access::Read),
     ("GET", "/cbo", Access::Read),
     ("POST", "/stop", Access::Stop),
     ("POST", "/script/load", Access::Act),

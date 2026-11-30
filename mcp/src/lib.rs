@@ -10,12 +10,15 @@
 //! The reads (M2): `status`, `inventory`, `map_info`, `quest`, `find_scripts`, `script_info` and
 //! `logs`; resources `turu://status`, `turu://inventory` and `turu://api`. The direct actions
 //! (M3a, `act`): `move_to`, `quests`, `drops`, `get_map_item`, `equip`, `bank`, `shop`, `skills`,
-//! `boosts`, `settings`, `rest`, `exit_combat` and `stop`. Every tool answers JSON whose first
-//! field is a one-line `summary`.
+//! `boosts`, `settings`, `rest`, `exit_combat` and `stop`; runs (M3b): `hunt`, `enhance`. Jobs
+//! (M4, `jobs`): `run_script`, `wait_job`, `job_status`; resource `turu://docs/core`; prompts
+//! (`prompts`). Every tool answers JSON whose first field is a one-line `summary`.
 
 mod act;
 pub mod api;
 pub mod config;
+pub mod jobs;
+pub mod prompts;
 pub mod server;
 pub mod summary;
 

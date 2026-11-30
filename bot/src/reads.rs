@@ -951,6 +951,20 @@ pub fn script_search(bot: &Bot, filter: &ScriptFilter) -> Result<ScriptSearch, R
     })
 }
 
+/// `GET /scripts/core-docs`: the repository's reference of the Core libraries, fetched at the
+/// index's commit the first time it's asked for (the index too, when never fetched).
+pub fn core_docs(bot: &Bot) -> Result<turu_api_types::CoreDocs, ReadError> {
+    let repo = repo_of(bot)?;
+    if repo.snapshot().commit.is_empty() {
+        refresh_index(&repo, &bot.paths.root);
+    }
+    let docs = repo.core_docs().map_err(ReadError::Failed)?;
+    Ok(turu_api_types::CoreDocs {
+        commit: docs.commit,
+        text: docs.text,
+    })
+}
+
 /// `GET /scripts/info?path=[&download=1]`: a script's header, maps, imports and Script Options
 /// (read by running its top level in a runtime of its own, where bot calls fail). `path` is
 /// relative to the scripts folder and stays in it. With `download`, a script of the repository

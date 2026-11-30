@@ -407,8 +407,9 @@ pub fn stopped(body: &Value) -> String {
 fn ended(started: &RunStarted, result: Option<&RunResult>, what: &str) -> Result<String, String> {
     match result {
         None => Err(format!(
-            "The {what} (run {}) is still going; `status` shows it, `stop` ends it.",
-            started.run.id
+            "The {what} is still going as job {}: follow it with `wait_job` (job {}, this \
+             cursor), or end it with `stop`.",
+            started.run.id, started.run.id
         )),
         Some(r) => Ok(match r.outcome.as_str() {
             "timedOut" => format!(
@@ -511,6 +512,112 @@ pub fn enhance(started: &RunStarted, result: Option<&RunResult>) -> String {
     )
 }
 
+/// How a job ended, from its result: `finished`, `stopped by its deadline`, `failed: ...`.
+fn outcome(result: &RunResult) -> String {
+    match result.outcome.as_str() {
+        "finished" => "finished".into(),
+        "stopped" => "was stopped".into(),
+        "timedOut" => "stopped at its deadline".into(),
+        "failed" => format!(
+            "failed: {}",
+            result.error.as_deref().unwrap_or("no reason given")
+        ),
+        other => format!("ended ({other})"),
+    }
+}
+
+/// `run_script`.
+pub fn job_started(started: &crate::jobs::Started) -> String {
+    let what = started.run.what.as_deref().unwrap_or("the script");
+    let options = match started.options.as_str() {
+        "saved" => " with its saved options",
+        "defaults" => " with its default options",
+        _ => "",
+    };
+    format!(
+        "Started {what}{options} as job {}. Follow it with `wait_job` (job {}, this cursor).",
+        started.job, started.job
+    )
+}
+
+/// `job_status`.
+pub fn job_state(state: &crate::jobs::JobState) -> String {
+    match (state.state, &state.result, &state.run) {
+        ("done", Some(result), _) => {
+            let what = result.what.as_deref().unwrap_or("it");
+            format!("Job {} ({what}) {}.", state.job, outcome(result))
+        }
+        ("running", _, Some(run)) if run.resumed => format!(
+            "Job {} ({}) runs again after an auto-relogin.",
+            state.job,
+            run.what.as_deref().unwrap_or(&run.kind)
+        ),
+        ("running", _, Some(run)) => format!(
+            "Job {} ({}) is running.",
+            state.job,
+            run.what.as_deref().unwrap_or(&run.kind)
+        ),
+        ("running", _, None) => format!("Job {} is running.", state.job),
+        _ => format!(
+            "Turu has no record of job {}: it isn't running, and its end isn't kept (Turu \
+             keeps the last 16 of your runs until it restarts; the user's runs aren't kept).",
+            state.job
+        ),
+    }
+}
+
+/// `wait_job`.
+pub fn waited(waited: &crate::jobs::Waited) -> String {
+    let no_record = format!(
+        "Turu has no record of job {}: it isn't running, and its end isn't kept (Turu keeps the \
+         last 16 of your runs until it restarts; the user's runs aren't kept).",
+        waited.job
+    );
+    let logs = match waited.new_logs.len() + waited.logs_left_out {
+        0 => String::new(),
+        n => format!(" {}.", count(n, "new log line", "new log lines")),
+    };
+    let ended = match &waited.result {
+        Some(result) => format!("Job {} {}.", waited.job, outcome(result)),
+        None if waited.done => format!("Job {} ended.", waited.job),
+        None => String::new(),
+    };
+    let matched = waited.matched.as_deref().unwrap_or_default();
+    let event = match waited.reason.as_str() {
+        "death" => "The character died.".to_owned(),
+        "level" => format!("Reached level {matched}."),
+        "item" => format!("Now {matched}."),
+        "log" => format!("The log said: {matched}"),
+        _ => String::new(),
+    };
+    let relogin = if waited.relogin {
+        " An auto-relogin restarted it on the way."
+    } else {
+        ""
+    };
+    let mut text = [event, ended]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        text = if waited.unknown {
+            no_record
+        } else {
+            format!(
+                "Job {} is still running: call `wait_job` again with this cursor.",
+                waited.job
+            )
+        };
+    } else if waited.unknown {
+        text.push(' ');
+        text.push_str(&no_record);
+    } else if !waited.done {
+        text.push_str(&format!(" Job {} is still running.", waited.job));
+    }
+    format!("{text}{relogin}{logs}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,7 +643,8 @@ mod tests {
         };
         assert_eq!(
             hunt(&started, None),
-            "The hunt (run 4) is still going; `status` shows it, `stop` ends it."
+            "The hunt is still going as job 4: follow it with `wait_job` (job 4, this cursor), or \
+             end it with `stop`."
         );
         let timed_out = RunResult {
             outcome: "timedOut".into(),
@@ -588,5 +696,24 @@ mod tests {
             resumed: false,
         };
         assert_eq!(runs(&[run]), "FarmRep.ts runs (agent's script, job 41)");
+    }
+
+    #[test]
+    fn a_wait_says_what_happened_and_whether_turu_knows_the_job() {
+        let mut waited = crate::jobs::Waited {
+            job: 9,
+            reason: "death".into(),
+            unknown: true,
+            ..Default::default()
+        };
+        let text = super::waited(&waited);
+        assert!(
+            text.contains("died") && text.contains("no record of job 9"),
+            "{text}"
+        );
+        waited.reason = "timeout".into();
+        assert!(super::waited(&waited).starts_with("Turu has no record of job 9"));
+        waited.unknown = false;
+        assert!(super::waited(&waited).contains("still running"));
     }
 }

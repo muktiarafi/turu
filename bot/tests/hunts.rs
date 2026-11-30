@@ -251,7 +251,7 @@ fn a_hunt_checks_its_fields_and_the_lease() {
     for (route, code) in [
         ("/hunt", "missing_parameter"),
         ("/hunt?monster=X&item=Y&count=2", "invalid_parameter"),
-        ("/hunt?monster=X&timeout=500", "invalid_parameter"),
+        ("/hunt?monster=X&timeout=1801", "invalid_parameter"),
         ("/hunt?monster=X&count=lots", "invalid_parameter"),
         ("/hunt?monster=X&temp=maybe", "invalid_parameter"),
         ("/hunt?monster=X&temp=1", "invalid_parameter"),

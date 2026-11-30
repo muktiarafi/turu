@@ -196,7 +196,7 @@ fn execute(hub: &Arc<Hub>, accept: bool, command: RemoteCommand, done: Sender<Co
         let _ = done.send(refuse(403, "this machine doesn't accept commands"));
         return;
     }
-    if !allowed_route(command.post, &command.route) {
+    if !allowed_route(command.post, &command.route, command.body.as_bytes()) {
         let _ = done.send(refuse(403, "not a route the monitor may use"));
         return;
     }

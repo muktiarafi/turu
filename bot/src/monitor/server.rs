@@ -483,7 +483,7 @@ async fn bot_route(
         (false, "/script/options") => {
             forward(hub, &id, false, "/script/options".into(), body).await
         }
-        (true, command) if allowed_route(true, command) => {
+        (true, command) if allowed_route(true, command, &body) => {
             let route = if query.is_empty() {
                 command.to_owned()
             } else {

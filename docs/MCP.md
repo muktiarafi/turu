@@ -7,8 +7,9 @@ map items and drops, buy from shops with gold, bank, equip, use skills and boost
 talks to a running Turu's control API with the **agent token**, so Turu itself decides what the
 agent may do (docs/HEADLESS.md, "Control API").
 
-Running scripts as jobs (long goals: levelling, ranking a class, farming) comes in a later
-milestone (docs/AQW_MCP_PROPOSAL.md).
+For long goals (levelling, ranking a class, a reputation, gold) it runs a script from the scripts
+folder as a job and follows it: the scripts in `agent/` (`LevelTo`, `RankClass`, `FarmRep`,
+`FarmGold`) are made for that.
 
 Botting breaks AQW's rules and gets accounts banned, with or without an AI. Try it on an account
 you can lose.
@@ -94,13 +95,23 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `skills` | `action`: `list` the skill sets, `start` (`class`, `mode`; `equip` puts the class on first), `stop`. |
 | `boosts` | `action`: `status`, `use` (`kind`: Gold, Experience, Reputation, Class; from the inventory: withdraw one from the bank first). |
 | `settings` | `action`: `game`, `set_game`, `cbo`, `set_cbo` (`values`). |
-| `hunt` | `monster`; `map`, `cell` (kill there, else hunt through the map), `item` with `quantity` (and `temp`) or `count`, `timeout` (s, 60; 5 to 120): starts the class's skill set, picks the item up, waits for the end and says what it got. Turu stops it at `timeout`. |
+| `hunt` | `monster`; `map`, `cell` (kill there, else hunt through the map), `item` with `quantity` (and `temp`) or `count`, `timeout` (s, 60; 5 to 1800): starts the class's skill set, picks the item up, waits for the end and says what it got. Turu stops it at `timeout`. A hunt still going when the call's time is up comes back as a job to follow with `wait_job`. |
 | `enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`): a gold enhancement through CoreAdvanced (needs the scripts), then what the item has. |
 | `rest`, `exit_combat` | |
 | `stop` | Stop what the agent started: its run, the skills, the drop grabber, registered quests. Never yours. |
+| `run_script` | `path`, `options` (by name, as `script_info` lists them), `reset_options`, `download`: start a script as a job. Answers `job` and `cursor`; a wrong option starts nothing. |
+| `wait_job` | `job`, `cursor`, `until` (`death`, `level`, `item` with `name` and `quantity`, `log`: text in a log line), `timeout` (s, 130 at most): waits until the job ends or something in `until` happens, then says why, with the new log lines and the next `cursor`. Call it again with that cursor while the job runs. |
+| `job_status` | `job`: running, done (and how it ended), or unknown to Turu (it keeps the last 16 of the agent's runs until it restarts). |
 
-Resources: `turu://status`, `turu://inventory`, and `turu://api` (Turu's script API,
-`bot/js/turu.ts`).
+Resources: `turu://status`, `turu://inventory`, `turu://api` (Turu's script API,
+`bot/js/turu.ts`), and `turu://docs/core` (CoreBots', CoreFarms' and CoreAdvanced's entry points,
+generated in the scripts repository as `core-api.md`).
+
+Prompts: `play_session` (`goal`), `level_to` (`level`), `rank_class` (`class`) and `farm_item`
+(`item`, `quantity`): the play loop, with a goal.
+
+A job's number is Turu's run number, so a client that restarts `turu-mcp` (some do, mid-session)
+finds its jobs again with `job_status` or `wait_job`.
 
 `quest` doesn't load a quest into the game while something runs (the script's quest packets come
 first): ask again once it stops. A call ends after 150 s at most. The first `quest` lookup by name downloads the game's quest data (about 20 MB) when Turu doesn't

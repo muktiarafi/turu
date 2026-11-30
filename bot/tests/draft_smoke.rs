@@ -59,7 +59,31 @@ const DRAFT_OPTIONS: &[(&[&str], &str, &str, &str)] = &[
     (ROSTER, "player5", r#""Wanderer5""#, ROSTER_WHY),
     (ROSTER, "player6", r#""Wanderer6""#, ROSTER_WHY),
     (ROSTER, "player7", r#""Wanderer7""#, ROSTER_WHY),
+    (
+        &["agent/RankClass.ts"],
+        "class",
+        r#""Healer""#,
+        "it fails without a class's name; the fake's player owns Healer",
+    ),
+    (
+        &["agent/FarmRep.ts"],
+        "faction",
+        r#""Good""#,
+        "it fails without a faction's name; Good's farm needs no quest unlocked",
+    ),
+    (
+        &["agent/FarmGold.ts"],
+        "gold",
+        "100000000",
+        "the fake's player has 93 million gold: above it, so the farm runs",
+    ),
 ];
+
+/// The scripts in `agent/` that an AI agent runs through Turu's MCP server
+/// (docs/AQW_MCP_PROPOSAL.md, M4) are read through by hand, not drafts, but run here too:
+/// `DRAFT_FILTER=agent/` runs only them. The fake's player is level 100 with its classes at
+/// rank 10, so `LevelTo` and `RankClass` only reach their "already there" ends here.
+const AGENT_SCRIPTS: &str = "agent";
 
 /// The Lone Wolf ultras (`CoreLoneWolf`).
 const LONE_WOLF: &[&str] = &["ultraslw/"];
@@ -277,7 +301,16 @@ fn drafts() -> Vec<PathBuf> {
     }
     let mut out = Vec::new();
     walk(&repo().join("scripts"), &mut out);
+    if let Ok(entries) = std::fs::read_dir(repo().join("scripts").join(AGENT_SCRIPTS)) {
+        out.extend(
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "ts")),
+        );
+    }
     out.sort();
+    out.dedup();
     out
 }
 

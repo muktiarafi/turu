@@ -105,6 +105,17 @@ fn reply(path: &str) -> (u16, Value) {
             json!({ "run": { "id": 7, "kind": "snippet", "holder": "agent", "what": "hunt" },
                     "cursor": { "log": 3, "news": 9 }, "deadline": 60 }),
         ),
+        "/script/start" => (
+            200,
+            json!({ "path": "/scripts/agent/LevelTo.ts", "status": "[Running]", "running": true,
+                    "scheduler": { "running": false, "summary": "" }, "options": "saved",
+                    "optionsWindow": false, "cursor": { "log": 3, "news": 9 },
+                    "run": { "id": 41, "kind": "script", "holder": "agent", "what": "LevelTo.ts" } }),
+        ),
+        "/scripts/core-docs" => (
+            200,
+            json!({ "commit": "abc123", "text": "# Core libraries\n\n`Farm.experience(level)`\n" }),
+        ),
         // One result for both: each tool reads its own part.
         "/runs/result" => (
             200,
@@ -195,70 +206,219 @@ fn fake_api() -> FakeApi {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
+    // How often each job's result was read, for the jobs that end after some reads.
+    let reads: Reads = Arc::default();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut first = String::new();
-            reader.read_line(&mut first).unwrap();
-            let mut authorized = false;
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                let lower = line.to_ascii_lowercase();
-                if lower.starts_with("authorization:") {
-                    authorized = line.trim().ends_with(&format!("Bearer {TOKEN}"));
-                }
-                if let Some(n) = lower.strip_prefix("content-length:") {
-                    length = n.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let mut target = first.split(' ').nth(1).unwrap_or("/").to_owned();
-            let path = target.split('?').next().unwrap_or("/").to_owned();
-            // A call is recorded with its method and arguments.
-            if path == "/call" {
-                target = format!(
-                    "/call {} {}",
-                    body["method"].as_str().unwrap_or_default(),
-                    body["args"]
-                );
-            }
-            log.lock().unwrap().push(target.clone());
-            let path = path.as_str();
-            let (status, body) = if !authorized {
-                (
-                    401,
-                    json!({ "error": "wrong token", "code": "unauthorized" }),
-                )
-            } else if target.contains("id=9999") {
-                (
-                    409,
-                    json!({ "error": "the agent's last run failed quickly", "code": "backing_off", "retryAfter": 30 }),
-                )
-            } else if target.contains("item=Ghost") {
-                (200, json!({ "missing": ["Ghost Blade"] }))
-            } else if path == "/call" {
-                call_reply(&body)
-            } else {
-                reply(path)
-            };
-            let body = body.to_string();
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let mut rest = Vec::new();
-            let _ = reader.read_to_end(&mut rest);
+            let Ok(stream) = stream else { continue };
+            let log = log.clone();
+            // Each on its own thread: a stream held open doesn't hold the others up.
+            let reads = reads.clone();
+            std::thread::spawn(move || serve(stream, &log, &reads));
         }
     });
     FakeApi { base, asked }
+}
+
+/// One request of the fake control API.
+/// How often each job's `/runs/result` was read (this fake's own).
+type Reads = Arc<Mutex<std::collections::HashMap<u64, usize>>>;
+
+fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Reads) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    let mut authorized = false;
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("authorization:") {
+            authorized = line.trim().ends_with(&format!("Bearer {TOKEN}"));
+        }
+        if let Some(n) = lower.strip_prefix("content-length:") {
+            length = n.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let mut target = first.split(' ').nth(1).unwrap_or("/").to_owned();
+    let path = target.split('?').next().unwrap_or("/").to_owned();
+    // A call is recorded with its method and arguments.
+    if path == "/call" {
+        target = format!(
+            "/call {} {}",
+            body["method"].as_str().unwrap_or_default(),
+            body["args"]
+        );
+    }
+    // The JSON start is recorded with its body.
+    if path == "/script/start" && !body.is_null() {
+        log.lock().unwrap().push(format!("{target} {body}"));
+    } else {
+        log.lock().unwrap().push(target.clone());
+    }
+    let path = path.as_str();
+    let (status, body) = if !authorized {
+        (
+            401,
+            json!({ "error": "wrong token", "code": "unauthorized" }),
+        )
+    } else if target.contains("id=9999") {
+        (
+            409,
+            json!({ "error": "the agent's last run failed quickly", "code": "backing_off", "retryAfter": 30 }),
+        )
+    } else if target.contains("item=Ghost") {
+        (200, json!({ "missing": ["Ghost Blade"] }))
+    } else if path == "/events" {
+        let frames = events(&target);
+        if let Some(frames) = frames.strip_suffix(HOLD) {
+            // Chunked and left open for 5 s, as Turu's stream is.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{frames}\r\n",
+                frames.len()
+            );
+            let _ = stream.flush();
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            return;
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{frames}",
+            frames.len()
+        );
+        return;
+    } else if path == "/runs/result" {
+        run_result(&target, reads)
+    } else if path == "/call" {
+        call_reply(&body)
+    } else {
+        reply(path)
+    };
+    let body = body.to_string();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut rest = Vec::new();
+    let _ = reader.read_to_end(&mut rest);
+}
+
+/// `/runs/result` by job: 7 (the hunt and the enhance), 41 (`run_script`'s, finished), 50 (a
+/// hunt still going), 51 to 53 (ending after some reads), else none kept.
+fn run_result(target: &str, reads: &Reads) -> (u16, Value) {
+    let id = target
+        .split(['?', '&'])
+        .find_map(|p| p.strip_prefix("id="))
+        .and_then(|id| id.parse::<u64>().ok())
+        .unwrap_or_default();
+    let read = {
+        let mut reads = reads.lock().unwrap();
+        let n = reads.entry(id).or_default();
+        *n += 1;
+        *n
+    };
+    // Jobs 51 and 52 run until their third read (`wait_job` reads twice before it follows the
+    // events: once more when the job isn't among the runs); 53 ends just after its first.
+    let running = match id {
+        51 | 52 => read <= 2,
+        53 => read <= 1,
+        _ => false,
+    };
+    match id {
+        7 => reply("/runs/result"),
+        // A hunt still going: noted, not done.
+        50 => (
+            200,
+            json!({ "runId": 50, "kind": "snippet", "what": "hunt", "done": false }),
+        ),
+        51..=53 if running => (
+            200,
+            json!({ "runId": id, "kind": "script", "what": "LevelTo.ts", "done": false }),
+        ),
+        41 | 51..=53 => (
+            200,
+            json!({ "runId": id, "kind": "script", "what": "LevelTo.ts", "done": true,
+                    "outcome": "finished", "logs": [] }),
+        ),
+        _ => (
+            404,
+            json!({ "error": "no result is kept for that run", "code": "no_result" }),
+        ),
+    }
+}
+
+/// Marks frames to send before holding the stream open, as Turu's is ([`serve`]).
+const HOLD: &str = "\u{0}hold";
+
+/// `/events` from a cursor: `since_news` picks what the stream carries, then it closes (an
+/// unknown cursor holds it open two seconds with only a keep-alive).
+fn events(target: &str) -> String {
+    let news = target
+        .split(['?', '&'])
+        .find_map(|p| p.strip_prefix("since_news="))
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or_default();
+    let frame = |event: &str, data: Value| format!("event: {event}\ndata: {data}\n\n");
+    let log = |line: u64, text: &str| {
+        frame(
+            "log",
+            json!({ "type": "script", "line": line, "time": "2026-11-30T10:00:00+00:00", "text": text }),
+        )
+    };
+    match news {
+        // A web monitor event counts its own `seq`: not the news cursor's.
+        100 => {
+            log(3, "Killing Frogzard")
+                + &frame(
+                    "event",
+                    json!({ "seq": 999, "at": 1, "kind": "info", "text": "x" }),
+                )
+                + &frame("death", json!({ "seq": 100, "at": 1 }))
+        }
+        200 => {
+            log(3, "Level 40 reached")
+                + &frame(
+                    "run",
+                    json!({ "seq": 200, "at": 1, "runId": 51, "kind": "script", "holder": "agent",
+                            "what": "LevelTo.ts", "state": "ended", "outcome": "finished" }),
+                )
+        }
+        300 => {
+            frame(
+                "run",
+                json!({ "seq": 300, "at": 1, "runId": 50, "kind": "script", "holder": "agent",
+                    "what": "LevelTo.ts", "state": "suspended" }),
+            ) + &frame(
+                "level",
+                json!({ "seq": 301, "at": 1, "level": 41, "expToLevel": 9 }),
+            )
+        }
+        400 => frame(
+            "item",
+            json!({ "seq": 400, "at": 1, "id": 3, "name": "Frog Leg", "quantityNow": 5,
+                    "temp": false, "bank": false }),
+        ),
+        500 => log(7, "Rank 10 reached for Necromancer"),
+        // As Turu does, the stream stays open after the gap.
+        700 => {
+            frame(
+                "gap",
+                json!({ "what": "news", "from": 700, "resumeAt": 750 }),
+            ) + HOLD
+        }
+        _ => {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            ": keep-alive\n\n".into()
+        }
+    }
 }
 
 struct Client {
@@ -266,6 +426,8 @@ struct Client {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next: u64,
+    /// The notifications that came while waiting for answers.
+    notifications: Vec<Value>,
 }
 
 impl Client {
@@ -294,6 +456,7 @@ impl Client {
             stdin,
             stdout,
             next: 0,
+            notifications: Vec::new(),
         }
     }
 
@@ -340,6 +503,9 @@ impl Client {
             if message["id"] == json!(id) {
                 assert!(message.get("error").is_none(), "{message}");
                 return message["result"].clone();
+            }
+            if message.get("id").is_none() {
+                self.notifications.push(message);
             }
         }
     }
@@ -392,18 +558,21 @@ fn every_tool_and_resource_answers_summary_first() {
             "get_map_item",
             "hunt",
             "inventory",
+            "job_status",
             "logs",
             "map_info",
             "move_to",
             "quest",
             "quests",
             "rest",
+            "run_script",
             "script_info",
             "settings",
             "shop",
             "skills",
             "status",
-            "stop"
+            "stop",
+            "wait_job"
         ]
     );
 
@@ -468,7 +637,7 @@ fn every_tool_and_resource_answers_summary_first() {
     }
 
     let resources = client.request("resources/list", json!({}));
-    assert_eq!(resources["resources"].as_array().unwrap().len(), 3);
+    assert_eq!(resources["resources"].as_array().unwrap().len(), 4);
     for uri in ["turu://status", "turu://inventory", "turu://api"] {
         let read = client.request("resources/read", json!({ "uri": uri }));
         let text = read["contents"][0]["text"].as_str().unwrap();
@@ -864,4 +1033,232 @@ fn the_act_tools_send_their_routes_and_calls() {
         .filter(|a| *a == "/call map.getMapItem [4]")
         .count();
     assert_eq!(maps, 3);
+}
+
+/// Jobs: `run_script` sends the JSON start and answers the job and its cursor; `wait_job` returns
+/// on each ending (the job's end, a death, a level, an item count, a log line), at its timeout,
+/// at once for a job that ended before the wait (from the cursor), and after a gap by asking;
+/// a fresh `turu-mcp` finds a job by its number.
+#[test]
+fn jobs_start_wait_and_are_found_again() {
+    let api = fake_api();
+    let mut client = Client::start(&api.base, Some(TOKEN));
+    let (started, error) = client.tool(
+        "run_script",
+        json!({ "path": "agent/LevelTo.ts", "options": { "level": 40 }, "download": true,
+                "reset_options": true }),
+    );
+    assert!(!error, "{started}");
+    assert_eq!(
+        (&started["job"], &started["cursor"]["news"]),
+        (&json!(41), &json!(9))
+    );
+    assert!(
+        started["summary"].as_str().unwrap().contains("as job 41"),
+        "{started}"
+    );
+    let sent = api.asked.lock().unwrap().clone();
+    let start = sent
+        .iter()
+        .find(|a| a.starts_with("/script/start "))
+        .expect("the JSON form, with no query");
+    let body: Value = serde_json::from_str(start.trim_start_matches("/script/start ")).unwrap();
+    assert_eq!(
+        body,
+        json!({ "path": "agent/LevelTo.ts", "options": { "level": 40 }, "download": true,
+                "resetOptions": true })
+    );
+
+    let wait = |client: &mut Client, args: Value| {
+        let (waited, error) = client.tool("wait_job", args);
+        assert!(!error, "{waited}");
+        waited
+    };
+    // Ended before the wait began: answered at once.
+    let waited = wait(
+        &mut client,
+        json!({ "job": 41, "cursor": { "log": 3, "news": 9 } }),
+    );
+    assert_eq!(
+        (&waited["done"], &waited["reason"]),
+        (&json!(true), &json!("ended"))
+    );
+    assert!(
+        waited["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Job 41 finished"),
+        "{waited}"
+    );
+
+    let cursor = |news: u64| json!({ "log": 3, "news": news });
+    // With a progress token, the new log lines come as progress too.
+    let result = client.request(
+        "tools/call",
+        json!({ "name": "wait_job", "_meta": { "progressToken": "p1" },
+                "arguments": { "job": 50, "cursor": cursor(100), "until": { "death": true } } }),
+    );
+    let waited: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        client
+            .notifications
+            .iter()
+            .any(|n| n["method"] == "notifications/progress"
+                && n["params"]["progressToken"] == "p1"
+                && n["params"]["message"] == "Killing Frogzard"),
+        "{:?}",
+        client.notifications
+    );
+    assert_eq!(
+        (&waited["reason"], &waited["done"]),
+        (&json!("death"), &json!(false))
+    );
+    assert_eq!(waited["newLogs"], json!(["Killing Frogzard"]));
+    assert_eq!(waited["cursor"], json!({ "log": 4, "news": 101 }));
+    assert!(
+        waited["summary"].as_str().unwrap().contains("died"),
+        "{waited}"
+    );
+
+    // The job's `run` frame ends the wait; its result is read after.
+    let waited = wait(&mut client, json!({ "job": 51, "cursor": cursor(200) }));
+    assert_eq!(
+        (&waited["reason"], &waited["done"]),
+        (&json!("ended"), &json!(true))
+    );
+    assert_eq!(waited["result"]["outcome"], "finished");
+    assert_eq!(waited["newLogs"], json!(["Level 40 reached"]));
+    assert_eq!(waited["cursor"]["news"], 201);
+
+    let waited = wait(
+        &mut client,
+        json!({ "job": 50, "cursor": cursor(300), "until": { "level": 41 } }),
+    );
+    assert_eq!(
+        (&waited["reason"], &waited["matched"]),
+        (&json!("level"), &json!("41"))
+    );
+    assert_eq!(waited["relogin"], true, "a suspended frame isn't an end");
+
+    let waited = wait(
+        &mut client,
+        json!({ "job": 50, "cursor": cursor(400),
+                "until": { "item": { "name": "frog leg", "quantity": 5 } } }),
+    );
+    assert_eq!(waited["reason"], "item");
+    assert_eq!(waited["itemQuantity"], 0, "re-read after the wait");
+
+    let waited = wait(
+        &mut client,
+        json!({ "job": 50, "cursor": cursor(500), "until": { "log": "RANK 10" } }),
+    );
+    assert_eq!(waited["reason"], "log");
+    assert_eq!(waited["matched"], "Rank 10 reached for Necromancer");
+
+    // A gap on a stream left open: the end is asked for at once, and the cursor resumes where
+    // Turu said.
+    let asked_at = std::time::Instant::now();
+    let waited = wait(&mut client, json!({ "job": 52, "cursor": cursor(700) }));
+    assert_eq!(
+        (&waited["gap"], &waited["done"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(waited["cursor"]["news"], 750);
+    assert!(
+        asked_at.elapsed() < std::time::Duration::from_secs(4),
+        "it waited out the stream"
+    );
+
+    let waited = wait(
+        &mut client,
+        json!({ "job": 50, "cursor": cursor(600), "timeout": 1 }),
+    );
+    assert_eq!(
+        (&waited["reason"], &waited["done"]),
+        (&json!("timeout"), &json!(false))
+    );
+    assert!(
+        waited["summary"]
+            .as_str()
+            .unwrap()
+            .contains("still running"),
+        "{waited}"
+    );
+
+    // Unknown without a cursor: said so at once; with one, after its replay, not "still running".
+    let (unknown, _) = client.tool("wait_job", json!({ "job": 60 }));
+    assert_eq!(unknown["state"], "unknown");
+    let waited = wait(&mut client, json!({ "job": 60, "cursor": cursor(600) }));
+    assert_eq!(waited["unknown"], true, "{waited}");
+    assert!(
+        waited["summary"].as_str().unwrap().contains("no record"),
+        "{waited}"
+    );
+    let (_, error) = client.tool(
+        "wait_job",
+        json!({ "job": 50, "until": { "item": { "name": " ", "quantity": 1 } } }),
+    );
+    assert!(error);
+    let (_, error) = client.tool("wait_job", json!({ "job": 50, "until": { "log": "" } }));
+    assert!(error);
+
+    // Another turu-mcp (a client restarts it mid-session) finds the job by its number.
+    drop(client);
+    let mut fresh = Client::start(&api.base, Some(TOKEN));
+    let (state, _) = fresh.tool("job_status", json!({ "job": 41 }));
+    assert_eq!(state["state"], "done");
+    assert!(
+        state["summary"].as_str().unwrap().contains("finished"),
+        "{state}"
+    );
+    let (state, _) = fresh.tool("job_status", json!({ "job": 60 }));
+    assert_eq!(state["state"], "unknown");
+    // Ended between the result's read and the runs': the result is read again, waited for.
+    let (state, _) = fresh.tool("job_status", json!({ "job": 53 }));
+    assert_eq!(state["state"], "done", "{state}");
+    assert!(
+        api.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a == "/runs/result?id=53&wait=5"),
+        "the second read waits"
+    );
+}
+
+/// `turu://docs/core` comes from the control API; the prompts list and fill in their arguments.
+#[test]
+fn the_core_docs_and_the_prompts() {
+    let api = fake_api();
+    let mut client = Client::start(&api.base, Some(TOKEN));
+    let read = client.request("resources/read", json!({ "uri": "turu://docs/core" }));
+    assert_eq!(read["contents"][0]["mimeType"], "text/markdown");
+    assert!(
+        read["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Farm.experience"),
+        "{read}"
+    );
+    let prompts = client.request("prompts/list", json!({}));
+    let names: Vec<&str> = prompts["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["play_session", "level_to", "rank_class", "farm_item"]
+    );
+    let prompt = client.request(
+        "prompts/get",
+        json!({ "name": "rank_class", "arguments": { "class": "Necromancer" } }),
+    );
+    let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("agent/RankClass.ts") && text.contains("Necromancer"),
+        "{text}"
+    );
 }
