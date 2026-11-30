@@ -83,6 +83,12 @@ impl Paths {
         self.root.join("agent.json")
     }
 
+    /// Scripts the engine writes for the agent's runs (`routines::enhance`), deleted when each
+    /// ends.
+    pub fn agent_runs_dir(&self) -> PathBuf {
+        self.root.join("agent-runs")
+    }
+
     /// The web monitor's access key (`monitor::server`), readable by you only.
     pub fn monitor_key_file(&self) -> PathBuf {
         self.root.join("monitor-key")

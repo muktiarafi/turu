@@ -3,6 +3,7 @@
 mod loader;
 pub mod options;
 mod runtime;
+pub mod snippet;
 pub mod transpile;
 
 use crate::Bot;
@@ -23,7 +24,7 @@ use std::time::Duration;
 pub const FORCE_STOP_AFTER: Duration = Duration::from_millis(1500);
 
 pub use loader::normalize;
-pub use runtime::RunError;
+pub use runtime::{RunError, SnippetValue};
 
 /// Finds a script given on the command line, to the control API or in a playlist: absolute, or
 /// relative to the scripts folder (else to the working folder), `.ts` optional.
@@ -276,6 +277,16 @@ impl ScriptManager {
         self.snippet.load(Ordering::Acquire)
     }
 
+    /// [`Self::is_running`] with the ordering the run starts pair on (SeqCst).
+    pub(crate) fn is_running_strict(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// [`Self::is_snippet_running`] with the ordering the run starts pair on (SeqCst).
+    pub(crate) fn is_snippet_running_strict(&self) -> bool {
+        self.snippet.load(Ordering::SeqCst)
+    }
+
     /// "Load Script": remembers the file and reads its options (`scriptOptions`) with their saved
     /// values. The script is compiled on Start.
     pub fn load(&self, path: &Path) {
@@ -318,6 +329,28 @@ impl ScriptManager {
     pub fn last_end(&self) -> (u64, Option<RunEnd>) {
         let end = self.last_end.lock().clone();
         (self.ended.load(Ordering::Acquire), end)
+    }
+
+    /// Loads `path` with `options` already read, answering what was loaded: in one step, so
+    /// nothing loaded in between is lost.
+    fn swap_loaded(&self, path: Option<PathBuf>, options: ScriptOptionsState) -> LoadedBefore {
+        let mut loaded = self.loaded.lock();
+        let before_options = std::mem::replace(&mut *self.options.lock(), options);
+        LoadedBefore {
+            path: std::mem::replace(&mut *loaded, path),
+            options: before_options,
+        }
+    }
+
+    /// Loads `before` again if `path` is still loaded (no one loaded another meanwhile). The
+    /// caller sets the status.
+    fn swap_loaded_if(&self, path: &Path, before: LoadedBefore) {
+        let mut loaded = self.loaded.lock();
+        if loaded.as_deref() != Some(path) {
+            return;
+        }
+        *self.options.lock() = before.options;
+        *loaded = before.path;
     }
 
     /// The loaded script's options (a copy: the window edits its own).
@@ -595,20 +628,20 @@ impl ScriptManager {
 
 /// "Start Script": runs the loaded script on a new "Script Thread".
 pub fn start(bot: &Arc<Bot>) -> Result<(), String> {
-    start_with(bot, false, crate::runs::Holder::User, None).map(drop)
+    start_with(bot, false, crate::runs::Holder::User, None, None).map(drop)
 }
 
 /// Starts the script without showing the Script Options window (VibeSkua `SilentConfig`): for
 /// runs nobody is there to answer it, such as the HTTP API, auto-relogin and the Scheduler.
 pub fn start_silent(bot: &Arc<Bot>) -> Result<(), String> {
-    start_with(bot, true, crate::runs::Holder::User, None).map(drop)
+    start_with(bot, true, crate::runs::Holder::User, None, None).map(drop)
 }
 
 /// The auto-relogin's restart: [`start_silent`], resuming run `resume` (the run the relogin
 /// suspended, with its number and holder) when given: refused, starting nothing, if that run
 /// isn't suspended any more for the loaded script. Without it, a new run of the user's.
 pub fn restart_after_relogin(bot: &Arc<Bot>, resume: Option<u64>) -> Result<(), String> {
-    start_with(bot, true, crate::runs::Holder::User, resume).map(drop)
+    start_with(bot, true, crate::runs::Holder::User, resume, None).map(drop)
 }
 
 /// [`start`] (or [`start_silent`] with `silent`) for `holder`: answers the run it started.
@@ -617,7 +650,45 @@ pub fn start_as(
     silent: bool,
     holder: crate::runs::Holder,
 ) -> Result<crate::runs::Run, String> {
-    start_with(bot, silent, holder, None)
+    start_with(bot, silent, holder, None, None)
+}
+
+/// A script the engine wrote for one run (the agent's `/enhance`): loaded only while it runs,
+/// then the script loaded before is loaded again (unless someone loaded another meanwhile) and
+/// the file deleted. Its run keeps a [`turu_api_types::RunResult`].
+pub struct Generated {
+    pub path: PathBuf,
+    /// Reads what the run got once it ended (off the script thread's Stop), given how it ended:
+    /// fills in the result.
+    pub after: GeneratedAfter,
+}
+
+/// [`Generated::after`].
+pub type GeneratedAfter =
+    Box<dyn FnOnce(&Arc<Bot>, &crate::journal::RunEnd, &mut turu_api_types::RunResult) + Send>;
+
+/// Whether `path` is a script the engine wrote for one run ([`Generated`]): an auto-relogin
+/// doesn't start one again.
+pub fn is_generated(bot: &Bot, path: &Path) -> bool {
+    path.starts_with(normalize(
+        &std::path::absolute(bot.paths.agent_runs_dir()).unwrap_or(bot.paths.agent_runs_dir()),
+    ))
+}
+
+/// What was loaded before a [`Generated`] script, to load again.
+struct LoadedBefore {
+    path: Option<PathBuf>,
+    options: ScriptOptionsState,
+}
+
+/// Starts `generated` as a script run for `holder`, silently: refused, loading nothing, while a
+/// script, a snippet or Auto runs. Not noted among the recent scripts.
+pub fn start_generated(
+    bot: &Arc<Bot>,
+    generated: Generated,
+    holder: crate::runs::Holder,
+) -> Result<crate::runs::Run, String> {
+    start_with(bot, true, holder, None, Some(generated))
 }
 
 fn start_with(
@@ -625,8 +696,13 @@ fn start_with(
     silent: bool,
     holder: crate::runs::Holder,
     resume: Option<u64>,
+    generated: Option<Generated>,
 ) -> Result<crate::runs::Run, String> {
-    let Some(path) = bot.scripts.loaded() else {
+    let Some(path) = generated
+        .as_ref()
+        .map(|g| normalize(&std::path::absolute(&g.path).unwrap_or(g.path.clone())))
+        .or_else(|| bot.scripts.loaded())
+    else {
         return Err("No script loaded".into());
     };
     // SeqCst with `run_snippet`'s swap: each sets its flag and then reads the other's.
@@ -637,6 +713,20 @@ fn start_with(
         bot.scripts.running.store(false, Ordering::Release);
         return Err("A Console snippet is running".into());
     }
+    // The engine's own scripts don't run beside Auto either (the user's keep today's rule).
+    if generated.is_some() && bot.auto.running.load(Ordering::SeqCst) {
+        bot.scripts.running.store(false, Ordering::Release);
+        return Err("Auto Attack or Hunt is running".into());
+    }
+    // Loaded once the start is ours, so a refused start loads nothing; what was loaded comes back
+    // when it ends.
+    let generated = generated.map(|g| {
+        // The engine's own script declares no options.
+        let before = bot
+            .scripts
+            .swap_loaded(Some(path.clone()), ScriptOptionsState::NoOptions);
+        (g, before)
+    });
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -645,6 +735,7 @@ fn start_with(
     let start = crate::runs::Start {
         path: Some(&path),
         resume,
+        keeps_result: generated.is_some(),
         ..crate::runs::Start::new(crate::journal::RunKind::Script, Some(&name), holder)
     };
     if resume.is_some_and(|id| !bot.runs.can_resume(id, Some(&path))) {
@@ -657,6 +748,7 @@ fn start_with(
         bot.scripts.running.store(false, Ordering::Release);
         return Err("the run to resume ended during the re-login".into());
     };
+    let run_id = run.id;
     bot.scripts.silent.store(silent, Ordering::Release);
     bot.scripts.unshown_noted.store(false, Ordering::Release);
     bot.scripts.reached_main.store(false, Ordering::Release);
@@ -666,9 +758,14 @@ fn start_with(
     // VibeSkua sends `ScriptStartedMessage` just before the thread starts, so a script that ends
     // at once can't log its stop first (Notification Center).
     bot.notifications.script_started(Some(&path));
-    crate::quick_scripts::update(&bot.paths.quick_scripts_file(), |lists| {
-        lists.note_started(&path)
-    });
+    if generated.is_none() {
+        crate::quick_scripts::update(&bot.paths.quick_scripts_file(), |lists| {
+            lists.note_started(&path)
+        });
+    }
+    // Shared with the spawn's failure below, which must put things back too.
+    let generated = Arc::new(Mutex::new(generated));
+    let thread_generated = generated.clone();
     let thread_bot = bot.clone();
     // On a virtual clock (tests): counted from the spawn, so time can't jump before it runs.
     let participant = bot.control.participate_for_new_thread();
@@ -690,24 +787,81 @@ fn start_with(
             });
             let run_started = std::time::Instant::now();
             bot.state.lock().stats.started = Some(run_started);
-            let result = match bot.scripts.preconfigure(&bot) {
-                Ok(()) => runtime::run(&bot, &path),
+            let generated = thread_generated.lock().take();
+            // The engine's own script has no options to ask for.
+            let configured = if generated.is_some() {
+                Ok(())
+            } else {
+                bot.scripts.preconfigure(&bot)
+            };
+            // A panic fails the run instead of leaving the bot held.
+            let result = match configured {
+                Ok(()) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    runtime::run(&bot, &path)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(runtime::RunError::Failed(
+                        "the script's thread panicked".into(),
+                    ))
+                }),
                 Err(_) => Err(runtime::RunError::Stopped),
             };
             mark_script_thread(false);
-            finish(&bot, &name, &path, run_started, result);
+            finish(
+                &bot,
+                &name,
+                &path,
+                run_started,
+                result,
+                generated.map(|g| (run_id, g)),
+            );
         })
         .map_err(|e| {
-            crate::runs::ended(
-                bot,
-                crate::journal::RunKind::Script,
-                &crate::journal::RunEnd::failed(&e.to_string()),
-            );
+            let end = crate::journal::RunEnd::failed(&e.to_string());
+            let generated = generated.lock().take();
+            // Put back while the start is still held, so no other start sees the enhancer.
+            let generated = generated.map(|(generated, before)| {
+                put_back(bot, &generated.path, before);
+            });
+            bot.scripts.set_status(if bot.scripts.loaded().is_some() {
+                ScriptStatus::Loaded
+            } else {
+                ScriptStatus::Empty
+            });
+            crate::runs::ended(bot, crate::journal::RunKind::Script, &end);
             bot.scripts.running.store(false, Ordering::Release);
             bot.notifications.script_stopped(None);
+            if generated.is_some() {
+                bot.runs.put_result(generated_result(run_id, &end));
+            }
             e.to_string()
         })?;
     Ok(run)
+}
+
+/// A [`Generated`] run's result before its own part: how it ended.
+fn generated_result(run_id: u64, end: &crate::journal::RunEnd) -> turu_api_types::RunResult {
+    let (outcome, error) = match end {
+        crate::journal::RunEnd::Finished => ("finished", None),
+        crate::journal::RunEnd::TimedOut => ("timedOut", None),
+        crate::journal::RunEnd::Failed(e) => ("failed", Some(e.clone())),
+        crate::journal::RunEnd::Stopped | crate::journal::RunEnd::Relogin => ("stopped", None),
+    };
+    turu_api_types::RunResult {
+        run_id,
+        kind: crate::journal::RunKind::Script.name().into(),
+        outcome: outcome.into(),
+        error,
+        ..Default::default()
+    }
+}
+
+/// Loads what was loaded before a [`Generated`] script again, unless someone loaded another
+/// meanwhile, and deletes the generated file.
+fn put_back(bot: &Bot, path: &Path, before: LoadedBefore) {
+    let path = normalize(&std::path::absolute(path).unwrap_or(path.into()));
+    bot.scripts.swap_loaded_if(&path, before);
+    let _ = std::fs::remove_file(&path);
 }
 
 /// On the tape being recorded: which script started, where it is under the scripts folder (not
@@ -783,7 +937,8 @@ pub fn run_snippet(
     mark_script_thread(true);
     let result = transpile::transpile_snippet(source)
         .map_err(RunError::Failed)
-        .and_then(|js| runtime::run_snippet(bot, &js, Arc::new(on_log)));
+        .and_then(|js| runtime::run_snippet(bot, &js, Arc::new(on_log)))
+        .map(|value| value.display);
     mark_script_thread(false);
     let end = match &result {
         Ok(_) => crate::journal::RunEnd::Finished,
@@ -835,6 +990,7 @@ fn finish(
     path: &Path,
     run_started: std::time::Instant,
     result: Result<(), runtime::RunError>,
+    generated: Option<(u64, (Generated, LoadedBefore))>,
 ) {
     let finished = result.is_ok();
     if let Some(tape) = bot.flash.tape.get() {
@@ -844,16 +1000,7 @@ fn finish(
             serde_json::json!({ "finished": finished, "error": error }),
         );
     }
-    bot.skills.stop();
-    // VibeSkua `ScriptCombat.ScriptStopped` (the counter handler itself stays on).
-    bot.combat.set_stop_attacking(false);
-    bot.drops.stop();
-    bot.boosts.reset();
-    bot.quests.unregister_all();
-    bot.handlers.clear();
-    bot.army.release_all();
-    bot.options.write().reset_after_script();
-    bot.state.lock().options_applied.restore_world();
+    clean_up_after_run(bot);
     use crate::monitor::EventKind;
     let mut error = None;
     let status = match result {
@@ -881,11 +1028,34 @@ fn finish(
     };
     let end = match &error {
         None if finished => crate::journal::RunEnd::Finished,
+        // The engine's own script isn't suspended for a relogin: its file is deleted below, and
+        // the relogin doesn't start it again (`servers::restart_script`).
+        None if generated.is_some() => crate::journal::RunEnd::Stopped,
         None => crate::journal::RunEnd::script_stopped(bot),
         Some(message) => crate::journal::RunEnd::failed(message),
     };
     bot.control.reset();
     bot.scripts.set_status(status);
+    // The engine's own script: what it got, read before the run ends (so the bot is still the
+    // run's), and what was loaded before loaded again.
+    let generated = generated.map(|(run_id, (generated, before))| {
+        let mut result = generated_result(run_id, &end);
+        let after = generated.after;
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            after(bot, &end, &mut result);
+        }));
+        if read.is_err() {
+            bot.log("Reading what the engine's script got failed");
+        }
+        put_back(bot, &generated.path, before);
+        // The restored script's own state, not the enhancer's.
+        bot.scripts.set_status(if bot.scripts.loaded().is_some() {
+            ScriptStatus::Loaded
+        } else {
+            ScriptStatus::Empty
+        });
+        result
+    });
     crate::runs::ended(bot, crate::journal::RunKind::Script, &end);
     *bot.scripts.last_end.lock() = Some(RunEnd {
         script: path.to_owned(),
@@ -895,18 +1065,46 @@ fn finish(
         ran: run_started.elapsed(),
         ended: chrono::Local::now(),
     });
+    if generated.is_some() {
+        // A Stop that came while its result was read must not outlive the run.
+        bot.control.reset();
+    }
     bot.scripts.running.store(false, Ordering::Release);
     bot.scripts.ended.fetch_add(1, Ordering::AcqRel);
     bot.events.emit(crate::events::BotEvent::ScriptStopped);
-    let script = bot
-        .scripts
-        .loaded()
-        .map_or_else(String::new, |p| script_stem(&p));
+    // The engine's own script is unloaded by now: named by its file, as when it started.
+    let script = if generated.is_some() {
+        script_stem(path)
+    } else {
+        bot.scripts
+            .loaded()
+            .map_or_else(String::new, |p| script_stem(&p))
+    };
     bot.webhooks.send(Notice::ScriptStopped {
         script,
         error,
         quiet: false,
     });
+    // Last: whoever sees the result done finds the bot free.
+    if let Some(result) = generated {
+        bot.runs.put_result(result);
+    }
+}
+
+/// What a script's end stops and sets back (VibeSkua: ScriptStopping/Stopped), also after the
+/// agent's snippets: the skill timer, the drop grabber, boosts, registered quests, the script's
+/// handlers and Army locks, and the options a script may change.
+pub(crate) fn clean_up_after_run(bot: &Bot) {
+    bot.skills.stop();
+    // VibeSkua `ScriptCombat.ScriptStopped` (the counter handler itself stays on).
+    bot.combat.set_stop_attacking(false);
+    bot.drops.stop();
+    bot.boosts.reset();
+    bot.quests.unregister_all();
+    bot.handlers.clear();
+    bot.army.release_all();
+    bot.options.write().reset_after_script();
+    bot.state.lock().options_applied.restore_world();
 }
 
 /// The script's name as the webhooks show it (VibeSkua: the file name without extension).

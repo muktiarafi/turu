@@ -31,7 +31,7 @@ impl AutoMode {
 /// Whether Auto Attack/Hunt runs (VibeSkua `IsRunning`).
 #[derive(Default)]
 pub struct AutoState {
-    running: AtomicBool,
+    pub(crate) running: AtomicBool,
     hunting: AtomicBool,
     /// VibeSkua `_target`: kept between runs, so a hunt started during a counter attack
     /// (`StopAttacking`) goes after the previous run's target.
@@ -86,7 +86,14 @@ pub fn start_as(
     class_mode: String,
     map_ids: Vec<i64>,
 ) -> Option<crate::runs::Run> {
-    if bot.auto.running.swap(true, Ordering::AcqRel) {
+    // SeqCst with the snippet runs' and the engine's scripts' starts (`script::snippet::start`,
+    // `script::start_generated`): each sets its flag, then reads the others', so the agent's hunt
+    // or enhance and Auto never run together.
+    if bot.auto.running.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    if bot.scripts.is_snippet_running_strict() || bot.scripts.is_running_strict() {
+        bot.auto.running.store(false, Ordering::Release);
         return None;
     }
     bot.auto

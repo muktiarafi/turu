@@ -299,6 +299,9 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
 | `POST /auto/attack`, `/auto/hunt`, `/auto/stop` | `class`, `mode` (Base), `maps` | Auto Attack / Hunt. |
+| `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 120) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
+| `POST /enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`) | Enhance one inventory item with a gold enhancement through CoreAdvanced's enhancer (the scripts' `core/`; `no_script` without them), as a script run, even with CoreBots Options' DisableAutoEnhance on; the script loaded before is loaded again afterwards. Answers `run` and `cursor`; the end is at `/runs/result`. |
+| `GET /runs/result` | `id`, `wait` (s, at most 30) | How a `/hunt` or `/enhance` run ended (the last 16): `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, `logs`, and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (level and pattern before and after, `enhanced`). 404 `no_result` for other runs. |
 | `GET /scheduler` | | The playlist. |
 | `POST /scheduler/add`, `/remove`, `/move`, `/rename`, `/clear` | `path`; `id`; `id`, `by` (-1, 1); `id`, `name` | Edit it. |
 | `POST /scheduler/load`, `/scheduler/save` | `path`, or the playlist as the body for load | Load / save a playlist file. |
@@ -319,8 +322,8 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   reads (`/character`, `/inventory`, `/map`, `/quests`, `/quests/data`, `/scripts/search`,
   `/scripts/info`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
   `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
-  `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/stop`,
-  `/tabs`, `GET /shop`, `GET /skills` and `POST /call`. The reads answer any time, a paused
+  `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/hunt`,
+  `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills` and `POST /call`. The reads answer any time, a paused
   script's included; `POST /cbo` and `/scripts/info?download=1` (it writes scripts) are changes.
   A `/call` is a read or a change by its method (the list marks which). Anything else answers 403 `not_allowed`, and
   so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
@@ -346,6 +349,11 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
 - **Boosts and banking.** It uses only boosts of the inventory (`boosts.useBoost` refuses any
   other item: the game's `serverUseItem` uses whatever it's given), looks for them in the
   inventory only, and banks at most 20 misc AC items a call.
+- **Its hunts and enhances.** `/hunt` and `/enhance` are runs whose code Turu writes from their
+  fields; the agent can't send code of its own. A hunt that names a map counts as a join for the
+  budget. A hunt stopped by its own `timeout` doesn't count as a failure for the back-off. When the
+  agent's hunt ends, its skills, drops, registered quests and options are cleaned up as after a
+  script; your own Console snippets keep what they start, as before.
 - **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
   (`/call`, `/quest/register`) aren't runs: its `/stop` stops them, as your Stop does. A script
   started afterwards takes them over (Auto, the skills and drops).
@@ -369,7 +377,7 @@ the logins, where the player is for the moves, the playlist for `/scheduler/*`. 
 `login_under_way`, `game_not_running`, `game_timeout`, ...), not on the message. A refused
 command answers 409, 503 means the game isn't running (still loading, or closing), 504 that it
 didn't answer in time, and a wrong method 405 with an `Allow` header. Yes/no parameters (`stop`,
-`configure`, `reset`, `slow`, `players`, `items`, `download`) take `1` or `true`. Playlist paths in `/scheduler/load?path=` and
+`configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`) take `1` or `true`. Playlist paths in `/scheduler/load?path=` and
 `/scheduler/save?path=` are relative to the data folder's `playlists` folder, or absolute inside
 the data folder.
 
@@ -382,7 +390,7 @@ It also sends the bot's news, each with its number (`seq`) and time (`at`, ms):
 
 | Event | Fields |
 |---|---|
-| `run` | `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), `resumed` (started again after a relogin), and once ended `outcome` (`finished`, `stopped`, `failed`) and `error` (its first line) |
+| `run` | `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `null` for a Console snippet), `resumed` (started again after a relogin), and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line) |
 | `death` | |
 | `quest` | `questId` (turned in) |
 | `map` | `map` |
@@ -397,7 +405,7 @@ It also sends the bot's news, each with its number (`seq`) and time (`at`, ms):
   (each log numbers its own lines; `log` events carry theirs as `line`).
 
 `/status` answers `cursor` (`log`: the script log, `news`), and so do `/script/start`,
-`/auto/attack` and `/auto/hunt`, read before the run starts: open
+`/auto/attack`, `/auto/hunt`, `/hunt` and `/enhance`, read before the run starts: open
 `/events?since_log=<log>&since_news=<news>` with it and you miss nothing the run does, even if it
 ends at once. A `gap` event (`what`: `news`, or `log` with its `type`; `from`, `resumeAt`) says
 reading can't resume where you asked: some were dropped before you could read them, or the

@@ -40,7 +40,8 @@ pub struct Run {
     #[serde(serialize_with = "kind_name")]
     pub kind: RunKind,
     pub holder: Holder,
-    /// The script's file name, or the Auto mode; `None` for a snippet.
+    /// The script's file name, the Auto mode, or a snippet run's name (`hunt`); `None` for a
+    /// Console snippet.
     pub what: Option<String>,
     /// The script's file, to resume only the same script after a relogin.
     #[serde(skip)]
@@ -82,11 +83,18 @@ struct State {
     backoff_until: Option<ClockTime>,
 }
 
+/// How many [`turu_api_types::RunResult`]s are kept, the latest.
+pub const KEPT_RESULTS: usize = 16;
+
 #[derive(Default)]
 pub struct Runs {
     state: Mutex<State>,
     /// Held while an agent request that changes the game is handled: one at a time per bot.
     gate: Mutex<()>,
+    /// How the runs the agent started with typed fields (`/hunt`, `/enhance`) ended, the last
+    /// [`KEPT_RESULTS`]: noted (not done) when each starts, filled in when it ends.
+    results: Mutex<std::collections::VecDeque<turu_api_types::RunResult>>,
+    result_filled: parking_lot::Condvar,
 }
 
 impl Runs {
@@ -127,6 +135,10 @@ impl Runs {
             started: now,
             resumed: false,
         };
+        if start.keeps_result {
+            // Under the state's lock: no one reads the run before its result is noted.
+            self.expect_result(run.id, run.kind);
+        }
         state.active.push(run.clone());
         Some((run, replaced))
     }
@@ -292,6 +304,57 @@ impl Runs {
     pub fn agent_gate(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.gate.lock()
     }
+
+    /// Run `id` of `kind` started and will leave a result: [`Runs::result`] says it isn't done
+    /// until [`Runs::put_result`] fills it in. Through [`Start::keeps_result`].
+    fn expect_result(&self, id: u64, kind: RunKind) {
+        let mut results = self.results.lock();
+        if results.len() >= KEPT_RESULTS {
+            results.pop_front();
+        }
+        results.push_back(turu_api_types::RunResult {
+            run_id: id,
+            kind: kind.name().into(),
+            ..Default::default()
+        });
+    }
+
+    /// A run's result, done (`done` is set here).
+    pub fn put_result(&self, mut result: turu_api_types::RunResult) {
+        result.done = true;
+        let mut results = self.results.lock();
+        match results.iter_mut().find(|r| r.run_id == result.run_id) {
+            Some(slot) => *slot = result,
+            None => {
+                if results.len() >= KEPT_RESULTS {
+                    results.pop_front();
+                }
+                results.push_back(result);
+            }
+        }
+        drop(results);
+        self.result_filled.notify_all();
+    }
+
+    /// Run `id`'s result, waiting up to `wait` (real time: it serves HTTP) for it to be done;
+    /// `None` when no result is kept for it.
+    pub fn result(&self, id: u64, wait: Duration) -> Option<turu_api_types::RunResult> {
+        let deadline = std::time::Instant::now() + wait;
+        let mut results = self.results.lock();
+        loop {
+            let found = results.iter().find(|r| r.run_id == id)?.clone();
+            if found.done {
+                return Some(found);
+            }
+            if self
+                .result_filled
+                .wait_until(&mut results, deadline)
+                .timed_out()
+            {
+                return results.iter().find(|r| r.run_id == id).cloned();
+            }
+        }
+    }
 }
 
 /// What starts: see [`Runs::begin`].
@@ -303,6 +366,9 @@ pub struct Start<'a> {
     pub holder: Holder,
     /// The relogin's restart of this suspended run.
     pub resume: Option<u64>,
+    /// It leaves a [`turu_api_types::RunResult`] (`/hunt`, `/enhance`): noted, not done, before
+    /// the run is seen anywhere.
+    pub keeps_result: bool,
 }
 
 impl<'a> Start<'a> {
@@ -313,6 +379,7 @@ impl<'a> Start<'a> {
             path: None,
             holder,
             resume: None,
+            keeps_result: false,
         }
     }
 }
@@ -332,7 +399,7 @@ pub fn start(bot: &Bot, start: Start<'_>) -> Option<Run> {
     }
     bot.journal.run_started(&run);
     // What the run's end stops is its own now: the agent's `/stop` leaves it to the run.
-    bot.agent_workers.forget(run.kind);
+    bot.agent_workers.forget(run.kind, run.holder);
     Some(run)
 }
 

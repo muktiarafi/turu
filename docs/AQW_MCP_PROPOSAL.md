@@ -2,7 +2,8 @@
 
 Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and an
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
-still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do); M3b is next. Where the work stands and how to continue it:
+still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do);
+M3b is built on branch `mcp-m3b`, cut from `mcp-m3a` (not committed yet; its live check to do); M4 is next. Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -751,7 +752,42 @@ Tests:
 Done when: those pass and, on a made-up account on a quiet server, the agent completes a short
 quest chain, buys a gold item, banks an item and changes a CBO class.
 
-### M3b: hunts and enhancing as runs (M)
+### M3b: hunts and enhancing as runs (M): built 2026-11-30 on branch `mcp-m3b` (from `mcp-m3a`); live check to do
+
+Built as planned (`bot/src/script/snippet.rs`, `bot/src/routines.rs`, `POST /hunt`,
+`POST /enhance`, `GET /runs/result`, `mcp/src/act.rs`'s `hunt` and `enhance`). What the plan left
+open:
+
+- **Cleanup for snippet runs, not the Console.** The Console's snippets keep running on the
+  calling thread with no deadline and no cleanup, so a Console line that starts the skill timer or
+  sets an option keeps it, as before (and its text is unchanged). A snippet run (`/hunt`'s, with
+  either token) runs on its own thread and cleans up as a script does; `Workers::forget_all`
+  hands it the agent's helpers.
+- **No code from the agent.** `/snippet` stays for M6. `/hunt` and `/enhance` take typed fields
+  and Turu writes the code (names as JSON string literals, the enhancement type from a fixed
+  list).
+- **The deadline** is a watchdog on the bot's clock, disarmed before Stop is reset, so it never
+  stops the next run. Its end is a new `RunEnd::TimedOut` (journal outcome `timedOut`), which
+  doesn't count toward the agent's back-off.
+- **Results by run ID.** Each `/hunt` and `/enhance` answers its run at once (the agent's gate
+  isn't held while it runs). Its end, with what it got (the item's count or the kills; the item's
+  enhancement before and after), is kept by run ID for the last 16 and read with
+  `GET /runs/result?id=&wait=`, so a restarted sidecar still finds it. The result is filled in
+  last, once the bot is free. `turu-mcp`'s tools wait on it within the 150 s call.
+- **`hunt`** joins `map` unless already there, jumps to `cell` and kills there (else hunts through
+  the map's cells), starts the equipped class's skill set, and whitelists the item. A hunt with a
+  `map` is spaced as a join in the budget. `timeout` is 5 to 120 s (60 by default).
+- **`enhance`** writes `<data>/agent-runs/Enhance-<pid>-<n>.ts`, calling CoreAdvanced's
+  `enhanceItem(item, type, { bypassDisableAutoEnhance: true })`, loads and starts it as a script
+  run, then loads the script loaded before again (unless the user loaded another meanwhile) and
+  deletes it. CoreAdvanced buys from the standard enhancement shops for the level, sold for gold;
+  the forge's specials aren't offered.
+  It's claimed before anything is loaded (`script::start_generated`): refused beside a script, a
+  snippet or Auto, it loads nothing. It isn't noted among the recent scripts, and an auto-relogin
+  ends it rather than suspending it, and doesn't start it (or the script loaded before) again.
+- **Exclusion.** The snippet run's, the engine's script's and Auto's starts each set their flag,
+  then read the others' (SeqCst), so the agent's hunt or enhance never runs beside the user's
+  Auto. A panic on a snippet's or a script's thread fails its run instead of leaving the bot held.
 
 - **Snippets as runs:** a deadline, their own thread under the lease, `{value, display, logs}`,
   and `script::finish`'s cleanup. Diagnostics > Console keeps showing the same text
@@ -762,7 +798,21 @@ quest chain, buys a gold item, banks an item and changes a CBO class.
 - **`enhance`:** gold shops only. There's no enhance API: it runs CoreAdvanced's enhancer as a
   generated script, as the Loadouts Manager does (`loadouts.rs`), so it is a run under the lease.
 
-Tests:
+Gemini 4 Neon (High) reviewed it in four rounds through `agy` until clean (the fourth on round
+3's NITs).
+
+- **Round 1** found the enhance's loads and polling thread racy (the user's loaded script
+  replaced before the start was claimed, a deleted enhancer loaded back), kills counted from the
+  snippet's own log lines (a kill call that found nothing still "killed"; `A|B` unsplit in a
+  cell), a stopped engine wait reported as `finished`, Auto and a snippet run able to start
+  together, a full-token hunt not cleaning up, no panic safety, and a result noted after the run
+  was visible.
+- **Round 2** found a generated script suspended by an auto-relogin (and the restored script
+  restarted after it), Auto still able to start beside the enhancer, its webhook naming the
+  restored script, a late Stop outliving the run, and a late kill reward starting a second fight.
+- **Round 3** was clean with three NITs, applied and checked in round 4.
+
+Tests (`bot/tests/hunts.rs`, `routines`' unit tests, `mcp/tests/stdio.rs`, `summary`'s):
 
 - A snippet past its deadline is stopped and the lease freed.
 - `undefined`, an `Error` and a circular value come back as `display`.

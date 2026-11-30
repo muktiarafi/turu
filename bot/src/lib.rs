@@ -39,6 +39,7 @@ pub mod quick_scripts;
 pub mod reads;
 mod repeat_log;
 pub mod repo;
+pub mod routines;
 pub mod runs;
 pub mod scheduler;
 pub mod script;

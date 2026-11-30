@@ -1536,6 +1536,24 @@ fn restart_script(bot: &Arc<Bot>, stopped: Option<&crate::runs::Run>) {
         crate::runs::relogin_gave_up(bot, stopped.map(|r| r.id));
         return;
     }
+    // Turu: the engine's own script (the agent's enhance) ended for good; nothing restarts.
+    // With no run read (the relogin caught it starting), by how the last script ended.
+    let generated = match stopped {
+        Some(run) => run
+            .path
+            .as_deref()
+            .is_some_and(|p| crate::script::is_generated(bot, p)),
+        None => bot
+            .scripts
+            .last_end()
+            .1
+            .is_some_and(|e| crate::script::is_generated(bot, &e.script)),
+    };
+    if generated {
+        bot.log("Skipping script restart: the stopped script was one Turu wrote for one run.");
+        crate::runs::relogin_gave_up(bot, stopped.map(|r| r.id));
+        return;
+    }
     let loaded = bot.scripts.loaded();
     let resume = stopped
         .map(|r| r.id)

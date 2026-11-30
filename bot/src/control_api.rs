@@ -16,7 +16,7 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /tabs` | The tabs: `id`, `label` and `default` (the one the routes without `/tabs/<id>` act on). |
-//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `null` for a snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
+//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
 //! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
@@ -53,6 +53,9 @@
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
+//! | `POST /hunt?monster=[&map=][&cell=][&pad=][&item=][&quantity=][&temp=1][&count=][&timeout=]` | Kill `monster` ("A\|B", "*") as a Console snippet run (`crate::routines`): join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, then kill `count` (1) or until you have `quantity` (1) of `item` (its drops taken, `temp` for the temp inventory). Stopped after `timeout` seconds (60, 5 to 120: outcome `timedOut`). It cleans up as a script does (skills, drops, options). Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline` at once; its end is at `/runs/result`. |
+//! | `POST /enhance?item=&type=` | Enhance one inventory item with a gold enhancement: `type` is `Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker` or `Lucky`, through CoreAdvanced's enhancer (the standard enhancement shops) as a script run, past CoreBots Options' DisableAutoEnhance; the script loaded before is loaded again afterwards. Needs the scripts' `core/CoreAdvanced.ts` (`no_script`). Answers `run` and `cursor` at once; its end is at `/runs/result`. |
+//! | `GET /runs/result?id=[&wait=]` | How a `/hunt` or `/enhance` run ended (the last 16 kept), waiting up to `wait` seconds (at most 30) for it: `runId`, `kind`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, a snippet's `value` (JSON) and `display` (text), its `logs` (`bot.log` lines), and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (`level` and `pattern`, before and after, `enhanced`). `no_result` for another run. Reads the bot only. |
 //! | `GET /scheduler` | The Scheduler's playlist: whether it runs, the summary, the current entry and each entry (id, name, path, status, seconds). |
 //! | `POST /scheduler/add?path=` | Add a script at the end (found as `/script/load` finds it). |
 //! | `POST /scheduler/remove?id=`, `/scheduler/move?id=&by=-1\|1`, `/scheduler/rename?id=&name=`, `/scheduler/clear` | Edit the playlist. |
@@ -73,7 +76,7 @@
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
-//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`, `players`, `items`, `download`)
+//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`)
 //! take `1` or `true`, `0` or `false`; anything else, like a number parameter that isn't one,
 //! answers 400.
 //!
@@ -91,6 +94,7 @@
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
 //! | `no_entry` | 404 | No playlist entry with that id. |
+//! | `no_result` | 404 | `/runs/result`: no result is kept for that run (not a `/hunt` or `/enhance` run, or an old one). |
 //! | `wrong_method` | 405 | The route takes another method; `Allow` says which. |
 //! | `not_logged_in` | 409 | The route needs a character in game. |
 //! | `script_running` | 409 | A script runs (`stop=1` stops it first, where the route takes it). |
@@ -504,6 +508,7 @@ enum Code {
     UnknownTab,
     NoScript,
     NoEntry,
+    NoResult,
     WrongMethod,
     NotLoggedIn,
     ScriptRunning,
@@ -537,7 +542,7 @@ enum Code {
 impl Code {
     /// Every code, for the test that the table above lists each.
     #[cfg(test)]
-    const ALL: [Code; 37] = [
+    const ALL: [Code; 38] = [
         Code::MissingParameter,
         Code::InvalidParameter,
         Code::InvalidBody,
@@ -547,6 +552,7 @@ impl Code {
         Code::UnknownTab,
         Code::NoScript,
         Code::NoEntry,
+        Code::NoResult,
         Code::WrongMethod,
         Code::NotLoggedIn,
         Code::ScriptRunning,
@@ -582,7 +588,9 @@ impl Code {
             Code::MissingParameter | Code::InvalidParameter | Code::InvalidBody => 400,
             Code::Unauthorized => 401,
             Code::PathOutsideData | Code::NotAllowed => 403,
-            Code::NoRoute | Code::UnknownTab | Code::NoScript | Code::NoEntry => 404,
+            Code::NoRoute | Code::UnknownTab | Code::NoScript | Code::NoEntry | Code::NoResult => {
+                404
+            }
             Code::WrongMethod => 405,
             Code::NotLoggedIn
             | Code::ScriptRunning
@@ -621,6 +629,7 @@ impl Code {
             Code::UnknownTab => "unknown_tab",
             Code::NoScript => "no_script",
             Code::NoEntry => "no_entry",
+            Code::NoResult => "no_result",
             Code::WrongMethod => "wrong_method",
             Code::NotLoggedIn => "not_logged_in",
             Code::ScriptRunning => "script_running",
@@ -1219,7 +1228,7 @@ impl Req<'_> {
 type Handler = fn(&Req) -> Reply;
 
 /// The yes/no parameters: `1` or `true`, `0` or `false` (the module's doc lists them).
-const FLAGS: [&str; 7] = [
+const FLAGS: [&str; 8] = [
     "stop",
     "configure",
     "reset",
@@ -1227,6 +1236,7 @@ const FLAGS: [&str; 7] = [
     "players",
     "items",
     "download",
+    "temp",
 ];
 
 /// A path and what answers each method on it.
@@ -1431,6 +1441,9 @@ static ROUTES: &[Route] = &[
     }),
     Route::post("/auto/attack", |r| start_auto(r, AutoMode::Attack)),
     Route::post("/auto/hunt", |r| start_auto(r, AutoMode::Hunt)),
+    Route::post("/hunt", start_hunt),
+    Route::post("/enhance", start_enhance),
+    Route::get("/runs/result", run_result),
     Route::post("/auto/stop", |r| {
         let stopping = r.bot.auto.mode().map(AutoMode::label);
         auto::stop(r.bot);
@@ -1703,7 +1716,9 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             {
                 return error(Code::ReloginServer, why);
             }
-            if let Err(refused) = bot.agent_budget.take(&config, path == "/map/join", now) {
+            // A hunt that names a map may join it: spaced as a join.
+            let joins = path == "/map/join" || (path == "/hunt" && given("map").is_some());
+            if let Err(refused) = bot.agent_budget.take(&config, joins, now) {
                 return error_with(
                     Code::RateLimited,
                     refused.message,
@@ -2292,6 +2307,95 @@ fn start_auto(r: &Req, auto_mode: AutoMode) -> Reply {
         "cursor": cursor,
         "run": run,
     }))
+}
+
+/// `POST /hunt`: the agent's (or anyone's) hunt as a snippet run, answered at once.
+fn start_hunt(r: &Req) -> Reply {
+    let Some(monster) = r.query("monster") else {
+        return error(Code::MissingParameter, "monster is missing");
+    };
+    let (quantity, count, timeout) = match (
+        r.number::<i64>("quantity"),
+        r.number::<u64>("count"),
+        r.number::<u64>("timeout"),
+    ) {
+        (Ok(q), Ok(c), Ok(t)) => (q, c, t),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return e,
+    };
+    let hunt = crate::routines::Hunt {
+        monster,
+        map: r.query("map"),
+        cell: r.query("cell"),
+        pad: r.query("pad"),
+        item: r.query("item"),
+        quantity,
+        temp: r.flag("temp"),
+        count,
+        timeout: timeout.map(Duration::from_secs),
+    };
+    let cursor = cursor_of(r.bot);
+    run_started(
+        crate::routines::hunt(r.bot, &hunt, holder_of(r.scope)),
+        cursor,
+    )
+}
+
+/// `POST /enhance`: one item enhanced by CoreAdvanced's enhancer as a script run.
+fn start_enhance(r: &Req) -> Reply {
+    let (Some(item), Some(kind)) = (r.query("item"), r.query("type")) else {
+        return error(Code::MissingParameter, "item or type is missing");
+    };
+    let cursor = cursor_of(r.bot);
+    run_started(
+        crate::routines::enhance(
+            r.bot,
+            &crate::routines::Enhance { item, kind },
+            holder_of(r.scope),
+        ),
+        cursor,
+    )
+}
+
+fn run_started(
+    started: Result<crate::routines::RunResultStart, crate::routines::Refused>,
+    cursor: turu_api_types::Cursor,
+) -> Reply {
+    use crate::routines::Refused;
+    match started {
+        Ok(started) => {
+            let run = serde_json::to_value(&started.run)
+                .and_then(serde_json::from_value)
+                .unwrap_or_default();
+            ok(json!(turu_api_types::RunStarted {
+                run,
+                cursor,
+                deadline: started.deadline,
+            }))
+        }
+        Err(Refused::Invalid(why)) => error(Code::InvalidParameter, why),
+        Err(Refused::Busy(why)) => error(Code::ScriptRefused, why),
+        Err(Refused::NotLoggedIn) => error(Code::NotLoggedIn, "not logged in"),
+        Err(Refused::NoScripts(why)) => error(Code::NoScript, why),
+        Err(Refused::Failed(why)) => error(Code::GameError, why),
+    }
+}
+
+/// `GET /runs/result?id=[&wait=]`.
+fn run_result(r: &Req) -> Reply {
+    let (id, wait) = match (r.number::<u64>("id"), r.number::<u64>("wait")) {
+        (Ok(Some(id)), Ok(wait)) => (id, Duration::from_secs(wait.unwrap_or(0).min(30))),
+        (Ok(None), _) => return error(Code::MissingParameter, "id is missing"),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    match r.bot.runs.result(id, wait) {
+        Some(result) => ok(json!(result)),
+        None => error(
+            Code::NoResult,
+            format!(
+                "no result is kept for run {id}: it isn't a /hunt or /enhance run, or it's old"
+            ),
+        ),
+    }
 }
 
 /// VibeSkua's "Jump All to Map": a jump when you're in that map already, else a join.

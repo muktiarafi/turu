@@ -7,8 +7,8 @@ map items and drops, buy from shops with gold, bank, equip, use skills and boost
 talks to a running Turu's control API with the **agent token**, so Turu itself decides what the
 agent may do (docs/HEADLESS.md, "Control API").
 
-Hunting monsters, enhancing, and running scripts as jobs come in later milestones
-(docs/AQW_MCP_PROPOSAL.md).
+Running scripts as jobs (long goals: levelling, ranking a class, farming) comes in a later
+milestone (docs/AQW_MCP_PROPOSAL.md).
 
 Botting breaks AQW's rules and gets accounts banned, with or without an AI. Try it on an account
 you can lose.
@@ -94,6 +94,8 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `skills` | `action`: `list` the skill sets, `start` (`class`, `mode`; `equip` puts the class on first), `stop`. |
 | `boosts` | `action`: `status`, `use` (`kind`: Gold, Experience, Reputation, Class; from the inventory: withdraw one from the bank first). |
 | `settings` | `action`: `game`, `set_game`, `cbo`, `set_cbo` (`values`). |
+| `hunt` | `monster`; `map`, `cell` (kill there, else hunt through the map), `item` with `quantity` (and `temp`) or `count`, `timeout` (s, 60; 5 to 120): starts the class's skill set, picks the item up, waits for the end and says what it got. Turu stops it at `timeout`. |
+| `enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`): a gold enhancement through CoreAdvanced (needs the scripts), then what the item has. |
 | `rest`, `exit_combat` | |
 | `stop` | Stop what the agent started: its run, the skills, the drop grabber, registered quests. Never yours. |
 

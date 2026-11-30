@@ -100,6 +100,20 @@ fn reply(path: &str) -> (u16, Value) {
             200,
             json!({ "stopping": [], "running": [], "helpers": ["skills"] }),
         ),
+        "/hunt" | "/enhance" => (
+            200,
+            json!({ "run": { "id": 7, "kind": "snippet", "holder": "agent", "what": "hunt" },
+                    "cursor": { "log": 3, "news": 9 }, "deadline": 60 }),
+        ),
+        // One result for both: each tool reads its own part.
+        "/runs/result" => (
+            200,
+            json!({ "runId": 7, "kind": "snippet", "done": true, "outcome": "finished",
+                    "logs": [], "hunt": { "monster": "Frogzard", "item": "Frog Leg",
+                    "quantity": 5, "wanted": 5, "temp": false },
+                    "enhance": { "item": "Warrior", "wanted": "Lucky", "levelBefore": 0,
+                    "level": 40, "patternBefore": 0, "pattern": 9, "enhanced": true } }),
+        ),
         "/status" => (
             200,
             json!({
@@ -371,10 +385,12 @@ fn every_tool_and_resource_answers_summary_first() {
             "bank",
             "boosts",
             "drops",
+            "enhance",
             "equip",
             "exit_combat",
             "find_scripts",
             "get_map_item",
+            "hunt",
             "inventory",
             "logs",
             "map_info",
@@ -745,6 +761,22 @@ fn the_act_tools_send_their_routes_and_calls() {
     ok(&mut client, "rest", json!({ "full": true }));
     ok(&mut client, "exit_combat", json!({}));
     assert_eq!(
+        ok(
+            &mut client,
+            "hunt",
+            json!({ "monster": "Frogzard", "item": "Frog Leg", "quantity": 5, "timeout": 60 })
+        ),
+        "Hunted Frogzard: 5 of 5 Frog Leg."
+    );
+    assert_eq!(
+        ok(
+            &mut client,
+            "enhance",
+            json!({ "item": "Warrior", "type": "Lucky" })
+        ),
+        "Warrior has a Lucky enhancement, level 40."
+    );
+    assert_eq!(
         ok(&mut client, "stop", json!({})),
         "Stopped 0 runs and the skills."
     );
@@ -815,6 +847,9 @@ fn the_act_tools_send_their_routes_and_calls() {
         "/cbo",
         "/call player.rest [true]",
         "/call combat.exit []",
+        "/hunt?monster=Frogzard&item=Frog+Leg&quantity=5&timeout=60",
+        "/runs/result?id=7&wait=25",
+        "/enhance?item=Warrior&type=Lucky",
         "/stop?wait=8",
     ] {
         assert!(asked.iter().any(|a| a == want), "{want} not in {asked:#?}");

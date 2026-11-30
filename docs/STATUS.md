@@ -329,10 +329,15 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   that costs AC is refused at the purchase, and its `/stop` (and the user's Stop) ends the skill
   timer, drop grabber and quest turn-ins it started. New script API: `quests.abandon`, `bank.depositACMisc`
   (CoreBots' `bankACMisc` in Rust), and `shops.load` answers whether the shop loaded. `/equip`
-  leaves combat first. `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
-  these, with the agent token: the reads (M2) and the direct actions (M3a: moves, quests, drops,
-  map items, equip, bank, shop, skills, boosts, settings, rest, leaving combat, stop). Not yet
-  checked live through an MCP client on a game account. The routes act on
+  leaves combat first. `POST /hunt` (kill a monster a number of times or until an item, as a
+  snippet run Turu writes, stopped at its `timeout`: outcome `timedOut`) and `POST /enhance` (one
+  item, a gold enhancement through CoreAdvanced's enhancer as a script run) answer their run at
+  once; `GET /runs/result` says how each ended and what it got. A hunt cleans up as a script does
+  (skills, drops, quests, options); the Console's snippets don't, as before.
+  `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
+  these, with the agent token: the reads (M2), the direct actions (M3a: moves, quests, drops,
+  map items, equip, bank, shop, skills, boosts, settings, rest, leaving combat, stop) and `hunt`
+  and `enhance` (M3b). Not yet checked live through an MCP client on a game account. The routes act on
   the first tab; `/tabs` lists them and `/tabs/<id>/<route>` reaches one (ids as the web
   monitor's, `tab:<id>`). `/scheduler/load` and `/scheduler/save` keep `path` inside the data
   folder (relative paths are under `playlists/`; 403 otherwise).

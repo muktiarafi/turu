@@ -3,8 +3,8 @@
 
 use serde_json::Value;
 use turu_api_types::{
-    Cbo, Character, Container, Inventory, LogLine, MapInfo, QuestIndex, Quests, RunInfo,
-    ScriptDetails, ScriptSearch, Shop, Skills, Status,
+    Cbo, Character, Container, Inventory, LogLine, MapInfo, QuestIndex, Quests, RunInfo, RunResult,
+    RunStarted, ScriptDetails, ScriptSearch, Shop, Skills, Status,
 };
 
 /// `1234567` -> `1,234,567`.
@@ -403,6 +403,114 @@ pub fn stopped(body: &Value) -> String {
     said + "."
 }
 
+/// How a run the tool waited for ended, for the summaries below; `None` while it runs.
+fn ended(started: &RunStarted, result: Option<&RunResult>, what: &str) -> Result<String, String> {
+    match result {
+        None => Err(format!(
+            "The {what} (run {}) is still going; `status` shows it, `stop` ends it.",
+            started.run.id
+        )),
+        Some(r) => Ok(match r.outcome.as_str() {
+            "timedOut" => format!(
+                "The {what} stopped at its {} s deadline",
+                started.deadline.unwrap_or_default()
+            ),
+            "stopped" => format!("The {what} was stopped"),
+            "failed" => format!(
+                "The {what} failed: {}",
+                r.error.as_deref().unwrap_or("no reason given")
+            ),
+            _ => String::new(),
+        }),
+    }
+}
+
+/// `hunt`.
+pub fn hunt(started: &RunStarted, result: Option<&RunResult>) -> String {
+    let early = match ended(started, result, "hunt") {
+        Ok(early) => early,
+        Err(running) => return running,
+    };
+    let Some(report) = result.and_then(|r| r.hunt.as_ref()) else {
+        return if early.is_empty() {
+            "The hunt ended.".into()
+        } else {
+            early + "."
+        };
+    };
+    let got = match (&report.item, report.kills) {
+        (Some(item), _) => format!(
+            "{} of {} {item}",
+            report.quantity.map_or_else(|| "?".into(), thousands),
+            report.wanted.map_or_else(|| "?".into(), thousands),
+        ),
+        (None, Some(kills)) => format!(
+            "killed {} {kills} of {} times",
+            report.monster,
+            report.count.unwrap_or_default()
+        ),
+        (None, None) => String::new(),
+    };
+    if early.is_empty() {
+        match &report.item {
+            Some(_) => format!("Hunted {}: {got}.", report.monster),
+            None => format!("Done: {got}."),
+        }
+    } else {
+        format!("{early}: {got}.")
+    }
+}
+
+/// `enhance`.
+pub fn enhance(started: &RunStarted, result: Option<&RunResult>) -> String {
+    let early = match ended(started, result, "enhance") {
+        Ok(early) => early,
+        Err(running) => return running,
+    };
+    let Some(report) = result.and_then(|r| r.enhance.as_ref()) else {
+        return if early.is_empty() {
+            "The enhance ended.".into()
+        } else {
+            early + "."
+        };
+    };
+    if report.enhanced && early.is_empty() {
+        let changed =
+            report.level != report.level_before || report.pattern != report.pattern_before;
+        return format!(
+            "{} has a {} enhancement, level {}{}.",
+            report.item,
+            report.wanted,
+            report.level,
+            if changed { "" } else { " (it had one already)" }
+        );
+    }
+    if report.enhanced {
+        return format!(
+            "{early}; {} still has a {} enhancement, level {}.",
+            report.item, report.wanted, report.level
+        );
+    }
+    let state = if report.level > 0 {
+        format!(
+            "enhancement level {}, pattern {}",
+            report.level, report.pattern
+        )
+    } else {
+        "not enhanced".into()
+    };
+    let lead = if early.is_empty() {
+        "The enhancer ran".to_owned()
+    } else {
+        early
+    };
+    format!(
+        "{lead}, but {} isn't {}-enhanced ({state}): the script log says why (gold, level, a \
+         shop it couldn't load).",
+        report.item, report.wanted
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +521,60 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1234567), "1,234,567");
         assert_eq!(thousands(-1000), "-1,000");
+    }
+
+    #[test]
+    fn says_how_a_hunt_and_an_enhance_ended() {
+        use turu_api_types::{EnhanceReport, HuntReport};
+        let started = RunStarted {
+            run: RunInfo {
+                id: 4,
+                ..RunInfo::default()
+            },
+            deadline: Some(60),
+            ..RunStarted::default()
+        };
+        assert_eq!(
+            hunt(&started, None),
+            "The hunt (run 4) is still going; `status` shows it, `stop` ends it."
+        );
+        let timed_out = RunResult {
+            outcome: "timedOut".into(),
+            hunt: Some(HuntReport {
+                monster: "Frogzard".into(),
+                kills: Some(2),
+                count: Some(5),
+                ..HuntReport::default()
+            }),
+            ..RunResult::default()
+        };
+        assert_eq!(
+            hunt(&started, Some(&timed_out)),
+            "The hunt stopped at its 60 s deadline: killed Frogzard 2 of 5 times."
+        );
+        let failed = RunResult {
+            outcome: "failed".into(),
+            error: Some("no such map".into()),
+            ..RunResult::default()
+        };
+        assert_eq!(
+            hunt(&started, Some(&failed)),
+            "The hunt failed: no such map."
+        );
+        let unenhanced = RunResult {
+            outcome: "finished".into(),
+            enhance: Some(EnhanceReport {
+                item: "Bronze Sword".into(),
+                wanted: "Lucky".into(),
+                ..EnhanceReport::default()
+            }),
+            ..RunResult::default()
+        };
+        assert!(
+            enhance(&started, Some(&unenhanced)).starts_with(
+                "The enhancer ran, but Bronze Sword isn't Lucky-enhanced (not enhanced)"
+            )
+        );
     }
 
     #[test]

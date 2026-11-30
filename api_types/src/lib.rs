@@ -38,7 +38,8 @@ pub struct RunInfo {
     pub kind: String,
     /// `user` or `agent`.
     pub holder: String,
-    /// The script's file name or the Auto mode; `None` for a snippet.
+    /// The script's file name, the Auto mode or a snippet run's name (`hunt`); `None` for a
+    /// Console snippet.
     pub what: Option<String>,
     /// It began again after an auto-relogin.
     pub resumed: bool,
@@ -549,6 +550,84 @@ pub struct Skills {
     pub sets: Vec<SkillSet>,
     /// The sets of every class matched (`class` filter), before any cut.
     pub matched: usize,
+}
+
+/// The answer of a run the agent starts with typed fields (`POST /hunt`, `POST /enhance`): the
+/// run, and where `/events` resumes to follow it. Its end: `GET /runs/result`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RunStarted {
+    pub run: RunInfo,
+    pub cursor: Cursor,
+    /// How long it may run, in seconds, before the engine stops it (a hunt's `timeout`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<u64>,
+}
+
+/// What a hunt got (`POST /hunt`), read once it ended, stopped or timed out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HuntReport {
+    pub monster: String,
+    /// The game's kill rewards while it ran (any monster killed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kills: Option<u64>,
+    /// The kills asked for (`count`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The item hunted for, how many you have now and how many were asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wanted: Option<i64>,
+    pub temp: bool,
+}
+
+/// What an enhance got (`POST /enhance`): the item's enhancement after the run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EnhanceReport {
+    pub item: String,
+    /// The type asked for (`Lucky`, `Wizard`, ...).
+    pub wanted: String,
+    /// The item's enhancement level and pattern ID before and after (0: not enhanced).
+    pub level_before: i64,
+    pub level: i64,
+    pub pattern_before: i64,
+    pub pattern: i64,
+    /// The item now has the type asked for, enhanced.
+    pub enhanced: bool,
+}
+
+/// `GET /runs/result`: how a run the agent started with typed fields ended, kept for the last
+/// few such runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RunResult {
+    pub run_id: u64,
+    /// `script` or `snippet`.
+    pub kind: String,
+    /// It ended, and the rest is known.
+    pub done: bool,
+    /// `finished`, `stopped`, `timedOut` (its deadline stopped it) or `failed`; empty until done.
+    pub outcome: String,
+    /// The first line of the error, when it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A snippet's last value as JSON, when JSON can say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// A snippet's last value as text, as the Console shows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    /// The lines it wrote with `bot.log` (the last ones, when there were many).
+    pub logs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hunt: Option<HuntReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<EnhanceReport>,
 }
 
 #[cfg(test)]

@@ -64,6 +64,9 @@ pub enum RunEnd {
     /// `ended` (`stopped`) if the relogin gives up (`crate::runs`). Scripts only: a relogin
     /// neither stops nor restarts Auto or a snippet.
     Relogin,
+    /// Its deadline stopped it (the agent's hunt): neither the user's Stop nor a failure, so it
+    /// doesn't count toward the agent's back-off.
+    TimedOut,
     /// It threw or failed: the first line of the error.
     Failed(String),
 }
@@ -187,6 +190,7 @@ impl Journal {
             RunEnd::Finished => ("ended", Some("finished"), None),
             RunEnd::Stopped => ("ended", Some("stopped"), None),
             RunEnd::Relogin => ("suspended", None, None),
+            RunEnd::TimedOut => ("ended", Some("timedOut"), None),
             RunEnd::Failed(e) => ("ended", Some("failed"), Some(e.as_str())),
         };
         let mut data = base;

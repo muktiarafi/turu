@@ -93,6 +93,9 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/script/start", Access::Start),
     ("POST", "/auto/attack", Access::Start),
     ("POST", "/auto/hunt", Access::Start),
+    ("POST", "/hunt", Access::Start),
+    ("POST", "/enhance", Access::Start),
+    ("GET", "/runs/result", Access::Read),
 ];
 
 /// The agent scope's access to `method path`; `None` when it isn't allowed.
@@ -324,13 +327,15 @@ impl Workers {
         Ok(done)
     }
 
-    /// A run of `kind` started: it owns what its end stops (a script's: all three; Auto's: the
-    /// skills and drops; a snippet's: nothing yet), so the agent's `/stop` leaves those to it.
-    pub fn forget(&self, kind: crate::journal::RunKind) {
-        let taken: &[Helper] = match kind {
-            crate::journal::RunKind::Script => &HELPERS,
-            crate::journal::RunKind::Auto => &[Helper::Skills, Helper::Drops],
-            crate::journal::RunKind::Snippet => &[],
+    /// A run of `kind` started for `holder`: it owns what its end stops (a script's and the
+    /// agent's snippet's: all three; Auto's: the skills and drops; the user's Console snippet,
+    /// which cleans up nothing: none), so the agent's `/stop` leaves those to it.
+    pub fn forget(&self, kind: crate::journal::RunKind, holder: crate::runs::Holder) {
+        use crate::journal::RunKind;
+        let taken: &[Helper] = match (kind, holder) {
+            (RunKind::Script, _) | (RunKind::Snippet, crate::runs::Holder::Agent) => &HELPERS,
+            (RunKind::Auto, _) => &[Helper::Skills, Helper::Drops],
+            (RunKind::Snippet, crate::runs::Holder::User) => &[],
         };
         let mut state = self.state.lock();
         state.seq += 1;
@@ -340,6 +345,12 @@ impl Workers {
             state.owned[i] = false;
             state.last_taken[i] = seq;
         }
+    }
+
+    /// A run started whose end stops all three (a snippet run of `script::snippet`, whoever
+    /// holds it): the agent's `/stop` leaves them to it.
+    pub fn forget_all(&self) {
+        self.forget(crate::journal::RunKind::Script, crate::runs::Holder::User);
     }
 
     /// Stops the ones the agent started, and says which (`skills`, `drops`, `quests`).
@@ -705,7 +716,8 @@ mod tests {
         let bot = bot();
         register(&bot, 1, || {
             bot.agent_workers.stop(&bot);
-            bot.agent_workers.forget(crate::journal::RunKind::Script);
+            bot.agent_workers
+                .forget(crate::journal::RunKind::Script, crate::runs::Holder::User);
         });
         // The run's now: neither stopped nor the agent's.
         assert_eq!(bot.quests.registered(), [1]);

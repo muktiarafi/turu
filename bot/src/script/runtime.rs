@@ -34,10 +34,20 @@ pub fn run(bot: &Arc<Bot>, path: &Path) -> Result<(), RunError> {
     with_events(bot, |queue| run_inner(bot, path, queue))
 }
 
+/// The value of a snippet's last expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnippetValue {
+    /// As JSON, when JSON can say it: `None` for undefined, functions, symbols, errors, bigints
+    /// and circular objects.
+    pub json: Option<Value>,
+    /// The Console's text: the JSON, or what `String()` gives where JSON has nothing to say.
+    pub display: String,
+}
+
 /// A Console snippet (already transpiled): evaluated as a script with the "turu" module's
-/// exports (`bot`, ...) as globals. Returns the value of its last expression, formatted as
-/// JSON. `on_log` gets each `bot.log` line as it is written.
-pub fn run_snippet(bot: &Arc<Bot>, js: &str, on_log: LogSink) -> Result<String, RunError> {
+/// exports (`bot`, ...) as globals. Returns the value of its last expression. `on_log` gets each
+/// `bot.log` line as it is written.
+pub fn run_snippet(bot: &Arc<Bot>, js: &str, on_log: LogSink) -> Result<SnippetValue, RunError> {
     with_events(bot, |queue| run_snippet_inner(bot, js, queue, on_log))
 }
 
@@ -92,8 +102,10 @@ fn install_natives(
     let turu = Function::new(
         ctx.clone(),
         move |ctx: rquickjs::Ctx<'_>, method: String, args: String| -> String {
+            // Not once stopped: the call itself refuses then.
             if let Some(on_log) = &on_log
                 && method == "log"
+                && !native_bot.should_exit()
                 && let Ok(Value::Array(args)) = serde_json::from_str::<Value>(&args)
                 && let Some(Value::String(line)) = args.first()
             {
@@ -157,15 +169,17 @@ fn run_inner(bot: &Arc<Bot>, path: &Path, queue: EventQueue) -> Result<(), RunEr
 }
 
 /// Turns a snippet's value into the Console's text: JSON, or what `String()` gives where JSON
-/// has nothing to say (undefined, functions, errors, bigints, circular objects).
+/// has nothing to say (undefined, functions, errors, bigints, circular objects). Answers
+/// `[text, isJson]`, stringifying once (a getter or `toJSON` runs once).
 const FORMAT_SNIPPET_VALUE: &str = r#"(value) => {
-    if (value === undefined) return "undefined";
-    if (typeof value === "function" || typeof value === "symbol" || value instanceof Error) return String(value);
-    if (typeof value === "bigint") return `${value}n`;
+    if (value === undefined) return ["undefined", false];
+    if (typeof value === "function" || typeof value === "symbol" || value instanceof Error) return [String(value), false];
+    if (typeof value === "bigint") return [`${value}n`, false];
     try {
-        return JSON.stringify(value, null, 2) ?? String(value);
+        const json = JSON.stringify(value, null, 2);
+        return json === undefined ? [String(value), false] : [json, true];
     } catch (e) {
-        return String(value);
+        return [String(value), false];
     }
 }"#;
 
@@ -174,7 +188,7 @@ fn run_snippet_inner(
     js: &str,
     queue: EventQueue,
     on_log: LogSink,
-) -> Result<String, RunError> {
+) -> Result<SnippetValue, RunError> {
     let (_runtime, context) = new_runtime(bot)?;
     context.with(|ctx| {
         install_natives(&ctx, bot, queue, Some(on_log))?;
@@ -184,7 +198,12 @@ fn run_snippet_inner(
             expose.call::<_, ()>((namespace,))?;
             let value: rquickjs::Value = ctx.eval(js)?;
             let format: Function = ctx.eval(FORMAT_SNIPPET_VALUE)?;
-            format.call::<_, String>((value,))
+            let answer: rquickjs::Array = format.call((value,))?;
+            let (display, is_json): (String, bool) = (answer.get(0)?, answer.get(1)?);
+            let json = is_json
+                .then(|| serde_json::from_str(&display).ok())
+                .flatten();
+            Ok(SnippetValue { json, display })
         })()
         .catch(&ctx);
         outcome.map_err(|e| run_error(bot, e))

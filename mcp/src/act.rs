@@ -14,7 +14,10 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use turu_api_types::{CallReply, Cbo, EquipReport, Inventory, Quests, Shop, Skills};
+use std::time::{Duration, Instant};
+use turu_api_types::{
+    CallReply, Cbo, EquipReport, Inventory, Quests, RunResult, RunStarted, Shop, Skills,
+};
 
 /// The most repeats one tool call makes (map items): each counts against Turu's budget (20
 /// changes a minute by default).
@@ -259,6 +262,75 @@ pub struct TabArgs {
     pub tab: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct HuntArgs {
+    pub tab: Option<String>,
+    /// The monster's name (`"A|B"` for either, `"*"` for any in the cell).
+    pub monster: String,
+    /// The map to join first (left out: the map you're in).
+    pub map: Option<String>,
+    /// Kill in this cell (jumping there first). Left out: hunt the monster through the map's
+    /// cells.
+    pub cell: Option<String>,
+    pub pad: Option<String>,
+    /// Hunt until you have `quantity` of this drop (it's picked up as it drops).
+    pub item: Option<String>,
+    /// With `item`: how many to have (default 1).
+    pub quantity: Option<i64>,
+    /// With `item`: it goes to the temp inventory (a quest item).
+    pub temp: Option<bool>,
+    /// Without `item`: how many to kill (default 1).
+    pub count: Option<u64>,
+    /// Seconds before Turu stops the hunt and reports what it got (default 60, 5 to 120).
+    pub timeout: Option<u64>,
+}
+
+/// CoreAdvanced's enhancement types.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+pub enum EnhancementType {
+    Fighter,
+    Thief,
+    Hybrid,
+    Wizard,
+    Healer,
+    SpellBreaker,
+    Lucky,
+}
+
+impl EnhancementType {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fighter => "Fighter",
+            Self::Thief => "Thief",
+            Self::Hybrid => "Hybrid",
+            Self::Wizard => "Wizard",
+            Self::Healer => "Healer",
+            Self::SpellBreaker => "SpellBreaker",
+            Self::Lucky => "Lucky",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EnhanceArgs {
+    pub tab: Option<String>,
+    /// The item to enhance, as named in the inventory: a class, helm, cape or weapon (armors
+    /// aren't enhanced: the class takes the armor enhancement).
+    pub item: String,
+    /// The enhancement type (`Lucky` suits most farming; a class's wiki page names its best).
+    #[serde(rename = "type")]
+    pub kind: EnhancementType,
+}
+
+/// A hunt's or an enhance's answer: the run it started and how it ended (`result` null when
+/// the tool call's time ran out first).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunBody {
+    started: RunStarted,
+    result: Option<RunResult>,
+}
+
 /// A step's outcome when a tool makes several calls (`count`, `quantity`).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -349,7 +421,56 @@ fn need<T>(value: Option<T>, what: &str, action: &str) -> Result<T, String> {
     value.ok_or_else(|| format!("{action} needs {what}"))
 }
 
+/// How long before the tool call's deadline a run's wait gives up, so the answer still arrives.
+const RESULT_MARGIN: Duration = Duration::from_secs(8);
+
 impl TuruMcp {
+    /// Starts a run at `path` (`/hunt`, `/enhance`) and waits for its result within the tool
+    /// call's time: the answer's summary from `summarize`.
+    async fn run_and_wait(
+        &self,
+        bot: &BotEntry,
+        path: &str,
+        query: &[(&str, String)],
+        summarize: impl Fn(&RunStarted, Option<&RunResult>) -> String,
+    ) -> CallToolResult {
+        let begun = Instant::now();
+        let started = match self.api.post::<RunStarted>(bot, path, query, None).await {
+            Ok(started) => started,
+            Err(e) => return failed(&e),
+        };
+        let id = started.run.id.to_string();
+        let mut result = None;
+        loop {
+            let left = crate::server::TOOL_DEADLINE
+                .saturating_sub(begun.elapsed())
+                .saturating_sub(RESULT_MARGIN);
+            if left.is_zero() {
+                break;
+            }
+            let wait = left.as_secs().clamp(1, 25).to_string();
+            let query = [("id", id.clone()), ("wait", wait)];
+            match self.api.get::<RunResult>(bot, "/runs/result", &query).await {
+                Ok(read) if read.done => {
+                    result = Some(read);
+                    break;
+                }
+                Ok(_) => {}
+                // The run started: say so, with why its end couldn't be read.
+                Err(e) => {
+                    let summary = format!(
+                        "{} Its end couldn't be read: {}",
+                        summarize(&started, None),
+                        e.message()
+                    );
+                    return answer(summary, RunBody { started, result });
+                }
+            }
+        }
+        let summary = summarize(&started, result.as_ref());
+        answer(summary, RunBody { started, result })
+    }
+
     /// `/equip` of `item`, as the tool answers it, and whether it's on (now or already).
     async fn equip_now(&self, bot: &BotEntry, item: &str) -> (bool, CallToolResult) {
         let query = [("item", item.to_owned())];
@@ -1100,6 +1221,69 @@ impl TuruMcp {
                 String::new(),
             )
             .await
+        })
+        .await
+    }
+
+    /// Kill a monster a number of times, or until you have enough of a drop: joins `map` and
+    /// jumps to `cell` first when given, starts the class's skill set, picks the item up, and
+    /// cleans up after (skills and drops stopped). Turu stops it at `timeout` and reports what it
+    /// got; it waits here for the end. Refused while anything else runs.
+    #[tool]
+    async fn hunt(
+        &self,
+        Parameters(args): Parameters<HuntArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, async {
+            let bot = match self.bot_for(args.tab.as_deref()) {
+                Ok(bot) => bot,
+                Err(e) => return bad_request(e),
+            };
+            let text = |v: &Option<String>| v.clone().unwrap_or_default();
+            let number = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
+            let query = [
+                ("monster", args.monster.clone()),
+                ("map", text(&args.map)),
+                ("cell", text(&args.cell)),
+                ("pad", text(&args.pad)),
+                ("item", text(&args.item)),
+                (
+                    "quantity",
+                    args.quantity.map(|n| n.to_string()).unwrap_or_default(),
+                ),
+                (
+                    "temp",
+                    if args.temp == Some(true) { "1" } else { "" }.into(),
+                ),
+                ("count", number(args.count)),
+                ("timeout", number(args.timeout)),
+            ];
+            self.run_and_wait(bot, "/hunt", &query, summary::hunt).await
+        })
+        .await
+    }
+
+    /// Enhance one inventory item with a gold enhancement of `type`, as CoreBots does (the
+    /// standard enhancement shops for your level), even when CoreBots Options turn auto-enhance
+    /// off. Waits for it and says what the item has afterwards. Needs the scripts downloaded.
+    #[tool]
+    async fn enhance(
+        &self,
+        Parameters(args): Parameters<EnhanceArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, async {
+            let bot = match self.bot_for(args.tab.as_deref()) {
+                Ok(bot) => bot,
+                Err(e) => return bad_request(e),
+            };
+            let query = [
+                ("item", args.item.clone()),
+                ("type", args.kind.name().to_owned()),
+            ];
+            self.run_and_wait(bot, "/enhance", &query, summary::enhance)
+                .await
         })
         .await
     }
