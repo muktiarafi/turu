@@ -293,8 +293,8 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET`/`POST /script/options` | body: values; `reset` | The loaded script's options. |
 | `GET`/`POST /game/options` | body: values | Options > Game. |
 | `POST /login`, `/relogin`, `/logout` | `server` | Log in if not logged in / log in again / log out. For the agent token, `/relogin` is gated (below) and goes to `server` or else the Relogin Server, never a crowded one. |
-| `POST /map/join` | `map`, `cell` (Enter), `pad` (Spawn) | Join a map, or jump in the one you're in. |
-| `POST /player/goto` | `name` | Go to a player. |
+| `POST /map/join` | `map`, `cell` (Enter), `pad` (Spawn) | Join a map, or jump in the one you're in. A `map`, `cell` or `pad` holding `%` or a control character is refused (it would go into the game's packet as more than one field). |
+| `POST /player/goto` | `name` | Go to a player. A name holding `%` or a control character, blank or over 64 characters, is refused (it would go into the game's packet as more than a name). |
 | `POST /map/house` | | Join your house. |
 | `POST /quest/register` | `id`, `reward` | Register a quest to accept and turn in. |
 | `GET /gear`, `POST /bank/load` | `stop` for the bank | Inventory and bank. |
@@ -317,7 +317,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /script/run-source` | body: `{"name": "...", "source": "..."}` | A script (16 KiB at most) written to `scripts/.agent/<account>/<name>-<pid>-<n>.ts`, run once as a script and deleted when it ends; a bad name (letters, digits, `-`, `_`) or a source that doesn't parse writes nothing (400). An auto-relogin doesn't start it again. Answers `run` and `cursor`. Gated for the agent token (`allowRunGoal`). |
 | `POST /inventory/discard` | `item`, `quantity` (all) | Throw an inventory item away as CoreBots' `TrashCan` does (out of combat, then the game's `removeItem` packet); not an AC item (bank it), an equipped one or a favourite (400). Answers `id`, `name`, `discarded`, `quantityNow`, `done`. Gated for the agent token (`allowDiscard`). |
 | `POST /auto/attack`, `/auto/hunt`, `/auto/stop` | `class`, `mode` (Base), `maps` | Auto Attack / Hunt. |
-| `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 1800) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
+| `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 1800) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). A `map`, `cell` or `pad` holding `%` or a control character is refused. Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
 | `POST /enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`) | Enhance one inventory item with a gold enhancement through CoreAdvanced's enhancer (the scripts' `core/`; `no_script` without them), as a script run, even with CoreBots Options' DisableAutoEnhance on; the script loaded before is loaded again afterwards. Answers `run` and `cursor`; the end is at `/runs/result`. |
 | `GET /runs/result` | `id`, `wait` (s, at most 30) | How one of the agent's runs ended (the last 16 kept; its scripts' too, by outcome, once ended: a script an auto-relogin stopped hasn't), so a restarted `turu-mcp` finds how its job ended: `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, `logs`, and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (level and pattern before and after, `enhanced`). 404 `no_result` for other runs. |
 | `GET /scheduler` | | The playlist. |
@@ -353,7 +353,8 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   (your script, snippet, Auto or playlist, or the agent's own run), and during an auto-relogin.
   Such requests are handled one at a time. Your own requests keep today's rules.
 - **A budget.** 20 such requests a minute and joins 3 s apart (429 `rate_limited`, with
-  `retryAfter`). After one of the agent's runs fails within a minute, no run starts for 30 s, then
+  `retryAfter`): `/map/join`, `/player/goto`, `/map/house` and a `/hunt` that names a map all
+  count as joins. After one of the agent's runs fails within a minute, no run starts for 30 s, then
   60 s, up to 10 min (429 `backing_off`).
 - **Quiet relogins.** Its runs and logins need a Relogin Server other than Twilly, Artix or
   Alteon, with Relogin Fallback and Auto Relogin Any off, and `/login?server=` can't name one of

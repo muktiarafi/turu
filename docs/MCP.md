@@ -115,6 +115,7 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `wiki_search` | `q`: the wiki's pages for a name (the page by that name, or the pages its "usually refers to" page lists). The wiki's own search is off, so only exact titles are found. |
 | `logs` | The script log's last lines (`last`, 50 by default), or the lines from `since` (the `next` of an earlier answer) to page through them all. |
 | `move_to` | `map` (with `cell`, `pad`) to join, `cell` alone to jump in this map, or `house`. |
+| `goto` | `player`, `wait` (s, 10; 1 to 30): go to another player on this server (the game's `/goto`) and wait until the map has loaded and they're in your cell. Spaced as a join; your own name is refused. |
 | `quests` | `action`: `active`, `accept`, `complete` (`count`, `reward`), `abandon`, `register` (turned in in the background), `unregister`; `id`. |
 | `drops` | `action`: `list`, `pickup` (`items`, else all), `reject` (all but `keep`), `whitelist` (picked up as they drop), `clear`. |
 | `get_map_item` | `id`, `quantity`: pick up a map item (`map_info` with `items` lists them). |

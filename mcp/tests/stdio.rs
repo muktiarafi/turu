@@ -67,7 +67,7 @@ fn call_reply(body: &Value) -> (u16, Value) {
 
 fn reply(path: &str) -> (u16, Value) {
     match path {
-        "/map/join" | "/map/house" => (
+        "/map/join" | "/map/house" | "/player/goto" => (
             200,
             json!({ "map": "yulgar", "cell": "Enter", "pad": "Spawn" }),
         ),
@@ -369,6 +369,64 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
         )
     } else if path == "/runs/result" {
         run_result(&target, reads)
+    } else if path == "/player/goto" && target.contains("name=Questwalker") {
+        (
+            400,
+            json!({ "error": "that's you: goto another player", "code": "invalid_parameter" }),
+        )
+    } else if path == "/call" && body["method"] == "player.loaded" {
+        // The map is still loading at the first look; after a goto to Gone, the bot is logged
+        // out.
+        let log = log.lock().unwrap();
+        let gone = log
+            .iter()
+            .rev()
+            .find(|asked| asked.contains("/player/goto"))
+            .is_some_and(|asked| asked.contains("name=Gone"));
+        let looks = log
+            .iter()
+            .filter(|asked| asked.contains("call player.loaded"))
+            .count();
+        if gone {
+            (
+                409,
+                json!({ "error": "not logged in", "code": "not_logged_in" }),
+            )
+        } else {
+            (
+                200,
+                json!({ "method": "player.loaded", "value": looks > 1, "failed": false }),
+            )
+        }
+    } else if path == "/call" && body["method"] == "map.loaded" {
+        // The connection screen is still up at the first look at the map.
+        let looks = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|asked| asked.contains("call map.loaded"))
+            .count();
+        (
+            200,
+            json!({ "method": "map.loaded", "value": looks > 1, "failed": false }),
+        )
+    } else if path == "/call" && body["method"] == "map.cellPlayers" {
+        // Lorekeeper shows up in your cell from the second look on: a goto waits for them.
+        let looks = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|asked| asked.contains("call map.cellPlayers"))
+            .count();
+        let names = if looks < 2 {
+            json!(["questwalker"])
+        } else {
+            json!(["questwalker", "lorekeeper"])
+        };
+        (
+            200,
+            json!({ "method": "map.cellPlayers", "value": names, "failed": false }),
+        )
     } else if path == "/call" {
         call_reply(&body)
     } else {
@@ -693,6 +751,7 @@ fn every_tool_and_resource_answers_summary_first() {
             "exit_combat",
             "find_scripts",
             "get_map_item",
+            "goto",
             "hunt",
             "inventory",
             "job_status",
@@ -974,6 +1033,50 @@ fn the_act_tools_send_their_routes_and_calls() {
     );
     ok(&mut client, "move_to", json!({ "cell": "r2" }));
     ok(&mut client, "move_to", json!({ "house": true }));
+    // Your art is still loading at the first look, the map's connection screen at the second,
+    // and the player shows up in your cell on the second look in it (the game spells names in
+    // lower case there): the tool waited for all three.
+    let asked = |api: &FakeApi, what: &str| {
+        api.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|asked| asked.contains(what))
+            .count()
+    };
+    assert_eq!(
+        ok(&mut client, "goto", json!({ "player": "Lorekeeper" })),
+        "With Lorekeeper in battleon-4242, cell Enter (Spawn)."
+    );
+    assert_eq!(asked(&api, "call player.loaded"), 4);
+    assert_eq!(asked(&api, "call map.loaded"), 3);
+    assert_eq!(asked(&api, "call map.cellPlayers"), 2);
+    // One who never shows up: looked for until the wait is over (at 0, 0.5 and 1 s), then a
+    // tool error.
+    let before = asked(&api, "call map.cellPlayers");
+    let (missed, error) = client.tool("goto", json!({ "player": "Nobody", "wait": 1 }));
+    assert!(error && missed["code"] == "failed", "{missed}");
+    let looks = asked(&api, "call map.cellPlayers") - before;
+    assert!(looks >= 3, "looked {looks} times");
+    // Turu's refusal of the goto is the tool's answer, and nothing is looked for.
+    let before = asked(&api, "call player.loaded");
+    let (refused, error) = client.tool("goto", json!({ "player": "Questwalker" }));
+    assert!(error && refused["code"] == "invalid_parameter", "{refused}");
+    assert_eq!(asked(&api, "call player.loaded"), before);
+    // A failure waiting won't clear is answered at once, not at the end of the wait.
+    let started = std::time::Instant::now();
+    let (gone, error) = client.tool("goto", json!({ "player": "Gone", "wait": 30 }));
+    assert!(error && gone["code"] == "not_logged_in", "{gone}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(
+        missed["summary"]
+            .as_str()
+            .unwrap()
+            .contains("still in battleon-4242"),
+        "{missed}"
+    );
+    let (refused, error) = client.tool("goto", json!({ "player": " " }));
+    assert!(error && refused["code"] == "invalid_parameter", "{refused}");
     ok(
         &mut client,
         "quests",
@@ -1136,6 +1239,8 @@ fn the_act_tools_send_their_routes_and_calls() {
         "/map/join?map=yulgar",
         "/call map.jump [\"r2\",\"Left\"]",
         "/map/house",
+        "/player/goto?name=Lorekeeper",
+        "/player/goto?name=Nobody",
         "/call quests.accept [2566]",
         "/call quests.complete [2566,-1]",
         "/call quests.abandon [2566]",

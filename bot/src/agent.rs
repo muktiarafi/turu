@@ -154,6 +154,9 @@ pub const CALLS: &[(&str, CallAccess)] = &[
     ("map.name", CallAccess::Read),
     ("map.cells", CallAccess::Read),
     ("map.playerCount", CallAccess::Read),
+    ("map.cellPlayers", CallAccess::Read),
+    ("player.loaded", CallAccess::Read),
+    ("map.loaded", CallAccess::Read),
     ("quests.active", CallAccess::Read),
     ("quests.registered", CallAccess::Read),
     ("quests.get", CallAccess::Read),
@@ -506,7 +509,8 @@ pub fn is_crowded(server: &str) -> bool {
 pub struct AgentConfig {
     /// Requests that change the game, per minute per bot.
     pub actions_per_minute: u32,
-    /// The least time between two map joins.
+    /// The least time between two moves into another room: map joins, gotos, house joins and the
+    /// hunts that name a map.
     pub join_every_seconds: u32,
     /// Let the agent relog on the crowded servers.
     pub allow_crowded_servers: bool,
@@ -577,7 +581,8 @@ struct BudgetState {
 const MINUTE: Duration = Duration::from_secs(60);
 
 impl Budget {
-    /// Counts a request at `now`, or refuses it. `join` for a map join.
+    /// Counts a request at `now`, or refuses it. `join` for a move into another room (a map
+    /// join, a goto, a house join, a hunt that names a map).
     pub fn take(&self, config: &AgentConfig, join: bool, now: ClockTime) -> Result<(), Refused> {
         let mut state = self.state.lock();
         while state

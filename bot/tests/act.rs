@@ -219,6 +219,87 @@ fn call_runs_only_its_list_for_either_token() {
     assert!(!lines.iter().any(|l| l.text.contains("quests.registered")));
 }
 
+/// The script API's jump checks its cell and pad itself, whoever calls it: a null byte or `%`
+/// would end the game's packet or add fields to it.
+#[test]
+fn a_jump_cant_carry_packet_fields() {
+    let turu = start();
+    for args in [json!(["r1\0%xt%zm%x%", "Left"]), json!(["r1", "Left%x"])] {
+        let (code, reply) = turu.call_as(AGENT, "map.jump", args.clone());
+        assert_eq!(
+            (code, &reply["code"]),
+            (400, &json!("invalid_parameter")),
+            "{args}: {reply}"
+        );
+    }
+}
+
+/// A goto to your own name is refused, whatever its spelling.
+#[test]
+fn a_goto_to_yourself_is_refused() {
+    let turu = start();
+    turu.set("loginInfo.strUsername", json!("Questwalker"));
+    for token in [AGENT, FULL] {
+        let (code, reply) = turu.request(token, "POST", "/player/goto?name=questwalker", None);
+        assert_eq!(
+            (code, &reply["code"]),
+            (400, &json!("invalid_parameter")),
+            "{reply}"
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains("that's you"),
+            "{reply}"
+        );
+    }
+}
+
+/// The script API's joins, jumps and gotos check their text themselves, so a script (or a route
+/// that skips its own check) can't put `%` or a null byte into the game's packets.
+#[test]
+fn the_script_apis_moves_cant_carry_packet_fields() {
+    let turu = start();
+    let dir = turu.bot.paths.scripts_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Moves.ts");
+    std::fs::write(
+        &path,
+        r#"import { bot } from "turu";
+export default function main(): void {
+    const moves: [string, () => void][] = [
+        ["join map", () => bot.map.join("battleon\u0000%xt%zm%x%")],
+        ["join cell", () => bot.map.join("battleon", "Enter%x")],
+        ["join pad", () => bot.map.join("battleon", "Enter", "Spawn\r")],
+        ["jump", () => bot.map.jump("r1%x")],
+        ["goto", () => bot.player.goto("Lore%keeper")],
+    ];
+    for (const [what, move] of moves) {
+        try {
+            move();
+            console.log(`${what}: sent`);
+        } catch (e) {
+            console.log(`${what}: refused`);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    turu.bot.scripts.load(&path);
+    turu_bot::script::start_silent(&turu.bot).unwrap();
+    let start = Instant::now();
+    loop {
+        let text = turu.bot.logs.script.text();
+        if text.contains("goto: ") {
+            for what in ["join map", "join cell", "join pad", "jump", "goto"] {
+                assert!(text.contains(&format!("{what}: refused")), "{what}: {text}");
+            }
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{text}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn reads_answer_while_the_users_script_runs_and_changes_are_busy() {
     let turu = start();

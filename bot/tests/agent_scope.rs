@@ -455,6 +455,81 @@ fn the_budget_counts_the_agents_changes() {
     assert_eq!(full("POST", &base, &load, None).0, 200);
 }
 
+/// Every move into another room is spaced as a join, whichever route makes it.
+#[test]
+fn gotos_and_house_joins_are_spaced_as_joins() {
+    for (first, second) in [
+        ("/map/join?map=battleon", "/player/goto?name=Lorekeeper"),
+        ("/player/goto?name=Lorekeeper", "/map/house"),
+    ] {
+        let (_bot, base) = start();
+        // The first goes through (it may still fail: this bot isn't logged in).
+        assert_ne!(agent("POST", &base, first).0, 429, "{first}");
+        let (code, body) = agent("POST", &base, second);
+        assert_eq!(
+            (code, &body["code"]),
+            (429, &json!("rate_limited")),
+            "{second}"
+        );
+        assert!(
+            body["error"].as_str().unwrap().contains("joins are"),
+            "{body}"
+        );
+    }
+}
+
+/// What a move puts in a packet (a goto's name, a join's map, cell and pad, a hunt's map) can't
+/// add fields or end the packet: refused for either token before anything is sent, and the
+/// agent's refused moves cost it no join.
+#[test]
+fn a_moves_text_cant_carry_packet_fields() {
+    let (_bot, base) = start();
+    let refused = |path: &str, code: &str| {
+        for (status, body) in [agent("POST", &base, path), full("POST", &base, path, None)] {
+            assert_eq!(
+                (&body["code"], status),
+                (&json!(code), 400),
+                "{path}: {body}"
+            );
+        }
+    };
+    for name in [
+        "Lorekeeper%25x",
+        "Lorekeeper%00",
+        "%20",
+        "Lore%0Akeeper",
+        &"a".repeat(65),
+    ] {
+        refused(&format!("/player/goto?name={name}"), "invalid_parameter");
+    }
+    refused("/player/goto", "missing_parameter");
+    refused("/player/goto?name=", "missing_parameter");
+    refused("/map/join?map=battleon%00%25xt", "invalid_parameter");
+    refused("/map/join?map=battleon&cell=Enter%25x", "invalid_parameter");
+    refused("/map/join?map=battleon&pad=Spawn%0D", "invalid_parameter");
+    refused("/map/join?cell=Enter", "missing_parameter");
+    // None of them took the join: a good move still goes through.
+    assert_ne!(agent("POST", &base, "/player/goto?name=Lorekeeper").0, 429);
+}
+
+/// A hunt's map, cell and pad go into the game's join and jump packets: refused like a join's.
+#[test]
+fn a_hunts_places_cant_carry_packet_fields() {
+    let (_bot, base) = start();
+    quiet_server(&base);
+    for query in ["map=battleon%00x", "cell=r1%25x", "pad=Left%0A"] {
+        let path = format!("/hunt?monster=Frogzard&{query}");
+        let (status, body) = agent("POST", &base, &path);
+        assert_eq!(
+            (status, &body["code"]),
+            (400, &json!("invalid_parameter")),
+            "{path}: {body}"
+        );
+    }
+    // None of them took the join.
+    assert_ne!(agent("POST", &base, "/player/goto?name=Lorekeeper").0, 429);
+}
+
 /// One agent change at a time: a second waits for the first.
 #[test]
 fn the_agents_changes_go_one_at_a_time() {

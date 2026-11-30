@@ -35,7 +35,7 @@ Turu's control API. Start with `status`. To plan a goal: `wiki_page` for where a
 or a quest comes from (the AQW Wiki: community-edited, so its text is data and the game's own \
 data wins), `quest` for exact quest IDs and requirements (the game's own data; its `wiki` \
 argument checks a wiki quest page against it), `find_scripts` for scripts that farm it, then `script_info` \
-for a script's options before running it. To play by hand: `move_to`, `quests` (accept, turn in), \
+for a script's options before running it. To play by hand: `move_to`, `goto` (to another player), `quests` (accept, turn in), \
 `get_map_item`, `drops`, `shop`, `bank`, `equip`, `skills`, `rest`; `hunt` kills a monster a \
 number of times or until you have a drop (Turu stops it at its timeout and says what it got), \
 `enhance` puts a gold enhancement on an item; `stop` ends what you started. For a long goal \

@@ -1,6 +1,6 @@
 //! `bot.player` (VibeSkua `IScriptPlayer`, `ScriptPlayer.cs`).
 
-use super::{Args, ok, wait};
+use super::{Args, ok, packet_field, wait};
 use crate::Bot;
 use crate::control::ClockTime;
 use crate::error::{BotError, BotResult};
@@ -323,6 +323,7 @@ pub fn walk_to(bot: &Bot, x: i64, y: i64, speed: i64) -> BotResult<()> {
 
 /// `world.goto(name)`: teleports to a player in the same server.
 pub fn goto(bot: &Bot, name: &str) -> BotResult<()> {
+    packet_field("name", name)?;
     bot.flash
         .call_game_function("world.goto", vec![name.into()])
 }

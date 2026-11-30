@@ -171,6 +171,24 @@ fn flash_dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
     }
 }
 
+/// Whether `text` can go into a game packet as one field: no `%` (the field separator) and no
+/// control character (a null byte ends a packet). Anything else would add fields to the packet or
+/// send a packet of its own.
+pub fn is_packet_safe(text: &str) -> bool {
+    !text.chars().any(|c| c == '%' || c.is_control())
+}
+
+/// [`is_packet_safe`], as an error naming `what`. Turu: VibeSkua puts the text in as it is.
+pub fn packet_field(what: &str, text: &str) -> BotResult<()> {
+    if is_packet_safe(text) {
+        Ok(())
+    } else {
+        Err(BotError::InvalidArgument(format!(
+            "{what} can't hold % or a control character"
+        )))
+    }
+}
+
 pub fn ok(value: impl Serialize) -> BotResult<Value> {
     serde_json::to_value(value).map_err(|e| BotError::Other(e.to_string()))
 }

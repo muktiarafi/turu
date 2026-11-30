@@ -32,8 +32,8 @@
 //! | `POST /game/options` | Body `{"name": value, ...}`: set options (until the script stops, as scripts do). |
 //! | `POST /login[?server=]` | Log in (the remembered login), on `server` or the best one. |
 //! | `POST /logout`, `POST /relogin[?server=]` | For the agent, `/relogin` is gated (`allowRelogin` in `agent.json`), on `server` or else the Relogin Server, never a crowded one. |
-//! | `POST /map/join?map=[&cell=][&pad=]` | Join `map` (or jump, when you're in it already), at `cell` (Enter) and `pad` (Spawn). |
-//! | `POST /player/goto?name=` | Go to a player (`/goto`). |
+//! | `POST /map/join?map=[&cell=][&pad=]` | Join `map` (or jump, when you're in it already), at `cell` (Enter) and `pad` (Spawn); text holding `%` or a control character is refused. |
+//! | `POST /player/goto?name=` | Go to a player (`/goto`); a name that can't be one packet field (`%`, a control character, blank, over 64 characters) is refused, and so is your own. |
 //! | `POST /map/house` | Go to your house. |
 //! | `POST /quest/register?id=[&reward=]` | Accept and turn in a quest in the background (`bot.quests.registerQuests`). |
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
@@ -1343,6 +1343,9 @@ static ROUTES: &[Route] = &[
         Err(e) => bot_error(e),
     }),
     Route::post("/map/join", |r| {
+        if let Some(refused) = move_refusal("/map/join", |name| r.query(name)) {
+            return refused;
+        }
         let Some(map) = r.query("map") else {
             return error(Code::MissingParameter, "map is missing");
         };
@@ -1350,9 +1353,20 @@ static ROUTES: &[Route] = &[
         let pad = r.query("pad").unwrap_or_else(|| "Spawn".into());
         in_game(r.bot, |bot| join_or_jump(bot, &map, &cell, &pad))
     }),
-    Route::post("/player/goto", |r| match r.query("name") {
-        Some(name) => in_game(r.bot, |bot| player::goto(bot, &name)),
-        None => error(Code::MissingParameter, "name is missing"),
+    Route::post("/player/goto", |r| {
+        if let Some(refused) = move_refusal("/player/goto", |name| r.query(name)) {
+            return refused;
+        }
+        let name = r.query("name").unwrap_or_default();
+        let name = name.trim();
+        in_game(r.bot, |bot| {
+            if player::username(bot)?.trim().eq_ignore_ascii_case(name) {
+                return Err(crate::error::BotError::InvalidArgument(
+                    "that's you: goto another player".into(),
+                ));
+            }
+            player::goto(bot, name)
+        })
     }),
     Route::post("/map/house", |r| in_game(r.bot, join_house)),
     Route::post("/quest/register", |r| {
@@ -1721,6 +1735,17 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             "the agent token can't stop a script (stop=1)",
         );
     }
+    // A move the route would refuse costs no join: refused here, before the budget, as the
+    // route reads its query (`given` trims, the route doesn't).
+    let raw = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(refused) = move_refusal(&path, raw) {
+        return refused;
+    }
     // The agent's relogin goes to a server it names, else to the Relogin Server: never to "the
     // best one", which may be crowded. Checked below with the login's rules.
     let user = |forwarded: &str| route(bot, Scope::Agent, method, forwarded, body);
@@ -1790,8 +1815,10 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             {
                 return error(Code::ReloginServer, why);
             }
-            // A hunt that names a map may join it: spaced as a join.
-            let joins = path == "/map/join" || (path == "/hunt" && given("map").is_some());
+            // Every move into another room is spaced as a join: a goto and a house join too, and
+            // a hunt that names a map.
+            let joins = matches!(path.as_str(), "/map/join" | "/player/goto" | "/map/house")
+                || (path == "/hunt" && given("map").is_some());
             if let Err(refused) = bot.agent_budget.take(&config, joins, now) {
                 return error_with(
                     Code::RateLimited,
@@ -2697,6 +2724,45 @@ fn wiki_search(r: &Req) -> Reply {
             indexed: false,
         })),
         Err(e) => wiki_error(e),
+    }
+}
+
+/// How `/player/goto`, `/map/join` and `/hunt` refuse their query before anything is sent (`query` as
+/// [`Req::query`] reads it: an empty value is missing); `None` for any other route, or a query
+/// they take. Their text goes into the game's packets, where `%` separates fields and a null byte
+/// ends the packet (`api::is_packet_safe`). The agent's requests are checked with it before the
+/// budget, so a refused move costs no join.
+fn move_refusal(path: &str, query: impl Fn(&str) -> Option<String>) -> Option<Reply> {
+    match path {
+        "/player/goto" => match query("name") {
+            None => Some(error(Code::MissingParameter, "name is missing")),
+            Some(name)
+                if !crate::api::is_packet_safe(&name)
+                    || name.trim().is_empty()
+                    || name.trim().chars().count() > 64 =>
+            {
+                Some(error(
+                    Code::InvalidParameter,
+                    "name can't hold % or a control character, or be blank or over 64 characters",
+                ))
+            }
+            Some(_) => None,
+        },
+        "/map/join" | "/hunt" => {
+            if path == "/map/join" && query("map").is_none() {
+                return Some(error(Code::MissingParameter, "map is missing"));
+            }
+            ["map", "cell", "pad"]
+                .into_iter()
+                .find(|key| query(key).is_some_and(|v| !crate::api::is_packet_safe(&v)))
+                .map(|key| {
+                    error(
+                        Code::InvalidParameter,
+                        format!("{key} can't hold % or a control character"),
+                    )
+                })
+        }
+        _ => None,
     }
 }
 

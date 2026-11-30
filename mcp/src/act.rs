@@ -1,7 +1,7 @@
 //! The tools that change the game (docs/AQW_MCP_PROPOSAL.md, M3a): each a route of the control
 //! API, or a script API method through `POST /call`, under the agent scope's rules in Turu (the
 //! lease, the budget, the method list, no AC purchases). They end within seconds; nothing here
-//! loops until something happens.
+//! loops until something happens (`goto` looks for the player for at most 30 s).
 
 use crate::api::Failure;
 use crate::config::BotEntry;
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use turu_api_types::{
-    CallReply, Cbo, EquipReport, Inventory, Quests, RunResult, RunStarted, Shop, ShopRow, Skills,
+    CallReply, Cbo, EquipReport, Inventory, MapInfo, Quests, RunResult, RunStarted, Shop, ShopRow,
+    Skills,
 };
 
 /// The most repeats one tool call makes (map items): each counts against Turu's budget (20
@@ -67,6 +68,37 @@ pub struct MoveArgs {
     pub pad: Option<String>,
     /// Go to your house instead.
     pub house: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GotoArgs {
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
+    pub tab: Option<String>,
+    /// The player to go to, on this server (the game's `/goto`).
+    pub player: String,
+    /// Seconds to wait for the player to show up in your room (1 to 30, 10 by default): a goto
+    /// into another map waits for it to load.
+    pub wait: Option<u64>,
+}
+
+/// How long `goto` waits for the player to show up, by default and at most.
+const GOTO_WAIT: u64 = 10;
+const GOTO_WAIT_MAX: u64 = 30;
+
+/// How often `goto` looks for the player while it waits.
+const GOTO_POLL: Duration = Duration::from_millis(500);
+
+/// A failure waiting longer won't clear: `goto` answers it at once rather than at the end of
+/// its wait.
+fn lasting(failure: &Failure) -> bool {
+    match failure {
+        Failure::NoToken { .. } | Failure::Unreachable { .. } | Failure::Unreadable(_) => true,
+        Failure::Refused { error, .. } => matches!(
+            error.code.as_str(),
+            "not_logged_in" | "unauthorized" | "unknown_tab" | "game_not_running" | "not_allowed"
+        ),
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -649,6 +681,113 @@ impl TuruMcp {
         }
     }
 
+    async fn goto_now(&self, args: GotoArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let bot = &bot;
+        let player = args.player.trim().to_owned();
+        if player.is_empty() {
+            return bad_request("goto needs player".into());
+        }
+        let wait = Duration::from_secs(args.wait.unwrap_or(GOTO_WAIT).clamp(1, GOTO_WAIT_MAX));
+        if let Err(e) = self
+            .api
+            .post::<Value>(bot, "/player/goto", &[("name", player.clone())], None)
+            .await
+        {
+            return failed(&e);
+        }
+        // The route answers as soon as the goto is sent. It worked once the map has loaded and
+        // the player is in your cell: in the room isn't enough (a goto into their cell may still
+        // be on its way, or refused), nor is a room whose map is still loading.
+        let deadline = Instant::now() + wait;
+        // Whether a look got an answer, and the error of the last one that didn't.
+        let mut answered = false;
+        let mut last_error = None;
+        loop {
+            // Each look gets at least `GOTO_POLL`, the one at the deadline too.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let look = self.goto_landed(bot, &player);
+            match tokio::time::timeout(left.max(GOTO_POLL), look).await {
+                Ok(Ok(Some(map))) => return answer(summary::goto(&player, &map), map),
+                Ok(Ok(None)) => {
+                    answered = true;
+                    last_error = None;
+                }
+                Ok(Err(e)) if lasting(&e) => return failed(&e),
+                Ok(Err(e)) => last_error = Some(e),
+                Err(_) => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            tokio::time::sleep(left.min(GOTO_POLL)).await;
+        }
+        if let Some(e) = last_error {
+            return failed(&e);
+        }
+        if !answered {
+            return refusal(
+                format!(
+                    "Couldn't tell whether you reached {player}: Turu didn't answer within {} s.",
+                    wait.as_secs()
+                ),
+                Some("failed"),
+            );
+        }
+        let place =
+            match tokio::time::timeout(GOTO_POLL * 4, self.api.get::<MapInfo>(bot, "/map", &[]))
+                .await
+            {
+                Ok(Ok(map)) if map.room.is_empty() || map.map == "-1" => {
+                    "a map that's still loading".into()
+                }
+                Ok(Ok(map)) => format!("still in {} ({})", map.room, map.cell),
+                Ok(Err(e)) => return failed(&e),
+                Err(_) => "Turu didn't say where you are".into(),
+            };
+        refusal(
+            format!(
+                "Didn't reach {player} within {} s: {place}. They may be offline, on another \
+                 server, in a map you can't enter, or not accepting gotos.",
+                wait.as_secs()
+            ),
+            Some("failed"),
+        )
+    }
+
+    /// Where `goto` landed, once the map has loaded and `player` is in your cell; `None` until
+    /// then.
+    async fn goto_landed(&self, bot: &BotEntry, player: &str) -> Result<Option<MapInfo>, Failure> {
+        // Your items and art, and the map with its connection screen gone.
+        for loaded in ["player.loaded", "map.loaded"] {
+            if self.call(bot, loaded, vec![]).await?.value != json!(true) {
+                return Ok(None);
+            }
+        }
+        let cell = self.call(bot, "map.cellPlayers", vec![]).await?;
+        let here = cell
+            .value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|name| name.trim().eq_ignore_ascii_case(player));
+        if !here {
+            return Ok(None);
+        }
+        // Read after the cell's players, so it's where they were found. A map between two
+        // rooms has no name yet (`-1`) or no cell: not landed.
+        let map = self.api.get::<MapInfo>(bot, "/map", &[]).await?;
+        if map.map.is_empty() || map.map == "-1" || map.cell.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(map))
+    }
+
     async fn quests_now(&self, args: QuestsArgs) -> CallToolResult {
         let bot = match self.bot_for(args.tab.as_deref()) {
             Ok(bot) => bot,
@@ -1181,6 +1320,17 @@ impl TuruMcp {
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
         bounded(&ctx, self.move_now(args)).await
+    }
+
+    /// Go to another player on this server (the game's `/goto`), into their map and cell, then
+    /// wait until the map has loaded and they're in your cell. Spaced as a join by Turu.
+    #[tool]
+    async fn goto(
+        &self,
+        Parameters(args): Parameters<GotoArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.goto_now(args)).await
     }
 
     /// Quests by hand: `active` (in progress, with what each needs), `accept`, `complete`

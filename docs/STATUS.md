@@ -1232,6 +1232,12 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Joins, jumps and gotos refuse text that isn't one packet field** (2026-11-30,
+  `api::packet_field`, in `map::join`, `map::join_packet`, `map::jump` and `player::goto`):
+  VibeSkua puts the map, cell, pad or name into the game's packet as it is. A `%` there adds
+  fields and a null byte ends the packet, so the text could send fields or a packet of its own,
+  around the agent's packet gate (`allowPackets`). Such text now fails with an invalid argument;
+  no real map, cell, pad or name holds either.
 - **Buying by name with a `shopItemId` buys that entry** (2026-11-30, `api/shops.rs`
   `buy_item`): VibeSkua's `BuyItem(name, quantity)` takes no `shopItemId`, and Turu's
   `shops.buyItem(name, quantity, shopItemId)` passed one it then ignored, so of two shop entries

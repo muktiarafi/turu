@@ -1,6 +1,6 @@
 //! `bot.map` (VibeSkua `IScriptMap`, `ScriptMap.cs`).
 
-use super::{Args, ok, player, send, wait};
+use super::{Args, ok, packet_field, player, send, wait};
 use crate::Bot;
 use crate::error::{BotError, BotResult};
 use serde_json::Value;
@@ -91,6 +91,9 @@ pub fn private_room_name(map: &str, private_rooms: bool, private_number: i64) ->
 
 /// VibeSkua `JoinPacket`: `%xt%zm%cmd%{room}%tfer%{username}%{map}%{cell}%{pad}%`.
 pub fn join_packet(bot: &Bot, map: &str, cell: &str, pad: &str) -> BotResult<()> {
+    for (what, text) in [("map", map), ("cell", cell), ("pad", pad)] {
+        packet_field(what, text)?;
+    }
     let room = room_id(bot)?;
     let user = player::username(bot)?;
     send::packet(
@@ -111,6 +114,9 @@ pub fn join(
     ignore_check: bool,
     auto_correct: bool,
 ) -> BotResult<()> {
+    for (what, text) in [("map", map), ("cell", cell), ("pad", pad)] {
+        packet_field(what, text)?;
+    }
     let map_name = map.split('-').next().unwrap_or_default().to_owned();
     bot.state.lock().last_map = Some(map_name.clone());
     // Turu: in any case (VibeSkua compares exactly, so "WaterStorm" rejoined waterstorm).
@@ -162,6 +168,8 @@ pub fn jump(
     auto_correct: bool,
     client_only: bool,
 ) -> BotResult<()> {
+    packet_field("cell", cell)?;
+    packet_field("pad", pad)?;
     bot.flash.call(
         "jumpCorrectRoom",
         vec![

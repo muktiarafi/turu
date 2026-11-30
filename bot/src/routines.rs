@@ -83,6 +83,16 @@ impl Hunt {
                 name(what, value)?;
             }
         }
+        // They go into the game's join and jump packets.
+        for (what, value) in [("map", &self.map), ("cell", &self.cell), ("pad", &self.pad)] {
+            if let Some(value) = value
+                && !crate::api::is_packet_safe(value)
+            {
+                return Err(Refused::Invalid(format!(
+                    "{what} can't hold % or a control character"
+                )));
+            }
+        }
         match (&self.item, self.count) {
             (Some(_), Some(_)) => {
                 return Err(Refused::Invalid(

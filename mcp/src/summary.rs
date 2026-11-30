@@ -280,6 +280,13 @@ pub fn place(place: &Value) -> String {
     )
 }
 
+pub fn goto(player: &str, map: &MapInfo) -> String {
+    format!(
+        "With {player} in {}, cell {} ({}).",
+        map.room, map.cell, map.pad
+    )
+}
+
 pub fn drops(waiting: usize, whitelist: &[String], ids: usize, running: bool) -> String {
     let mut listed = whitelist.join(", ");
     if ids > 0 {
