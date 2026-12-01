@@ -29,12 +29,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Auras shown in a line of their own above the casters', named for what puts them on: a party
-/// scroll the whole fight depends on. Scroll of Enrage puts Focus (6 s) and Reckless (10 s) on
-/// the monster at once; its name is in no packet.
+/// Auras shown in a line of their own above the casters', with who last cast them and, while
+/// none is on, how long since they came off. Focus (6 s), from Scroll of Enrage, is the one a
+/// party fight depends on: its line shows the gaps between casts. Reckless (10 s), which the
+/// scroll puts on with it, outlasts Focus and would hide those gaps, so it stays in its caster's
+/// list.
 pub const PINS: &[Pin] = &[Pin {
-    label: "Enrage",
-    auras: &["Focus", "Reckless"],
+    label: "Focus",
+    auras: &["Focus"],
 }];
 
 /// A [`PINS`] line.
@@ -136,10 +138,15 @@ impl Monster {
         });
     }
 
+    /// Takes `name` off. An `aura-` for one already off (it ran out, a cleanse took it) keeps
+    /// when and how it came off: a late one would reset the downtime and lose "Cleansed".
     fn remove(&mut self, name: &str, at: Instant, cleansed: bool) {
         let key = name.to_lowercase();
+        let before = self.auras.len();
         self.auras.retain(|a| a.name.to_lowercase() != key);
-        self.gone.insert(key, (at, cleansed));
+        if self.auras.len() < before || !self.gone.contains_key(&key) {
+            self.gone.insert(key, (at, cleansed));
+        }
     }
 }
 
@@ -156,6 +163,9 @@ struct Table {
     /// Casters a read couldn't name either (gone from the room): not asked for again.
     tried: HashSet<i64>,
     next_order: u64,
+    /// Counts the tables a room change or a clear started, so a read of the game begun in one
+    /// room isn't written into the next.
+    generation: u64,
 }
 
 /// The auras on your target, for the HUD.
@@ -281,7 +291,11 @@ impl TargetAuras {
     /// Forgets everything and stops following the packets (the HUD hidden, a logout).
     pub fn clear(&self) {
         self.active.store(false, Ordering::Relaxed);
-        *self.table.lock() = Table::default();
+        let mut table = self.table.lock();
+        *table = Table {
+            generation: table.generation + 1,
+            ..Table::default()
+        };
     }
 
     /// A `moveToArea` packet's `uoBranch`: a new room, its players' `entID`s.
@@ -297,7 +311,10 @@ impl TargetAuras {
             }
         }
         let mut table = self.table.lock();
-        *table = Table::default();
+        *table = Table {
+            generation: table.generation + 1,
+            ..Table::default()
+        };
         for info in branch.iter().filter_map(Value::as_object) {
             if let (Some(id), Some(name)) = (num(info.get("entID")), name_of(info)) {
                 table.players.insert(id, name);
@@ -312,7 +329,10 @@ impl TargetAuras {
         }
         if let Some(id) = num(fields.get("entID")) {
             let name = name_of(fields).unwrap_or_else(|| name.to_owned());
-            self.table.lock().players.insert(id, name);
+            let mut table = self.table.lock();
+            table.pending.remove(&id);
+            table.tried.remove(&id);
+            table.players.insert(id, name);
         }
     }
 
@@ -389,11 +409,15 @@ impl TargetAuras {
                         .and_then(|a| a.get("nam"))
                         .and_then(Value::as_str);
                     if let (Some(name), Some(monster)) = (name, table.monsters.get_mut(&id)) {
+                        // One that ran out came off then, not now.
+                        monster.expire(now);
                         monster.remove(name, now, false);
                     }
                 }
                 "aura*" => {
                     if let Some(monster) = table.monsters.get_mut(&id) {
+                        // Those that ran out weren't cleansed: they're down since their end.
+                        monster.expire(now);
                         let names: Vec<String> =
                             monster.auras.iter().map(|a| a.name.clone()).collect();
                         for name in names {
@@ -527,7 +551,7 @@ impl TargetAuras {
     /// handler): the room's players' `entID`s, the monsters' names, your target's auras once.
     pub fn refresh(&self, bot: &Bot) -> BotResult<()> {
         self.draw_icons(bot);
-        let (want_players, target) = {
+        let (want_players, target, generation, asked) = {
             let table = self.table.lock();
             let target = table.target.filter(|id| {
                 table
@@ -535,7 +559,8 @@ impl TargetAuras {
                     .get(id)
                     .is_some_and(|m| m.name.is_empty() || !m.seeded)
             });
-            (!table.pending.is_empty(), target)
+            let asked: Vec<i64> = table.pending.iter().copied().collect();
+            (!asked.is_empty(), target, table.generation, asked)
         };
         let players = if want_players {
             room_players(bot)?
@@ -553,10 +578,26 @@ impl TargetAuras {
         let now = Instant::now();
         let mut table = self.table.lock();
         let table = &mut *table;
+        if !self.is_active() || table.generation != generation {
+            // Another room (or the HUD off) since the read began: it would be that room's.
+            return Ok(());
+        }
         table.players.extend(players);
-        let asked: Vec<i64> = table.pending.drain().collect();
-        table.tried.extend(asked);
+        // Only those this read asked for: a caster that came during it is asked next time.
+        for id in asked {
+            if table.pending.remove(&id) && !table.players.contains_key(&id) {
+                table.tried.insert(id);
+            }
+        }
         for found in &monsters {
+            if target == Some(found.map_id) && !found.alive() {
+                // Dead in the game: an attack sent as it died made it your target again.
+                table.monsters.remove(&found.map_id);
+                if table.target == Some(found.map_id) {
+                    table.target = None;
+                }
+                continue;
+            }
             if let Some(monster) = table.monsters.get_mut(&found.map_id) {
                 monster.name = found.name.clone();
                 if monster.max_hp <= 0 {
@@ -585,7 +626,7 @@ impl TargetAuras {
                         if aura.remaining_time <= 0 {
                             continue;
                         }
-                        let spent = (aura.duration - aura.remaining_time).max(0) as u64;
+                        let spent = aura.duration.saturating_sub(aura.remaining_time).max(0) as u64;
                         let since = now.checked_sub(Duration::from_secs(spent)).unwrap_or(now);
                         (aura.duration as f64, since)
                     } else {
@@ -681,9 +722,14 @@ impl TargetAuras {
         let mut auras: Vec<&Live> = monster.auras.iter().filter(|a| !pinned(&a.name)).collect();
         auras.sort_by_key(|a| a.order);
         for aura in auras {
-            match groups.iter_mut().find(|(c, _)| *c == aura.caster) {
+            // A player no read could name joins the casters not known: one grey "Unknown".
+            let caster = match aura.caster {
+                Caster::Player(_) if caster_name(aura.caster).is_none() => Caster::Unknown,
+                caster => caster,
+            };
+            match groups.iter_mut().find(|(c, _)| *c == caster) {
                 Some((_, list)) => list.push(aura),
-                None => groups.push((aura.caster, vec![aura])),
+                None => groups.push((caster, vec![aura])),
             }
         }
         let mut casters: Vec<CasterAuras> = groups
@@ -874,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn enrage_names_who_cast_it_and_counts_down() {
+    fn focus_names_who_cast_it_and_counts_its_downtime() {
         let hud = room();
         let t0 = Instant::now();
         // As the server sent it: the old Focus off, then Focus and Reckless from one player.
@@ -890,20 +936,22 @@ mod tests {
         );
         let view = hud.snapshot(Some("questwalker"), after(t0, 2.0)).unwrap();
         let pin = &view.pins[0];
-        assert_eq!(pin.label, "Enrage");
+        assert_eq!(pin.label, "Focus");
         assert_eq!(pin.state, PinState::Up);
         assert_eq!(pin.caster.as_deref(), Some("Moonfarer"));
         let focus = pin.auras[0].1.as_ref().unwrap();
         assert_eq!(focus.left.map(f32::round), Some(4.0));
-        // Pinned auras aren't listed again under their caster.
-        assert!(view.casters.is_empty());
+        // Focus isn't listed again under its caster; Reckless is.
+        let listed: Vec<_> = view
+            .casters
+            .iter()
+            .flat_map(|c| c.auras.iter().map(|a| (c.name.as_str(), a.name.as_str())))
+            .collect();
+        assert_eq!(listed, [("Moonfarer", "Reckless")]);
 
-        // Focus runs out (no aura- came); Reckless is still on.
-        let view = hud.snapshot(None, after(t0, 7.0)).unwrap();
+        // Focus runs out (no aura- came): down, though Reckless is still on.
+        let view = hud.snapshot(None, after(t0, 9.0)).unwrap();
         assert!(view.pins[0].auras[0].1.is_none());
-        assert_eq!(view.pins[0].state, PinState::Up);
-        // Then Reckless too: down since it ran out.
-        let view = hud.snapshot(None, after(t0, 13.0)).unwrap();
         assert_eq!(
             view.pins[0].state,
             PinState::Down {
@@ -911,29 +959,30 @@ mod tests {
                 cleansed: false
             }
         );
+        assert_eq!(view.casters[0].auras[0].name, "Reckless");
     }
 
     #[test]
     fn a_second_caster_takes_over_an_aura() {
         let hud = room();
         let t0 = Instant::now();
-        let reckless = |caster: &str| {
+        let focus = |caster: &str| {
             json!([{"cmd": "aura+", "tInf": "m:1", "cInf": caster,
-                "auras": [{"nam": "Reckless", "dur": 10, "t": "s"}]}])
+                "auras": [{"nam": "Focus", "dur": 6, "t": "s"}]}])
         };
-        hud.on_auras(&a(reckless("p:70177")), t0);
+        hud.on_auras(&a(focus("p:70177")), t0);
         // No aura- between: the server replaces it.
-        hud.on_auras(&a(reckless("p:70171")), after(t0, 1.0));
+        hud.on_auras(&a(focus("p:70171")), after(t0, 1.0));
         let view = hud.snapshot(Some("Questwalker"), after(t0, 2.0)).unwrap();
         assert_eq!(view.pins[0].caster.as_deref(), Some("Questwalker"));
         assert_eq!(
-            view.pins[0].auras[1]
+            view.pins[0].auras[0]
                 .1
                 .as_ref()
                 .unwrap()
                 .left
                 .map(f32::round),
-            Some(9.0)
+            Some(5.0)
         );
     }
 
@@ -1016,6 +1065,52 @@ mod tests {
     }
 
     #[test]
+    fn a_cleanse_after_focus_ran_out_leaves_it_down_since_its_end() {
+        let hud = room();
+        let t0 = Instant::now();
+        hud.on_auras(
+            &a(json!([{"cmd": "aura+", "tInf": "m:1", "cInf": "p:70177", "auras": [{"nam": "Focus", "dur": 6, "t": "s"}]}])),
+            t0,
+        );
+        // No view read between (another target shown): the cleanse finds it still listed.
+        hud.on_auras(
+            &a(json!([{"cmd": "aura*", "tInf": "m:1"}])),
+            after(t0, 20.0),
+        );
+        let view = hud.snapshot(None, after(t0, 21.0)).unwrap();
+        assert_eq!(
+            view.pins[0].state,
+            PinState::Down {
+                ago: Duration::from_secs(15),
+                cleansed: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_late_aura_minus_keeps_when_and_how_it_came_off() {
+        let hud = room();
+        let t0 = Instant::now();
+        hud.on_auras(
+            &a(json!([{"cmd": "aura+", "tInf": "m:1", "cInf": "p:70177", "auras": [{"nam": "Focus", "dur": 6, "t": "s"}]}])),
+            t0,
+        );
+        hud.on_auras(&a(json!([{"cmd": "aura*", "tInf": "m:1"}])), after(t0, 1.0));
+        hud.on_auras(
+            &a(json!([{"cmd": "aura-", "tInf": "m:1", "aura": {"nam": "Focus"}}])),
+            after(t0, 6.0),
+        );
+        let view = hud.snapshot(None, after(t0, 6.0)).unwrap();
+        assert_eq!(
+            view.pins[0].state,
+            PinState::Down {
+                ago: Duration::from_secs(5),
+                cleansed: true
+            }
+        );
+    }
+
+    #[test]
     fn the_target_follows_your_attacks_and_goes_when_it_dies() {
         let hud = room();
         let t0 = Instant::now();
@@ -1055,6 +1150,8 @@ mod tests {
         assert!(hud.refresh_due());
         let player = json!({"uoName": "nightjar", "strUsername": "Nightjar", "entID": 99999});
         hud.on_player("nightjar", player.as_object().unwrap());
+        // Named by the packet: nothing left to read.
+        assert!(!hud.refresh_due());
         let view = hud.snapshot(None, Instant::now()).unwrap();
         assert_eq!(view.monster, "Ultra Boss");
         assert_eq!(view.casters[0].name, "Nightjar");

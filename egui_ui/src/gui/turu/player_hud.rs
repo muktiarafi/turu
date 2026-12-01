@@ -140,6 +140,11 @@ pub(super) fn movable(
         let at = held.unwrap_or(response.rect.min);
         ctx.data_mut(|d| d.remove::<Pos2>(held_id));
         Some(Some(spot(Rect::from_min_size(at, size), area)))
+    } else if let Some(at) = held.filter(|_| !response.dragged()) {
+        // The drag ended while the panel was hidden (the Target Auras HUD's monster died
+        // mid-drag): no `drag_stopped` came, so the spot is saved now.
+        ctx.data_mut(|d| d.remove::<Pos2>(held_id));
+        Some(Some(spot(Rect::from_min_size(at, size), area)))
     } else {
         None
     }

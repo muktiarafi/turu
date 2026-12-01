@@ -185,8 +185,24 @@ fn a_read_names_what_the_packets_dont() {
         r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"ct","a":[
             {"cmd":"aura+","tInf":"m:1","cInf":"p:55555","auras":[{"nam":"Bruised","dur":8,"t":"s"}]}]}}}"#,
     );
-    view_when(&bot, |v| v.as_ref().is_some_and(|v| v.casters.len() == 3));
+    let bruised = |v: &TargetView| {
+        v.casters
+            .iter()
+            .find(|c| c.auras.iter().any(|a| a.name == "Bruised"))
+            .map(|c| (c.name.clone(), c.kind, c.auras.len()))
+    };
+    view_when(&bot, |v| v.as_ref().and_then(bruised).is_some());
     bot.target_auras.refresh(&bot).unwrap();
+    // Not named by the read: with the other casters not known, one grey group.
+    let view = bot
+        .target_auras
+        .snapshot(Some("Questwalker"), Instant::now())
+        .unwrap();
+    assert_eq!(view.casters.len(), 2);
+    assert_eq!(
+        bruised(&view),
+        Some(("Unknown".to_owned(), CasterKind::Unknown, 3))
+    );
     receive(
         &bot,
         r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"ct","a":[

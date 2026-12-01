@@ -1,8 +1,8 @@
 //! Combat > Target Auras (Turu's): the auras on the monster you attack and who put each one there,
 //! in a small panel over the game (`turu_bot::target_auras` follows them from the packets). The
 //! game's own target portrait shows the auras; this says whose they are and what just came off.
-//! Scroll of Enrage's two (Focus and Reckless) have a line of their own on top, with who cast them
-//! and the seconds each has left, or how long since they came off. Under it each caster's auras
+//! Focus (from Scroll of Enrage) has a line of its own on top, with who cast it and the seconds it
+//! has left, or how long since it came off: the gaps the party has to cover. Under it each caster's auras
 //! (you first, the boss's own last) with their icons, stacks and a bar for the time left. It starts on
 //! the right; dragged elsewhere it stays there (`AppSettings::target_auras_pos`), and a
 //! double-click puts it back.
@@ -185,7 +185,7 @@ fn header(painter: &Painter, left: f32, right: f32, top: f32, view: &TargetView)
     bar(painter, left, right, top + LINE + 2.5, 3.0, share, DANGER);
 }
 
-/// A pinned line ("Enrage"): who last cast it, then each of its auras with a bar and the seconds
+/// A pinned line ("Focus"): who last cast it, then each of its auras with a bar and the seconds
 /// left; while none is on, how long since they came off.
 fn pinned(painter: &Painter, left: f32, right: f32, top: f32, pin: &PinView) {
     let rect = Rect::from_min_max(pos2(left, top), pos2(right, top + PIN_HEIGHT));
@@ -228,12 +228,18 @@ fn pinned(painter: &Painter, left: f32, right: f32, top: f32, pin: &PinView) {
         let x = inner.left() + i as f32 * (slot + gap);
         let on = aura.is_some();
         let name_color = if on { TEXT } else { MUTED };
+        // An aura named as its line (Focus's) needs no name again: its bar takes the room.
+        let name = if pin.auras.len() == 1 && name.eq_ignore_ascii_case(pin.label) {
+            ""
+        } else {
+            name
+        };
         let galley = text(painter, pos2(x, y), name, 11.0, name_color, slot * 0.5, Align::Min);
         let seconds = aura
             .as_ref()
             .and_then(|a| a.left)
             .map_or_else(|| "–".to_owned(), |left| format!("{}s", left.ceil() as i64));
-        let bar_left = x + galley.size().x + 6.0;
+        let bar_left = if name.is_empty() { x } else { x + galley.size().x + 6.0 };
         let bar_right = x + slot - 24.0;
         let (share, color) = drain(aura.as_ref());
         bar(painter, bar_left, bar_right, y + LINE / 2.0, 3.0, share, color);

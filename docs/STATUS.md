@@ -1308,9 +1308,9 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
 - **Target Auras** (2026-11-25, Turu's own: VibeSkua has none; `turu_bot::target_auras`,
   `egui_ui/src/gui/turu/target_auras.rs`): Combat > Target Auras (also Options > Application, and
   the ToggleTargetAuras hotkey) shows the auras on the monster you last attacked and **who put
-  each one on**, for party fights (Ultras): its name and HP, then an "Enrage" line (Scroll of
-  Enrage's Focus and Reckless: who cast them and the seconds each has left, or "Down"/"Cleansed
-  Ns ago"), then each caster's auras (you first, the others by name, the boss's own last and in
+  each one on**, for party fights (Ultras): its name and HP, then a "Focus" line (Scroll of
+  Enrage's Focus: who cast it and the seconds it has left, or while it is off, "Down"/"Cleansed
+  Ns ago", the gap to cover; Reckless, which outlasts it, is listed under its caster), then each caster's auras (you first, the others by name, the boss's own last and in
   grey) with their stacks and a bar for the time left, yellow in its last 2 s; 9 lines of auras (4
   on a short screen) and "+N more". It starts on the right, can be dragged (saved,
   `targetAurasPos`), and a double-click puts it back. Each aura has its icon as the game draws it:
