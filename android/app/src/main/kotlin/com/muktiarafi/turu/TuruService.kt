@@ -11,6 +11,7 @@ internal val CRASH_APP = CrashApp(
     release = "turu-android",
     client = null,
     memoryHint = "One game client uses about 400 MB. Closing other apps while Turu runs helps.",
+    processTabs = true,
 )
 
 /**

@@ -566,6 +566,26 @@ and in Sentry an issue of its own (fingerprint `window-alone`, tag `window_alone
 after the release with the pause above. To try it: background Turu, then `adb shell run-as
 com.muktiarafi.turu kill -9 <the shell's pid>` and open it again.
 
+On 0.4.0-beta.4 the pause worked (the shell's CPU kills went from 139 on beta.3 to 7, four of them
+ColorOS's), but none of its ~95 shell exits was found alone: all "cached in the background", 4 to
+90 MB, with no tab's process killed beside them for most. Either no tab ran or the check missed
+them, and the report couldn't say which. Now every shell exit's report says how long after the exit
+it was read and gives two independent signs: "Tab processes now:" (each running `:cN`, and whether
+it started before the exit or its start couldn't be read; Sentry's tag `tab_processes`: "none", "2
+before", "1 unreadable"), and "Tab memory logs across the exit:" (the tabs' `memory-<pid>.log` that
+started before it and have a reading over a minute after it, so a tab that played on and ended
+before the report was read still shows; tag `tab_logs`). Either makes the exit the window's alone.
+And in Turu (not Turu Mas, whose one process would read as idle should its foreground service fail
+to start) an exit of a process with nothing running in it is reported as idle
+(`CrashReports.idle`): cached in the background (a process playing has its foreground service, the
+window on screen is foreground), no tab open in it, neither sign of a tab that may have outlived
+it, and closed for memory, by a cleaner or as an empty process ("empty #9", SwipeUpClean), not for
+CPU. Its report says "Android cleared Turu from the background while nothing ran in it", shows no
+notice, and goes to Sentry at level info as an issue of its own (fingerprint `idle`, tag `idle`),
+out of TURU-ANDROID-A and -F. A tab's process's report names its slot (`exit-<time>-signaled-c3`):
+tabs ended in the same second (one sweep, Quit Turu) wrote one file before, and the last overwrote
+the others'.
+
 Frame interpolation (Options > Application > Frame Interpolation, off by default; saved as
 `mugetsu-interpolation.txt` in the data folder) is paced as on a desktop (`turu_frontend::pacing`):
 the engine loop (`engine::run_loop_paced`) calls `Screen::step` after each tick and at the times it

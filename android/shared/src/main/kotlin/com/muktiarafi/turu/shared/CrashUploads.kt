@@ -138,7 +138,9 @@ object CrashUploads {
      * An exit Sentry doesn't catch itself (low memory, a kill), with the app's report attached.
      * `tabs`: the tabs open at the end and the most this run, when the tabs log had them;
      * `process`: the process that ended (Turu's process tabs: `com.muktiarafi.turu:c1` for slot 1);
-     * `windowAlone`: only the window's process ended, its tabs' went on ([CrashReports]).
+     * `kind`: whether something ran in it ([CrashReports.ExitKind]); `tabProcesses`: for the
+     * window's process, the tabs' processes running as the exit was read, by count ("2 before");
+     * `tabLogs`: for the window's process, how many tabs' memory logs ran on past its exit.
      */
     fun exit(
         reason: String,
@@ -146,12 +148,16 @@ object CrashUploads {
         report: File,
         tabs: Pair<Int, Int>? = null,
         process: String? = null,
-        windowAlone: Boolean = false,
+        kind: CrashReports.ExitKind = CrashReports.ExitKind.RUNNING,
+        tabProcesses: String? = null,
+        tabLogs: Int? = null,
     ) {
         if (!started) {
             return
         }
-        Sentry.captureMessage(summary, SentryLevel.WARNING) { scope ->
+        // Nothing ran in an idle process: a record, not a warning.
+        val level = if (kind == CrashReports.ExitKind.IDLE) SentryLevel.INFO else SentryLevel.WARNING
+        Sentry.captureMessage(summary, level) { scope ->
             scope.setTag("exit_reason", reason)
             // The process that ended, not the one sending this (the scope's own "process" tag).
             process?.let { scope.setTag("process", processTag(it)) }
@@ -162,9 +168,21 @@ object CrashUploads {
             // One issue per exit reason: Sentry otherwise groups every exit by this call's stack,
             // and a ColorOS CPU kill, low-memory kills and a start timeout became one issue. The
             // window's process ending alone has its own (the tabs played on): what pausing its pages
-            // off screen should shrink (TURU-ANDROID-D's CPU kills, `ModelClient`).
-            if (windowAlone) scope.setTag("window_alone", "yes")
-            scope.fingerprint = if (windowAlone) listOf("android-exit", reason, "window-alone") else listOf("android-exit", reason)
+            // off screen should shrink (TURU-ANDROID-D's CPU kills, `ModelClient`). So has a process
+            // with nothing running, cleared from the background ("empty #9", low memory).
+            tabProcesses?.let { scope.setTag("tab_processes", it) }
+            tabLogs?.let { scope.setTag("tab_logs", it.toString()) }
+            scope.fingerprint = when (kind) {
+                CrashReports.ExitKind.WINDOW_ALONE -> {
+                    scope.setTag("window_alone", "yes")
+                    listOf("android-exit", reason, "window-alone")
+                }
+                CrashReports.ExitKind.IDLE -> {
+                    scope.setTag("idle", "yes")
+                    listOf("android-exit", reason, "idle")
+                }
+                CrashReports.ExitKind.RUNNING -> listOf("android-exit", reason)
+            }
             scope.addAttachment(Attachment(report.absolutePath, report.name, "text/plain"))
         }
     }

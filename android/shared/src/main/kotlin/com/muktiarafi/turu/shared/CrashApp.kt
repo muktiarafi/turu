@@ -12,6 +12,8 @@ package com.muktiarafi.turu.shared
  * * `client`: a tag that tells the app's reports apart in Sentry's project, which takes both; null
  *   for none.
  * * `memoryHint`: what a report of a low-memory kill suggests.
+ * * `processTabs`: the app's tabs run in processes of their own beside the window's (Turu's
+ *   `:c1` ... `:c9`); Turu Mas has one process.
  */
 data class CrashApp(
     val name: String,
@@ -19,4 +21,5 @@ data class CrashApp(
     val release: String,
     val client: String?,
     val memoryHint: String,
+    val processTabs: Boolean = false,
 )

@@ -34,4 +34,5 @@ dependencies {
     // Compat APIs in place of deprecated ones (insets, intents, package info): the version Turu's
     // app uses; Turu Mas's extension had 1.3.2 through Sentry.
     implementation(libs.core)
+    testImplementation(libs.junit)
 }
