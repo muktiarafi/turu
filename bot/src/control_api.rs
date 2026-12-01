@@ -16,7 +16,7 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /tabs` | The tabs: `id`, `label` and `default` (the one the routes without `/tabs/<id>` act on). |
-//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=][&chat=1][&since_chat=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `snippet` for a `/snippet` run, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), `chat` for each chat line with `chat=1` (as `GET /chat`'s `lines`), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers), `since_chat` for the chat (`GET /chat`'s `cursor`). `gap` (`what`: `news`, `chat`, or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
+//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=][&chat=1][&since_chat=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `snippet` for a `/snippet` run, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), `chat` for each chat line with `chat=1` (as `GET /chat`'s `lines`), `guild` (as `GET /guild`) at the start and each time the guild roster changes (not on the agent's streams), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers), `since_chat` for the chat (`GET /chat`'s `cursor`). `gap` (`what`: `news`, `chat`, or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
 //! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
@@ -49,7 +49,7 @@
 //! | `GET /scripts/info?path=[&download=1]` | One script (`path` in the scripts folder): as a search row, with `maps`, `deps` and `options` (`categories` and the rest as `GET /script/options` answers them, read by running only the script's top level in a runtime of its own, where bot calls fail), or `optionsNote` when they couldn't be read (not downloaded: `download=1` downloads it with what it imports; for the agent token that's a change, under its lease and budget). |
 //! | `GET /cbo` | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`): `username`, `file`, `exists`, `entries` (`Key`: `Value`). |
 //! | `POST /cbo` | Body `{"Key": value}`: set those keys (a string, number or boolean on one line without `:`; `null` or `""` removes it), all or none; answers as `GET`. CoreBots reads them when a script starts. |
-//! | `POST /call` | Body `{"method": "module.method", "args": [...]}`: one script API method (`bot/js/turu.ts`'s names) of the list `crate::agent::CALLS` holds, for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accepting, turning in and abandoning quests, drops, loading a shop and buying, banking, starting the skills, a boost, resting, leaving combat). Once logged in. Answers `method`, `value` and `failed` (a change that answered `false`: it didn't happen). The gated methods (`crate::agent::GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.*`) run as changes; for the agent each only once `agent.json` turns its switch on (`allowSell`, `allowPackets`, `allowFlashCalls`). For the agent: a shop item that costs AC answers `not_allowed` at the purchase unless `agent.json` allows it, `boosts.useBoost` takes a boost of the inventory only (`not_allowed` otherwise), `boosts.getBoostId` doesn't search the bank, and `bank.depositACMisc` banks at most 20. |
+//! | `POST /call` | Body `{"method": "module.method", "args": [...]}`: one script API method (`bot/js/turu.ts`'s names) of the list `crate::agent::CALLS` holds, for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accepting, turning in and abandoning quests, drops, loading a shop and buying, banking, starting the skills, a boost, resting, leaving combat). Once logged in. Answers `method`, `value` and `failed` (a change that answered `false`: it didn't happen). The gated methods (`crate::agent::GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.*`, `send.chat`, `send.whisper`) run as changes; for the agent each only once `agent.json` turns its switch on (`allowSell`, `allowPackets`, `allowFlashCalls`, `allowSendChat`). `send.chat` (`["zone"\|"party"\|"guild", text]`) and `send.whisper` (`[name, text]`) escape `%`, `<`, `>` and `&` as the game client does, drop control characters and split the text into packets of at most 150 characters, 1 s apart (at most 4; longer text and a name that can't be a player's are refused). For the agent: a shop item that costs AC answers `not_allowed` at the purchase unless `agent.json` allows it, `boosts.useBoost` takes a boost of the inventory only (`not_allowed` otherwise), `boosts.getBoostId` doesn't search the bank, and `bank.depositACMisc` banks at most 20. |
 //! | `POST /snippet` | Body `{"source": "...", "timeout": seconds}`: TypeScript as the Console takes it, run as a snippet run with a deadline (60 s, 5 to 1800: outcome `timedOut`) that cleans up as a script does; not started when it doesn't parse (`invalid_parameter`) or is over 16 KiB. Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline`; its end and value at `/runs/result`. Gated for the agent (`allowSnippets`). |
 //! | `POST /script/run-source` | Body `{"name": "...", "source": "..."}`: a script (`export default function main()`, importing the Core libraries) written to `scripts/.agent/<account>/<name>-<pid>-<n>.ts`, run as a script run and deleted when it ends; a bad name (letters, digits, `-`, `_`), a source that doesn't parse or is over 16 KiB writes nothing. An auto-relogin doesn't start it again, and the agent can't load or start a file of `scripts/.agent/` by its path. Answers `run` and `cursor`; its outcome at `/runs/result`. Gated for the agent (`allowRunGoal`). |
 //! | `POST /inventory/discard?item=[&quantity=]` | Throw `quantity` (all) of an inventory item away, as CoreBots' `TrashCan` (out of combat, then `removeItem`); not an AC item (bank it), an equipped one or a favourite (`invalid_parameter`). Answers `id`, `name`, `discarded`, `quantityNow`, `done`. Gated for the agent (`allowDiscard`). |
@@ -60,10 +60,11 @@
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
 //! | `GET /chat[?since=][&limit=]` | What the game's chat says to this client (`crate::chat`): zone, party and guild lines and whispers, from the server's socket only, the last 300 kept in memory. `lines` (`seq`, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`) from number `since` (from the oldest kept), at most `limit` (50, up to 300); `cursor` (the number to ask from next); `available` (false on a host without the player's packets, which hears nothing); `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. The agent needs `allowChat` in `agent.json`. |
+//! | `GET /guild` | This character's guild and its members (`crate::guild`), from the server's `updateGuild` packet on its socket only: `available` (false on a host without the player's packets), `received` (the roster came this session: it's cleared at each login, logout and lost connection), `guild` (its name; `null` in no guild or before `received`), `members` (`name`, `rank`: 3 leader, 2 officer, 1 member; `server`, `Offline` when logged out). Not for the agent token. |
 //! | `POST /follow?player=[&fight=1][&timeout=]` | Follow `player` on your server as a Console snippet run (`crate::routines`): a jump to their cell when they change cell, a goto when they leave the room (5 s apart, or the agent's `joinEverySeconds` when longer; the skills stopped and out of combat first), and with `fight` an attack on the monsters in their cell with the class's skill set. Fails with "lost <player>" after 4 gotos that didn't find them; stopped after `timeout` seconds (600, 10 to 3600: `timedOut`). Not your own name. Answers as `/hunt` does. |
 //! | `POST /hunt?monster=[&map=][&cell=][&pad=][&item=][&quantity=][&temp=1][&count=][&timeout=]` | Kill `monster` ("A\|B", "*") as a Console snippet run (`crate::routines`): join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, then kill `count` (1) or until you have `quantity` (1) of `item` (its drops taken, `temp` for the temp inventory). Stopped after `timeout` seconds (60, 5 to 1800: outcome `timedOut`). It cleans up as a script does (skills, drops, options). Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline` at once; its end is at `/runs/result`. |
 //! | `POST /enhance?item=&type=` | Enhance one inventory item with a gold enhancement: `type` is `Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker` or `Lucky`, through CoreAdvanced's enhancer (the standard enhancement shops) as a script run, past CoreBots Options' DisableAutoEnhance; the script loaded before is loaded again afterwards. Needs the scripts' `core/CoreAdvanced.ts` (`no_script`). Answers `run` and `cursor` at once; its end is at `/runs/result`. |
-//! | `GET /runs/result?id=[&wait=]` | How a run of the agent's ended (the last 16 kept: its `/hunt`s and `/enhance`s, and the outcome of its other runs, scripts included, once ended; a run an auto-relogin suspended hasn't), waiting up to `wait` seconds (at most 30) for it: `runId`, `kind`, `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, a snippet's `value` (JSON) and `display` (text), its `logs` (`bot.log` lines), and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (`level` and `pattern`, before and after, `enhanced`). `no_result` for another run. Reads the bot only. |
+//! | `GET /runs/result?id=[&wait=]` | How a run ended (the last 16 of the agent's and the last 16 of the user's kept: `/hunt`s and `/enhance`s, and the outcome of the other runs, scripts included, once ended; a run an auto-relogin suspended hasn't; the agent token reads only the agent's), waiting up to `wait` seconds (at most 30) for it: `runId`, `kind`, `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, a snippet's `value` (JSON) and `display` (text), its `logs` (`bot.log` lines), and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (`level` and `pattern`, before and after, `enhanced`). `no_result` for another run. Reads the bot only. |
 //! | `GET /scheduler` | The Scheduler's playlist: whether it runs, the summary, the current entry and each entry (id, name, path, status, seconds). |
 //! | `POST /scheduler/add?path=` | Add a script at the end (found as `/script/load` finds it). |
 //! | `POST /scheduler/remove?id=`, `/scheduler/move?id=&by=-1\|1`, `/scheduler/rename?id=&name=`, `/scheduler/clear` | Edit the playlist. |
@@ -103,7 +104,7 @@
 //! | `no_script` | 404 | No script at that path. |
 //! | `no_entry` | 404 | No playlist entry with that id. |
 //! | `no_page` | 404 | `/wiki/page`: the wiki has no page by that name (found by exact name only). |
-//! | `no_result` | 404 | `/runs/result`: no result is kept for that run (not one of the agent's runs, a script of the agent's still running, or an old one). |
+//! | `no_result` | 404 | `/runs/result`: no result is kept for that run (a script still running, an old one, or for the agent token not one of the agent's runs). |
 //! | `wrong_method` | 405 | The route takes another method; `Allow` says which. |
 //! | `not_logged_in` | 409 | The route needs a character in game. |
 //! | `script_running` | 409 | A script runs (`stop=1` stops it first, where the route takes it). |
@@ -1038,9 +1039,9 @@ fn events(bot: &Arc<Bot>, scope: Scope, query: &str) -> Response<Body> {
     // Where it starts, read now: what happens once the client has its answer is sent.
     let mut news = News::new(&Arc::downgrade(bot), kinds, since_log, since_news);
     news.models = models;
+    news.agent = scope == Scope::Agent;
     if chat {
         news.chat = Some(since_chat.unwrap_or_else(|| bot.chat.end()));
-        news.agent = scope == Scope::Agent;
     }
     let bot = Arc::downgrade(bot);
     let (mut tx, body) = Channel::<Bytes, Infallible>::new(16);
@@ -1088,6 +1089,9 @@ struct News {
     chat: Option<u64>,
     /// The agent opened it: chat lines only while `agent.json` still allows them.
     agent: bool,
+    /// The guild roster's revision and `available` last sent (`crate::guild`); `None` before the
+    /// first, which goes out at the start. The user's streams only.
+    guild: Option<(u64, bool)>,
 }
 
 impl News {
@@ -1119,6 +1123,7 @@ impl News {
             journal: since_news.unwrap_or_else(|| bot.as_ref().map_or(0, |b| b.journal.next())),
             chat: None,
             agent: false,
+            guild: None,
         }
     }
 
@@ -1191,6 +1196,19 @@ impl News {
                     let data = serde_json::to_value(line.into_api()).unwrap_or(Value::Null);
                     push_frame(&mut frames, "chat", &data);
                 }
+            }
+        }
+        if !self.agent {
+            let (revision, roster) = bot.guild.read();
+            let available = bot.flash.player_packets();
+            if self.guild != Some((revision, available)) {
+                self.guild = Some((revision, available));
+                let data = roster.into_api(available);
+                push_frame(
+                    &mut frames,
+                    "guild",
+                    &serde_json::to_value(data).unwrap_or(Value::Null),
+                );
             }
         }
         let (events, next) = bot.monitor.events_since(self.events);
@@ -1536,6 +1554,10 @@ static ROUTES: &[Route] = &[
     Route::post("/hunt", start_hunt),
     Route::post("/follow", start_follow),
     Route::get("/chat", chat),
+    Route::get("/guild", |r| {
+        let roster = r.bot.guild.roster();
+        ok(json!(roster.into_api(r.bot.flash.player_packets())))
+    }),
     Route::post("/snippet", start_snippet),
     Route::post("/script/run-source", start_goal),
     Route::post("/inventory/discard", discard),
@@ -2601,20 +2623,7 @@ fn chat(r: &Req) -> Reply {
             format!("limit is from 1 to {CHAT_LIMIT_MAX}"),
         );
     }
-    let read = r.bot.chat.since(since, limit);
-    let reply = turu_api_types::ChatRead {
-        lines: read
-            .lines
-            .into_iter()
-            .map(crate::chat::Line::into_api)
-            .collect(),
-        cursor: read.next,
-        available: r.bot.flash.player_packets(),
-        gap: read.gap_until.map(|resume_at| turu_api_types::ChatGap {
-            from: since,
-            resume_at,
-        }),
-    };
+    let reply = r.bot.chat.read(since, limit, r.bot.flash.player_packets());
     ok(serde_json::to_value(reply).unwrap_or(Value::Null))
 }
 
@@ -2809,13 +2818,15 @@ fn run_result(r: &Req) -> Reply {
         (Ok(None), _) => return error(Code::MissingParameter, "id is missing"),
         (Err(e), _) | (_, Err(e)) => return e,
     };
-    match r.bot.runs.result(id, wait) {
+    let only = (r.scope == Scope::Agent).then_some(crate::runs::Holder::Agent);
+    match r.bot.runs.result(id, wait, only) {
         Some(result) => ok(json!(result)),
         None => error(
             Code::NoResult,
             format!(
-                "no result is kept for run {id}: it isn't one of the agent's runs, it hasn't \
-                 ended (a script; a relogin's suspension isn't an end), or it's old"
+                "no result is kept for run {id}: it hasn't ended (a script; a relogin's \
+                 suspension isn't an end), it's old, or (for the agent token) it isn't one of the \
+                 agent's runs"
             ),
         ),
     }

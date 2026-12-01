@@ -71,6 +71,32 @@ pub struct ChatRead {
     pub gap: Option<ChatGap>,
 }
 
+/// One member of the guild, as the server's `updateGuild` names them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GuildMember {
+    pub name: String,
+    /// As the game counts: 3 leader, 2 officer, 1 member (others as sent).
+    pub rank: i64,
+    /// The server they're on, `Offline` when logged out, as the server says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+}
+
+/// `GET /guild` and the `guild` frame of `/events`: this character's guild and its members.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GuildRoster {
+    /// False on a host without the player's packets, which never hears the roster.
+    pub available: bool,
+    /// The server sent the roster this session (`updateGuild`); until then `guild` is `None`
+    /// because nothing is known, not because there's no guild.
+    pub received: bool,
+    /// The guild's name; `None` in no guild (or before `received`).
+    pub guild: Option<String>,
+    pub members: Vec<GuildMember>,
+}
+
 /// A run that started and hasn't ended (`turu_bot::runs::Run`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

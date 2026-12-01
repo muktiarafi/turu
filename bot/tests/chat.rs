@@ -122,7 +122,7 @@ fn next_news(lines: &mut Stream) -> Option<(String, Value)> {
         };
         let data = lines.next()?.ok()?;
         let data: Value = serde_json::from_str(data.strip_prefix("data: ")?).ok()?;
-        if event != "script" && event != "log" {
+        if event != "script" && event != "log" && event != "guild" {
             return Some((event.to_owned(), data));
         }
     }

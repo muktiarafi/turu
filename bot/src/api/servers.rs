@@ -353,12 +353,20 @@ pub fn disconnect_for_relogin(bot: &Bot) {
 
 fn disconnect_to_login(bot: &Bot) {
     let flash = &bot.flash;
-    let _ = flash.call("resetConnectionState", vec![]);
+    let reset = flash.call("resetConnectionState", vec![]).is_ok();
     if is_connected(bot).unwrap_or(false) {
         let _ = flash.call_game_function("sfc.disconnect", vec![]);
     }
     let _ = flash.call("killLoginModals", vec![]);
-    let _ = flash.call_game_function("gotoAndPlay", vec!["Login".into()]);
+    let login = flash
+        .call_game_function("gotoAndPlay", vec!["Login".into()])
+        .is_ok();
+    // The session ends here, whether or not a `Logout` is sent for it (not during a relogin),
+    // once the game was reached: a Stop fails these calls on the script thread, and the game,
+    // still logged in, must keep its guild roster.
+    if reset || login {
+        bot.guild.end_session();
+    }
 }
 
 /// Where a wait runs: the script thread (Stop ends it) or the relogin thread (`cancel` ends it).
@@ -730,6 +738,8 @@ impl Drop for AutoReloginOff<'_> {
 /// The start of every scripted relogin: log out (not intentionally) and log in again.
 fn log_out_and_in(ctx: &Ctx) -> BotResult<()> {
     let bot = ctx.bot;
+    // Turu: a Stop already made logs nothing out: no `Logout` for a session that goes on.
+    ctx.check()?;
     // VibeSkua's LogoutRequestedMessage cancels an auto-relogin.
     cancel_relogin(bot);
     bot.events.emit(BotEvent::Logout);

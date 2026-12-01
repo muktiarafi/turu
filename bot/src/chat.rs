@@ -17,6 +17,10 @@
 //!
 //! Text comes escaped as the client sends it (`#037:` for `%`, `#060:` `<`, `#062:` `>`, `#038:`
 //! `&`), decoded once the fields are split.
+//!
+//! Sending ([`outgoing`]) is the other way: hidden characters dropped, the same four escaped, and
+//! the text split as the game client splits it, at most [`CHUNK`] characters a packet after
+//! escaping (never inside an escape), each piece of a split line ending in `-`.
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -140,7 +144,7 @@ pub fn parse(fields: &[&str]) -> Option<Heard> {
 }
 
 /// A sender or receiver as the server sends a player's name: not blank, short, nothing hidden.
-fn is_name(name: &str) -> bool {
+pub fn is_name(name: &str) -> bool {
     !name.trim().is_empty()
         && name.chars().count() <= LONGEST_SENDER
         && !name.chars().any(is_hidden)
@@ -168,6 +172,81 @@ fn decode(text: &str) -> String {
         .replace("#062:", ">")
         .replace("#037:", "%")
         .replace("#038:", "&")
+}
+
+/// The most characters one chat packet's text holds, escapes counted as sent: the game drops a
+/// longer one.
+pub const CHUNK: usize = 150;
+/// The most packets one line is split into: longer text is refused rather than flood the chat.
+pub const MOST_CHUNKS: usize = 4;
+
+/// The client's escape for `c`, if it has one (`chat.as`'s, undone by [`decode`]).
+fn escape(c: char) -> Option<&'static str> {
+    match c {
+        '%' => Some("#037:"),
+        '<' => Some("#060:"),
+        '>' => Some("#062:"),
+        '&' => Some("#038:"),
+        _ => None,
+    }
+}
+
+/// `text` as the chat packets that say it: hidden characters ([`is_hidden`]) dropped, `%`, `<`,
+/// `>` and `&` escaped, trimmed, and split into pieces of at most [`CHUNK`] characters, each
+/// ending in `-` when there are several (the game client's way). A split falls after a space
+/// when one is in the second half of the piece, and never inside an escape. `Err` says why
+/// nothing can be sent: no text left, or more than [`MOST_CHUNKS`] pieces.
+pub fn outgoing(text: &str) -> Result<Vec<String>, String> {
+    let cleaned: String = text.chars().filter(|c| !is_hidden(*c)).collect();
+    let tokens: Vec<String> = cleaned
+        .trim()
+        .chars()
+        .map(|c| escape(c).map_or_else(|| c.to_string(), str::to_owned))
+        .collect();
+    if tokens.is_empty() {
+        return Err("there is no text to send".into());
+    }
+    let length = |tokens: &[String]| tokens.iter().map(|t| t.chars().count()).sum::<usize>();
+    if length(&tokens) <= CHUNK {
+        return Ok(vec![tokens.concat()]);
+    }
+    // Room for the `-` each piece of a split line ends in.
+    let room = CHUNK - 1;
+    let mut chunks = Vec::new();
+    let mut rest = &tokens[..];
+    while !rest.is_empty() {
+        let mut fits = 0;
+        let mut used = 0;
+        for token in rest {
+            let len = token.chars().count();
+            if used + len > room {
+                break;
+            }
+            used += len;
+            fits += 1;
+        }
+        if fits < rest.len()
+            && let Some(space) = rest[..fits].iter().rposition(|t| t == " ")
+            && space >= fits / 2
+        {
+            fits = space + 1;
+        }
+        let piece = rest[..fits].concat();
+        rest = &rest[fits..];
+        let piece = piece.trim();
+        if !piece.is_empty() {
+            chunks.push(format!("{piece}-"));
+        }
+        if chunks.len() > MOST_CHUNKS {
+            break;
+        }
+    }
+    if chunks.len() > MOST_CHUNKS {
+        return Err(format!(
+            "the text is too long: at most {MOST_CHUNKS} chat lines of {CHUNK} characters"
+        ));
+    }
+    Ok(chunks)
 }
 
 /// Text without hidden characters ([`is_hidden`]), cut at [`LONGEST_TEXT`].
@@ -256,6 +335,20 @@ impl Chat {
     /// The next line's number: reading from it misses nothing said from now on.
     pub fn end(&self) -> u64 {
         self.lines.lock().next
+    }
+
+    /// [`Chat::since`] as `/chat` and `bot.chat.since` answer it; `available` says whether this
+    /// bot's host reports the game's packets at all.
+    pub fn read(&self, from: u64, limit: usize, available: bool) -> turu_api_types::ChatRead {
+        let read = self.since(from, limit);
+        turu_api_types::ChatRead {
+            lines: read.lines.into_iter().map(Line::into_api).collect(),
+            cursor: read.next,
+            available,
+            gap: read
+                .gap_until
+                .map(|resume_at| turu_api_types::ChatGap { from, resume_at }),
+        }
     }
 }
 
@@ -364,5 +457,59 @@ mod tests {
         assert_eq!(ahead.gap_until, Some(end));
         assert!(ahead.lines.is_empty());
         assert_eq!(ahead.next, end);
+    }
+
+    /// What the server would send back for a chunk: the zone packet `from_message` reads.
+    fn echoed(chunk: &str) -> String {
+        heard(&format!("%xt%chatm%-1%zone~{chunk}%Questwalker%"))
+            .unwrap()
+            .text
+    }
+
+    #[test]
+    fn outgoing_text_is_escaped_cleaned_and_reads_back_the_same() {
+        let chunks = outgoing("  100% <3 & > fine\n\u{202E}  ").unwrap();
+        assert_eq!(chunks, ["100#037: #060:3 #038: #062: fine"]);
+        assert_eq!(echoed(&chunks[0]), "100% <3 & > fine");
+        // No field separator or control character survives.
+        assert!(chunks.iter().all(|c| crate::api::is_packet_safe(c)));
+        assert!(outgoing(" \n\u{7} ").is_err());
+    }
+
+    #[test]
+    fn a_long_line_splits_at_spaces_and_never_inside_an_escape() {
+        let words = "word ".repeat(70);
+        let chunks = outgoing(&words).unwrap();
+        assert!(chunks.len() > 1);
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= CHUNK, "{chunk}");
+            assert!(chunk.ends_with("word-"), "split inside a word: {chunk}");
+        }
+        // 149 characters of room: 30 escapes don't fit, and none is cut.
+        let percents = "%".repeat(40);
+        let chunks = outgoing(&percents).unwrap();
+        assert_eq!(chunks.len(), 2);
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= CHUNK);
+            let body = chunk.strip_suffix('-').unwrap();
+            assert_eq!(body.len() % 5, 0, "an escape was cut: {chunk}");
+            assert!(echoed(body).chars().all(|c| c == '%'));
+        }
+        let back: String = chunks
+            .iter()
+            .map(|c| echoed(c.strip_suffix('-').unwrap()))
+            .collect();
+        assert_eq!(back, percents);
+        // Exactly CHUNK fits in one packet with no `-`.
+        assert_eq!(outgoing(&"a".repeat(CHUNK)).unwrap(), ["a".repeat(CHUNK)]);
+    }
+
+    #[test]
+    fn text_past_the_most_chunks_is_refused() {
+        assert_eq!(
+            outgoing(&"a".repeat(149 * MOST_CHUNKS)).unwrap().len(),
+            MOST_CHUNKS
+        );
+        assert!(outgoing(&"a".repeat(149 * MOST_CHUNKS + 1)).is_err());
     }
 }

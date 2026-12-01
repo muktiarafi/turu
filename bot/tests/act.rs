@@ -183,14 +183,14 @@ fn shop(items: &[(i64, i64, &str, bool, i64)]) -> Value {
 fn call_runs_only_its_list_for_either_token() {
     let turu = start();
     for token in [AGENT, FULL] {
-        // The gated methods (`send.packet`, `flash.*`, `shops.sellItem`) are tests/gated.rs'.
+        // The gated methods (`send.packet`, `send.chat`, `send.whisper`, `flash.*`,
+        // `shops.sellItem`) are tests/gated.rs'.
         for method in [
             "kill.forItem",
             "options.set",
             "map.join",
             "stop",
             "servers.relogin",
-            "send.whisper",
         ] {
             let (code, reply) = turu.call_as(token, method, json!([]));
             assert_eq!(

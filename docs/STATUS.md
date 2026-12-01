@@ -1237,6 +1237,12 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **`bot.send.whisper` escapes and splits its text** (2026-12-01, turu-guild's G0). VibeSkua puts
+  the text in the packet as it is, so a `%` added packet fields and a long whisper was dropped by
+  the server. Turu escapes `%`, `<`, `>` and `&` as the game client does (`#037:`...), drops
+  control characters, splits the text into 150-character packets 1 s apart (at most 4) and
+  refuses a name that can't be a player's (`bot/src/api/send.rs`). Text a script escaped itself
+  is escaped twice: pass plain text.
 - **Joins, jumps and gotos refuse text that isn't one packet field** (2026-11-30,
   `api::packet_field`, in `map::join`, `map::join_packet`, `map::jump` and `player::goto`):
   VibeSkua puts the map, cell, pad or name into the game's packet as it is. A `%` there adds

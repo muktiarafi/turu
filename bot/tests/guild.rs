@@ -1,0 +1,549 @@
+//! The guild roster (`turu_bot::guild`, docs/PROPOSAL of turu-guild, G0) and saying things in
+//! the game's chat (`send.chat`, `send.whisper`):
+//!
+//! * The roster comes from the server's socket only (`updateGuild`), never the host SWF's `pext`;
+//!   a new login, a logout, a lost connection and a closed socket clear it.
+//! * `GET /guild` serves it to the full token, never the agent's; `/events` sends a `guild`
+//!   frame at the start and on each change, on the user's streams only.
+//! * `send.chat` and `send.whisper` escape and split the text; the agent calls them only with
+//!   `allowSendChat`; a long line's packets are spaced on the bot's clock.
+
+use parking_lot::Mutex;
+use reqwest::blocking::Client;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Lines};
+use std::sync::Arc;
+use std::time::Duration;
+use turu_bot::control_api::Tokens;
+use turu_bot::events::BotEvent;
+use turu_bot::player_packets::Direction;
+use turu_bot::{Bot, FlashArg, FlashHost, HostError};
+
+const FULL: &str = "full-token-full-token-full-token-0";
+const AGENT: &str = "agent-token-agent-token-agent-tok";
+
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A logged-in game in room 42 that keeps the packets sent to the server.
+struct Game {
+    sent: Mutex<Vec<String>>,
+    player_packets: bool,
+}
+
+impl Default for Game {
+    fn default() -> Self {
+        Self {
+            sent: Mutex::default(),
+            player_packets: true,
+        }
+    }
+}
+
+impl FlashHost for Game {
+    fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
+        if let Some(answer) =
+            turu_bot::testing::batched(name, &args, |n, a| self.call(n, a).unwrap_or_default())
+        {
+            return Ok(answer);
+        }
+        let arg = |i: usize| match args.get(i) {
+            Some(FlashArg::String(s)) => s.clone(),
+            _ => String::new(),
+        };
+        Ok(match (name, arg(0).as_str()) {
+            ("isLoggedIn", _) => "true".into(),
+            ("getGameObject", "world.curRoom") => "42".into(),
+            ("callGameFunction", "sfc.sendString") => {
+                self.sent.lock().push(arg(1));
+                "null".into()
+            }
+            _ => "null".into(),
+        })
+    }
+
+    fn player_packets(&self) -> bool {
+        self.player_packets
+    }
+}
+
+struct Turu {
+    bot: Arc<Bot>,
+    game: Arc<Game>,
+    base: String,
+}
+
+fn start() -> Turu {
+    crate::common::data_dir();
+    let dir = std::env::temp_dir().join(format!(
+        "turu-test-guild-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bot = Bot::with_paths(turu_bot::paths::Paths { root: dir });
+    let game = Arc::new(Game::default());
+    bot.set_host(Some(game.clone()));
+    let tokens = Tokens {
+        full: FULL.into(),
+        agent: Some(AGENT.into()),
+    };
+    let addr = turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), tokens).unwrap();
+    Turu {
+        bot,
+        game,
+        base: format!("http://{addr}"),
+    }
+}
+
+fn agent_config(bot: &Bot, config: &Value) {
+    std::fs::write(bot.paths.agent_config_file(), config.to_string()).unwrap();
+}
+
+/// What the server's socket would bring.
+fn said(bot: &Arc<Bot>, packet: &str) {
+    said_on(bot, 3, packet);
+}
+
+fn said_on(bot: &Arc<Bot>, socket: u64, packet: &str) {
+    let mut bytes = packet.as_bytes().to_vec();
+    bytes.push(0);
+    bot.on_socket(socket, Direction::Received, &bytes);
+}
+
+fn update_guild(guild: &Value) -> String {
+    json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "updateGuild", "guild": guild}}}).to_string()
+}
+
+fn dawnwatch() -> String {
+    update_guild(&json!({
+        "Name": "Dawnwatch",
+        "ul": [
+            {"userName": "Moonfarer", "Rank": 3, "Server": "Yorumi"},
+            {"userName": "Lumenward", "Rank": 1, "Server": "Offline"},
+        ]
+    }))
+}
+
+fn request(
+    base: &str,
+    token: &str,
+    method: &str,
+    route: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let client = Client::new();
+    let request = match method {
+        "GET" => client.get(format!("{base}{route}")),
+        _ => client.post(format!("{base}{route}")),
+    };
+    let request = match body {
+        Some(body) => request
+            .header("content-type", "application/json")
+            .body(body.to_string()),
+        None => request,
+    };
+    let response = request.bearer_auth(token).send().unwrap();
+    let code = response.status().as_u16();
+    (
+        code,
+        serde_json::from_str(&response.text().unwrap()).unwrap_or(Value::Null),
+    )
+}
+
+fn call(turu: &Turu, token: &str, method: &str, args: Value) -> (u16, Value) {
+    request(
+        &turu.base,
+        token,
+        "POST",
+        "/call",
+        Some(json!({ "method": method, "args": args })),
+    )
+}
+
+type Stream = Lines<BufReader<reqwest::blocking::Response>>;
+
+fn open(base: &str, token: &str) -> Stream {
+    let response = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .get(format!("{base}/events"))
+        .bearer_auth(token)
+        .send()
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    BufReader::new(response).lines()
+}
+
+/// The next frame of the kinds asked for, or `None` once the stream ends (or times out).
+fn next_of(lines: &mut Stream, kinds: &[&str]) -> Option<(String, Value)> {
+    loop {
+        let line = lines.next()?.ok()?;
+        let Some(event) = line.strip_prefix("event: ") else {
+            continue;
+        };
+        let data = lines.next()?.ok()?;
+        let data: Value = serde_json::from_str(data.strip_prefix("data: ")?).ok()?;
+        if kinds.contains(&event) {
+            return Some((event.to_owned(), data));
+        }
+    }
+}
+
+const LOGIN: &str = "%xt%loginResponse%-1%true%1%Questwalker%";
+
+/// A way a session ends or begins, by name.
+type SessionEnd<'a> = (&'a str, Box<dyn Fn() + 'a>);
+
+const MAP_YULGAR: &str = r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"moveToArea","strMapName":"yulgar","strMapFileName":"yulgar.swf"}}}"#;
+
+#[test]
+fn the_roster_comes_from_the_socket_and_ends_with_the_session() {
+    let turu = start();
+    let bot = &turu.bot;
+    let (code, reply) = request(&turu.base, FULL, "GET", "/guild", None);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(
+        reply,
+        json!({"available": true, "received": false, "guild": null, "members": []})
+    );
+    // A `pext` (what a script's client packet reaches) is never the roster, whether the host
+    // reports the player's packets or the pext is all it has.
+    let pext = json!({"params": {"type": "json", "dataObj":
+        {"cmd": "updateGuild", "guild": {"Name": "Fakes", "ul": [{"userName": "Faker", "Rank": 3}]}}}});
+    for player_packets in [true, false] {
+        let other = Bot::new();
+        other.set_host(Some(Arc::new(Game {
+            player_packets,
+            ..Game::default()
+        })));
+        other.on_flash_call("pext", vec![json!(pext.to_string())]);
+        assert!(!other.guild.roster().received, "{player_packets}");
+    }
+    bot.on_flash_call("pext", vec![json!(pext.to_string())]);
+    assert!(!bot.guild.roster().received);
+
+    said(bot, &dawnwatch());
+    let (_, reply) = request(&turu.base, FULL, "GET", "/guild", None);
+    assert_eq!(reply["received"], true);
+    assert_eq!(reply["guild"], "Dawnwatch");
+    assert_eq!(
+        reply["members"],
+        json!([
+            {"name": "Moonfarer", "rank": 3, "server": "Yorumi"},
+            {"name": "Lumenward", "rank": 1, "server": "Offline"},
+        ])
+    );
+    let typed: turu_api_types::GuildRoster = serde_json::from_value(reply).unwrap();
+    assert_eq!(typed.members.len(), 2);
+
+    // Each way a session ends or begins clears it.
+    let ends: [SessionEnd; 4] = [
+        (
+            "login",
+            Box::new(|| said(bot, "%xt%loginResponse%-1%true%1%Questwalker%")),
+        ),
+        (
+            "closed socket",
+            Box::new(|| {
+                said(bot, "%xt%loginResponse%-1%true%1%Questwalker%");
+                said(bot, &dawnwatch());
+                bot.on_socket_closed(3);
+            }),
+        ),
+        ("logout", Box::new(|| bot.events.emit(BotEvent::Logout))),
+        (
+            "lost connection",
+            Box::new(|| bot.events.emit(BotEvent::ConnectionLost)),
+        ),
+    ];
+    for (what, end) in ends {
+        said(bot, LOGIN);
+        said(bot, &dawnwatch());
+        assert!(bot.guild.roster().received, "{what}");
+        end();
+        assert_eq!(
+            bot.guild.roster(),
+            turu_bot::guild::Roster::default(),
+            "{what} keeps the roster"
+        );
+    }
+
+    // A relogin's new socket: the old one's close, reported late, keeps the new roster.
+    said_on(bot, 3, LOGIN);
+    said_on(bot, 4, LOGIN);
+    said_on(bot, 3, &dawnwatch());
+    assert!(!bot.guild.roster().received, "the old socket's late roster");
+    said_on(bot, 4, &dawnwatch());
+    bot.on_socket_closed(3);
+    assert!(bot.guild.roster().received, "another socket's close");
+    bot.on_socket_closed(4);
+    assert!(!bot.guild.roster().received, "the session's own socket");
+
+    // A failed login starts no session: its socket's roster isn't taken.
+    said_on(bot, 5, "%xt%loginResponse%-1%false%-1%%Invalid login%");
+    said_on(bot, 5, &dawnwatch());
+    assert!(!bot.guild.roster().received, "a failed login's socket");
+
+    // A packet after the session ended isn't taken; leaving the guild is: received, no guild.
+    said_on(bot, 4, &dawnwatch());
+    assert!(
+        !bot.guild.roster().received,
+        "a late packet after the session's end"
+    );
+    said(bot, LOGIN);
+    said(bot, &update_guild(&Value::Null));
+    let (_, reply) = request(&turu.base, FULL, "GET", "/guild", None);
+    assert_eq!(
+        (&reply["received"], &reply["guild"]),
+        (&json!(true), &Value::Null)
+    );
+}
+
+#[test]
+fn the_agent_never_reads_the_roster() {
+    let turu = start();
+    agent_config(&turu.bot, &json!({"allowChat": true}));
+    said(&turu.bot, &dawnwatch());
+    let (code, reply) = request(&turu.base, AGENT, "GET", "/guild", None);
+    assert_eq!(
+        (code, &reply["code"]),
+        (403, &json!("not_allowed")),
+        "{reply}"
+    );
+    // Its stream carries no guild frame: the next news after the start is the map.
+    let mut stream = open(&turu.base, AGENT);
+    next_of(&mut stream, &["script"]).unwrap();
+    said(
+        &turu.bot,
+        &update_guild(&json!({"Name": "Other", "ul": []})),
+    );
+    said(&turu.bot, MAP_YULGAR);
+    let (event, _) = next_of(&mut stream, &["guild", "map"]).unwrap();
+    assert_eq!(event, "map");
+}
+
+#[test]
+fn the_users_stream_says_when_the_roster_becomes_available() {
+    let turu = start();
+    turu.bot.set_host(None);
+    let mut stream = open(&turu.base, FULL);
+    let (_, first) = next_of(&mut stream, &["guild"]).unwrap();
+    assert_eq!(first["available"], false);
+    turu.bot.set_host(Some(turu.game.clone()));
+    let (_, attached) = next_of(&mut stream, &["guild"]).unwrap();
+    assert_eq!(
+        (&attached["available"], &attached["received"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+#[test]
+fn the_users_stream_sends_the_roster_at_the_start_and_on_each_change() {
+    let turu = start();
+    let mut stream = open(&turu.base, FULL);
+    let (_, first) = next_of(&mut stream, &["guild"]).unwrap();
+    assert_eq!(first["received"], false);
+    said(&turu.bot, &dawnwatch());
+    let (_, update) = next_of(&mut stream, &["guild"]).unwrap();
+    assert_eq!(update["members"][0]["name"], "Moonfarer");
+    // The same roster again is no change; a logout is.
+    said(&turu.bot, &dawnwatch());
+    turu.bot.events.emit(BotEvent::Logout);
+    let (_, cleared) = next_of(&mut stream, &["guild"]).unwrap();
+    assert_eq!(
+        (&cleared["received"], &cleared["members"]),
+        (&json!(false), &json!([]))
+    );
+}
+
+#[test]
+fn chat_and_whispers_are_escaped_and_the_agent_needs_allow_send_chat() {
+    let turu = start();
+    let (code, reply) = call(&turu, FULL, "send.chat", json!(["zone", "100% <3 & ok"]));
+    assert_eq!(code, 200, "{reply}");
+    let (code, reply) = call(&turu, FULL, "send.chat", json!(["guild", "hi all"]));
+    assert_eq!(code, 200, "{reply}");
+    let (code, reply) = call(
+        &turu,
+        FULL,
+        "send.whisper",
+        json!([" Moonfarer ", "on my way"]),
+    );
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(
+        *turu.game.sent.lock(),
+        [
+            "%xt%zm%message%42%100#037: #060:3 #038: ok%zone%",
+            "%xt%zm%message%42%hi all%guild%",
+            "%xt%zm%whisper%1%on my way%Moonfarer%",
+        ]
+    );
+    turu.game.sent.lock().clear();
+
+    // Refused before anything is sent: a bad channel, a name that can't be one field, no text.
+    for (method, args) in [
+        ("send.chat", json!(["world", "hi"])),
+        ("send.chat", json!(["zone", " \n "])),
+        ("send.whisper", json!(["Moon%farer", "hi"])),
+        ("send.whisper", json!(["Moon\u{0}farer", "hi"])),
+        ("send.whisper", json!(["", "hi"])),
+    ] {
+        let (code, reply) = call(&turu, FULL, method, args.clone());
+        assert_ne!(code, 200, "{method} {args}: {reply}");
+    }
+    assert!(turu.game.sent.lock().is_empty());
+
+    // The agent: refused until allowSendChat, apart from allowChat (a read).
+    agent_config(
+        &turu.bot,
+        &json!({"allowChat": true, "actionsPerMinute": 1000}),
+    );
+    for method in ["send.chat", "send.whisper"] {
+        let args = if method == "send.chat" {
+            json!(["zone", "hi"])
+        } else {
+            json!(["Moonfarer", "hi"])
+        };
+        let (code, reply) = call(&turu, AGENT, method, args);
+        assert_eq!(
+            (code, reply["code"].as_str()),
+            (403, Some("not_allowed")),
+            "{method}"
+        );
+        assert!(reply["error"].as_str().unwrap().contains("allowSendChat"));
+    }
+    agent_config(
+        &turu.bot,
+        &json!({"allowSendChat": true, "actionsPerMinute": 1000}),
+    );
+    let (code, reply) = call(&turu, AGENT, "send.chat", json!(["party", "ready"]));
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(*turu.game.sent.lock(), ["%xt%zm%message%42%ready%party%"]);
+}
+
+#[test]
+fn a_long_lines_packets_are_spaced_on_the_bots_clock() {
+    crate::common::data_dir();
+    let game = Arc::new(Game::default());
+    let bot = Bot::new();
+    bot.set_host(Some(game.clone()));
+    bot.control.set_virtual();
+    let _participant = bot.control.participate();
+    let started = bot.control.now();
+    let real = std::time::Instant::now();
+    let text = "word ".repeat(100);
+    turu_bot::api::send::chat(&bot, turu_bot::api::send::Channel::Zone, &text).unwrap();
+    let sent = game.sent.lock().clone();
+    assert_eq!(sent.len(), 4);
+    assert!(
+        sent.iter()
+            .all(|p| p.starts_with("%xt%zm%message%42%") && p.ends_with("-%zone%"))
+    );
+    // Three gaps of a second, on the virtual clock: no real second went by.
+    // (The game calls take a few virtual milliseconds of their own.)
+    let took = bot.control.now().since(started);
+    let gaps = turu_bot::api::send::CHUNK_GAP * 3;
+    assert!(
+        took >= gaps && took < gaps + Duration::from_millis(100),
+        "{took:?}"
+    );
+    assert!(real.elapsed() < Duration::from_secs(1));
+}
+
+/// A run's result, waiting up to 20 s for its end.
+fn result(turu: &Turu, token: &str, id: u64) -> (u16, Value) {
+    let start = std::time::Instant::now();
+    loop {
+        let reply = request(
+            &turu.base,
+            token,
+            "GET",
+            &format!("/runs/result?id={id}&wait=5"),
+            None,
+        );
+        if reply.0 != 200 || reply.1["done"] == true {
+            return reply;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{reply:?}");
+    }
+}
+
+fn snippet(turu: &Turu, source: &str) -> u64 {
+    let (code, reply) = request(
+        &turu.base,
+        FULL,
+        "POST",
+        "/snippet",
+        Some(json!({ "source": source })),
+    );
+    assert_eq!(code, 200, "{reply}");
+    reply["run"]["id"].as_u64().unwrap()
+}
+
+#[test]
+fn scripts_read_chat_and_the_roster_and_say_things() {
+    let turu = start();
+    said(&turu.bot, LOGIN);
+    said(&turu.bot, &dawnwatch());
+    said(&turu.bot, "%xt%chatm%-1%zone~go%Moonfarer%");
+    let id = snippet(
+        &turu,
+        r#"
+        const read = bot.chat.since(0);
+        bot.send.chat("zone", "ready 100%");
+        bot.send.whisper("Moonfarer", "<3");
+        [read.lines.length, read.lines[0].text, read.cursor === bot.chat.end(),
+         bot.guild.roster.guild, bot.guild.isMember(" moonFARER "), bot.guild.rankOf("Astra"),
+         bot.guild.members.length]
+        "#,
+    );
+    let (code, reply) = result(&turu, FULL, id);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["outcome"], "finished", "{reply}");
+    assert_eq!(
+        reply["value"],
+        json!([1, "go", true, "Dawnwatch", true, null, 2])
+    );
+    assert_eq!(
+        *turu.game.sent.lock(),
+        [
+            "%xt%zm%message%42%ready 100#037:%zone%",
+            "%xt%zm%whisper%1%#060:3%Moonfarer%",
+        ]
+    );
+}
+
+#[test]
+fn the_user_reads_its_runs_results_and_the_agent_doesnt() {
+    let turu = start();
+    let id = snippet(&turu, "throw new Error('lost Moonfarer')");
+    let (code, reply) = result(&turu, FULL, id);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["outcome"], "failed");
+    assert!(reply["error"].as_str().unwrap().contains("lost Moonfarer"));
+    let (code, reply) = result(&turu, AGENT, id);
+    assert_eq!(
+        (code, &reply["code"]),
+        (404, &json!("no_result")),
+        "{reply}"
+    );
+}
+
+#[test]
+fn stop_ends_a_long_line_between_its_packets() {
+    let turu = start();
+    let id = snippet(&turu, r#"bot.send.chat("zone", "word ".repeat(100))"#);
+    let start = std::time::Instant::now();
+    while turu.game.sent.lock().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::yield_now();
+    }
+    let (code, reply) = request(&turu.base, FULL, "POST", "/stop?wait=5", None);
+    assert_eq!(code, 200, "{reply}");
+    let (_, reply) = result(&turu, FULL, id);
+    assert_eq!(reply["outcome"], "stopped", "{reply}");
+    let sent = turu.game.sent.lock().len();
+    assert!((1..4).contains(&sent), "{sent} of 4 packets went out");
+}

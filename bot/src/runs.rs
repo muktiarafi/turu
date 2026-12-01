@@ -83,18 +83,39 @@ struct State {
     backoff_until: Option<ClockTime>,
 }
 
-/// How many [`turu_api_types::RunResult`]s are kept, the latest.
+/// How many [`turu_api_types::RunResult`]s are kept for each holder, the latest.
 pub const KEPT_RESULTS: usize = 16;
+
+/// A kept result and whose run it was: each holder keeps its own [`KEPT_RESULTS`], so the user's
+/// jobs never push the agent's results out, and the agent reads only its own.
+struct Kept {
+    holder: Holder,
+    result: turu_api_types::RunResult,
+}
+
+/// Keeps `result` for `holder`, dropping that holder's oldest when it has [`KEPT_RESULTS`].
+fn keep(
+    results: &mut std::collections::VecDeque<Kept>,
+    holder: Holder,
+    result: turu_api_types::RunResult,
+) {
+    if results.iter().filter(|k| k.holder == holder).count() >= KEPT_RESULTS
+        && let Some(oldest) = results.iter().position(|k| k.holder == holder)
+    {
+        results.remove(oldest);
+    }
+    results.push_back(Kept { holder, result });
+}
 
 #[derive(Default)]
 pub struct Runs {
     state: Mutex<State>,
     /// Held while an agent request that changes the game is handled: one at a time per bot.
     gate: Mutex<()>,
-    /// How the agent's runs ended, the last [`KEPT_RESULTS`]: those started with typed fields
+    /// How runs ended, the last [`KEPT_RESULTS`] of each holder: those started with typed fields
     /// (`/hunt`, `/enhance`) noted (not done) when each starts and filled in when it ends, the
     /// others' outcome added when they end ([`Runs::note_end`]).
-    results: Mutex<std::collections::VecDeque<turu_api_types::RunResult>>,
+    results: Mutex<std::collections::VecDeque<Kept>>,
     result_filled: parking_lot::Condvar,
 }
 
@@ -138,7 +159,7 @@ impl Runs {
         };
         if start.keeps_result {
             // Under the state's lock: no one reads the run before its result is noted.
-            self.expect_result(run.id, run.kind, run.what.as_deref());
+            self.expect_result(&run);
         }
         state.active.push(run.clone());
         Some((run, replaced))
@@ -324,48 +345,48 @@ impl Runs {
 
     /// Run `id` of `kind` started and will leave a result: [`Runs::result`] says it isn't done
     /// until [`Runs::put_result`] fills it in. Through [`Start::keeps_result`].
-    fn expect_result(&self, id: u64, kind: RunKind, what: Option<&str>) {
+    fn expect_result(&self, run: &Run) {
         let mut results = self.results.lock();
-        if results.len() >= KEPT_RESULTS {
-            results.pop_front();
-        }
-        results.push_back(turu_api_types::RunResult {
-            run_id: id,
-            kind: kind.name().into(),
-            what: what.map(str::to_owned),
-            ..Default::default()
-        });
+        keep(
+            &mut results,
+            run.holder,
+            turu_api_types::RunResult {
+                run_id: run.id,
+                kind: run.kind.name().into(),
+                what: run.what.clone(),
+                ..Default::default()
+            },
+        );
     }
 
-    /// The agent's run ended: its outcome, for a restarted `turu-mcp` to find by run ID, unless a
-    /// result is already noted for it ([`Start::keeps_result`]: its runner fills that in). A
-    /// suspended run hasn't ended.
+    /// A run ended: its outcome, for a restarted `turu-mcp` (the agent's runs) or a program
+    /// that started a user run and missed its `run` frame (a reconnect) to find by run ID,
+    /// unless a result is already noted for it ([`Start::keeps_result`]: its runner fills that
+    /// in). A suspended run hasn't ended.
     fn note_end(&self, run: &Run, end: &RunEnd) {
         let Some(outcome) = end.outcome() else {
             return;
         };
-        if run.holder != Holder::Agent {
-            return;
-        }
         let mut results = self.results.lock();
-        if results.iter().any(|r| r.run_id == run.id) {
+        if results.iter().any(|k| k.result.run_id == run.id) {
             return;
         }
-        if results.len() >= KEPT_RESULTS {
-            results.pop_front();
-        }
-        results.push_back(turu_api_types::RunResult {
-            run_id: run.id,
-            kind: run.kind.name().into(),
-            what: run.what.clone(),
-            done: true,
-            outcome: outcome.into(),
-            error: match end {
-                RunEnd::Failed(e) => Some(e.clone()),
-                _ => None,
+        keep(
+            &mut results,
+            run.holder,
+            turu_api_types::RunResult {
+                run_id: run.id,
+                kind: run.kind.name().into(),
+                what: run.what.clone(),
+                done: true,
+                outcome: outcome.into(),
+                error: match end {
+                    RunEnd::Failed(e) => Some(e.clone()),
+                    _ => None,
+                },
+                ..Default::default()
             },
-            ..Default::default()
-        });
+        );
         drop(results);
         self.result_filled.notify_all();
     }
@@ -374,31 +395,43 @@ impl Runs {
     pub fn put_result(&self, mut result: turu_api_types::RunResult) {
         result.done = true;
         let mut results = self.results.lock();
-        match results.iter_mut().find(|r| r.run_id == result.run_id) {
+        match results
+            .iter_mut()
+            .find(|k| k.result.run_id == result.run_id)
+        {
             Some(slot) => {
                 if result.what.is_none() {
-                    result.what = slot.what.take();
+                    result.what = slot.result.what.take();
                 }
-                *slot = result;
+                slot.result = result;
             }
-            None => {
-                if results.len() >= KEPT_RESULTS {
-                    results.pop_front();
-                }
-                results.push_back(result);
-            }
+            // Noted for no run (every run's end notes one first): kept as the user's, which the
+            // agent can't read, since whose it was isn't known here.
+            None => keep(&mut results, Holder::User, result),
         }
         drop(results);
         self.result_filled.notify_all();
     }
 
     /// Run `id`'s result, waiting up to `wait` (real time: it serves HTTP) for it to be done;
-    /// `None` when no result is kept for it.
-    pub fn result(&self, id: u64, wait: Duration) -> Option<turu_api_types::RunResult> {
+    /// `None` when no result is kept for it. With `only`, just that holder's runs: the agent
+    /// reads its own, the user every one.
+    pub fn result(
+        &self,
+        id: u64,
+        wait: Duration,
+        only: Option<Holder>,
+    ) -> Option<turu_api_types::RunResult> {
+        let find = |results: &std::collections::VecDeque<Kept>| {
+            results
+                .iter()
+                .find(|k| k.result.run_id == id && only.is_none_or(|h| h == k.holder))
+                .map(|k| k.result.clone())
+        };
         let deadline = std::time::Instant::now() + wait;
         let mut results = self.results.lock();
         loop {
-            let found = results.iter().find(|r| r.run_id == id)?.clone();
+            let found = find(&results)?;
             if found.done {
                 return Some(found);
             }
@@ -407,7 +440,7 @@ impl Runs {
                 .wait_until(&mut results, deadline)
                 .timed_out()
             {
-                return results.iter().find(|r| r.run_id == id).cloned();
+                return find(&results);
             }
         }
     }
@@ -459,8 +492,8 @@ pub fn start(bot: &Bot, start: Start<'_>) -> Option<Run> {
     Some(run)
 }
 
-/// A run ended (or was suspended, [`RunEnd::Relogin`]) in the journal; an agent's run that ended
-/// leaves its outcome for `/runs/result`, unless it keeps a fuller one of its own.
+/// A run ended (or was suspended, [`RunEnd::Relogin`]) in the journal; a run that ended leaves its
+/// outcome for `/runs/result`, unless it keeps a fuller one of its own.
 fn journal_end(bot: &Bot, run: &Run, end: &RunEnd) {
     // Before the journal's `ended`, so a watcher reading the result after it finds it.
     bot.runs.note_end(run, end);
@@ -551,6 +584,48 @@ mod tests {
             resume,
             ..Start::new(RunKind::Script, Some(path), holder)
         }
+    }
+
+    #[test]
+    fn user_runs_leave_results_the_agent_cant_read_or_push_out() {
+        let runs = Runs::default();
+        let (agent, _) = begin(&runs, RunKind::Auto, Holder::Agent, at(0));
+        runs.end(RunKind::Auto, &RunEnd::Finished, at(1));
+        let (job, _) = runs
+            .begin(script("guild/jobs/Butler.ts", Holder::User, None), at(2))
+            .unwrap();
+        let failed = RunEnd::Failed("lost Moonfarer".into());
+        runs.end(RunKind::Script, &failed, at(3));
+        let read = runs.result(job.id, Duration::ZERO, None).unwrap();
+        assert_eq!(
+            (read.done, read.outcome.as_str(), read.error.as_deref()),
+            (true, "failed", Some("lost Moonfarer"))
+        );
+        assert!(
+            runs.result(job.id, Duration::ZERO, Some(Holder::Agent))
+                .is_none()
+        );
+        // A suspended run hasn't ended; its stop as the relogin gives up has.
+        let (suspended, _) = runs
+            .begin(script("guild/jobs/Boss.ts", Holder::User, None), at(4))
+            .unwrap();
+        runs.end(RunKind::Script, &RunEnd::Relogin, at(5));
+        assert!(runs.result(suspended.id, Duration::ZERO, None).is_none());
+        runs.stop_suspended(suspended.id);
+        let read = runs.result(suspended.id, Duration::ZERO, None).unwrap();
+        assert_eq!(read.outcome, "stopped");
+        // Many user jobs later the agent's result is still there.
+        for n in 0..KEPT_RESULTS + 4 {
+            begin(&runs, RunKind::Snippet, Holder::User, at(10 + n as u64));
+            runs.end(RunKind::Snippet, &RunEnd::Finished, at(10 + n as u64));
+        }
+        let agents = runs.result(agent.id, Duration::ZERO, Some(Holder::Agent));
+        assert_eq!(agents.map(|r| r.outcome), Some("finished".into()));
+        assert!(
+            runs.result(job.id, Duration::ZERO, None).is_none(),
+            "the user's oldest went"
+        );
+        assert_eq!(runs.results.lock().len(), KEPT_RESULTS + 1);
     }
 
     #[test]

@@ -26,6 +26,7 @@ const ALL: &[&str] = &[
     "allowFlashCalls",
     "allowSnippets",
     "allowRunGoal",
+    "allowSendChat",
 ];
 
 /// The files under `scripts/.agent/`.
@@ -103,6 +104,8 @@ fn each_gated_tool_is_refused_until_its_switch_is_on() {
             json!(["world.getMapName"]),
             "allowFlashCalls",
         ),
+        ("send.chat", json!(["zone", "hi"]), "allowSendChat"),
+        ("send.whisper", json!(["Moonfarer", "hi"]), "allowSendChat"),
     ];
     for (method, args, key) in &calls {
         let (code, reply) = turu.call_as(AGENT, method, args.clone());

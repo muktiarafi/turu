@@ -579,6 +579,12 @@ fn streams_events() {
     let (event, data) = next_event();
     assert_eq!(event, "script");
     assert_eq!(data["running"], false);
+    // The guild roster, as it stands when the stream opens: nothing received yet.
+    let (event, data) = next_event();
+    assert_eq!(
+        (event.as_str(), &data["received"]),
+        ("guild", &json!(false))
+    );
     bot.logs.debug.push("a debug line");
     let (event, data) = next_event();
     assert_eq!(event, "log");
@@ -811,6 +817,9 @@ fn a_shell_passes_requests_on_to_its_tabs() {
     assert_eq!(response.headers()["content-type"], "text/event-stream");
     let mut lines = BufReader::new(response).lines();
     assert_eq!(lines.next().unwrap().unwrap(), "event: script");
+    lines.next();
+    lines.next();
+    assert_eq!(lines.next().unwrap().unwrap(), "event: guild");
     lines.next();
     lines.next();
     second.logs.debug.push("a line while streaming");

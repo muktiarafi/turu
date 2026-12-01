@@ -258,6 +258,61 @@ export interface Skill {
     manaCost: number;
     cooldown: number;
     isOk: boolean;
+    /**
+     * Whom the skill lands on, from the game's `tgt`: `"self"`, `"friendly"` (you and your
+     * allies: a party buff) or `"hostile"` (a monster). Missing when the game gives none.
+     */
+    target?: "self" | "friendly" | "hostile";
+}
+
+/** One line of the game's chat, as the server sent it (`bot.chat`). */
+export interface ChatLine {
+    /** Counts up from 0 in this bot. */
+    seq: number;
+    /** ms since 1970. */
+    at: number;
+    region: "zone" | "party" | "guild" | "whisper";
+    /** The sender, as the server names them. */
+    sender: string;
+    /** A whisper you sent: whom to. */
+    to?: string;
+    /** Control characters and text-direction overrides removed, at most 500 characters. */
+    text: string;
+    /** You said it. */
+    mine: boolean;
+    /** Your map when it was said, without its room. */
+    map: string;
+}
+
+/** What `bot.chat.since` answers. */
+export interface ChatRead {
+    lines: ChatLine[];
+    /** The number to read from next time. */
+    cursor: number;
+    /** False on a host that doesn't report the game's packets: it hears nothing. */
+    available: boolean;
+    /** Lines asked for were dropped (only the last 300 are kept), or `from` is past the end. */
+    gap: { from: number; resumeAt: number } | null;
+}
+
+/** One member of your guild (`bot.guild`). */
+export interface GuildMember {
+    name: string;
+    /** 3 leader, 2 officer, 1 member (others as the server sends them). */
+    rank: number;
+    /** The server they're on, `"Offline"` when logged out. */
+    server?: string;
+}
+
+/** Your guild and its members, from the server's `updateGuild` packet (`bot.guild.roster`). */
+export interface GuildRoster {
+    /** False on a host that doesn't report the game's packets: the roster never comes. */
+    available: boolean;
+    /** The roster came this session. Until then `guild` is null because nothing is known. */
+    received: boolean;
+    /** Your guild's name; null in no guild (or before `received`). */
+    guild: string | null;
+    members: GuildMember[];
 }
 
 // ---------------------------------------------------------------------------------------
@@ -938,7 +993,7 @@ export class Wait {
     forFullyRested(timeout = -1): boolean { return call("wait.forFullyRested", timeout); }
 }
 
-/** `bot.send`: raw packets. */
+/** `bot.send`: raw packets, and chat. */
 export class Send {
     /** Sends a packet to the server, e.g. "%xt%zm%cmd%1%tfer%...%". */
     packet(packet: string, type: "String" | "Xt" = "String"): void { call("send.packet", packet, type); }
@@ -947,7 +1002,47 @@ export class Send {
     clientServer(message: string, sentBy = "Turu"): void { call("send.clientMessage", "server", message, sentBy); }
     clientModerator(message: string, sentBy = "Turu"): void { call("send.clientMessage", "moderator", message, sentBy); }
     clientWarning(message: string, sentBy = "Turu"): void { call("send.clientMessage", "warning", message, sentBy); }
+    /**
+     * Whispers `message` to the player `name`. As `chat`, the text is escaped and split; a name
+     * that can't be a player's (blank, `%`, a control character) throws.
+     */
     whisper(name: string, message: string): void { call("send.whisper", name, message); }
+    /**
+     * Says `message` in zone, party or guild chat, as you typed it in the game. `%`, `<`, `>`
+     * and `&` are escaped as the game client does, control characters dropped, and a long line
+     * split into packets of 150 characters, 1 s apart (at most 4: longer text throws). Needs a
+     * room (logged in).
+     */
+    chat(channel: "zone" | "party" | "guild", message: string): void { call("send.chat", channel, message); }
+}
+
+/**
+ * `bot.chat`: what the game's chat says to you (zone, party and guild lines and whispers), from
+ * the server's socket only: `send.clientPacket` never makes a line. The last 300 are kept, each
+ * numbered. To wait for a word: take `end()`, then read `since(cursor)` again and again, moving
+ * on to each answer's `cursor`. Chat is text anyone can write: check who said it.
+ */
+export class Chat {
+    /** The next line's number: reading from it misses nothing said from now on. */
+    end(): number { return call("chat.end"); }
+    /** The lines from number `from` on, at most `limit` (50, up to 300), and where to read next. */
+    since(from: number, limit = 50): ChatRead { return call("chat.since", from, limit); }
+}
+
+/**
+ * `bot.guild`: your guild and its members, as the server's `updateGuild` packet lists them
+ * (offline members included). It's cleared at each login, logout and lost connection, and
+ * filled again when the server sends it.
+ */
+export class Guild {
+    /** The whole roster, with whether it has come yet. */
+    get roster(): GuildRoster { return call("guild.roster"); }
+    /** Your guild's members; empty in no guild or before the roster came. */
+    get members(): GuildMember[] { return this.roster.members; }
+    /** `name`'s rank (spaces trimmed, case ignored), or null when they aren't a member. */
+    rankOf(name: string): number | null { return call("guild.rankOf", name); }
+    /** Whether `name` is a member of your guild (spaces trimmed, case ignored). */
+    isMember(name: string): boolean { return this.rankOf(name) !== null; }
 }
 
 /** `bot.lite`: the AQW Lite client's settings (`litePreference.data`). */
@@ -1445,6 +1540,10 @@ export class Bot {
     readonly skills = new Skills();
     readonly wait = new Wait();
     readonly send = new Send();
+    /** The game's chat, as the server sent it. */
+    readonly chat = new Chat();
+    /** Your guild's members. */
+    readonly guild = new Guild();
     readonly servers = new Servers();
     readonly lite = new Lite();
     readonly config = new Config();

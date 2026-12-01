@@ -266,6 +266,28 @@ pub struct SkillInfo {
         default
     )]
     pub is_ok: bool,
+    /// Whom the skill lands on, from the game's `tgt`: `self`, `friendly` (you and your allies)
+    /// or `hostile` (a monster). `None` when the game gives none, or one not known here. The
+    /// letters (`s`, `f`, `h`) are the game client's as other loaders read them, not yet seen in
+    /// a recorded session here: check them live.
+    #[serde(
+        rename(deserialize = "tgt"),
+        deserialize_with = "skill_target",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target: Option<String>,
+}
+
+/// The game's `tgt` (`s`, `f`, `h`) as a word; anything else is unknown.
+fn skill_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let raw = Option::<Value>::deserialize(d)?;
+    Ok(match raw.as_ref().and_then(Value::as_str).map(str::trim) {
+        Some("s") => Some("self".into()),
+        Some("f") => Some("friendly".into()),
+        Some("h") => Some("hostile".into()),
+        _ => None,
+    })
 }
 
 /// `world.actions.active`.
@@ -393,5 +415,37 @@ pub fn dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
         "walkTo" => ok(walk_to(bot, args.i64(0)?, args.i64(1)?, args.i64_or(2, 8))?),
         "goto" => ok(goto(bot, args.str(0)?)?),
         _ => Err(BotError::UnknownMethod(format!("player.{name}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn skill(value: Value) -> SkillInfo {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_skills_target_is_a_word_or_nothing() {
+        let buff = skill(json!({"nam": "Harmony", "mp": 20, "cd": 3000, "isOK": true, "tgt": "f"}));
+        assert_eq!(buff.target.as_deref(), Some("friendly"));
+        assert_eq!(skill(json!({"tgt": "s"})).target.as_deref(), Some("self"));
+        assert_eq!(
+            skill(json!({"tgt": "h"})).target.as_deref(),
+            Some("hostile")
+        );
+        assert_eq!(skill(json!({"tgt": "x"})).target, None);
+        assert_eq!(skill(json!({"tgt": 1})).target, None);
+        assert_eq!(skill(json!({})).target, None);
+        let sent = serde_json::to_value(skill(json!({"tgt": "h"}))).unwrap();
+        assert_eq!(sent["target"], "hostile");
+        assert!(
+            serde_json::to_value(skill(json!({})))
+                .unwrap()
+                .get("target")
+                .is_none()
+        );
     }
 }

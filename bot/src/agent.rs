@@ -18,9 +18,10 @@
 //!   hunts, waits), sells, sends packets, reaches Flash or sets options is on it. A shop item
 //!   that costs AC isn't bought unless `agent.json` allows it, checked at the purchase.
 //! * **Gated tools.** Selling, discarding, relogging, packets, Flash calls, snippets, the
-//!   agent's own scripts and reading the game's chat ([`GATED_CALLS`], [`GATED_ROUTES`]) are
+//!   agent's own scripts, reading the game's chat and saying something in it ([`GATED_CALLS`], [`GATED_ROUTES`]) are
 //!   refused unless their [`Switch`] is on in `agent.json` (all off by default); `turu-mcp` also
-//!   asks the user to confirm each call but the chat's (a read). Once on, a Flash call, a snippet or a script of the agent's reaches
+//!   asks the user to confirm each call of those it has a tool for, but the chat's (a read). It
+//!   has none for `send.chat` and `send.whisper`: only `POST /call` reaches them. Once on, a Flash call, a snippet or a script of the agent's reaches
 //!   anything the game holds, the login included.
 //! * **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
 //!   aren't runs, so its `/stop` stops them, as the user's Stop does ([`Workers`]).
@@ -242,6 +243,9 @@ pub enum Switch {
     /// `GET /chat` and `/events?chat=1`: the game's chat, text anyone can write. A read: no
     /// lease, no budget, and `turu-mcp` asks no confirmation for it.
     Chat,
+    /// `send.chat` and `send.whisper`: saying something in the game, as this character, where
+    /// other players read it. Apart from [`Switch::Chat`], which only reads.
+    SendChat,
 }
 
 impl Switch {
@@ -256,6 +260,7 @@ impl Switch {
             Self::Snippets => "allowSnippets",
             Self::RunGoal => "allowRunGoal",
             Self::Chat => "allowChat",
+            Self::SendChat => "allowSendChat",
         }
     }
 
@@ -269,6 +274,7 @@ impl Switch {
             Self::Snippets => config.allow_snippets,
             Self::RunGoal => config.allow_run_goal,
             Self::Chat => config.allow_chat,
+            Self::SendChat => config.allow_send_chat,
         }
     }
 }
@@ -284,6 +290,8 @@ pub const GATED_CALLS: &[(&str, Switch)] = &[
     ("flash.set", Switch::FlashCalls),
     ("flash.call", Switch::FlashCalls),
     ("flash.callGameFunction", Switch::FlashCalls),
+    ("send.chat", Switch::SendChat),
+    ("send.whisper", Switch::SendChat),
 ];
 
 /// The routes the agent may use only when their [`Switch`] is on (they're in [`ROUTES`] too).
@@ -534,6 +542,8 @@ pub struct AgentConfig {
     pub allow_run_goal: bool,
     /// Let the agent read the game's chat (`/chat`, `/events?chat=1`): text anyone can write.
     pub allow_chat: bool,
+    /// Let the agent say things in the game's chat and whisper (`send.chat`, `send.whisper`).
+    pub allow_send_chat: bool,
 }
 
 impl Default for AgentConfig {
@@ -551,6 +561,7 @@ impl Default for AgentConfig {
             allow_snippets: false,
             allow_run_goal: false,
             allow_chat: false,
+            allow_send_chat: false,
         }
     }
 }
@@ -807,6 +818,9 @@ mod tests {
                         | "servers"
                         | "handlers"
                         | "config"
+                        // Chat and the roster are the gated `/chat` and the user's `/guild`.
+                        | "chat"
+                        | "guild"
                 ),
                 "{method}"
             );
@@ -933,10 +947,11 @@ mod tests {
         }
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 8);
+        assert_eq!(keys.len(), 9);
         let on: AgentConfig = serde_json::from_str(
             r#"{"allowSell":true,"allowDiscard":true,"allowRelogin":true,"allowPackets":true,
-               "allowFlashCalls":true,"allowSnippets":true,"allowRunGoal":true,"allowChat":true}"#,
+               "allowFlashCalls":true,"allowSnippets":true,"allowRunGoal":true,"allowChat":true,
+               "allowSendChat":true}"#,
         )
         .unwrap();
         for (_, switch) in GATED_CALLS {

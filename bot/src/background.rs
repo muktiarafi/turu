@@ -198,7 +198,7 @@ fn timer(weak: Weak<Bot>) {
             let was = state.in_game;
             state.in_game = in_game;
             if !in_game && was {
-                // The session ended: its drops are gone.
+                // The session ended: its drops are gone (its guild roster too, below).
                 state.drops.clear();
             }
             if in_game && !was {
@@ -218,6 +218,9 @@ fn timer(weak: Weak<Bot>) {
                 state.hand_login,
             )
         };
+        if !in_game && was_in_game {
+            bot.guild.left_game();
+        }
         if !in_game && was_in_game && bot.vitals.is_active() {
             bot.vitals.clear();
         }

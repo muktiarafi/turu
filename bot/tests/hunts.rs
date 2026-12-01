@@ -118,7 +118,10 @@ fn run_snippet(bot: &Arc<Bot>, source: &str) -> turu_api_types::RunResult {
         },
     )
     .unwrap();
-    let result = bot.runs.result(run.id, Duration::from_secs(20)).unwrap();
+    let result = bot
+        .runs
+        .result(run.id, Duration::from_secs(20), None)
+        .unwrap();
     assert!(result.done, "{result:?}");
     result
 }
@@ -179,7 +182,10 @@ fn a_snippet_is_refused_while_a_script_or_snippet_runs() {
     let run = snippet::start(bot, long()).unwrap();
     assert!(snippet::start(bot, long()).is_err());
     turu_bot::runs::stop_agents_extra(bot);
-    let result = bot.runs.result(run.id, Duration::from_secs(10)).unwrap();
+    let result = bot
+        .runs
+        .result(run.id, Duration::from_secs(10), None)
+        .unwrap();
     assert_eq!(result.outcome, "stopped", "the user's Stop ends it");
     assert!(!bot.control.should_exit(), "Stop is reset for the next run");
 }
@@ -368,7 +374,10 @@ fn a_snippets_deadline_runs_on_the_bots_clock() {
         },
     )
     .unwrap();
-    let result = bot.runs.result(run.id, Duration::from_secs(20)).unwrap();
+    let result = bot
+        .runs
+        .result(run.id, Duration::from_secs(20), None)
+        .unwrap();
     assert_eq!(result.outcome, "timedOut", "{result:?}");
     assert!(bot.runs.all().is_empty() && !bot.control.should_exit());
 }

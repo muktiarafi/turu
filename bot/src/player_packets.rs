@@ -126,6 +126,15 @@ impl Bot {
                     {
                         crate::tape::note_opening(tape, self);
                     }
+                    // A login starts a session on this socket, or (failed) none: the last one's
+                    // guild roster is gone either way (`crate::guild`).
+                    if let Some(rest) = message.strip_prefix("%xt%loginResponse%") {
+                        let succeeded = rest.split('%').nth(1) == Some("true");
+                        self.guild.login(socket, succeeded);
+                    }
+                    if let Some(guild) = crate::guild::from_message(&message) {
+                        self.guild.set(socket, guild);
+                    }
                     // Chat from the server's socket only: never the host SWF's `pext`.
                     if let Some(heard) = crate::chat::from_message(&message) {
                         let (me, map) = {
@@ -146,6 +155,8 @@ impl Bot {
     /// A socket of the game's closed.
     pub fn on_socket_closed(&self, socket: u64) {
         self.socket_buffers.closed(socket);
+        // The session's socket: its guild roster ends with it.
+        self.guild.socket_closed(socket);
     }
 }
 

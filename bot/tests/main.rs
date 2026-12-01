@@ -35,6 +35,7 @@ mod event_waits;
 mod follow;
 mod gated;
 mod gear;
+mod guild;
 mod handlers;
 mod host_swf;
 mod hunts;

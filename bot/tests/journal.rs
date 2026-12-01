@@ -69,7 +69,7 @@ fn next_frame(lines: &mut Stream) -> (String, Value) {
 fn next_news(lines: &mut Stream) -> (String, Value) {
     loop {
         let (event, data) = next_frame(lines);
-        if event != "script" && event != "log" {
+        if event != "script" && event != "log" && event != "guild" {
             return (event, data);
         }
     }

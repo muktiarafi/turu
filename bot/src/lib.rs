@@ -20,6 +20,7 @@ pub mod events;
 pub mod flash;
 pub mod gear;
 pub mod grabber;
+pub mod guild;
 pub mod host;
 pub mod journal;
 pub mod junk;
@@ -111,6 +112,8 @@ pub struct Bot {
     pub journal: Arc<journal::Journal>,
     /// What the game's chat says to this client, from the server's socket (`/chat`).
     pub chat: chat::Chat,
+    /// This character's guild and its members, from the server's socket (`/guild`).
+    pub guild: Arc<guild::Guild>,
     /// What runs now and who holds it (`crate::runs`): the control API's agent scope reads it.
     pub runs: runs::Runs,
     /// The agent scope's budget of game changes (`crate::agent`).
@@ -181,6 +184,20 @@ impl Bot {
             let journal = journal.clone();
             events.subscribe(move |event| journal.on_event(event));
         }
+        let guild = Arc::new(guild::Guild::default());
+        {
+            // A session's roster ends with it (`loginResponse` and a closed socket clear it too:
+            // `player_packets`).
+            let guild = guild.clone();
+            events.subscribe(move |event| {
+                if matches!(
+                    event,
+                    events::BotEvent::Logout | events::BotEvent::ConnectionLost
+                ) {
+                    guild.end_session();
+                }
+            });
+        }
         let bot = Arc::new(Self {
             flash: Flash::new(control.clone()),
             socket_buffers: player_packets::SocketBuffers::default(),
@@ -193,6 +210,7 @@ impl Bot {
             logs: Logs::default(),
             journal,
             chat: chat::Chat::default(),
+            guild,
             runs: runs::Runs::default(),
             agent_budget: agent::Budget::default(),
             wiki: wiki::Wiki::default(),
@@ -242,6 +260,8 @@ impl Bot {
         if host.is_none() {
             *self.state.lock() = GameState::default();
         }
+        // Another game (or none): its session isn't the last one's.
+        self.guild.reset();
         self.flash.set_host(host);
     }
 

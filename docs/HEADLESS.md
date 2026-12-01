@@ -311,7 +311,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
 | `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
 | `POST /equip` | `item` (name or ID), `stop` | Equip an item, out of combat first. |
-| `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. The gated methods (`GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.get`, `flash.getMany`, `flash.set`, `flash.call`, `flash.callGameFunction`) run as changes, for the agent token only once `agent.json` turns them on. Answers `method`, `value`, and `failed` when a change answered `false`. |
+| `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. The gated methods (`GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.get`, `flash.getMany`, `flash.set`, `flash.call`, `flash.callGameFunction`, `send.chat`, `send.whisper`) run as changes, for the agent token only once `agent.json` turns them on. `send.chat` (`["zone"\|"party"\|"guild", text]`) and `send.whisper` (`[name, text]`) say something in the game as this character: `%`, `<`, `>` and `&` escaped as the game client does, control characters dropped, a long line split into packets of 150 characters 1 s apart (at most 4; longer text, or a name that can't be a player's, is refused). Answers `method`, `value`, and `failed` when a change answered `false`. |
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
 | `POST /snippet` | body: `{"source": "...", "timeout": seconds}` | TypeScript as the Console takes it (`bot` in scope, 16 KiB at most), run as a snippet run with a deadline (60 s; 5 to 1800: outcome `timedOut`) that cleans up as a script does. Not started when it doesn't parse (400). Answers `run`, `cursor` and `deadline`; its end and last value at `/runs/result`. Gated for the agent token (`allowSnippets`). |
@@ -321,7 +321,8 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /follow` | `player`, `fight`, `timeout` (s, 600; 10 to 3600) | Follow a player on your server as a snippet run Turu writes: a jump to their cell when they change cell, a goto when they leave the room (5 s apart, the skills stopped and out of combat first), and with `fight` an attack on the monsters in their cell with the class's skill set. Fails with "lost <player>" after 4 gotos that didn't find them (not counted as a quick failure for the agent's back-off); stopped at `timeout` (`timedOut`). The agent's gotos are spaced by `joinEverySeconds` when that's longer than 5 s. Your own name, or one holding `%` or a control character, blank or over 40 characters, is refused. Answers as `/hunt` does. |
 | `POST /hunt` | `monster`, `map`, `cell`, `pad`, `item`, `quantity`, `temp`, `count`, `timeout` (s, 60; 5 to 1800) | Kill `monster` (`A\|B`, `*`) `count` times (1), or until you have `quantity` (1) of `item`, as a snippet run Turu writes: join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, take the item's drops. Stopped at `timeout` (outcome `timedOut`), then cleaned up as a script is (skills, drops, options). A `map`, `cell` or `pad` holding `%` or a control character is refused. Answers `run`, `cursor` and `deadline` at once; the end is at `/runs/result`. |
 | `POST /enhance` | `item`, `type` (`Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker`, `Lucky`) | Enhance one inventory item with a gold enhancement through CoreAdvanced's enhancer (the scripts' `core/`; `no_script` without them), as a script run, even with CoreBots Options' DisableAutoEnhance on; the script loaded before is loaded again afterwards. Answers `run` and `cursor`; the end is at `/runs/result`. |
-| `GET /runs/result` | `id`, `wait` (s, at most 30) | How one of the agent's runs ended (the last 16 kept; its scripts' too, by outcome, once ended: a script an auto-relogin stopped hasn't), so a restarted `turu-mcp` finds how its job ended: `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, `logs`, and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (level and pattern before and after, `enhanced`). 404 `no_result` for other runs. |
+| `GET /runs/result` | `id`, `wait` (s, at most 30) | How a run ended (the last 16 of the agent's and the last 16 of yours kept; scripts too, by outcome, once ended: a script an auto-relogin stopped hasn't), so a restarted `turu-mcp`, or a program that started a script and missed its `run` frame, finds how it ended: `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, `logs`, and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (level and pattern before and after, `enhanced`). 404 `no_result` for other runs; the agent token reads only the agent's. |
+| `GET /guild` | | Your character's guild and its members, from the server's `updateGuild` packet (its socket only): `available` (false on a host without the player's packets), `received` (the roster came this session: it's cleared at each login, logout and lost connection), `guild` (its name; `null` in no guild, or before `received`), `members` (`name`, `rank`: 3 leader, 2 officer, 1 member; `server`, `Offline` when logged out). Not for the agent token. |
 | `GET /scheduler` | | The playlist. |
 | `POST /scheduler/add`, `/remove`, `/move`, `/rename`, `/clear` | `path`; `id`; `id`, `by` (-1, 1); `id`, `name` | Edit it. |
 | `POST /scheduler/load`, `/scheduler/save` | `path`, or the playlist as the body for load | Load / save a playlist file. |
@@ -383,14 +384,17 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   minutes: past one tool call, `turu-mcp` hands it back as a job.
 - **Gated tools.** Selling (`shops.sellItem`), discarding (`/inventory/discard`), relogging
   (`/relogin`), packets (`send.packet`, `send.clientPacket`), Flash calls (`flash.*`), snippets
-  (`/snippet`) and scripts of its own (`/script/run-source`) answer 403 `not_allowed` unless
-  `agent.json` turns their switch on: `allowSell`, `allowDiscard`, `allowRelogin`,
-  `allowPackets`, `allowFlashCalls`, `allowSnippets`, `allowRunGoal` (all off). The game's chat
+  (`/snippet`), scripts of its own (`/script/run-source`) and saying something in chat
+  (`send.chat`, `send.whisper`) answer 403 `not_allowed` unless `agent.json` turns their switch
+  on: `allowSell`, `allowDiscard`, `allowRelogin`, `allowPackets`, `allowFlashCalls`,
+  `allowSnippets`, `allowRunGoal`, `allowSendChat` (all off; `allowChat` only reads). The game's chat
   (`GET /chat`, `/events?chat=1`) is gated the same way by `allowChat` (off), but once on it's a
   read: no lease, no budget, no confirmation; a chat stream the agent opened ends once the switch
   is off again. The agent's plain `/events` never carries chat. Once on, each of the others is
   a change under the rules above (snippets and its scripts are runs, with the back-off and the
-  quiet-relogin rule), and `turu-mcp` asks you to confirm every call (docs/MCP.md). A Flash
+  quiet-relogin rule), and `turu-mcp` asks you to confirm every call of its tools (docs/MCP.md).
+  It has no tool for `send.chat` or `send.whisper`: an agent reaches them only through
+  `POST /call`, with `allowSendChat` on, and unconfirmed. A Flash
   call, a snippet or a script of the agent's can do anything a script can, reading your login
   included: turn those on only for an agent you'd trust with it. The agent can't load or start
   a file of `scripts/.agent/` by its path.
@@ -403,7 +407,7 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
 `<data>/agent.json` changes the limits: `{"actionsPerMinute": 20, "joinEverySeconds": 3,
 "allowCrowdedServers": false, "allowAcBuy": false, "allowSell": false, "allowDiscard": false,
 "allowRelogin": false, "allowPackets": false, "allowFlashCalls": false, "allowSnippets": false,
-"allowRunGoal": false, "allowChat": false}`. No route writes it, and it's read at each request. The scope defends against a model talked
+"allowRunGoal": false, "allowChat": false, "allowSendChat": false}`. No route writes it, and it's read at each request. The scope defends against a model talked
 into a bad call, not against an agent with a shell running as Turu's own user: that one can read
 `api-token`. Run Turu as another user, or in its container, for that.
 
@@ -426,8 +430,9 @@ the data folder.
 **`/events`** sends server-sent events: `script` (path, status, running) when it changes, `log`
 for each new line of the logs you ask for (`script` by default), `event` for each web monitor
 event, `chat` for each chat line with `chat=1` (as `GET /chat`'s `lines`; `since_chat` resumes
-from a `/chat` cursor, and `gap` with `what: chat` says lines were dropped), and a comment every
-15 s. It reads the bot's state, never the game, so it costs nothing
+from a `/chat` cursor, and `gap` with `what: chat` says lines were dropped), `guild` (as
+`GET /guild`) when it opens and each time the guild roster changes (not on the agent token's
+streams), and a comment every 15 s. It reads the bot's state, never the game, so it costs nothing
 while idle.
 
 It also sends the bot's news, each with its number (`seq`) and time (`at`, ms):

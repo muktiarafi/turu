@@ -8,9 +8,11 @@
 pub mod army;
 pub mod auras;
 pub mod boosts;
+pub mod chat;
 pub mod combat;
 pub mod config;
 pub mod drops;
+pub mod guild;
 pub mod handlers;
 pub mod hunt;
 pub mod inventory;
@@ -59,6 +61,8 @@ pub fn dispatch(bot: &Arc<Bot>, method: &str, args: &[Value]) -> BotResult<Value
         "skills" => skills::dispatch(bot, name, args),
         "wait" => wait::dispatch(bot, name, args),
         "send" => send::dispatch(bot, name, args),
+        "chat" => chat::dispatch(bot, name, args),
+        "guild" => guild::dispatch(bot, name, args),
         "servers" => servers::dispatch(bot, name, args),
         "lite" => lite::dispatch(bot, name, args),
         "options" => options::dispatch(bot, name, args),
