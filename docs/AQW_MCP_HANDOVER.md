@@ -2,7 +2,7 @@
 
 For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
 design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-11-30 (M7 built: every milestone is built).
+what to read, how it was done and what to watch for. Updated 2026-12-01 (M7 built; then `goto`, and M8, hearing and following, built).
 
 ## Where it stands
 
@@ -18,6 +18,8 @@ what to read, how it was done and what to watch for. Updated 2026-11-30 (M7 buil
 | M5: the wiki | done on branch `mcp-m5` (cut from `mcp-m4`), not merged or pushed; live check to do (below) | `feat: Read the AQW Wiki ...` on `mcp-m5` |
 | M6: gated tools | done on branch `mcp-m6` (cut from `mcp-m5`), not merged or pushed; live check to do (below) | `f377bbef4` on `mcp-m6` |
 | M7: several accounts and packaging | done on branch `mcp-m7` (cut from `mcp-m6`), not merged or pushed; live check to do (below) | `2efb6fe31` on `mcp-m7` |
+| `goto` (to another player; packet fields checked) | done on branch `mcp-goto` (from `main` after M7), not pushed; live check to do | `f1e6515ef` on `mcp-goto` |
+| M8: hearing and following | done on branch `mcp-chat` (cut from `mcp-goto`), not pushed; live check to do (below) | `feat: Hear the game's chat ...` on `mcp-chat` |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
 M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
@@ -259,6 +261,38 @@ what only the game can tell, which the tests take on trust:
 - **Left for M7**: the live check (one agent on two made-up accounts at once, one headless and one
   a desktop tab, quiet server), the Docker workflow's first run, and a release built with
   `turu-mcp` in it (the workflow's packaging steps run only in CI).
+
+## goto and M8, built
+
+- **`goto`** (`mcp/src/act.rs`): `/player/goto`, then waits until your art and the map have
+  loaded and the player is in your cell. The script API's join, jump and goto refuse a `%` or a
+  control character (`api::packet_field`): such text would have sent packets past
+  `allowPackets`.
+- **Chat** (`bot/src/chat.rs`): `chatm` and `whisper` from the server's socket only
+  (`Bot::on_socket`), never the host SWF's `pext`, which a script's client packet reaches too.
+  The last 300 lines in memory, nowhere else. `GET /chat` and `/events?chat=1` (`News::chat`);
+  the agent needs `allowChat` (`Switch::Chat`, in `GATED_ROUTES` as a read), and its chat stream
+  ends once the switch is off. The reply is `turu_api_types::ChatRead`.
+- **Follow** (`bot/src/routines.rs` `Follow`): a snippet run the engine writes (`what:
+  "follow"`), every half second a jump to the player's cell, a goto when they aren't in the room
+  (5 s apart), with `fight` an attack in their cell; fails "lost" after 4 gotos. Spaced as a
+  join. A goto or follow of your own name, or a bad name, is refused before the budget
+  (`agent_route`, `move_refusal`).
+- **turu-mcp**: `chat` (`mcp/src/chat.rs`, listed only with `allow.chat`, no confirmation, lines
+  labelled `players` with control characters stripped again) and `follow` (`act.rs`, fn
+  `follow_player`: `jobs.rs` has a `follow` already).
+- **Tests**: `bot/src/chat.rs`'s own, `bot/tests/chat.rs` (the gate, the socket-only source, the
+  stream ending), `bot/tests/follow.rs` (on the world fake with a stand-in player, its "lost" case
+  on the virtual clock), `mcp/tests/stdio.rs` (`chat_is_listed_only_when_allowed_and_reads_from_a_cursor`,
+  `follow_answers_its_job_or_its_quick_end`). Each of the gate's, the stream's, the own-name and
+  the join-spacing tests fails with its fix reverted.
+- **Review**: Gemini 4 Neon (High) through `agy`, three rounds to `VERDICT: CLEAN` (the
+  proposal's M8 notes say what round 1 found). For `agy`, say in the prompt that it can only read
+  files: it tried to run a command once and printed nothing (headless mode refuses it).
+- **Not checked**: the chat packets' field order against a recorded packet (none exists: tapes
+  redact chat; the shapes are the Go client's, which runs live, and another loader's), and the
+  live check: two made-up accounts on a quiet server, one whispers "follow me", the other follows
+  it across two maps through `turu-mcp`.
 
 ## Next
 

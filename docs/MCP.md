@@ -116,6 +116,7 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `logs` | The script log's last lines (`last`, 50 by default), or the lines from `since` (the `next` of an earlier answer) to page through them all. |
 | `move_to` | `map` (with `cell`, `pad`) to join, `cell` alone to jump in this map, or `house`. |
 | `goto` | `player`, `wait` (s, 10; 1 to 30): go to another player on this server (the game's `/goto`) and wait until the map has loaded and they're in your cell. Spaced as a join; your own name is refused. |
+| `follow` | `player`, `fight`, `timeout` (s, 600; 10 to 3600): keep with another player on this server, as a job: a jump to their cell when they change cell, a goto when they leave the room, and with `fight` an attack on the monsters in their cell with the class's skill set. Ends at `timeout`, at `stop`, or "lost" after 4 gotos that didn't find them (which doesn't back the agent off). While it follows, other changes answer `busy`: `stop`, act, follow again. Spaced as a join. |
 | `quests` | `action`: `active`, `accept`, `complete` (`count`, `reward`), `abandon`, `register` (turned in in the background), `unregister`; `id`. |
 | `drops` | `action`: `list`, `pickup` (`items`, else all), `reject` (all but `keep`), `whitelist` (picked up as they drop), `clear`. |
 | `get_map_item` | `id`, `quantity`: pick up a map item (`map_info` with `items` lists them). |
@@ -163,6 +164,19 @@ refuses the call; so does a client that can't ask (it declared no form elicitati
 A Flash call, a snippet or a script of the agent's can do anything a script can, your login
 included: turn those on only for an agent you'd trust with your account, and read the code before
 you say yes.
+
+### Chat
+
+`chat` reads what the game's chat says to the bot's client: zone, party and guild lines and
+whispers (the last 300 Turu keeps, from the server's own packets). It's off unless you turn it on
+in both places, `"chat": true` in `turu-mcp`'s `allow` and `"allowChat": true` in Turu's
+`agent.json`, and it isn't confirmed each call: it's a read, and turning it on is your
+confirmation. Chat is text anyone in the game can write, so an agent that reads it can be talked
+at by anyone; give such an agent only the tools you'd let a stranger reach.
+
+| Tool | `allow` | `agent.json` | What |
+|---|---|---|---|
+| `chat` | `chat` | `allowChat` | `since` (an earlier answer's `cursor`), `wait` (s, 0; up to 30, with `since`), `limit` (20; up to 100), `region` (`zone`, `party`, `guild`, `whisper`), `from`: the lines (`seq`, `at`, `region`, `sender`, `to` for a whisper the bot sent, `text`, `mine`, `map`), labelled `"source": "players"`, and the next `cursor`. Without `since`, the latest lines. `gap` says lines were dropped before they were read (or Turu restarted). |
 
 Resources: `turu://status`, `turu://inventory`, `turu://api` (Turu's script API,
 `bot/js/turu.ts`), and `turu://docs/core` (CoreBots', CoreFarms' and CoreAdvanced's entry points,

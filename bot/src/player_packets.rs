@@ -126,6 +126,15 @@ impl Bot {
                     {
                         crate::tape::note_opening(tape, self);
                     }
+                    // Chat from the server's socket only: never the host SWF's `pext`.
+                    if let Some(heard) = crate::chat::from_message(&message) {
+                        let (me, map) = {
+                            let state = self.state.lock();
+                            (state.username.clone(), state.map_name.clone())
+                        };
+                        self.chat
+                            .record(heard, me.as_deref(), map.as_deref().unwrap_or_default());
+                    }
                     if let Some(pext) = extension_packet(&message) {
                         crate::events::player_extension_packet(self, pext);
                     }

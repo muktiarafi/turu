@@ -23,6 +23,7 @@
 mod act;
 pub mod api;
 mod army;
+mod chat;
 pub mod config;
 mod confirm;
 mod gated;

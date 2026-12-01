@@ -17,10 +17,10 @@
 //!   any time, changes under the rules above. Nothing that loops until something happens (kills,
 //!   hunts, waits), sells, sends packets, reaches Flash or sets options is on it. A shop item
 //!   that costs AC isn't bought unless `agent.json` allows it, checked at the purchase.
-//! * **Gated tools.** Selling, discarding, relogging, packets, Flash calls, snippets and the
-//!   agent's own scripts ([`GATED_CALLS`], [`GATED_ROUTES`]) are refused unless their
-//!   [`Switch`] is on in `agent.json` (all off by default); `turu-mcp` also asks the user to
-//!   confirm each call. Once on, a Flash call, a snippet or a script of the agent's reaches
+//! * **Gated tools.** Selling, discarding, relogging, packets, Flash calls, snippets, the
+//!   agent's own scripts and reading the game's chat ([`GATED_CALLS`], [`GATED_ROUTES`]) are
+//!   refused unless their [`Switch`] is on in `agent.json` (all off by default); `turu-mcp` also
+//!   asks the user to confirm each call but the chat's (a read). Once on, a Flash call, a snippet or a script of the agent's reaches
 //!   anything the game holds, the login included.
 //! * **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
 //!   aren't runs, so its `/stop` stops them, as the user's Stop does ([`Workers`]).
@@ -102,9 +102,11 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/auto/attack", Access::Start),
     ("POST", "/auto/hunt", Access::Start),
     ("POST", "/hunt", Access::Start),
+    ("POST", "/follow", Access::Start),
     ("POST", "/enhance", Access::Start),
     ("GET", "/runs/result", Access::Read),
     // Gated (`GATED_ROUTES`): refused unless agent.json turns their switch on.
+    ("GET", "/chat", Access::Read),
     ("POST", "/relogin", Access::Act),
     ("POST", "/inventory/discard", Access::Act),
     ("POST", "/snippet", Access::Start),
@@ -237,6 +239,9 @@ pub enum Switch {
     Snippets,
     /// `POST /script/run-source`: a script of the agent's.
     RunGoal,
+    /// `GET /chat` and `/events?chat=1`: the game's chat, text anyone can write. A read: no
+    /// lease, no budget, and `turu-mcp` asks no confirmation for it.
+    Chat,
 }
 
 impl Switch {
@@ -250,6 +255,7 @@ impl Switch {
             Self::FlashCalls => "allowFlashCalls",
             Self::Snippets => "allowSnippets",
             Self::RunGoal => "allowRunGoal",
+            Self::Chat => "allowChat",
         }
     }
 
@@ -262,6 +268,7 @@ impl Switch {
             Self::FlashCalls => config.allow_flash_calls,
             Self::Snippets => config.allow_snippets,
             Self::RunGoal => config.allow_run_goal,
+            Self::Chat => config.allow_chat,
         }
     }
 }
@@ -282,6 +289,7 @@ pub const GATED_CALLS: &[(&str, Switch)] = &[
 /// The routes the agent may use only when their [`Switch`] is on (they're in [`ROUTES`] too).
 pub const GATED_ROUTES: &[(&str, &str, Switch)] = &[
     ("POST", "/relogin", Switch::Relogin),
+    ("GET", "/chat", Switch::Chat),
     ("POST", "/inventory/discard", Switch::Discard),
     ("POST", "/snippet", Switch::Snippets),
     ("POST", "/script/run-source", Switch::RunGoal),
@@ -509,8 +517,8 @@ pub fn is_crowded(server: &str) -> bool {
 pub struct AgentConfig {
     /// Requests that change the game, per minute per bot.
     pub actions_per_minute: u32,
-    /// The least time between two moves into another room: map joins, gotos, house joins and the
-    /// hunts that name a map.
+    /// The least time between two moves into another room: map joins, gotos, house joins, the
+    /// hunts that name a map, and follows' starts.
     pub join_every_seconds: u32,
     /// Let the agent relog on the crowded servers.
     pub allow_crowded_servers: bool,
@@ -524,6 +532,8 @@ pub struct AgentConfig {
     pub allow_flash_calls: bool,
     pub allow_snippets: bool,
     pub allow_run_goal: bool,
+    /// Let the agent read the game's chat (`/chat`, `/events?chat=1`): text anyone can write.
+    pub allow_chat: bool,
 }
 
 impl Default for AgentConfig {
@@ -540,6 +550,7 @@ impl Default for AgentConfig {
             allow_flash_calls: false,
             allow_snippets: false,
             allow_run_goal: false,
+            allow_chat: false,
         }
     }
 }
@@ -922,10 +933,10 @@ mod tests {
         }
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 7);
+        assert_eq!(keys.len(), 8);
         let on: AgentConfig = serde_json::from_str(
             r#"{"allowSell":true,"allowDiscard":true,"allowRelogin":true,"allowPackets":true,
-               "allowFlashCalls":true,"allowSnippets":true,"allowRunGoal":true}"#,
+               "allowFlashCalls":true,"allowSnippets":true,"allowRunGoal":true,"allowChat":true}"#,
         )
         .unwrap();
         for (_, switch) in GATED_CALLS {

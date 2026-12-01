@@ -213,7 +213,13 @@ impl Runs {
         self.note_end(&run, end);
         if run.holder == Holder::Agent {
             let quick = now.since(run.started) < QUICK_FAILURE;
-            if matches!(end, RunEnd::Failed(_)) && quick {
+            // A follow that lost its player ended as follows do, not as code that keeps failing:
+            // it neither backs off nor clears a back-off.
+            let lost = run.kind == RunKind::Snippet
+                && run.what.as_deref() == Some("follow")
+                && matches!(end, RunEnd::Failed(e) if e.contains(crate::routines::FOLLOW_LOST));
+            if lost {
+            } else if matches!(end, RunEnd::Failed(_)) && quick {
                 let doublings = state.quick_failures.min(5);
                 let wait = (BACKOFF_FIRST * 2u32.pow(doublings)).min(BACKOFF_MAX);
                 state.quick_failures += 1;

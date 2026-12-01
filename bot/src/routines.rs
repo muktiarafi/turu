@@ -351,6 +351,159 @@ pub const MAX_AGENT_SOURCE: usize = 16 * 1024;
 /// The longest a goal script's name may be.
 const LONGEST_GOAL_NAME: usize = 64;
 
+/// A follow's deadline when none is given, and the shortest and longest allowed.
+pub const FOLLOW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub const FOLLOW_TIMEOUT_MIN: Duration = Duration::from_secs(10);
+pub const FOLLOW_TIMEOUT_MAX: Duration = Duration::from_secs(60 * 60);
+/// The longest player name a follow takes (AQW's are 20 at most).
+pub const LONGEST_PLAYER: usize = 40;
+/// A follow's gotos are at least this far apart (the agent's `joinEverySeconds` when longer).
+const FOLLOW_GOTO_EVERY_MS: u64 = 5000;
+/// What a follow's error says when it lost its player ([`crate::runs`] doesn't back the agent
+/// off for it).
+pub const FOLLOW_LOST: &str = "not in your room after";
+/// Gotos in a row that didn't find the player in your room before a follow gives up.
+const FOLLOW_MISSES: u32 = 4;
+
+/// `POST /follow`'s fields (docs/AQW_MCP_PROPOSAL.md, M8). Butler's follow follows another Turu
+/// account through its sync file; this follows any player on your server, by what your client
+/// sees of them: a jump to their cell when they change cell, a goto when they leave the room.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Follow {
+    pub player: String,
+    /// In the player's cell, attack the monsters there with the class's skill set.
+    pub fight: bool,
+    pub timeout: Option<Duration>,
+    /// The least time between its gotos, in ms, when more than [`FOLLOW_GOTO_EVERY_MS`].
+    pub goto_every_ms: u64,
+}
+
+/// Why a player's name can't be followed or gone to: blank, too long, or text that would end a
+/// packet's field. `None` when it can. Checked before the agent's budget is taken.
+pub fn player_refusal(player: &str) -> Option<String> {
+    if !crate::api::is_packet_safe(player) {
+        return Some("player can't hold % or a control character".into());
+    }
+    let player = player.trim();
+    (player.is_empty() || player.chars().count() > LONGEST_PLAYER)
+        .then(|| format!("player is blank or longer than {LONGEST_PLAYER} characters"))
+}
+
+/// Why a follow's `timeout` (seconds, as the query has it) is refused; `None` when it's fine.
+/// Checked before the agent's budget is taken.
+pub fn follow_timeout_refusal(timeout: &str) -> Option<String> {
+    let range = FOLLOW_TIMEOUT_MIN.as_secs()..=FOLLOW_TIMEOUT_MAX.as_secs();
+    match timeout.parse::<u64>() {
+        Ok(secs) if range.contains(&secs) => None,
+        _ => Some(format!(
+            "timeout is from {} to {} seconds",
+            range.start(),
+            range.end()
+        )),
+    }
+}
+
+impl Follow {
+    fn check(&self) -> Result<Duration, Refused> {
+        if let Some(why) = player_refusal(&self.player) {
+            return Err(Refused::Invalid(why));
+        }
+        let timeout = self.timeout.unwrap_or(FOLLOW_TIMEOUT);
+        if !(FOLLOW_TIMEOUT_MIN..=FOLLOW_TIMEOUT_MAX).contains(&timeout) {
+            return Err(Refused::Invalid(format!(
+                "timeout is from {} to {} seconds",
+                FOLLOW_TIMEOUT_MIN.as_secs(),
+                FOLLOW_TIMEOUT_MAX.as_secs()
+            )));
+        }
+        Ok(timeout)
+    }
+
+    /// The snippet: every half second, a jump to the player's cell, a goto when they aren't in
+    /// the room (5 s apart, out of combat and with the skills stopped first), or with `fight` an
+    /// attack in their cell; "lost" after 4 gotos that didn't find them.
+    fn source(&self) -> String {
+        let player = js_string(self.player.trim());
+        let goto_every = self.goto_every_ms.max(FOLLOW_GOTO_EVERY_MS);
+        format!(
+            "// Written by Turu for a follow (POST /follow).\n\
+             const player = {player}, fight = {fight};\n\
+             let lastGoto = -1e15, misses = 0, fighting = false;\n\
+             while (true) {{\n    \
+                 const them = bot.map.getPlayer(player);\n    \
+                 if (them === null) {{\n        \
+                     if (Date.now() - lastGoto >= {goto_every}) {{\n            \
+                         if (misses >= {FOLLOW_MISSES}) {{\n                \
+                             throw new Error(\"lost \" + player + \": {FOLLOW_LOST} \
+                             {FOLLOW_MISSES} gotos (offline, on another server, or ignoring goto)\");\n            \
+                         }}\n            \
+                         // The skills would pick new targets, and the game refuses a goto in\n            \
+                         // combat.\n            \
+                         if (fighting) {{\n                \
+                             bot.skills.stop();\n                \
+                             fighting = false;\n            \
+                         }}\n            \
+                         if (bot.player.inCombat) bot.combat.exit();\n            \
+                         bot.player.goto(player);\n            \
+                         lastGoto = Date.now();\n            \
+                         misses++;\n        \
+                     }}\n    \
+                 }} else {{\n        \
+                     misses = 0;\n        \
+                     if (bot.player.loaded && bot.map.loaded) {{\n            \
+                         if (them.cell !== \"\" && them.cell.toLowerCase() !== bot.player.cell.toLowerCase()) {{\n                \
+                             bot.map.jump(them.cell, them.pad === \"\" ? \"Left\" : them.pad);\n            \
+                         }} else if (fight) {{\n                \
+                             if (!fighting) {{\n                    \
+                                 bot.skills.startAdvanced();\n                    \
+                                 fighting = true;\n                \
+                             }}\n                \
+                             bot.combat.attack(\"*\");\n            \
+                         }}\n        \
+                     }}\n    \
+                 }}\n    \
+                 bot.sleep(500);\n\
+             }}\n",
+            fight = self.fight,
+        )
+    }
+}
+
+/// `POST /follow`: starts the follow as a snippet run for `holder`, stopped at its timeout.
+/// Refuses your own name.
+pub fn follow(bot: &Arc<Bot>, follow: &Follow, holder: Holder) -> Result<RunResultStart, Refused> {
+    let timeout = follow.check()?;
+    // The agent's gotos are spaced as its joins are, when those are further apart.
+    let mut follow = follow.clone();
+    if holder == Holder::Agent {
+        let config = crate::agent::AgentConfig::load(&bot.paths.agent_config_file());
+        follow.goto_every_ms = follow
+            .goto_every_ms
+            .max(u64::from(config.join_every_seconds) * 1000);
+    }
+    let follow = &follow;
+    logged_in(bot)?;
+    let me = crate::api::player::username(bot).map_err(|e| Refused::Failed(e.to_string()))?;
+    if me.trim().eq_ignore_ascii_case(follow.player.trim()) {
+        return Err(Refused::Invalid("that's you: follow another player".into()));
+    }
+    let run = snippet::start(
+        bot,
+        SnippetRun {
+            source: follow.source(),
+            what: Some("follow".into()),
+            holder,
+            deadline: Some(timeout),
+            after: None,
+        },
+    )
+    .map_err(Refused::Busy)?;
+    Ok(RunResultStart {
+        run,
+        deadline: Some(timeout.as_secs()),
+    })
+}
+
 /// `POST /snippet`'s fields: TypeScript of the agent's, as the Console takes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snippet {

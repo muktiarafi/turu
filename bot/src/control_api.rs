@@ -16,7 +16,7 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /tabs` | The tabs: `id`, `label` and `default` (the one the routes without `/tabs/<id>` act on). |
-//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `snippet` for a `/snippet` run, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers). `gap` (`what`: `news` or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
+//! | `GET /events[?logs=script,debug,packet][&since_log=][&since_news=][&chat=1][&since_chat=]` | A stream of server-sent events, so a client needn't poll: `script` (as `/status`'s `script`) at the start and when it changes, `log` (`type`, `line`, `time`, `text`) for each new line of the logs asked for (`script` by default; `logs=` for none), `event` for each web monitor event (`seq`, `at`, `kind`, `text`), the journal's news (`crate::journal`, each with `seq` and `at`: `run` with `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `snippet` for a `/snippet` run, `null` for a Console snippet), `resumed`, and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line); `death`; `quest` (`questId`); `map` (`map`); `item` (`id`, `name`, `quantityNow`, `temp`, `bank`: arrivals only); `level` (`level`, `expToLevel`); `session` (`what`: `login`, `logout`, `connectionLost`, `relogin`)), `chat` for each chat line with `chat=1` (as `GET /chat`'s `lines`), and a comment every 15 s. They start from now, or from a cursor: `since_log` for the one log asked for, `since_news` for the journal (`cursor` in `/status` and in the run starts' answers), `since_chat` for the chat (`GET /chat`'s `cursor`). `gap` (`what`: `news`, `chat`, or `log` with its `type`; `from`, `resumeAt`) says reading can't resume where asked: some were dropped before they could be sent, or the cursor is past the end (from before a restart). It reads the bot's state only, never the game. |
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
 //! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
@@ -59,6 +59,8 @@
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
+//! | `GET /chat[?since=][&limit=]` | What the game's chat says to this client (`crate::chat`): zone, party and guild lines and whispers, from the server's socket only, the last 300 kept in memory. `lines` (`seq`, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`) from number `since` (from the oldest kept), at most `limit` (50, up to 300); `cursor` (the number to ask from next); `available` (false on a host without the player's packets, which hears nothing); `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. The agent needs `allowChat` in `agent.json`. |
+//! | `POST /follow?player=[&fight=1][&timeout=]` | Follow `player` on your server as a Console snippet run (`crate::routines`): a jump to their cell when they change cell, a goto when they leave the room (5 s apart, or the agent's `joinEverySeconds` when longer; the skills stopped and out of combat first), and with `fight` an attack on the monsters in their cell with the class's skill set. Fails with "lost <player>" after 4 gotos that didn't find them; stopped after `timeout` seconds (600, 10 to 3600: `timedOut`). Not your own name. Answers as `/hunt` does. |
 //! | `POST /hunt?monster=[&map=][&cell=][&pad=][&item=][&quantity=][&temp=1][&count=][&timeout=]` | Kill `monster` ("A\|B", "*") as a Console snippet run (`crate::routines`): join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, then kill `count` (1) or until you have `quantity` (1) of `item` (its drops taken, `temp` for the temp inventory). Stopped after `timeout` seconds (60, 5 to 1800: outcome `timedOut`). It cleans up as a script does (skills, drops, options). Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline` at once; its end is at `/runs/result`. |
 //! | `POST /enhance?item=&type=` | Enhance one inventory item with a gold enhancement: `type` is `Fighter`, `Thief`, `Hybrid`, `Wizard`, `Healer`, `SpellBreaker` or `Lucky`, through CoreAdvanced's enhancer (the standard enhancement shops) as a script run, past CoreBots Options' DisableAutoEnhance; the script loaded before is loaded again afterwards. Needs the scripts' `core/CoreAdvanced.ts` (`no_script`). Answers `run` and `cursor` at once; its end is at `/runs/result`. |
 //! | `GET /runs/result?id=[&wait=]` | How a run of the agent's ended (the last 16 kept: its `/hunt`s and `/enhance`s, and the outcome of its other runs, scripts included, once ended; a run an auto-relogin suspended hasn't), waiting up to `wait` seconds (at most 30) for it: `runId`, `kind`, `what`, `done`, `outcome` (`finished`, `stopped`, `timedOut`, `failed`), `error`, a snippet's `value` (JSON) and `display` (text), its `logs` (`bot.log` lines), and `hunt` (`kills`, `item`, `quantity` now, `wanted`) or `enhance` (`level` and `pattern`, before and after, `enhanced`). `no_result` for another run. Reads the bot only. |
@@ -82,9 +84,9 @@
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
-//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`)
-//! take `1` or `true`, `0` or `false`; anything else, like a number parameter that isn't one,
-//! answers 400.
+//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`,
+//! `fight`, and `/events`' `chat`) take `1` or `true`, `0` or `false`; anything else, like a number
+//! parameter that isn't one, answers 400.
 //!
 //! A failure is `{"error": "<for people>", "code": "<for programs>"}`:
 //!
@@ -758,9 +760,9 @@ async fn handle(
         .unwrap_or((&path_and_query, ""));
     if path == "/events" {
         return Ok(match *request.method() {
-            Method::GET => match agent_events_refusal(scope, query) {
+            Method::GET => match agent_events_refusal(&bot, scope, query) {
                 Some(refused) => json_response(refused),
-                None => events(&bot, query),
+                None => events(&bot, scope, query),
             },
             _ => json_response(wrong_method("GET")),
         });
@@ -965,23 +967,37 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// `GET /events`: server-sent events until the client goes (or the tab's bot does).
-fn events(bot: &Arc<Bot>, query: &str) -> Response<Body> {
+fn events(bot: &Arc<Bot>, scope: Scope, query: &str) -> Response<Body> {
     let mut kinds = vec![LogKind::Script];
     let mut models = Vec::new();
-    let (mut since_log, mut since_news) = (None, None);
+    let (mut since_log, mut since_news, mut since_chat) = (None, None, None);
+    let mut chat = false;
     let url = reqwest::Url::parse(&format!("http://turu/?{query}"));
     for (name, value) in url.iter().flat_map(reqwest::Url::query_pairs) {
-        if name == "since_log" || name == "since_news" {
+        if name == "chat" {
+            chat = match &*value {
+                "1" | "true" => true,
+                "0" | "false" | "" => false,
+                _ => {
+                    return json_response(error(
+                        Code::InvalidParameter,
+                        "chat is 1 or true, 0 or false",
+                    ));
+                }
+            };
+            continue;
+        }
+        if name == "since_log" || name == "since_news" || name == "since_chat" {
             let Ok(number) = value.parse::<u64>() else {
                 return json_response(error(
                     Code::InvalidParameter,
                     format!("{name} must be a number"),
                 ));
             };
-            if name == "since_log" {
-                since_log = Some(number);
-            } else {
-                since_news = Some(number);
+            match &*name {
+                "since_log" => since_log = Some(number),
+                "since_news" => since_news = Some(number),
+                _ => since_chat = Some(number),
             }
             continue;
         }
@@ -1010,17 +1026,25 @@ fn events(bot: &Arc<Bot>, query: &str) -> Response<Body> {
             }
         }
     }
+    if since_chat.is_some() && !chat {
+        return json_response(error(Code::InvalidParameter, "since_chat goes with chat=1"));
+    }
     if since_log.is_some() && kinds.len() != 1 {
         return json_response(error(
             Code::InvalidParameter,
             "since_log needs exactly one log in logs= (each log counts its own lines)",
         ));
     }
+    // Where it starts, read now: what happens once the client has its answer is sent.
+    let mut news = News::new(&Arc::downgrade(bot), kinds, since_log, since_news);
+    news.models = models;
+    if chat {
+        news.chat = Some(since_chat.unwrap_or_else(|| bot.chat.end()));
+        news.agent = scope == Scope::Agent;
+    }
     let bot = Arc::downgrade(bot);
     let (mut tx, body) = Channel::<Bytes, Infallible>::new(16);
     tokio::spawn(async move {
-        let mut news = News::new(&bot, kinds, since_log, since_news);
-        news.models = models;
         let mut quiet = Duration::ZERO;
         loop {
             let Some(frames) = news.read(&bot) else {
@@ -1060,6 +1084,10 @@ struct News {
     events: u64,
     /// The next journal entry to send (`crate::journal`).
     journal: u64,
+    /// With `chat=1`: the next chat line to send (`crate::chat`).
+    chat: Option<u64>,
+    /// The agent opened it: chat lines only while `agent.json` still allows them.
+    agent: bool,
 }
 
 impl News {
@@ -1089,6 +1117,8 @@ impl News {
                 .as_ref()
                 .map_or(0, |b| b.monitor.events_since(u64::MAX).1),
             journal: since_news.unwrap_or_else(|| bot.as_ref().map_or(0, |b| b.journal.next())),
+            chat: None,
+            agent: false,
         }
     }
 
@@ -1144,6 +1174,24 @@ impl News {
         for entry in news.entries {
             let data = serde_json::to_value(&entry).unwrap_or(Value::Null);
             push_frame(&mut frames, entry.kind, &data);
+        }
+        if let Some(from) = self.chat {
+            let read = bot.chat.since(from, crate::chat::KEPT);
+            if !read.lines.is_empty() || read.gap_until.is_some() {
+                // `allowChat` turned off since the stream opened: it ends, sending nothing more.
+                if self.agent && !agent_config(&bot).allow_chat {
+                    return None;
+                }
+                if let Some(resume_at) = read.gap_until {
+                    let gap = json!({ "what": "chat", "from": from, "resumeAt": resume_at });
+                    push_frame(&mut frames, "gap", &gap);
+                }
+                self.chat = Some(read.next);
+                for line in read.lines {
+                    let data = serde_json::to_value(line.into_api()).unwrap_or(Value::Null);
+                    push_frame(&mut frames, "chat", &data);
+                }
+            }
         }
         let (events, next) = bot.monitor.events_since(self.events);
         self.events = next;
@@ -1241,7 +1289,7 @@ impl Req<'_> {
 type Handler = fn(&Req) -> Reply;
 
 /// The yes/no parameters: `1` or `true`, `0` or `false` (the module's doc lists them).
-const FLAGS: [&str; 8] = [
+const FLAGS: [&str; 9] = [
     "stop",
     "configure",
     "reset",
@@ -1250,7 +1298,21 @@ const FLAGS: [&str; 8] = [
     "items",
     "download",
     "temp",
+    "fight",
 ];
+
+/// A yes/no parameter ([`FLAGS`]) whose value is neither: 400. Checked by [`route`], and by
+/// [`agent_route`] before the budget is taken.
+fn flag_refusal(url: &reqwest::Url) -> Option<Reply> {
+    let (name, value) = url.query_pairs().find(|(name, value)| {
+        FLAGS.contains(&name.as_ref())
+            && !matches!(value.as_ref(), "" | "0" | "1" | "false" | "true")
+    })?;
+    Some(error(
+        Code::InvalidParameter,
+        format!("{name} is 1 or true, 0 or false, not {value}"),
+    ))
+}
 
 /// A path and what answers each method on it.
 struct Route {
@@ -1472,6 +1534,8 @@ static ROUTES: &[Route] = &[
     Route::post("/auto/attack", |r| start_auto(r, AutoMode::Attack)),
     Route::post("/auto/hunt", |r| start_auto(r, AutoMode::Hunt)),
     Route::post("/hunt", start_hunt),
+    Route::post("/follow", start_follow),
+    Route::get("/chat", chat),
     Route::post("/snippet", start_snippet),
     Route::post("/script/run-source", start_goal),
     Route::post("/inventory/discard", discard),
@@ -1595,14 +1659,19 @@ fn route_as(
     }
 }
 
-/// Why the agent may not open `/events` with `query`: the debug or packet log, or the view
-/// models. `None` for the user, or when it may.
-fn agent_events_refusal(scope: Scope, query: &str) -> Option<Reply> {
+/// Why the agent may not open `/events` with `query`: the debug or packet log, the view models,
+/// or the chat while `agent.json` doesn't allow it. `None` for the user, or when it may.
+fn agent_events_refusal(bot: &Bot, scope: Scope, query: &str) -> Option<Reply> {
     if scope == Scope::User {
         return None;
     }
     let url = reqwest::Url::parse(&format!("http://turu/?{query}")).ok()?;
     for (name, value) in url.query_pairs() {
+        if ((name == "chat" && matches!(&*value, "1" | "true")) || name == "since_chat")
+            && let Some(why) = agent::gate_refusal(agent::Switch::Chat, &agent_config(bot))
+        {
+            return Some(error(Code::NotAllowed, format!("/events?chat=1: {why}")));
+        }
         if name == "models" && !value.is_empty() {
             return Some(error(
                 Code::NotAllowed,
@@ -1746,6 +1815,23 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
     if let Some(refused) = move_refusal(&path, raw) {
         return refused;
     }
+    // Nor does a yes/no parameter that's neither, which the route refuses.
+    if let Some(refused) = flag_refusal(&url) {
+        return refused;
+    }
+    // Nor does going to or following yourself, which the route refuses.
+    let to = match path.as_str() {
+        "/player/goto" => raw("name"),
+        "/follow" => raw("player"),
+        _ => None,
+    };
+    if let Some(to) = to
+        && let Ok(me) = player::username(bot)
+        && !me.trim().is_empty()
+        && me.trim().eq_ignore_ascii_case(to.trim())
+    {
+        return error(Code::InvalidParameter, "that's you: name another player");
+    }
     // The agent's relogin goes to a server it names, else to the Relogin Server: never to "the
     // best one", which may be crowded. Checked below with the login's rules.
     let user = |forwarded: &str| route(bot, Scope::Agent, method, forwarded, body);
@@ -1815,10 +1901,12 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
             {
                 return error(Code::ReloginServer, why);
             }
-            // Every move into another room is spaced as a join: a goto and a house join too, and
-            // a hunt that names a map.
-            let joins = matches!(path.as_str(), "/map/join" | "/player/goto" | "/map/house")
-                || (path == "/hunt" && given("map").is_some());
+            // Every move into another room is spaced as a join: a goto and a house join too, a
+            // hunt that names a map, and a follow (it starts with a goto, as a rule).
+            let joins = matches!(
+                path.as_str(),
+                "/map/join" | "/player/goto" | "/map/house" | "/follow"
+            ) || (path == "/hunt" && given("map").is_some());
             if let Err(refused) = bot.agent_budget.take(&config, joins, now) {
                 return error_with(
                     Code::RateLimited,
@@ -2019,14 +2107,8 @@ fn route(bot: &Arc<Bot>, scope: Scope, method: &str, path_and_query: &str, body:
     let Some(route) = ROUTES.iter().find(|r| r.path == url.path()) else {
         return error(Code::NoRoute, "no such route");
     };
-    if let Some((name, value)) = url.query_pairs().find(|(name, value)| {
-        FLAGS.contains(&name.as_ref())
-            && !matches!(value.as_ref(), "" | "0" | "1" | "false" | "true")
-    }) {
-        return error(
-            Code::InvalidParameter,
-            format!("{name} is 1 or true, 0 or false, not {value}"),
-        );
+    if let Some(refused) = flag_refusal(&url) {
+        return refused;
     }
     let handler = match method {
         "GET" => route.get,
@@ -2503,6 +2585,61 @@ fn start_auto(r: &Req, auto_mode: AutoMode) -> Reply {
     }))
 }
 
+/// The most chat lines one `GET /chat` answers, and how many when `limit` isn't given.
+const CHAT_LIMIT_MAX: usize = crate::chat::KEPT;
+const CHAT_LIMIT: usize = 50;
+
+/// `GET /chat`: the chat lines from `since` on.
+fn chat(r: &Req) -> Reply {
+    let (since, limit) = match (r.number::<u64>("since"), r.number::<usize>("limit")) {
+        (Ok(since), Ok(limit)) => (since.unwrap_or(0), limit.unwrap_or(CHAT_LIMIT)),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    if !(1..=CHAT_LIMIT_MAX).contains(&limit) {
+        return error(
+            Code::InvalidParameter,
+            format!("limit is from 1 to {CHAT_LIMIT_MAX}"),
+        );
+    }
+    let read = r.bot.chat.since(since, limit);
+    let reply = turu_api_types::ChatRead {
+        lines: read
+            .lines
+            .into_iter()
+            .map(crate::chat::Line::into_api)
+            .collect(),
+        cursor: read.next,
+        available: r.bot.flash.player_packets(),
+        gap: read.gap_until.map(|resume_at| turu_api_types::ChatGap {
+            from: since,
+            resume_at,
+        }),
+    };
+    ok(serde_json::to_value(reply).unwrap_or(Value::Null))
+}
+
+/// `POST /follow`.
+fn start_follow(r: &Req) -> Reply {
+    if let Some(refused) = move_refusal("/follow", |name| r.query(name)) {
+        return refused;
+    }
+    let timeout = match r.number::<u64>("timeout") {
+        Ok(timeout) => timeout,
+        Err(e) => return e,
+    };
+    let follow = crate::routines::Follow {
+        player: r.query("player").unwrap_or_default(),
+        fight: r.flag("fight"),
+        timeout: timeout.map(Duration::from_secs),
+        goto_every_ms: 0,
+    };
+    let cursor = cursor_of(r.bot);
+    run_started(
+        crate::routines::follow(r.bot, &follow, holder_of(r.scope)),
+        cursor,
+    )
+}
+
 /// `POST /hunt`: the agent's (or anyone's) hunt as a snippet run, answered at once.
 fn start_hunt(r: &Req) -> Reply {
     let Some(monster) = r.query("monster") else {
@@ -2747,6 +2884,14 @@ fn move_refusal(path: &str, query: impl Fn(&str) -> Option<String>) -> Option<Re
                 ))
             }
             Some(_) => None,
+        },
+        "/follow" => match query("player") {
+            None => Some(error(Code::MissingParameter, "player is missing")),
+            Some(player) => crate::routines::player_refusal(&player)
+                .or_else(|| {
+                    query("timeout").and_then(|t| crate::routines::follow_timeout_refusal(&t))
+                })
+                .map(|why| error(Code::InvalidParameter, why)),
         },
         "/map/join" | "/hunt" => {
             if path == "/map/join" && query("map").is_none() {

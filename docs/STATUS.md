@@ -351,7 +351,12 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   through MCP elicitation on every call (a headless client's cancel refuses it); the engine's
   `/snippet`, `/script/run-source` (scripts in `scripts/.agent/`, deleted when they end) and
   `/inventory/discard` back them; and several bots (M7: `tab` names a bot or a desktop's tab,
-  `<name>/<n>`, `tabs` lists them, and the gated `army` sends one action to several). `turu-mcp`
+  `<name>/<n>`, `tabs` lists them, and the gated `army` sends one action to several), `goto` (to
+  another player), and hearing and following (M8: `chat`, gated by `allow.chat` and `allowChat`
+  and not confirmed each call, over the engine's `GET /chat` and `/events?chat=1`, which hear
+  zone, party and guild lines and whispers from the server's packets only, the last 300 in
+  memory; and `follow`, a run the engine writes that jumps to a player's cell and goes to them
+  when they leave the room). `turu-mcp`
   ships in the release packages and the Docker image, and Turu's updates replace it with Turu.
   Not yet checked live through an MCP client on a game account, and the confirmation not yet
   seen in an interactive client. The routes act on

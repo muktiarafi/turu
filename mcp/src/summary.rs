@@ -433,6 +433,23 @@ fn ended(started: &RunStarted, result: Option<&RunResult>, what: &str) -> Result
     }
 }
 
+/// `follow`: the job while it goes, or how it ended when it ended at once.
+pub fn follow(player: &str, started: &RunStarted, result: Option<&RunResult>) -> String {
+    match result {
+        None => format!(
+            "Following {player} as job {} for up to {} min: `wait_job` follows it, `stop` ends \
+             it. While it runs, other changes answer `busy`.",
+            started.run.id,
+            started.deadline.unwrap_or_default().div_ceil(60)
+        ),
+        Some(_) => match ended(started, result, "follow") {
+            Ok(early) if early.is_empty() => "The follow ended.".into(),
+            Ok(early) => early + ".",
+            Err(running) => running,
+        },
+    }
+}
+
 /// `hunt`.
 pub fn hunt(started: &RunStarted, result: Option<&RunResult>) -> String {
     let early = match ended(started, result, "hunt") {

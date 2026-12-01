@@ -82,6 +82,22 @@ pub struct GotoArgs {
     pub wait: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FollowArgs {
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
+    pub tab: Option<String>,
+    /// The player to follow, on this server.
+    pub player: String,
+    /// In their cell, attack the monsters there with the class's skill set.
+    pub fight: Option<bool>,
+    /// Seconds before Turu stops it (10 to 3600, 600 by default).
+    pub timeout: Option<u64>,
+}
+
+/// How long `follow` looks for an early end before answering the job.
+const FOLLOW_LOOK: u64 = 3;
+
 /// How long `goto` waits for the player to show up, by default and at most.
 const GOTO_WAIT: u64 = 10;
 const GOTO_WAIT_MAX: u64 = 30;
@@ -679,6 +695,44 @@ impl TuruMcp {
             Ok(place) => answer(summary::place(&place), place),
             Err(e) => failed(&e),
         }
+    }
+
+    async fn follow_now(&self, args: FollowArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let bot = &bot;
+        let query = [
+            ("player", args.player.clone()),
+            (
+                "fight",
+                if args.fight == Some(true) { "1" } else { "" }.into(),
+            ),
+            (
+                "timeout",
+                args.timeout.map(|t| t.to_string()).unwrap_or_default(),
+            ),
+        ];
+        let started = match self
+            .api
+            .post::<RunStarted>(bot, "/follow", &query, None)
+            .await
+        {
+            Ok(started) => started,
+            Err(e) => return failed(&e),
+        };
+        // A follow that can't go on ends at once (a refused jump): a short look for it.
+        let look = [
+            ("id", started.run.id.to_string()),
+            ("wait", FOLLOW_LOOK.to_string()),
+        ];
+        let result = match self.api.get::<RunResult>(bot, "/runs/result", &look).await {
+            Ok(read) if read.done => Some(read),
+            _ => None,
+        };
+        let summary = summary::follow(args.player.trim(), &started, result.as_ref());
+        answer(summary, RunBody { started, result })
     }
 
     async fn goto_now(&self, args: GotoArgs) -> CallToolResult {
@@ -1331,6 +1385,20 @@ impl TuruMcp {
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
         bounded(&ctx, self.goto_now(args)).await
+    }
+
+    /// Follow another player on this server as a job: a jump to their cell when they change
+    /// cell, a goto when they leave the room, and with `fight` an attack on the monsters in their
+    /// cell. Ends at `timeout`, at `stop`, or when the player is lost (4 gotos that didn't find
+    /// them). It's a run: while it follows, other changes (`equip`, ...) answer `busy`; `stop`
+    /// first, then follow again.
+    #[tool(name = "follow")]
+    async fn follow_player(
+        &self,
+        Parameters(args): Parameters<FollowArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.follow_now(args)).await
     }
 
     /// Quests by hand: `active` (in progress, with what each needs), `accept`, `complete`

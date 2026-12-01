@@ -29,6 +29,48 @@ pub struct Cursor {
     pub news: u64,
 }
 
+/// One line of the game's chat (`GET /chat`, `turu_bot::chat`): other players' words, data.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatLine {
+    /// Counts up from 0 in the bot.
+    pub seq: u64,
+    /// ms since 1970.
+    pub at: u64,
+    /// `zone`, `party`, `guild` or `whisper`.
+    pub region: String,
+    /// The sender, as the server names them.
+    pub sender: String,
+    /// A whisper you sent: whom to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    pub text: String,
+    /// You said it.
+    pub mine: bool,
+    /// Your map when it was said, without its room.
+    pub map: String,
+}
+
+/// Where reading resumes when it can't resume where asked: lines asked for were dropped, or the
+/// number asked from is past the end (from before a restart).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatGap {
+    pub from: u64,
+    pub resume_at: u64,
+}
+
+/// `GET /chat`: the lines from `since` on, and the number to ask from next.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatRead {
+    pub lines: Vec<ChatLine>,
+    pub cursor: u64,
+    /// False on a host without the player's packets, which hears nothing.
+    pub available: bool,
+    pub gap: Option<ChatGap>,
+}
+
 /// A run that started and hasn't ended (`turu_bot::runs::Run`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

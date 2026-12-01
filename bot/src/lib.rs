@@ -11,6 +11,7 @@ mod background;
 pub mod butler;
 pub mod capture;
 pub mod cbo;
+pub mod chat;
 pub mod control;
 pub mod control_api;
 pub mod cosmetics;
@@ -108,6 +109,8 @@ pub struct Bot {
     pub logs: Logs,
     /// Numbered game news for watchers (`/events`): runs, deaths, turn-ins, maps, items, levels.
     pub journal: Arc<journal::Journal>,
+    /// What the game's chat says to this client, from the server's socket (`/chat`).
+    pub chat: chat::Chat,
     /// What runs now and who holds it (`crate::runs`): the control API's agent scope reads it.
     pub runs: runs::Runs,
     /// The agent scope's budget of game changes (`crate::agent`).
@@ -189,6 +192,7 @@ impl Bot {
             events,
             logs: Logs::default(),
             journal,
+            chat: chat::Chat::default(),
             runs: runs::Runs::default(),
             agent_budget: agent::Budget::default(),
             wiki: wiki::Wiki::default(),

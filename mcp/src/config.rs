@@ -62,6 +62,9 @@ pub struct Allow {
     pub run_goal: bool,
     /// `army`: one action on several bots at once.
     pub army: bool,
+    /// `chat`: the game's chat, text anyone can write. Listed only when on, and not confirmed
+    /// each call (a read): turning it on is the confirmation.
+    pub chat: bool,
 }
 
 impl Allow {
@@ -76,6 +79,7 @@ impl Allow {
             "snippet" => self.snippet,
             "run_goal" => self.run_goal,
             "army" => self.army,
+            "chat" => self.chat,
             _ => false,
         }
     }

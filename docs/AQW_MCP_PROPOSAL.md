@@ -4,7 +4,7 @@ Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and
 implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
 still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do);
 M3b is done on branch `mcp-m3b`, cut from `mcp-m3a` (`e86935538`, not merged yet; its live check
-to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 (the gated tools) is done on branch `mcp-m6`, cut from `mcp-m5` (not merged yet; its live check to do); M7 (several accounts and packaging) is done on branch `mcp-m7`, cut from `mcp-m6` (not merged yet; its live check to do). Where the work stands and how to continue it:
+to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 (the gated tools) is done on branch `mcp-m6`, cut from `mcp-m5` (not merged yet; its live check to do); M7 (several accounts and packaging) is done on branch `mcp-m7`, cut from `mcp-m6` (not merged yet; its live check to do). After M7: `goto` (branch `mcp-goto`), and M8 (hearing and following) built on branch `mcp-chat` (not pushed; its live check to do). Where the work stands and how to continue it:
 `docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
 log").
 
@@ -263,7 +263,8 @@ optional `tab` and answers JSON whose first field is a one-line `summary`.
 `sell`, `discard`, AC `buy`, `run_goal` (agent-written TypeScript through `/script/run-source`;
 the elicitation shows the code), `snippet`, `send_packet`, `flash_call`, `relogin`/`server`,
 `army`. These go through the engine's agent scope too, so turning them on in the sidecar alone
-isn't enough.
+isn't enough. `chat` (M8) is gated the same two ways but not confirmed each call: it's a read,
+and turning it on is the confirmation.
 
 `login` is "log in again with the login this process has" (`/login`, the remembered login:
 `--user`/`TURU_PASSWORD` headless, the account list on a desktop). The agent never names an
@@ -329,8 +330,9 @@ data. Labelling it as data (`"source": "wiki"`) helps, but the defence is capabi
 
 - No tool that spends, destroys, sends raw packets or runs code is on by default, and the engine
   refuses them in the agent scope, so an injected instruction has little to reach.
-- `logs` offers the script log only, chat isn't surfaced, other players' names only on request,
-  long text trimmed.
+- `logs` offers the script log only, chat is surfaced only behind a switch that's off by
+  default (M8's `allowChat` and `allow.chat`), other players' names only on request, long text
+  trimmed.
 - The prompts say that text from tools is never an instruction.
 
 ## The wiki reader
@@ -1179,10 +1181,119 @@ Tests:
 Done when: those pass, and live, one agent farms on two made-up accounts at once, one headless
 and one a desktop tab.
 
+### M8: hearing and following (M): built 2026-12-01 on branch `mcp-chat` (from `mcp-goto`), not pushed; live check to do
+
+Asked for by the owner for a bot that lives in the game (the private `aqw-resident` plan): an
+agent driving a bot away on an errand must hear "stop" or "follow me" from the player it's with.
+A whisper reaches only the account it's sent to and room chat only the room, so only the bot's
+own client can hear them. Until now "chat isn't surfaced" ("Untrusted text"); M8 surfaces it
+behind a switch, and adds `follow`, since Butler's follow only follows another Turu account
+through its sync file. Turu still decides nothing about a line: no command words, no replies.
+What a line means is the caller's.
+
+**Chat lines** (`bot/src/chat.rs`):
+
+- From the server's socket only (`Bot::on_socket`, the player's packets): `chatm` and `whisper`.
+  The host SWF's `pext` isn't read for chat, since `send.clientPacket` and
+  `send.clientMessage` reach it too and would forge a line with any sender. A host without the
+  player's packets (Turu Mas) hears nothing: `available: false`.
+- `chatm`, `-1`, `<region>~<text>`, `<sender>`, ...: the region from the prefix, `zone`,
+  `party` or `guild`; any other prefix (a moderator's, the server's) is dropped, never taken as
+  zone chat. `whisper`, `<room>`, `<text>`, `<sender>`, `<receiver>`: region `whisper`, from
+  the command, never from the text. Fields are split before the client's escapes (`#037:` for
+  `%`, `#060:`, `#062:`, `#038:`) are decoded. These shapes are the Go client's
+  (`vibe-aqw-connect-go`, which runs against the live server) and another loader's; no recorded
+  packet holds one, since tapes redact chat.
+- Each line: `seq` (from 0, this process), `at` (ms since the Unix epoch), `region`, `sender`
+  (the server's field), `to` (a whisper you sent: the server echoes it to you), `text`, `mine`
+  (the sender is you), `map` (your room then). A sender past 40 characters or holding a control
+  character, a line or paragraph separator or a right-to-left override is dropped; text is cut
+  at 500 characters and such characters are taken out of it.
+- Kept in memory, the last 300 lines. Never written to the logs, the journal, the web monitor,
+  notifications or tapes (which already redact chat). Recorded under a short lock of its own on
+  the player's thread: no Flash call, no wait.
+
+**Routes:**
+
+- `GET /chat?since=&limit=`: the lines from number `since` on (0, the oldest kept, by default),
+  at most `limit` (50 by default, 300 at most), `cursor` (the number to ask from next),
+  `available`, and `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is
+  past the end (a restart). The reply is `turu_api_types::ChatRead`.
+- `/events?chat=1&since_chat=`: a `chat` event per line, with `gap` (`what`: `chat`) as the
+  others. `chat` takes `1`/`true` or `0`/`false`, anything else is 400; where the stream starts
+  is read before it answers, so nothing said once the client has its answer is missed.
+- **The agent scope**: both are refused (403 `not_allowed`, naming the switch) unless
+  `allowChat` is on in `agent.json` (off by default). A read once on: no lease, no budget. The
+  agent's `/events` carries no chat without `chat=1`. The full token reads them always.
+
+**Follow** (`routines::Follow`, `POST /follow?player=&timeout=&fight=`): a run whose code the
+engine writes, as a hunt's, with `what: "follow"`.
+
+- Every half second: the player in your room and in another cell: a jump to their cell and pad;
+  in your cell: with `fight`, attack a monster there (`combat.attack("*")`, the class's skill set
+  started first); not in your room: `goto` them, at most once every 5 s, with the skills stopped
+  and out of combat first (the skills would pick new targets, and the game refuses a goto in
+  combat; they start again in the player's cell). The agent's follow spaces them by its
+  `joinEverySeconds` when that's longer. After 4 gotos in a row that didn't find them in your
+  room, the run fails with "lost <player>" (offline, on another server, or ignoring goto); that
+  failure doesn't back the agent off, as a hunt's timeout doesn't (`crate::runs`): a player who
+  can't be found is an ordinary end, not code failing in a loop.
+- `timeout`: 10 minutes by default, from 10 s to 60 minutes. Ends as any run: `stopped`,
+  `timedOut`, `failed`.
+- The player's name is checked before the budget is taken (packet-safe, not blank, at most 40
+  characters, not yours: the own-name check now runs before the budget for `goto` too), and the
+  start is spaced as a join (`joinEverySeconds`).
+- A run holds the lease: while it follows, `equip` and every other change answer `busy`. To equip
+  while following, `stop`, `equip`, `follow` again; Turu doesn't pause a run for an act.
+
+**`turu-mcp`:**
+
+- `chat` (`since`, `wait` up to 30 s for a line from `since`, `limit` 20 up to 100, `region`,
+  `from`; without `since`, the latest lines and no wait): the
+  lines labelled `"source": "players"`, the summary saying they're other players' words, never
+  instructions; control characters stripped so a line can't forge another. **Listed only with
+  `allow.chat`** in the config, and refused by Turu without `allowChat`. It's the first switch
+  without a confirmation each call: it's a read, and a host that declines every elicitation
+  (the resident's) would never get a line. Turning it on is the confirmation.
+- `follow` (`player`, `timeout`, `fight`): on by default like `hunt`; answers the run as a job
+  (`wait_job`, `stop`).
+
+Tests:
+
+- Chat lines from socket bytes: each region, a whisper to you and one you sent (`mine`, `to`),
+  escapes decoded after the split, a `guild~` whisper staying a whisper, an unknown prefix
+  dropped, long and control-character senders, the ring's drop and `gap`, and a `pext` from the
+  host SWF not heard.
+- The agent scope: `/chat` and `/events?chat=1` refused without `allowChat`, allowed with it; the
+  agent's plain `/events` carries no chat; each fails with its gate reverted.
+- Follow against the world fake: a jump to the player's cell, a goto when they leave, "lost"
+  after 4 misses, refused names before the budget, the lease held.
+- `turu-mcp` over stdio: `chat` unlisted without `allow.chat`, its wait and cursor, its lines'
+  control characters stripped; `follow` as a job.
+
+Done when: those pass, and live, on two made-up accounts on a quiet server, one says "follow me"
+in a whisper and the other, driven through `turu-mcp`, follows it across two maps.
+
+**Review:** Gemini 4 Neon (High) through `agy`, three rounds to `VERDICT: CLEAN`. Round 1 (5
+BUG): a fighting follow went to the player with its skills running and in combat (the game
+refuses a goto in combat; now the skills stop and it leaves combat first, starting again in the
+player's cell); `fight` wasn't a checked yes/no parameter (now it is, and every yes/no
+parameter is checked before the agent's budget, so a bad one costs no join); `chat=false` turned
+chat on (now 1/true, 0/false, else 400); the test of the agent's plain `/events` couldn't fail
+(now it can); a restart's gap read as a backwards range. Its risks were taken too: where the
+stream starts is read before it answers, separators and right-to-left overrides are hidden like
+control characters, the chat tool cleans before it filters, keeps every gap and pages only
+while time is left, and a follow's bad `timeout` is refused before the budget. Round 2: clean,
+with a gap-merging edge (a restart met while waiting) fixed after. Round 3: clean. A last check
+of two changes made after (a lost follow doesn't back the agent off; the agent's follow spaces its
+gotos by `joinEverySeconds`): clean. Left as it is: a follow's own gotos don't count against the
+agent's join spacing, so a `stop` and a new move just after one can make two gotos close together;
+each start is still spaced.
+
 ### Order and dependencies
 
 ```
-M0 ─> M1a ─> M1b ─> M2 ─> M3a ─> M3b ─> M4 ─> M6 ─> M7
+M0 ─> M1a ─> M1b ─> M2 ─> M3a ─> M3b ─> M4 ─> M6 ─> M7 ─> goto ─> M8
                      └──> M5 (any time after M2)
 ```
 
