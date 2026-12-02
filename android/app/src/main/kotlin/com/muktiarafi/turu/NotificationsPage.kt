@@ -110,7 +110,7 @@ class NotificationsPanel {
     }
 
     fun clear() {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         selected.clear()
         client.act(Api.notifications, NotificationsAct.CLEAR) { error = it }
@@ -184,7 +184,7 @@ fun NotificationsPage(state: ShellState, panel: NotificationsPanel, fullWindow: 
         if (view != null && picked > 0) {
             // The selection's own bar, as Android's: how many, Copy, Share, and ✕ to end it.
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(Turu.AccentTint).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { panel.selected.clear() }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the selection") }
+                IconButton(onClick = { panel.selected.clear() }) { Icon(Icons.Rounded.Close, contentDescription = "Clear selection") }
                 Text("$picked selected", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 4.dp))
                 TextButton(onClick = { copy(view) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Copy") }
                 IconButton(onClick = { share(view) }) { Icon(Icons.Rounded.Share, contentDescription = "Share the selected events") }
@@ -193,7 +193,7 @@ fun NotificationsPage(state: ShellState, panel: NotificationsPanel, fullWindow: 
             PageBar("Notification Center", onBack = { state.back() }) {
                 view?.let { v ->
                     Text(status ?: events(panel.shown(v).size), style = MaterialTheme.typography.labelMedium, color = Turu.Muted)
-                    FullWindowMenu("The same feed, laid out as VibeSkua's", fullWindow) { close ->
+                    FullWindowMenu("Classic desktop layout", fullWindow) { close ->
                         val any = panel.shown(v).isNotEmpty()
                         DropdownMenuItem(text = { Text("Copy all shown") }, enabled = any, onClick = { close(); copy(v) })
                         DropdownMenuItem(text = { Text("Share all shown") }, enabled = any, onClick = { close(); share(v) })
@@ -210,7 +210,7 @@ fun NotificationsPage(state: ShellState, panel: NotificationsPanel, fullWindow: 
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Its events are back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Notifications will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -261,8 +261,8 @@ fun NotificationsPage(state: ShellState, panel: NotificationsPanel, fullWindow: 
     if (clearing) {
         AlertDialog(
             onDismissRequest = { clearing = false },
-            title = { Text("Clear every event?") },
-            text = { Text("The tab's whole feed goes, under every filter. It can't be brought back.", color = Turu.Muted) },
+            title = { Text("Clear all events?") },
+            text = { Text("This clears all notifications for this tab across every filter. This can't be undone.", color = Turu.Muted) },
             confirmButton = { TextButton(onClick = { clearing = false; panel.clear() }) { Text("Clear", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { clearing = false }) { Text("Cancel") } },
             containerColor = Turu.Card,

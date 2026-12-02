@@ -53,12 +53,12 @@ object Alerts {
         val manager = app.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(DROP_CHANNEL, "Drops", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "An item Notify Drop watches dropped"
+                description = "Alerts when a watched item drops"
             },
         )
         manager.createNotificationChannel(
             NotificationChannel(STOPPED_CHANNEL, "Script stopped", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "A tab's script finished, failed or was stopped"
+                description = "Alerts when a script finishes, fails, or stops"
             },
         )
         this.context = app

@@ -96,7 +96,7 @@ class NotifyDropPanel {
     }
 
     private fun act(action: NotifyDropAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.notifyDrop, action) { error = it }
     }
@@ -141,7 +141,7 @@ fun NotifyDropPage(state: ShellState, panel: NotifyDropPanel, fullWindow: () -> 
     val view = panel.view
     Column(Modifier.fillMaxSize()) {
         PageBar("Notify Drop", onBack = { state.back() }) {
-            FullWindowMenu("The same list, laid out as the desktop's", fullWindow) { close ->
+            FullWindowMenu("Classic desktop layout", fullWindow) { close ->
                 DropdownMenuItem(
                     text = { Text("Clear all", color = if (view?.items?.isNotEmpty() == true) Turu.Danger else Turu.Muted) },
                     enabled = view?.items?.isNotEmpty() == true,
@@ -153,7 +153,7 @@ fun NotifyDropPage(state: ShellState, panel: NotifyDropPanel, fullWindow: () -> 
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Its list is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Watch list will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -181,7 +181,7 @@ fun NotifyDropPage(state: ShellState, panel: NotifyDropPanel, fullWindow: () -> 
                         Text("Nothing watched yet", style = MaterialTheme.typography.bodyLarge)
                         Text(
                             if (view.alerts) {
-                                "Add exact item names below. When one drops, Turu beeps and posts a notification, heard with the screen off."
+                                "Add exact item names below. When one drops, Turu will beep and send a notification even with the screen off."
                             } else {
                                 "Add exact item names below. When one drops, Turu beeps."
                             },
@@ -223,7 +223,7 @@ fun NotifyDropPage(state: ShellState, panel: NotifyDropPanel, fullWindow: () -> 
                 OutlinedTextField(
                     value = panel.input,
                     onValueChange = { panel.input = it },
-                    placeholder = { Text("Item name, | between several", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("Item name (use | for multiple)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     colors = fieldColors(),

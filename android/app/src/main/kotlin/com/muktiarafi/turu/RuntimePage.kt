@@ -107,7 +107,7 @@ class RuntimePanel {
     }
 
     fun act(action: RuntimeAct, done: () -> Unit = {}) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.runtime, action) { failed ->
             error = failed
@@ -166,12 +166,12 @@ fun RuntimePage(state: ShellState, panel: RuntimePanel, notifyDrop: () -> Unit, 
                     Text(running.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = Turu.Success)
                 }
             }
-            FullWindowMenu("Drops, quests and boosts side by side, as on the desktop", fullWindow)
+            FullWindowMenu("Drops, quests, and boosts side by side", fullWindow)
         }
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Its lists are back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Runtime lists will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -198,7 +198,7 @@ fun RuntimePage(state: ShellState, panel: RuntimePanel, notifyDrop: () -> Unit, 
         }
         when (panel.part) {
             RuntimePart.Drops -> Foot {
-                AddField(panel.dropInput, "Drop name or ID, | between several", Modifier.weight(1f), onDone = panel::addDrops) { panel.dropInput = it }
+                AddField(panel.dropInput, "Drop name or ID (use | for multiple)", Modifier.weight(1f), onDone = panel::addDrops) { panel.dropInput = it }
                 Button(onClick = panel::addDrops, enabled = panel.dropInput.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Add") }
             }
             RuntimePart.Quests -> Foot {
@@ -215,7 +215,7 @@ private fun LazyListScope.drops(view: RuntimeView, panel: RuntimePanel, notifyDr
     item {
         SwitchRow(
             "Pick drops",
-            if (view.picking) "Picks up the list every second" else "Off: drops wait in the stack",
+            if (view.picking) "Checks and picks up listed drops every second" else "Off: drops stay in your drop list",
             view.picking,
             strong = true,
         ) { panel.act(RuntimeAct.picking(it)) }
@@ -224,7 +224,7 @@ private fun LazyListScope.drops(view: RuntimeView, panel: RuntimePanel, notifyDr
         ListHead("Pickup list", view.drops.size, panel.drops.size, onRemove = panel::removeDrops)
     }
     if (view.drops.isEmpty()) {
-        item { Empty("No drops in the list", "Add an item's name or ID below. A script adds its own as it runs.") }
+        item { Empty("No drops in the list", "Add an item name or ID below. Running scripts also add their own drops automatically.") }
     }
     items(view.drops, key = { "d:$it" }) { item ->
         CheckRow(item, item in panel.drops) { if (panel.drops.remove(item) == null) panel.drops[item] = Unit }
@@ -232,8 +232,8 @@ private fun LazyListScope.drops(view: RuntimeView, panel: RuntimePanel, notifyDr
     item {
         Text("Options", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 2.dp))
     }
-    item { SwitchRow("Reject else", "Turns down every drop not on the list", view.rejectElse) { panel.act(RuntimeAct.reject_else(it)) } }
-    item { SwitchRow("Accept AC drops", "Picks up items that cost AC, listed or not", view.acceptAc) { panel.act(RuntimeAct.accept_ac(it)) } }
+    item { SwitchRow("Reject else", "Automatically rejects any drop not on your pickup list", view.rejectElse) { panel.act(RuntimeAct.reject_else(it)) } }
+    item { SwitchRow("Accept AC drops", "Always picks up AC-tagged items, even if not listed", view.acceptAc) { panel.act(RuntimeAct.accept_ac(it)) } }
     item { IntervalRow(view.interval.toLong(), panel::interval) }
     item {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -250,7 +250,7 @@ private fun LazyListScope.drops(view: RuntimeView, panel: RuntimePanel, notifyDr
 private fun LazyListScope.quests(view: RuntimeView, panel: RuntimePanel) {
     item {
         Text(
-            "Registered quests are accepted again and turned in every 2 s, a script running or not. Their rewards join the pickup list.",
+            "Automatically accepts and turns in registered quests every 2 seconds, even without a script running. Rewards are added to your pickup list.",
             style = MaterialTheme.typography.bodySmall,
             color = Turu.Muted,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -258,7 +258,7 @@ private fun LazyListScope.quests(view: RuntimeView, panel: RuntimePanel) {
     }
     item { ListHead("Registered", view.quests.size, panel.quests.size, onRemove = panel::removeQuests) }
     if (view.quests.isEmpty()) {
-        item { Empty("No registered quests", "Add quest IDs below (spaces, commas or | between several), with the reward to choose if it offers one.") }
+        item { Empty("No registered quests", "Add quest IDs below (separated by spaces, commas, or |), plus an optional reward ID.") }
     }
     items(view.quests, key = { "q:${it.id}" }) { quest ->
         CheckRow(quest.label, quest.id in panel.quests) { if (panel.quests.remove(quest.id) == null) panel.quests[quest.id] = Unit }
@@ -269,14 +269,14 @@ private fun LazyListScope.boosts(view: RuntimeView, panel: RuntimePanel) {
     item {
         SwitchRow(
             "Use boosts",
-            if (view.boosting) "Uses the boosts on below whenever theirs runs out" else "Off: no boost is used",
+            if (view.boosting) "Automatically activates enabled boosts whenever they expire" else "Off: no boosts are used",
             view.boosting,
             strong = true,
         ) { panel.act(RuntimeAct.boosting(it)) }
     }
     item { HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
     items(view.boosts, key = { "b:${it.kind}" }) { b ->
-        SwitchRow(b.label, if (b.id > 0) "Item ${b.id}" else "No item found yet: search below", b.uses) { panel.boost(b.kind, it) }
+        SwitchRow(b.label, if (b.id > 0) "Item ${b.id}" else "Not found yet. Search below.", b.uses) { panel.boost(b.kind, it) }
     }
     item {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -290,7 +290,7 @@ private fun LazyListScope.boosts(view: RuntimeView, panel: RuntimePanel) {
     }
     item {
         Text(
-            "A search finds the boost items you own and sets their IDs.",
+            "Searches your inventory or bank for boost items you own.",
             style = MaterialTheme.typography.bodySmall,
             color = Turu.Muted,
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -330,7 +330,7 @@ private fun IntervalRow(ms: Long, onSet: (Long) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Interval", style = MaterialTheme.typography.bodyLarge)
-            Text("Waited on top of the loop's 1 s tick", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+            Text("Extra delay added to the 1-second check interval", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
         }
         Spacer(Modifier.width(12.dp))
         OutlinedTextField(

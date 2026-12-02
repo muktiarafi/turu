@@ -88,7 +88,7 @@ class UpdatePanel {
     }
 
     fun install(onQuit: Boolean) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         starting = onQuit
         client.act(Api.clientUpdate, ClientUpdateAct.install(later = onQuit)) { e ->
@@ -113,12 +113,12 @@ fun UpdatePage(state: ShellState, panel: UpdatePanel, fullWindow: () -> Unit) {
     val context = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         PageBar("Update ${view?.app ?: "Turu"}", onBack = { state.back() }) {
-            FullWindowMenu("The same, laid out as the desktop's", fullWindow)
+            FullWindowMenu("Classic desktop layout", fullWindow)
         }
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. The update is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Update info will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -128,9 +128,9 @@ fun UpdatePage(state: ShellState, panel: UpdatePanel, fullWindow: () -> Unit) {
         if (release == null) {
             // Installed meanwhile, or a check found none: the egui window closes; here the page says so.
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Text("${view.app} ${view.current} is the newest", style = MaterialTheme.typography.titleMedium)
+                Text("${view.app} ${view.current} is up to date", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "No update is waiting. ${view.app} checks again at launch and every 6 hours.",
+                    "You're on the latest version. ${view.app} checks for updates at launch and every 6 hours.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Turu.Muted,
                     modifier = Modifier.padding(top = 4.dp),
@@ -163,7 +163,7 @@ fun UpdatePage(state: ShellState, panel: UpdatePanel, fullWindow: () -> Unit) {
                 onClick = { openLink(context, release.notesUrl) },
                 // Its label lines up with the heading; the button's own padding stays for the touch.
                 modifier = Modifier.padding(top = 4.dp).offset(x = (-12).dp).heightIn(min = 48.dp),
-            ) { Text("Read the release notes") }
+            ) { Text("View release notes") }
 
             Status(view, panel)
 
@@ -217,7 +217,7 @@ fun UpdatePage(state: ShellState, panel: UpdatePanel, fullWindow: () -> Unit) {
 @Composable
 private fun Status(view: ClientUpdateView, panel: UpdatePanel) {
     val status = view.status
-    val text = status?.text ?: if (panel.starting != null) "Starting the download…" else return
+    val text = status?.text ?: if (panel.starting != null) "Starting download…" else return
     val step = status?.step ?: UpdateStep.WORKING
     val color = when (step) {
         UpdateStep.WORKING -> Turu.Text

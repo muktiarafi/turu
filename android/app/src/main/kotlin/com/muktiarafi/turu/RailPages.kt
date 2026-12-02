@@ -106,7 +106,7 @@ private fun Reason(control: Control?) {
 @Composable
 private fun Waiting(models: TabModels) {
     Text(
-        if (models.tab?.api == null) "The tab is starting…" else "Reading the tab…",
+        if (models.tab?.api == null) "Starting tab…" else "Loading…",
         color = Turu.Muted,
         modifier = Modifier.padding(20.dp),
     )
@@ -182,8 +182,8 @@ fun AutoPage(state: ShellState, models: TabModels) {
                         val ids = mapIds.split(',', ' ').mapNotNull { it.trim().toLongOrNull() }
                         Text(
                             when {
-                                mapIds.isBlank() -> "Their map IDs, in order; empty fights any"
-                                ids.isEmpty() -> "No IDs read: numbers, split by commas"
+                                mapIds.isBlank() -> "Map IDs in priority order. Leave blank to fight any monster."
+                                ids.isEmpty() -> "Enter numbers separated by commas"
                                 ids.size == 1 -> "Fights ${ids[0]} first"
                                 else -> "Fights ${ids.joinToString(", ")}, in that order"
                             },
@@ -210,8 +210,8 @@ fun AutoPage(state: ShellState, models: TabModels) {
                 }
                 Text("Fights with $with", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StartButton("Attack", "Fights what's in your cell", sending == AutoAct.attack, view.start.enabled && sending == null, Modifier.weight(1f)) { press(AutoAct.attack) }
-                    StartButton("Hunt", "Goes to the cells its targets are in", sending == AutoAct.hunt, view.start.enabled && sending == null, Modifier.weight(1f)) { press(AutoAct.hunt) }
+                    StartButton("Attack", "Fights monsters in your current cell", sending == AutoAct.attack, view.start.enabled && sending == null, Modifier.weight(1f)) { press(AutoAct.attack) }
+                    StartButton("Hunt", "Moves between cells to hunt targets", sending == AutoAct.hunt, view.start.enabled && sending == null, Modifier.weight(1f)) { press(AutoAct.hunt) }
                 }
                 Reason(view.start)
                 error?.let { Text(it, color = Turu.Danger, style = MaterialTheme.typography.bodySmall) }
@@ -297,7 +297,7 @@ private fun ClassPicker(view: AutoView, onOpen: () -> Unit, onPick: (String) -> 
             onValueChange = {},
             readOnly = true,
             label = { Text("Class") },
-            supportingText = { Text("Picking one equips it") },
+            supportingText = { Text("Selecting a class equips it right away") },
             trailingIcon = {
                 if (view.loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else ExposedDropdownMenuDefaults.TrailingIcon(expanded = open)
@@ -313,8 +313,8 @@ private fun ClassPicker(view: AutoView, onOpen: () -> Unit, onPick: (String) -> 
                     text = {
                         Text(
                             when {
-                                view.loading -> "Reading your classes…"
-                                else -> "No classes (not logged in?)"
+                                view.loading -> "Loading your classes…"
+                                else -> "No classes found (make sure you're logged in)"
                             },
                             color = Turu.Muted,
                         )
@@ -359,7 +359,7 @@ fun JumpPage(state: ShellState, models: TabModels) {
                 options = view.cells.map { it to it },
                 loading = false,
                 onOpen = { act(JumpAct.refresh) },
-                empty = "No cells (not in a map?)",
+                empty = "No cells found (make sure you're in a map)",
             ) { act(JumpAct.cell(it)) }
             Picker(
                 label = "Pad",
@@ -369,7 +369,7 @@ fun JumpPage(state: ShellState, models: TabModels) {
                 loading = false,
             ) { act(JumpAct.pad(it)) }
             if (view.autoJump) {
-                Text("Picking a cell or pad jumps at once", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                Text("Selecting a cell or pad jumps right away", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { act(JumpAct.current) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
@@ -411,7 +411,7 @@ fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: 
             if (kind != "crashes") {
                 TextButton(onClick = { models.clearLog(kind) }, enabled = lines.isNotEmpty()) { Text("Clear") }
             }
-            FullWindowMenu(adds = "Find and Copy in the logs", open = full)
+            FullWindowMenu(adds = "Search and copy logs", open = full)
         }
         ConnectedChoice(segments.map { it.first }, kind, { state.logsKind = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { key ->
             Text(segments.first { it.first == key }.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -419,7 +419,7 @@ fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: 
         if (kind == "crashes") return@Column CrashList(state, crashes, models)
         if (lines.isEmpty()) {
             Text(
-                if (kind == "script") "The script's log shows here when it runs" else "Nothing logged yet",
+                if (kind == "script") "Script output will appear here when a script runs" else "Nothing logged yet",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(16.dp),
@@ -476,34 +476,34 @@ private fun nativePage(window: String): Page? = when (window) {
  * VibeSkua's names don't always say ("Runtime", "Interceptor").
  */
 private val ABOUT = mapOf(
-    "script_loader" to "Load, start and stop a script; its log",
-    "script_repo" to "Find, download and start scripts",
-    "script_options" to "The loaded script's own settings",
-    "scheduler" to "A playlist of scripts run one after another",
-    "game_options" to "Relogin, lag killer, FPS and the game's switches",
-    "application_options" to "Turu's own settings",
-    "core_bots" to "CoreBots' settings for this character",
+    "script_loader" to "Load, run, stop, and view logs for a script",
+    "script_repo" to "Find, download, and start scripts",
+    "script_options" to "Settings for the currently loaded script",
+    "scheduler" to "Run a queue of scripts one after another",
+    "game_options" to "Auto-relogin, lag killer, FPS, and gameplay settings",
+    "application_options" to "App preferences, updates, and webhooks",
+    "core_bots" to "CoreBots classes, gear, and options for this character",
     "hotkeys" to "Keyboard shortcuts",
-    "loader" to "Load quests and shops by ID; the quest cache",
-    "grabber" to "Read inventory, shops, quests, monsters; act on them",
+    "loader" to "Load quests and shops by ID, or search quests",
+    "grabber" to "Inspect inventory, shops, quests, and monsters",
     "current_drops" to "Drops waiting to be picked up",
     "junk_items" to "Mark items as junk and sell them",
     "loadouts" to "Save and equip sets of gear",
     "fast_travel" to "Saved places to travel to in a tap",
-    "skills" to "The skill order and its rules",
-    "stats" to "Kills, deaths, drops and run time",
-    "runtime" to "Drops to pick up, quests to keep accepted, boosts",
-    "notifications" to "What happened: drops, deaths, relogins, script events",
-    "logs" to "The script's, the client's and the bot's logs",
-    "console" to "Run a TypeScript snippet with bot in scope",
+    "skills" to "Customize skill combos and combat rules",
+    "stats" to "Kills, deaths, drops, and run time",
+    "runtime" to "Auto-pickup drops, auto-quests, and boosts",
+    "notifications" to "Feed of drops, deaths, relogins, and script events",
+    "logs" to "View script, client, and crash logs",
+    "console" to "Run TypeScript snippets directly",
     "spammer" to "Send packets on a timer",
-    "packet_logger" to "Watch the packets the game sends",
-    "interceptor" to "Read and change packets through a proxy",
+    "packet_logger" to "Watch packets sent by the game",
+    "interceptor" to "Inspect and modify game packets",
     "butler" to "Have accounts follow and help each other",
     "cosmetics" to "Copy looks and change your outfit",
-    "accounts" to "Saved accounts; start them in tabs",
-    "army" to "Command every tab and client at once",
-    "army_queue" to "Squads of accounts that run scripts in turn",
+    "accounts" to "Manage saved accounts and launch them in tabs",
+    "army" to "Control multiple tabs and accounts at once",
+    "army_queue" to "Group accounts into squads to run scripts in order",
     "new_tab" to "Open another account in a tab",
 )
 
@@ -598,7 +598,7 @@ fun MorePage(state: ShellState, models: TabModels, window: (String) -> Unit, ban
                         text = {
                             Column {
                                 Text("Hide Side Bar")
-                                Text("The tab at the left edge brings it back", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                                Text("Tap the tab on the left edge to show it again", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
                             }
                         },
                         onClick = { more = false; hideRail() },
@@ -610,10 +610,10 @@ fun MorePage(state: ShellState, models: TabModels, window: (String) -> Unit, ban
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("Search windows: drops, packets…", maxLines = 1) },
+            placeholder = { Text("Search tools: drops, packets…", maxLines = 1) },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = if (search.isNotEmpty()) {
-                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
             } else {
                 null
             },
@@ -630,7 +630,7 @@ fun MorePage(state: ShellState, models: TabModels, window: (String) -> Unit, ban
                 if (found.isEmpty()) {
                     item {
                         Text(
-                            "No window matches. Try a word for what it does: drops, quests, packets.",
+                            "No matching tools. Try searching for what you need, like drops, quests, or packets.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Turu.Muted,
                             modifier = Modifier.padding(12.dp),

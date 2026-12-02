@@ -92,7 +92,7 @@ class ConsolePanel {
     }
 
     fun act(action: ConsoleAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.console, action) { error = it }
     }
@@ -122,7 +122,7 @@ fun ConsolePage(state: ShellState, panel: ConsolePanel, fullWindow: () -> Unit) 
     Column(Modifier.fillMaxSize()) {
         if (!typing) {
             PageBar("Console", onBack = { state.back() }) {
-                FullWindowMenu("The same console in the egui window", fullWindow) { close ->
+                FullWindowMenu("Desktop-style console", fullWindow) { close ->
                     val any = view != null && view.output.isNotEmpty()
                     DropdownMenuItem(text = { Text("Copy output") }, enabled = any, onClick = { close(); panel.copy(context) })
                     DropdownMenuItem(text = { Text("Clear output") }, enabled = any, onClick = { close(); panel.act(ConsoleAct.clear) })
@@ -133,7 +133,7 @@ fun ConsolePage(state: ShellState, panel: ConsolePanel, fullWindow: () -> Unit) 
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. The Console is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Console will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -190,7 +190,7 @@ fun ConsolePage(state: ShellState, panel: ConsolePanel, fullWindow: () -> Unit) 
             TextButton(onClick = { code = "" }, enabled = code.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Clear") }
             val note = panel.error ?: if (!view.running && !view.run.enabled) view.run.reason else null
             Text(
-                note ?: if (view.running) "Running…" else "Shows the last expression's value",
+                note ?: if (view.running) "Running…" else "Displays the result of the last expression",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (panel.error != null) Turu.Danger else Turu.Muted,
                 maxLines = 2,
@@ -222,7 +222,7 @@ private fun Output(view: ConsoleView, modifier: Modifier) {
             .border(1.dp, Turu.Edge, MaterialTheme.shapes.medium),
     ) {
         if (view.output.isEmpty()) {
-            Text("Run a snippet to see its output here", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
+            Text("Run TypeScript code above to see the output here", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
             return@Column
         }
         SelectionContainer {

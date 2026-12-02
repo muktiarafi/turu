@@ -109,7 +109,7 @@ class TabModels {
 
     /** Runs `action`, one of `model`'s (`Api.<model>`); `done` gets the error, or null. */
     fun <A> act(model: ModelApi<*, A>, action: A, done: (String?) -> Unit = {}) {
-        val client = client ?: return done("The tab isn't up yet")
+        val client = client ?: return done("This tab is still starting up")
         client.act(model, action, done)
     }
 

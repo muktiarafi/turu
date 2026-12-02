@@ -297,10 +297,10 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                 IconButton(onClick = { state.push(Page.AccountForm(null)) }) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add an account")
                 }
-                FullWindowMenu("The same list, laid out as VibeSkua's", fullWindow) { close ->
+                FullWindowMenu("Classic desktop layout", fullWindow) { close ->
                     if (group != null) {
                         DropdownMenuItem(
-                            text = { Text("Remove the group $group…", color = Turu.Danger) },
+                            text = { Text("Remove group $group…", color = Turu.Danger) },
                             onClick = { close(); droppingGroup = group },
                         )
                         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
@@ -314,7 +314,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
             placeholder = { Text("Search accounts") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = if (search.isNotEmpty()) {
-                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
             } else {
                 null
             },
@@ -359,9 +359,9 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                         )
                         Text(
                             if (list.accounts.isEmpty()) {
-                                "Add one to start it in a tab with a tap."
+                                "Add an account to launch it in a tab with one tap."
                             } else {
-                                "Clear the search or pick All."
+                                "Clear your search or select All."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Turu.Muted,
@@ -411,7 +411,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
         AlertDialog(
             onDismissRequest = { removing = null },
             title = { Text("Remove ${account.label}?") },
-            text = { Text("The account leaves the list, and its saved password goes with it.") },
+            text = { Text("This removes the account from your list and deletes its saved password.") },
             confirmButton = {
                 TextButton(onClick = {
                     accounts.remove(account)
@@ -438,18 +438,18 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
             val left = wanted.drop(free)
             AlertDialog(
                 onDismissRequest = { startingMany = null },
-                title = { Text(if (free == 0) "No tab is free" else "Only $free of ${tabs.limit} tabs ${if (free == 1) "is" else "are"} free") },
+                title = { Text(if (free == 0) "Tab limit reached" else "Only $free of ${tabs.limit} ${if (free == 1) "tab" else "tabs"} available") },
                 text = {
                     Text(
                         when {
                             free > 0 ->
                                 "Start ${fits.joinToString(", ") { it.label }}? " +
-                                    "${left.joinToString(", ") { it.label }} won't start: Tab Limit is ${tabs.limit}."
+                                    "${left.joinToString(", ") { it.label }} won't start because your Tab Limit is ${tabs.limit}."
                             tabs.raisable ->
-                                "${tabs.tabs.size} ${if (tabs.tabs.size == 1) "tab is" else "tabs are"} open, as many as your Tab Limit allows. " +
-                                    "Raise it, or close a tab (Tabs) to start ${if (wanted.size == 1) wanted[0].label else "another"}."
+                                "You already have ${tabs.tabs.size} ${if (tabs.tabs.size == 1) "tab" else "tabs"} open, which is your current Tab Limit. " +
+                                    "Raise the limit or close a tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                             else ->
-                                "${tabs.tabs.size} tabs are open, the most Turu runs at once. Close one (Tabs) to start ${if (wanted.size == 1) wanted[0].label else "another"}."
+                                "You already have ${tabs.tabs.size} tabs open, the maximum Turu supports. Close a tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                         },
                         color = Turu.Muted,
                     )
@@ -485,8 +485,8 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
     droppingGroup?.let { g ->
         AlertDialog(
             onDismissRequest = { droppingGroup = null },
-            title = { Text("Remove the group $g?") },
-            text = { Text("Its accounts stay in the list; only the group goes.", color = Turu.Muted) },
+            title = { Text("Remove group $g?") },
+            text = { Text("The accounts will stay in your list. Only the group will be removed.", color = Turu.Muted) },
             confirmButton = {
                 TextButton(onClick = {
                     droppingGroup = null
@@ -517,7 +517,7 @@ private fun SelectionBar(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).background(Turu.AccentTint).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Clear the selection") }
+        IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Clear selection") }
         // The count alone, as Android's selection bars: the panel is 320 dp.
         Text(
             "$count",
@@ -619,7 +619,7 @@ private fun AccountMenu(
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
-            Icon(Icons.Rounded.MoreVert, contentDescription = "More for $label", tint = Turu.Muted)
+            Icon(Icons.Rounded.MoreVert, contentDescription = "More options for $label", tint = Turu.Muted)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Turu.Card) {
             DropdownMenuItem(text = { Text("Edit") }, onClick = { open = false; onEdit() })
@@ -695,7 +695,7 @@ private fun ListHeader(
         TriStateCheckbox(
             state = box,
             onClick = { onAll(box == ToggleableState.Off) },
-            modifier = Modifier.semantics { contentDescription = if (box == ToggleableState.Off) "Select all shown" else "Clear the selection" },
+            modifier = Modifier.semantics { contentDescription = if (box == ToggleableState.Off) "Select all shown" else "Clear selection" },
         )
         Text(
             buildString {
@@ -735,7 +735,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "Every Start in Accounts and New tab uses these.",
+                "Used whenever you start an account from Accounts or New tab.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -744,7 +744,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 label = "Server",
                 value = list.server,
                 options = accounts.servers?.map { it.name to it.line }
-                    ?: listOf(list.server to (accounts.serversError?.let { "${list.server} (couldn't list the servers)" } ?: list.server)),
+                    ?: listOf(list.server to (accounts.serversError?.let { "${list.server} (couldn't load server list)" } ?: list.server)),
                 loading = accounts.servers == null && accounts.serversError == null,
             ) { accounts.launch(it, list.script, list.autoStart) }
             Picker(
@@ -773,7 +773,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                     .padding(horizontal = 4.dp),
             ) {
                 Text(
-                    "Start the script once logged in",
+                    "Auto-start script after logging in",
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (list.script == null) Turu.Muted else Turu.Text,
                     modifier = Modifier.weight(1f),
@@ -936,7 +936,7 @@ fun AccountFormPage(state: ShellState, accounts: AccountsPanel, original: Accoun
                     state = passwordField,
                     label = { Text("Password") },
                     placeholder = if (original?.password == true) {
-                        { Text("Saved; type to change it") }
+                        { Text("Saved. Type a new password to change it.") }
                     } else {
                         null
                     },
@@ -945,7 +945,7 @@ fun AccountFormPage(state: ShellState, accounts: AccountsPanel, original: Accoun
                     trailingIcon = {
                         TextButton(onClick = { showPassword = !showPassword }) { Text(if (showPassword) "Hide" else "Show") }
                     },
-                    supportingText = { Text("Kept in the Keystore, not the accounts file") },
+                    supportingText = { Text("Stored securely on your device, not in the accounts file") },
                     shape = MaterialTheme.shapes.medium,
                     colors = fieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),

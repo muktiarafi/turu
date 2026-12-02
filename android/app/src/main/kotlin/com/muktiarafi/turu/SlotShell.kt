@@ -95,7 +95,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             addView(ProgressBar(context).apply { isIndeterminate = true })
             addView(
                 TextView(context).apply {
-                    text = "Starting the tab…"
+                    text = "Starting tab…"
                     setTextColor(Color.rgb(200, 205, 214))
                     textSize = 15f
                     gravity = Gravity.CENTER

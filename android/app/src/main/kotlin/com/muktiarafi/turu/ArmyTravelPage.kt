@@ -108,7 +108,7 @@ class ArmyTravelPanel {
     }
 
     fun act(action: ArmyTravelAct, done: (String?) -> Unit = {}) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.armyTravel, action) { e ->
             error = e
@@ -182,7 +182,7 @@ fun ArmyTravelPage(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel) 
             if (view == null || army.view == null) {
                 val down = state.tabs.active?.down != null || state.tabs.active?.api == null
                 Text(
-                    if (down) "This tab is starting again. Map Travel is back with it." else "Reading the tab…",
+                    if (down) "This tab is restarting. Map Travel will be right back." else "Loading…",
                     color = Turu.Muted,
                     modifier = Modifier.padding(20.dp),
                 )
@@ -221,9 +221,9 @@ fun ArmyTravelPage(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel) 
                     }
                 }
                 if (view.history.isEmpty()) {
-                    item { Muted("The maps the clients travel to show here, the newest first.") }
+                    item { Muted("Maps your clients visit will appear here, newest first.") }
                 } else {
-                    item { Muted("Tap one to fill Go to; Jump sends the clients there now.") }
+                    item { Muted("Tap a destination to fill in Go to, or tap Jump to travel right away.") }
                 }
                 items(view.history, key = { "h:${it.map}:${it.room}" }) { d ->
                     Destination(d.label, d.name, canJump = targets.isNotEmpty(), fill = { goTo = d }, jump = { jump(d) })
@@ -236,7 +236,7 @@ fun ArmyTravelPage(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel) 
                     }
                 }
                 if (view.presets.isEmpty()) {
-                    item { Muted("Save a destination to jump to it again: New… starts from Go to, or where the client is.") }
+                    item { Muted("Save favorite destinations for quick travel. Tap New… to create one from Go to or your current location.") }
                 }
                 items(view.presets, key = { "p:${it.name}" }) { d ->
                     Destination(d.label, place(d), canJump = targets.isNotEmpty(), fill = { goTo = d }, jump = { jump(d) }) { close ->
@@ -262,7 +262,7 @@ fun ArmyTravelPage(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel) 
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete ${d.name}?") },
-            text = { Text("The preset goes; the clients stay where they are.", color = Turu.Muted) },
+            text = { Text("This only deletes the saved preset. Your clients won't move.", color = Turu.Muted) },
             confirmButton = { TextButton(onClick = { deleting = null; travel.act(ArmyTravelAct.delete_preset(d.name)) }) { Text("Delete", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -324,8 +324,8 @@ private fun GoTo(goTo: TravelDest, pads: List<String>, reach: Int, here: TravelD
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val note = when {
-                reach == 0 -> "No client to send to"
-                !valid -> "Type a map; the room, cell and pad are optional"
+                reach == 0 -> "No clients available"
+                !valid -> "Enter a map name. Room, cell, and pad are optional."
                 else -> "Sends ${if (reach == 1) "1 client" else "$reach clients"} to ${place(goTo)}"
             }
             Text(note, style = MaterialTheme.typography.bodySmall, color = if (reach == 0) Turu.Warning else Turu.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
@@ -414,7 +414,7 @@ fun ArmyPresetPage(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel, 
             ) { Text("Save") }
         }
         val p = preset ?: run {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -439,7 +439,7 @@ fun ArmyPresetPage(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel, 
             Picker("Pad", p.pad.ifBlank { "Spawn" }, view?.pads.orEmpty().map { it to it }, loading = false) { preset = p.copy(pad = it) }
             OutlinedButton(
                 onClick = {
-                    val h = here ?: run { error = "The selected client hasn't said where it is yet. Log in and wait a moment."; return@OutlinedButton }
+                    val h = here ?: run { error = "Location isn't available yet. Make sure the client is logged in and try again."; return@OutlinedButton }
                     preset = h.copy(name = p.name)
                     error = null
                 },
@@ -472,7 +472,7 @@ fun PlayerDialog(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel, cl
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (view != null && view.players.isEmpty()) {
-                    Text("No client is logged in to pick from: type a name.", color = Turu.Muted)
+                    Text("No clients are logged in. Enter a player name manually.", color = Turu.Muted)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     view?.players?.forEach { p ->
@@ -527,7 +527,7 @@ fun ServerDialog(state: ShellState, army: ArmyPanel, travel: ArmyTravelPanel, cl
                     }
                     servers.error.isNotEmpty() -> Text(servers.error, color = Turu.Danger)
                     else -> {
-                        Text("The clients relog on the server picked.", color = Turu.Muted, modifier = Modifier.padding(bottom = 4.dp))
+                        Text("Selected clients will relog onto this server.", color = Turu.Muted, modifier = Modifier.padding(bottom = 4.dp))
                         servers.names.forEach { s ->
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = s == picked, role = Role.RadioButton) { picked = s },

@@ -90,7 +90,7 @@ class AccountsPanel(private val runActions: (List<ShellAction>) -> Unit) {
         val names = accounts.map { it.username }
         starting = starting + names
         failed = failed - names.toSet()
-        ask(AccountsAsk.startMany(names), opened = { actions -> if (actions.isEmpty()) fail(names, "No tab was free to start it in") }) { error ->
+        ask(AccountsAsk.startMany(names), opened = { actions -> if (actions.isEmpty()) fail(names, "No tab slot was available to start it") }) { error ->
             if (!error.isNullOrEmpty()) fail(names, error)
         }
     }

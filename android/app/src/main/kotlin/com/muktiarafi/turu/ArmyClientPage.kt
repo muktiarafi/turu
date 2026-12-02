@@ -93,7 +93,7 @@ class ArmyClientPanel {
 
     /** An action for a row. */
     fun act(action: ArmyClientAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         client.act(Api.armyClient, action) { error = it }
     }
 
@@ -136,7 +136,7 @@ fun ArmyGearPage(state: ShellState, panel: ArmyClientPanel, key: String, label: 
     Column(Modifier.fillMaxSize()) {
         PageBar("Gear: $label", onBack = { state.back() })
         val v = view ?: run {
-            Text(panel.error ?: "Reading the gear…", color = if (panel.error != null) Turu.Danger else Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text(panel.error ?: "Loading gear…", color = if (panel.error != null) Turu.Danger else Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         val busy = v.busy.isNotEmpty()
@@ -155,14 +155,14 @@ fun ArmyGearPage(state: ShellState, panel: ArmyClientPanel, key: String, label: 
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Stop the script first")
-                        Text("${v.script} is running: gear isn't changed under it. It stays stopped.", style = MaterialTheme.typography.bodySmall, color = Turu.Warning)
+                        Text("${v.script} is running. Changing gear requires stopping it first, and it won't restart automatically.", style = MaterialTheme.typography.bodySmall, color = Turu.Warning)
                     }
                     Switch(checked = stop, onCheckedChange = { stop = it })
                 }
             }
             HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
             if (!v.known) {
-                Text("Nothing to show yet: the gear file is written once the account logs in.", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(16.dp))
+                Text("No gear data yet. Log in on this account first to load its gear.", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(16.dp))
             }
             v.slots.forEach { slot ->
                 val worn = slot.choices.firstOrNull { it.worn }
@@ -174,7 +174,7 @@ fun ArmyGearPage(state: ShellState, panel: ArmyClientPanel, key: String, label: 
                             value = (choice ?: worn)?.id?.toString().orEmpty(),
                             options = slot.choices.map { it.id.toString() to it.label },
                             loading = false,
-                            empty = "Nothing for this slot",
+                            empty = "No items for this slot",
                             none = slot.worn,
                         ) { id ->
                             val item = id.toLong()
@@ -248,7 +248,7 @@ fun ArmyLogsPage(state: ShellState, panel: ArmyClientPanel, key: String, label: 
     val context = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         PageBar("Logs: $label", onBack = { state.back() }) {
-            FullWindowMenu("Army Control, where a client's logs save to a file", fullWindow) { close ->
+            FullWindowMenu("Open Army Control to save logs to a file", fullWindow) { close ->
                 DropdownMenuItem(
                     text = { Text("Copy") },
                     enabled = lines.isNotEmpty(),

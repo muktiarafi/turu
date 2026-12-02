@@ -145,12 +145,12 @@ fun CosmeticsPage(state: ShellState, panel: CosmeticsPanel, fullWindow: () -> Un
 
     Column(Modifier.fillMaxSize()) {
         PageBar("Cosmetics", onBack = { state.back() }) {
-            FullWindowMenu("Manual SWF, and the catalog beside its item", fullWindow) { close ->
+            FullWindowMenu("Load custom SWFs and view catalog side by side", fullWindow) { close ->
                 DropdownMenuItem(
                     text = {
                         Column {
                             Text("Reset to Real Gear")
-                            Text("Your equipped items, colors and gender again", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                            Text("Restore your actual equipped items, colors, and gender", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
                         }
                     },
                     enabled = view?.busy == false,
@@ -165,7 +165,7 @@ fun CosmeticsPage(state: ShellState, panel: CosmeticsPanel, fullWindow: () -> Un
             }
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         // With the keyboard up the segments and the foot step aside, so the field shows.
@@ -226,7 +226,7 @@ private fun CopyTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Modifi
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 FilledTonalButton(onClick = { panel.act(CosmeticsAct.copy_target) }, enabled = !view.busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Copy my target's look") }
             }
-            Label("Any character, from its character page")
+            Label("Copy from any character page")
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 val copy = { if (character.isNotBlank() && !view.busy) panel.act(CosmeticsAct.copy_page(character.trim())) }
                 OutlinedTextField(
@@ -244,7 +244,7 @@ private fun CopyTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Modifi
                 OutlinedButton(onClick = copy, enabled = !view.busy && character.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp)) { Text("Copy") }
             }
             Text(
-                "Its gear, gender and colors as account.aq.com shows them.",
+                "Copies their gear, gender, and colors from account.aq.com.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -256,7 +256,7 @@ private fun CopyTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Modifi
                 }
             }
             Text(
-                "Only you see these changes. Reset to Real Gear in ⋮ puts your own look back.",
+                "Only you can see these changes. Use ⋮ > Reset to Real Gear to restore your real look.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
@@ -287,9 +287,9 @@ private fun CatalogTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Mod
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search a name or an ID") },
+                    placeholder = { Text("Search name or ID") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } },
+                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     colors = fieldColors(),
@@ -336,7 +336,7 @@ private fun CatalogTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Mod
             } else if (c.items.isEmpty()) {
                 item(key = "empty") {
                     Text(
-                        if (c.category == "Favorites") "No favorites yet: the heart on an item keeps it here." else "Nothing matches. Try another name, or All.",
+                        if (c.category == "Favorites") "No favorites yet. Tap the heart on any item to save it here." else "No items match. Try another search or switch to All.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Turu.Muted,
                         modifier = Modifier.padding(16.dp),
@@ -401,7 +401,7 @@ private fun OutfitsTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Mod
         LazyColumn(Modifier.weight(1f)) {
             if (view.outfits.isEmpty()) {
                 item {
-                    Text("No outfits yet. Put a look together (copy one, equip items), then Save current look keeps it under a name.", style = MaterialTheme.typography.bodyMedium, color = Turu.Muted, modifier = Modifier.padding(16.dp))
+                    Text("No saved outfits yet. Put together a look, then tap Save current look to keep it.", style = MaterialTheme.typography.bodyMedium, color = Turu.Muted, modifier = Modifier.padding(16.dp))
                 }
             }
             items(view.outfits, key = { "${it.position}:${it.name}" }) { o -> OutfitRow(o, panel) { deleting = o } }
@@ -417,7 +417,7 @@ private fun OutfitsTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Mod
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete this outfit?") },
-            text = { Text("${o.name}. The items stay in the catalog.") },
+            text = { Text("Delete ${o.name}? The items themselves will stay in the catalog.") },
             confirmButton = { TextButton(onClick = { deleting = null; panel.act(CosmeticsAct.delete_set(o.position, o.name)) }) { Text("Delete", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -501,7 +501,7 @@ private fun ColorsTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Modi
             if (view.ccStatus.isNotEmpty()) {
                 Text(view.ccStatus, style = MaterialTheme.typography.bodySmall, color = Turu.Success, modifier = Modifier.padding(horizontal = 16.dp))
             }
-            Label("Themed presets · a tap applies one (skin and hair stay)")
+            Label("Color presets · tap to apply (keeps skin and hair color)")
         }
         items(view.presets, key = { it.name }) { p ->
             Row(

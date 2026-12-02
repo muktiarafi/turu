@@ -173,7 +173,7 @@ fun ScriptsPage(state: ShellState, scripts: ScriptsPanel, fullWindow: () -> Unit
                     modifier = Modifier.widthIn(max = 96.dp),
                 )
             }
-            FullWindowMenu("The log's Find and Copy, opening the script in an editor", fullWindow) { close ->
+            FullWindowMenu("Search and copy logs, or open the script in an editor", fullWindow) { close ->
                 // While a script runs, the page keeps only its run controls: setup lives here.
                 if (active) {
                     DropdownMenuItem(text = { Text("Search scripts") }, onClick = { close(); scripts.searchScripts() })
@@ -192,7 +192,7 @@ fun ScriptsPage(state: ShellState, scripts: ScriptsPanel, fullWindow: () -> Unit
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text(if (starting) "The tab is starting…" else "Reading the tab…", color = Turu.Muted)
+                    Text(if (starting) "Starting tab…" else "Loading…", color = Turu.Muted)
                 }
             }
             return@Column
@@ -303,7 +303,7 @@ private fun QuickScripts(scripts: ScriptsPanel) {
     if (rail.favourites.isEmpty() && rail.recent.isEmpty()) return
     val idle = scripts.busy == null
     Column {
-        for ((title, list) in listOf("Start a favourite" to rail.favourites, "Start a recent script" to rail.recent)) {
+        for ((title, list) in listOf("Start a favorite" to rail.favourites, "Start a recent script" to rail.recent)) {
             if (list.isEmpty()) continue
             Text(
                 title,
@@ -369,7 +369,7 @@ private fun StatusCard(view: ScriptsView, scripts: ScriptsPanel) {
             val ago = if (log.quietSecs.toLong() < 5) "just now" else "${durationText(log.quietSecs.toLong())} ago"
             Text("Last log $ago", style = MaterialTheme.typography.bodySmall, color = if (log.stale) Turu.Warning else Turu.Muted)
         }
-        view.waits?.let { Text("Waits for you: $it", style = MaterialTheme.typography.bodySmall, color = Turu.Warning) }
+        view.waits?.let { Text("Waiting for you: $it", style = MaterialTheme.typography.bodySmall, color = Turu.Warning) }
         view.script?.let { script ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -382,7 +382,7 @@ private fun StatusCard(view: ScriptsView, scripts: ScriptsPanel) {
                 IconButton(onClick = scripts::favourite) {
                     Icon(
                         Icons.Rounded.Star,
-                        contentDescription = if (script.favourite) "Take it off the favourites" else "Add to the favourites",
+                        contentDescription = if (script.favourite) "Remove from favorites" else "Add to favorites",
                         tint = if (script.favourite) Turu.Warning else Turu.Muted,
                     )
                 }
@@ -401,7 +401,7 @@ private fun ErrorText(first: String, whole: String) {
         Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .then(if (more) Modifier.clickable(onClickLabel = if (open) "show less" else "show the whole error") { open = !open } else Modifier)
+            .then(if (more) Modifier.clickable(onClickLabel = if (open) "show less" else "show full error") { open = !open } else Modifier)
             .heightIn(min = if (more) 48.dp else 0.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -413,7 +413,7 @@ private fun ErrorText(first: String, whole: String) {
             overflow = TextOverflow.Ellipsis,
         )
         if (more) {
-            Text(if (open) "Show less" else "Show the whole error", style = MaterialTheme.typography.labelMedium, color = Turu.Muted)
+            Text(if (open) "Show less" else "Show full error", style = MaterialTheme.typography.labelMedium, color = Turu.Muted)
         }
     }
 }
@@ -503,7 +503,7 @@ private fun ScriptLog(scripts: ScriptsPanel, running: Boolean) {
         }
         if (scripts.log.isEmpty()) {
             Text(
-                if (running) "Nothing logged yet" else "The script's log shows here when it runs",
+                if (running) "Nothing logged yet" else "Script output will appear here when a script runs",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

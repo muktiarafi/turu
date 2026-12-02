@@ -153,7 +153,7 @@ private fun FollowWhileOnCoreBots(state: ShellState, panel: CoreBotsPanel) {
 private fun subtitle(view: CoreBotsView): Pair<String, Boolean> {
     val who = view.shownName.ifEmpty { "No character" }
     return when {
-        view.busy -> "$who · Reading the game…" to false
+        view.busy -> "$who · Loading from game…" to false
         view.username.isEmpty() -> "Not logged in" to true
         view.unsaved && view.askPublic -> "$who · Saves when you close · Private Rooms stays on" to true
         view.unsaved -> "$who · Saves when you close" to true
@@ -177,13 +177,13 @@ private fun CoreBotsActions(
 ) {
     val editable = view.username.isNotEmpty()
     TextButton(onClick = onSave, enabled = editable && !view.busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Save now") }
-    FullWindowMenu("The same options, laid out as VibeSkua's", fullWindow) { close ->
+    FullWindowMenu("Classic desktop layout", fullWindow) { close ->
         more(close)
         DropdownMenuItem(
             text = {
                 Column {
-                    Text("Read classes again")
-                    Text("For a class or item got since; your picks stay", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                    Text("Reload classes")
+                    Text("Refresh if you got a new class or item. Your picks stay saved.", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
                 }
             },
             enabled = editable && !view.busy,
@@ -208,7 +208,7 @@ private fun CoreBotsDialogs(view: CoreBotsView?, panel: CoreBotsPanel, askPublic
         AlertDialog(
             onDismissRequest = { onRevert(false) },
             title = { Text("Revert your changes?") },
-            text = { Text("The page goes back to the file as last saved. What you changed since is dropped.") },
+            text = { Text("This discards your unsaved changes and restores your last saved settings.") },
             confirmButton = { TextButton(onClick = { onRevert(false); panel.act(CoreBotsAct.revert) }) { Text("Revert") } },
             dismissButton = { TextButton(onClick = { onRevert(false) }) { Text("Keep editing") } },
             containerColor = Turu.Card,
@@ -238,7 +238,7 @@ private fun LoggedOutNotice() {
     ) {
         Text("Not logged in", style = MaterialTheme.typography.titleSmall, color = Turu.Warning)
         Text(
-            "CoreBots' settings are your character's. Log in on this tab and they load here.",
+            "CoreBots settings are saved per character. Log in on this tab to load them.",
             style = MaterialTheme.typography.bodySmall,
             color = Turu.Muted,
         )
@@ -271,11 +271,11 @@ fun CoreBotsPage(state: ShellState, panel: CoreBotsPanel, fullWindow: () -> Unit
                 if (view != null) {
                     CoreBotsActions(view, panel, fullWindow, onSave = { if (view.askPublic) askPublic = true else panel.act(CoreBotsAct.save) }, onRevert = { revert = true })
                 } else {
-                    FullWindowMenu("The same options, laid out as VibeSkua's", fullWindow)
+                    FullWindowMenu("Classic desktop layout", fullWindow)
                 }
             }
             if (view == null) {
-                Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+                Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
                 return@Column
             }
             val editable = view.username.isNotEmpty()
@@ -303,7 +303,7 @@ fun CoreBotsPage(state: ShellState, panel: CoreBotsPanel, fullWindow: () -> Unit
                                     placeholder = { Text("Search CoreBots options") },
                                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                     trailingIcon = if (search.isNotEmpty()) {
-                                        { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                                        { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
                                     } else {
                                         null
                                     },
@@ -352,7 +352,7 @@ fun CoreBotsPage(state: ShellState, panel: CoreBotsPanel, fullWindow: () -> Unit
                                 item(key = "none") {
                                     Column(Modifier.padding(20.dp)) {
                                         Text("No options match “${search.trim()}”", style = MaterialTheme.typography.titleSmall)
-                                        TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Show them all") }
+                                        TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Show all") }
                                     }
                                 }
                             }
@@ -483,7 +483,7 @@ fun CoreBotsRolePage(state: ShellState, panel: CoreBotsPanel, index: Int, fullWi
                 }
             }
             if (view == null || role == null) {
-                Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+                Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
                 return@Column
             }
             val editable = view.username.isNotEmpty()
@@ -502,7 +502,7 @@ fun CoreBotsRolePage(state: ShellState, panel: CoreBotsPanel, index: Int, fullWi
                             options = view.classes.map { it to it },
                             loading = view.busy,
                             none = "Not set",
-                            empty = "No enhanced classes yet (⋮ > Read classes again)",
+                            empty = "No enhanced classes found yet (⋮ > Reload classes)",
                             enabled = editable,
                         ) { panel.role(index, `class` = it) }
                     }
@@ -542,7 +542,7 @@ fun CoreBotsRolePage(state: ShellState, panel: CoreBotsPanel, index: Int, fullWi
                 )
                 // Gear can be picked either way, as in VibeSkua; the switch decides whether it's worn.
                 if (!role.useEquipment) {
-                    Text("Worn only while Use equipment is on", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                    Text("Only equipped when Use equipment is turned on", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
                 }
                 view.slots.chunked(2).forEachIndexed { row, pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -182,7 +182,7 @@ fun ScriptOptionsPage(state: ShellState, panel: ScriptOptionsPanel, fullWindow: 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             PageBar("Script Options", onBack = { if (view?.editing == true) cancel() else state.back() }) {
-                FullWindowMenu("The same options, with a picker under each item option", fullWindow) { close ->
+                FullWindowMenu("Desktop view with item pickers", fullWindow) { close ->
                     if (!view?.savedIn.isNullOrEmpty()) {
                         DropdownMenuItem(text = { Text(view.savedIn, color = Turu.Muted) }, enabled = false, onClick = {})
                     }
@@ -195,7 +195,7 @@ fun ScriptOptionsPage(state: ShellState, panel: ScriptOptionsPanel, fullWindow: 
                 }
             }
             if (view == null) {
-                Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+                Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
                 return@Column
             }
             if (!view.editing) {
@@ -206,14 +206,14 @@ fun ScriptOptionsPage(state: ShellState, panel: ScriptOptionsPanel, fullWindow: 
             if (!typing) {
                 val caption = listOfNotNull(
                     if (view.queued) "A queued entry's options" else null,
-                    if (view.readingItems) "Reading your items…" else null,
+                    if (view.readingItems) "Loading your items…" else null,
                 ).joinToString(" · ")
                 if (caption.isNotEmpty()) {
                     Text(caption, style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(horizontal = 16.dp))
                 }
                 if (view.waiting) {
                     Text(
-                        "The script waits for these options: Save or Cancel lets it go on.",
+                        "This script is waiting for your choices. Tap Save or Cancel to continue.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Turu.Warning,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -233,7 +233,7 @@ fun ScriptOptionsPage(state: ShellState, panel: ScriptOptionsPanel, fullWindow: 
                             onValueChange = { filter = it },
                             placeholder = { Text("Filter options") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
-                            trailingIcon = { if (filter.isNotEmpty()) IconButton(onClick = { filter = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the filter") } },
+                            trailingIcon = { if (filter.isNotEmpty()) IconButton(onClick = { filter = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear filter") } },
                             singleLine = true,
                             shape = MaterialTheme.shapes.medium,
                             colors = fieldColors(),
@@ -308,7 +308,7 @@ fun ScriptOptionsPage(state: ShellState, panel: ScriptOptionsPanel, fullWindow: 
         AlertDialog(
             onDismissRequest = { resetting = false },
             title = { Text("Reset to defaults?") },
-            text = { Text("Every option goes back to the script's default. Nothing is saved until you press Save.") },
+            text = { Text("Resets all options to the script's defaults. Changes aren't saved until you tap Save.") },
             confirmButton = { TextButton(onClick = { resetting = false; panel.act(ScriptOptionsAct.reset) }) { Text("Reset") } },
             dismissButton = { TextButton(onClick = { resetting = false }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -319,7 +319,7 @@ fun ScriptOptionsPage(state: ShellState, panel: ScriptOptionsPanel, fullWindow: 
         AlertDialog(
             onDismissRequest = { askingSave = false },
             title = { Text(if (missing.size == 1) "Save with an option empty?" else "Save with ${missing.size} options empty?") },
-            text = { Text("The script stops without ${missing.joinToString(", ")}.") },
+            text = { Text("This script will stop if ${missing.joinToString(", ")} ${if (missing.size == 1) "is" else "are"} left empty.") },
             confirmButton = { TextButton(onClick = { askingSave = false; save() }) { Text("Save anyway") } },
             dismissButton = { TextButton(onClick = { askingSave = false }) { Text("Keep editing") } },
             containerColor = Turu.Card,
@@ -374,7 +374,7 @@ private fun ChecklistHead(group: ScriptOptionGroupView, rows: List<ScriptOptionR
     Column(Modifier.fillMaxWidth().background(Turu.Panel).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (unused) "Not used while set to ${group.useNowWords}" else "${group.picked} of ${group.total} picked",
+                if (unused) "Unused while set to ${group.useNowWords}" else "${group.picked} of ${group.total} picked",
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
                     unused -> Turu.Warning
@@ -476,7 +476,7 @@ private fun OptionRow(group: ScriptOptionGroupView, row: ScriptOptionRowView, pa
             else -> {}
         }
         if (row.required && row.text.isBlank() && row.kind.holdsText() && triedSave) {
-            Text("Empty: the script stops without it", style = MaterialTheme.typography.bodySmall, color = Turu.Warning, modifier = Modifier.padding(top = 4.dp))
+            Text("Required: the script will stop if left empty", style = MaterialTheme.typography.bodySmall, color = Turu.Warning, modifier = Modifier.padding(top = 4.dp))
         }
     }
     HorizontalDivider(color = Turu.Edge.copy(alpha = 0.4f), modifier = Modifier.padding(horizontal = 16.dp))
@@ -620,7 +620,7 @@ private fun ItemField(group: ScriptOptionGroupView, row: ScriptOptionRowView, pa
                 )
             }
             if (shown.size > 60) {
-                Text("Type to narrow ${shown.size} items", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
+                Text("Type to filter ${shown.size} items", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
             }
         }
     }

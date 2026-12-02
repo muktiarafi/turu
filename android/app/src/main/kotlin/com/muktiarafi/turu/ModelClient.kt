@@ -167,7 +167,7 @@ class ModelClient(
                     if (reply != null) {
                         val value = runCatching { JSON.decodeFromString(reply, text) }
                             .onFailure { Log.e(TAG, "/models/${model.name}/do's answer doesn't decode: $it") }
-                            .getOrElse { return@runCatching "The tab's answer didn't make sense: ${it.message}" }
+                            .getOrElse { return@runCatching "Couldn't read the response: ${it.message}" }
                         deliver = { answer(value) }
                     }
                     null
@@ -175,7 +175,7 @@ class ModelClient(
                     val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                     runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
                 }
-            }.getOrElse { it.message ?: "the tab didn't answer" }
+            }.getOrElse { it.message ?: "The tab didn't respond" }
             main.post {
                 if (stopped) return@post
                 if (error == null) deliver()
@@ -202,7 +202,7 @@ class ModelClient(
                     val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                     runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
                 }
-            }.getOrElse { it.message ?: "the tab didn't answer" }
+            }.getOrElse { it.message ?: "The tab didn't respond" }
             main.post { if (!stopped) done(error) }
         }
     }

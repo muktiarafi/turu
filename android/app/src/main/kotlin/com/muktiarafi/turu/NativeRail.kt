@@ -364,7 +364,7 @@ private fun ScriptStatus(models: TabModels, actions: RailActions, chipHeight: Dp
                 .height(chipHeight)
                 .clip(if (joined) round.copy(bottomStart = square, bottomEnd = square) else round)
                 .background(chipColor)
-                .semantics { contentDescription = "Script Loader: ${view?.state ?: "reading the tab"}" }
+                .semantics { contentDescription = "Script Loader: ${view?.state ?: "loading"}" }
                 .selectable(selected = selected, role = Role.Tab, onClick = openLoader),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,

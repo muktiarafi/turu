@@ -95,7 +95,7 @@ class DropsPanel {
     }
 
     private fun act(action: DropsAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.drops, action) { error = it }
     }
@@ -129,13 +129,13 @@ fun DropsPage(state: ShellState, panel: DropsPanel, fullWindow: () -> Unit) {
     val view = panel.view
     Column(Modifier.fillMaxSize()) {
         PageBar("Current Drops", onBack = { state.back() }) {
-            view?.let { Text("${it.drops.size} in the stack", style = MaterialTheme.typography.labelMedium, color = Turu.Muted) }
-            FullWindowMenu("The same drops, laid out as the desktop's", fullWindow)
+            view?.let { Text("${it.drops.size} waiting", style = MaterialTheme.typography.labelMedium, color = Turu.Muted) }
+            FullWindowMenu("Classic desktop layout", fullWindow)
         }
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Its drops are back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Drops will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -148,7 +148,7 @@ fun DropsPage(state: ShellState, panel: DropsPanel, fullWindow: () -> Unit) {
                 placeholder = { Text("Search drops") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = if (panel.search.isNotEmpty()) {
-                    { IconButton(onClick = { panel.search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                    { IconButton(onClick = { panel.search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
                 } else {
                     null
                 },
@@ -175,7 +175,7 @@ fun DropsPage(state: ShellState, panel: DropsPanel, fullWindow: () -> Unit) {
                     Column(Modifier.fillMaxWidth().padding(20.dp)) {
                         Text(if (view.drops.isEmpty()) "No drops right now" else "No drops match", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (view.drops.isEmpty()) "Items a monster or quest drops wait here until picked up." else "Clear the search or AC only.",
+                            if (view.drops.isEmpty()) "Items dropped by monsters or quests appear here until you pick them up." else "Clear your search or turn off AC only.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Turu.Muted,
                             modifier = Modifier.padding(top = 4.dp),

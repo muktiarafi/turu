@@ -185,14 +185,14 @@ fun SkillsPage(state: ShellState, panel: SkillsPanel, fullWindow: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         PageBar("Skills", onBack = { state.back() }) {
-            FullWindowMenu("The editor and the saved list side by side, as VibeSkua's", fullWindow) { close ->
+            FullWindowMenu("Editor and saved list side by side", fullWindow) { close ->
                 DropdownMenuItem(text = { Text("Refresh saved sets") }, onClick = { close(); panel.act(SkillsAct.refresh) })
                 DropdownMenuItem(text = { Text("Reset sets…", color = Turu.Danger) }, onClick = { close(); resetting = true })
                 HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             }
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         // With the keyboard up the panel has room for the field alone (landscape): the tabs and
@@ -237,7 +237,7 @@ fun SkillsPage(state: ShellState, panel: SkillsPanel, fullWindow: () -> Unit) {
         AlertDialog(
             onDismissRequest = { resetting = false },
             title = { Text("Reset skill sets?") },
-            text = { Text("Every saved set is replaced with the ones Turu ships. Sets you made or changed are lost.") },
+            text = { Text("Restores all default skill sets. Any custom sets or edits you made will be lost.") },
             confirmButton = {
                 TextButton(onClick = { resetting = false; panel.act(SkillsAct.reset_sets) }) { Text("Reset", color = Turu.Danger) }
             },
@@ -249,7 +249,7 @@ fun SkillsPage(state: ShellState, panel: SkillsPanel, fullWindow: () -> Unit) {
         AlertDialog(
             onDismissRequest = { removing = null },
             title = { Text("Remove this set?") },
-            text = { Text("${set.`class`} in ${set.mode}. Scripts that ask for it use the class's other sets instead, or 0 | 1 | 2 | 3 | 4 when none is left.") },
+            text = { Text("Remove ${set.`class`} (${set.mode})? Scripts will fall back to other sets for this class, or default to 0 | 1 | 2 | 3 | 4.") },
             confirmButton = {
                 TextButton(onClick = { removing = null; panel.act(SkillsAct.remove_set(set.position)) }) { Text("Remove", color = Turu.Danger) }
             },
@@ -285,11 +285,11 @@ private fun EditTab(view: SkillsView, panel: SkillsPanel, modifier: Modifier, on
                 }
             }
         }
-        item { GroupLabel("Sequence · used top to bottom, then again") }
+        item { GroupLabel("Skill order · repeats from top to bottom") }
         if (view.sequence.isEmpty()) {
             item {
                 Text(
-                    "No skills yet. Add them below in the order the bot should use them.",
+                    "No skills added yet. Tap the numbers below to build your combo.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Turu.Muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -311,7 +311,7 @@ private fun EditTab(view: SkillsView, panel: SkillsPanel, modifier: Modifier, on
                 }
             }
             Text(
-                "Add a skill: 0 is the auto attack, 5 a potion.",
+                "Tap to add a skill (0 = auto attack, 5 = potion).",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -329,7 +329,7 @@ private fun EditTab(view: SkillsView, panel: SkillsPanel, modifier: Modifier, on
                 Column(Modifier.weight(1f)) {
                     Text("Rules for added skills")
                     Text(
-                        if (view.rules.useRule) "On: added skills get these rules" else "Off: added skills are used whenever their turn comes",
+                        if (view.rules.useRule) "On: new skills get these rules" else "Off: new skills are cast whenever it's their turn",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (view.rules.useRule) Turu.Accent else Turu.Muted,
                     )
@@ -421,7 +421,7 @@ private fun SavedTab(view: SkillsView, panel: SkillsPanel, modifier: Modifier, o
                 placeholder = { Text("Find a class") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
                 trailingIcon = {
-                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") }
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") }
                 },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
@@ -442,7 +442,7 @@ private fun SavedTab(view: SkillsView, panel: SkillsPanel, modifier: Modifier, o
                 if (shown.isEmpty()) {
                     item {
                         Text(
-                            if (view.classes.isEmpty()) "No saved sets. Save one from Edit, or Reset sets in ⋮ for the shipped ones." else "No class matches \"${query.trim()}\". Save a set for it from Edit.",
+                            if (view.classes.isEmpty()) "No saved sets yet. Create one in Edit, or use ⋮ > Reset sets to restore the defaults." else "No class matches \"${query.trim()}\". Save a set for it from Edit.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Turu.Muted,
                             modifier = Modifier.padding(16.dp),
@@ -518,7 +518,7 @@ private fun SetRow(set: SetView, onOpen: () -> Unit, onRemove: () -> Unit) {
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = "${set.mode} set: open, remove", tint = Turu.Muted) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Turu.Card) {
-                DropdownMenuItem(text = { Text("Open in the editor") }, onClick = { menu = false; onOpen() })
+                DropdownMenuItem(text = { Text("Open in editor") }, onClick = { menu = false; onOpen() })
                 DropdownMenuItem(text = { Text("Remove…", color = Turu.Danger) }, onClick = { menu = false; onRemove() })
             }
         }
@@ -573,7 +573,7 @@ private fun RulesPage(
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
         LazyColumn(Modifier.weight(1f)) {
             item {
-                SwitchRow("Use rules", if (r.useRule) "The skill is used only when these hold" else "Off: the skill is used whenever its turn comes", r.useRule) {
+                SwitchRow("Use rules", if (r.useRule) "Only casts this skill when these conditions are met" else "Off: casts this skill whenever it's its turn", r.useRule) {
                     set(r.copy(useRule = it))
                 }
             }
@@ -595,7 +595,7 @@ private fun RulesPage(
                         ) { a -> set(r.copy(auraName = a.name, auraStacks = a.stacks, auraGreater = a.greater, auraTarget = a.target)) }
                     } else {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Holds when", modifier = Modifier.weight(1f))
+                            Text("Trigger when", modifier = Modifier.weight(1f))
                             Toggle(listOf("All of them", "Any of them"), if (r.aurasOr) 1 else 0, r.useRule, Modifier.width(220.dp)) { set(r.copy(aurasOr = it == 1)) }
                         }
                         r.auras.forEachIndexed { i, aura ->
@@ -617,7 +617,7 @@ private fun RulesPage(
                     LabeledRow("Wait before use", "Pause this long first") {
                         NumberBox(r.wait, 0, 5000, "ms", r.useRule) { set(r.copy(wait = it)) }
                     }
-                    SwitchRow("Skip if not available", "A check that fails moves on to the next skill", r.skip, enabled = r.useRule) { set(r.copy(skip = it)) }
+                    SwitchRow("Skip if not available", "Move on to the next skill if conditions aren't met", r.skip, enabled = r.useRule) { set(r.copy(skip = it)) }
                     Spacer(Modifier.padding(bottom = 16.dp))
                 }
             }

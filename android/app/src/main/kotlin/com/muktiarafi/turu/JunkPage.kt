@@ -128,7 +128,7 @@ class JunkPanel {
     }
 
     fun act(action: JunkAct, done: () -> Unit = {}) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.junk, action) { e ->
             error = e
@@ -167,7 +167,7 @@ fun JunkPage(state: ShellState, panel: JunkPanel, fullWindow: () -> Unit) {
     var goal by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         PageBar("Junk Items", onBack = { state.back() }) {
-            FullWindowMenu("The same list in the egui window", fullWindow) { close ->
+            FullWindowMenu("Desktop-style view", fullWindow) { close ->
                 val canSell = view != null && view.junk > 0u && !view.busy
                 DropdownMenuItem(
                     text = { Text("Sell all junk (${view?.junk ?: 0u})", color = if (canSell) Turu.Danger else Turu.Muted) },
@@ -198,7 +198,7 @@ fun JunkPage(state: ShellState, panel: JunkPanel, fullWindow: () -> Unit) {
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Junk Items is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Junk Items will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -229,7 +229,7 @@ fun JunkPage(state: ShellState, panel: JunkPanel, fullWindow: () -> Unit) {
                         placeholder = { Text("Search by ID, name or category") },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
                         trailingIcon = if (search.isNotEmpty()) {
-                            { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                            { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
                         } else {
                             null
                         },
@@ -240,7 +240,7 @@ fun JunkPage(state: ShellState, panel: JunkPanel, fullWindow: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = { panel.act(JunkAct.refresh) }, enabled = !view.busy) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Read the inventory and bank again", tint = Turu.Muted)
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Reload inventory and bank", tint = Turu.Muted)
                     }
                 }
             }
@@ -250,9 +250,9 @@ fun JunkPage(state: ShellState, panel: JunkPanel, fullWindow: () -> Unit) {
                 item(key = "empty") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         val (title, about) = when {
-                            view.busy && view.total == 0u -> "Reading items…" to "The inventory, then the bank (loaded first if it isn't)."
-                            view.total == 0u -> "No items" to "Log in, then read the inventory and bank again."
-                            else -> "Nothing matches" to "Search by part of a name, an ID or a category, or change a filter."
+                            view.busy && view.total == 0u -> "Loading items…" to "Loading your inventory and bank…"
+                            view.total == 0u -> "No items" to "Log in first, then reload your inventory and bank."
+                            else -> "Nothing matches" to "Search by name, ID, or category, or adjust a filter."
                         }
                         Text(title, style = MaterialTheme.typography.bodyLarge)
                         Text(about, style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(top = 2.dp))
@@ -513,7 +513,7 @@ private fun JunkFoot(view: JunkView, panel: JunkPanel, goal: () -> Unit, sell: (
     }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            if (view.matches > 0u) "Check items to mark them as junk or give them a goal" else "",
+            if (view.matches > 0u) "Select items to mark as junk or set a target quantity" else "",
             style = MaterialTheme.typography.bodySmall,
             color = Turu.Muted,
             modifier = Modifier.weight(1f).padding(start = 4.dp, end = 8.dp),
@@ -532,19 +532,19 @@ private fun JunkFoot(view: JunkView, panel: JunkPanel, goal: () -> Unit, sell: (
 private fun JunkConfirm(ask: JunkAsk, view: JunkView, panel: JunkPanel, close: () -> Unit) {
     val (title, text, yes) = when (ask) {
         JunkAsk.SellSelected -> Triple(
-            "Sell checked items?",
-            "The ${view.selected} checked items become junk, then every junk item in your inventory is sold. Bank and equipped items stay. This can't be undone.",
+            "Sell selected items?",
+            "Marks the ${view.selected} selected items as junk and sells all junk items in your inventory. Banked and equipped items are safe. This can't be undone.",
             "Sell",
         )
         JunkAsk.SellAll -> Triple(
             "Sell all junk?",
-            "Every item marked as junk in your inventory is sold. Bank and equipped items stay. This can't be undone.",
+            "Sells all items marked as junk in your inventory. Banked and equipped items are safe. This can't be undone.",
             "Sell",
         )
-        JunkAsk.SkipWarning -> Triple("Skip the sell warning?", "Selling won't ask first any more.", "Skip it")
+        JunkAsk.SkipWarning -> Triple("Skip sell confirmation?", "Turu won't ask for confirmation before selling junk items.", "Skip it")
         JunkAsk.UnmarkAll -> Triple(
             "Unmark all ${view.junk} junk items?",
-            "None of them is junk any more, and the junk list is saved empty. Mark them again to undo.",
+            "Removes the junk label from all items and clears your junk list.",
             "Unmark all",
         )
     }
@@ -585,7 +585,7 @@ private fun JunkGoalBar(view: JunkView, panel: JunkPanel, close: () -> Unit) {
         OutlinedTextField(
             value = text,
             onValueChange = { text = it.filter { c -> c.isDigit() }.take(9); wrong = false },
-            label = { Text(if (wrong) "A whole number above 0" else "Goal for $items, inventory + bank", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            label = { Text(if (wrong) "Enter a whole number above 0" else "Goal for $items (inventory + bank)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
             isError = wrong,
             shape = MaterialTheme.shapes.medium,

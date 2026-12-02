@@ -111,7 +111,7 @@ class SearchPanel {
 
     fun act(action: RepoAct, done: (String?) -> Unit = {}) {
         error = null
-        val client = client ?: return done("The tab isn't up yet")
+        val client = client ?: return done("This tab is still starting up")
         client.act(Api.repo, action) { failed ->
             error = failed
             done(failed)
@@ -127,7 +127,7 @@ class SearchPanel {
      */
     fun pick(path: String, pick: ScriptPick, done: (String?, Boolean) -> Unit) {
         error = null
-        val client = client ?: return done("The tab isn't up yet", false)
+        val client = client ?: return done("This tab is still starting up", false)
         var ready = true
         val finish = { failed: String? ->
             error = failed
@@ -231,7 +231,7 @@ fun SearchPage(state: ShellState, search: SearchPanel, fullWindow: () -> Unit) {
             }
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         pick?.let { PickBar(it) { state.scriptPick = null; state.back() } }
@@ -245,13 +245,13 @@ fun SearchPage(state: ShellState, search: SearchPanel, fullWindow: () -> Unit) {
                     Column(Modifier.padding(20.dp)) {
                         Text(if (view.total == 0UL) "No scripts yet" else "No scripts found", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            if (view.total == 0UL) "Refresh gets the repository's list." else "Try other words, or clear the filters.",
+                            if (view.total == 0UL) "Tap Refresh to load the script list." else "Try different search words or clear your filters.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Turu.Muted,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                         if (view.query.activeFilters > 0UL) {
-                            TextButton(onClick = { search.query(RepoQuery(clearFilters = true)) }) { Text("Clear the filters") }
+                            TextButton(onClick = { search.query(RepoQuery(clearFilters = true)) }) { Text("Clear filters") }
                         }
                     }
                 }
@@ -275,7 +275,7 @@ fun SearchPage(state: ShellState, search: SearchPanel, fullWindow: () -> Unit) {
             if (view.found.toLong() > view.rows.size) {
                 item {
                     Text(
-                        "${view.found.toLong() - view.rows.size} more: narrow the search to see them",
+                        "${view.found.toLong() - view.rows.size} more scripts. Narrow your search to see them.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Turu.Muted,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -308,7 +308,7 @@ private fun SearchBox(view: RepoView, search: SearchPanel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ScopeButton(view, search)
                 if (text.isNotEmpty()) {
-                    IconButton(onClick = { text = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") }
+                    IconButton(onClick = { text = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") }
                 }
             }
         },
@@ -524,7 +524,7 @@ private fun ScriptRow(row: RowView, topHit: Boolean, search: SearchPanel, starte
                 // A touch screen has no tooltips: why an item rests, under it.
                 MenuAction("Start", row.start) { menu = false; start() }
                 MenuAction("Load", row.load) { menu = false; search.act(RepoAct.load(row.path)) }
-                MenuAction("Add to the queue", row.queue) { menu = false; search.act(RepoAct.queue(row.path)) }
+                MenuAction("Add to queue", row.queue) { menu = false; search.act(RepoAct.queue(row.path)) }
                 row.download?.let { label ->
                     MenuAction(label, com.muktiarafi.turu.models.Control(true, "")) {
                         menu = false
@@ -614,7 +614,7 @@ private fun RepoMenu(view: RepoView, search: SearchPanel, fullWindow: () -> Unit
             val update = if (view.outdated.toLong() > 0) "Update all (${view.outdated})" else "Update all"
             MenuAction(update, view.updateAll) { open = false; search.act(RepoAct.update_all) }
             MenuAction("Download all", view.downloadAll) { open = false; search.act(RepoAct.download_all) }
-            MenuAction("Refresh the list", view.refresh) { open = false; search.act(RepoAct.refresh) }
+            MenuAction("Refresh list", view.refresh) { open = false; search.act(RepoAct.refresh) }
             HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             DropdownMenuItem(
                 text = {

@@ -118,7 +118,7 @@ class GameOptionsPanel {
 
     private fun act(action: GameOptionsAct, done: (String?) -> Unit = {}) {
         error = null
-        val client = client ?: return done("The tab isn't up yet")
+        val client = client ?: return done("This tab is still starting up")
         client.act(Api.gameOptions, action) { failed ->
             error = failed
             done(failed)
@@ -210,10 +210,10 @@ fun GameOptionsPage(state: ShellState, options: GameOptionsPanel, running: Boole
     var changedOnly by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         PageBar("Game Options", onBack = { state.back() }) {
-            FullWindowMenu("Revert mine, Relogin Server's list", fullWindow)
+            FullWindowMenu("Revert your changes and pick from the server list", fullWindow)
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         if (view.unsaved.toLong() == 0L) changedOnly = false
@@ -223,7 +223,7 @@ fun GameOptionsPage(state: ShellState, options: GameOptionsPanel, running: Boole
             placeholder = { Text("Search game options") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = if (search.isNotEmpty()) {
-                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
             } else {
                 null
             },
@@ -261,7 +261,7 @@ fun GameOptionsPage(state: ShellState, options: GameOptionsPanel, running: Boole
                 item {
                     Column(Modifier.padding(20.dp)) {
                         Text("No game options match", style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = { search = ""; section = null; changedOnly = false }) { Text("Show them all") }
+                        TextButton(onClick = { search = ""; section = null; changedOnly = false }) { Text("Show all") }
                     }
                 }
             }
@@ -368,16 +368,12 @@ fun OptionRow(
                     Text("Restart required", style = MaterialTheme.typography.labelSmall, color = Turu.Muted)
                 }
                 val about = when {
-                    o.kind is KindView.elsewhere -> "In the full window. ${o.description}".trim()
-                    o.unused && o.kind is KindView.switch -> "Coming soon: Turu doesn't use this yet"
+                    o.kind is KindView.elsewhere -> "Available in Full window. ${o.description}".trim()
+                    o.unused && o.kind is KindView.switch -> "Coming soon (not active yet)"
                     else -> o.description
                 }
                 if (about.isNotEmpty()) Text(
-                    when {
-                        o.kind is KindView.elsewhere -> "In the full window. ${o.description}".trim()
-                        o.unused && o.kind is KindView.switch -> "Coming soon: Turu doesn't use this yet"
-                        else -> o.description
-                    },
+                    about,
                     style = MaterialTheme.typography.bodySmall,
                     color = Turu.Muted,
                 )
@@ -407,7 +403,7 @@ fun OptionRow(
         when (val kind = o.kind) {
             is KindView.text -> TextOption(o.value.string(), kind.hint, secret = false, enabled = enabled) { onSet(it) }
             is KindView.secret -> TextOption(o.value.string(), "", secret = true, enabled = enabled) { onSet(it) }
-            is KindView.server -> TextOption(o.value.string(), "A server's name", secret = false, enabled = enabled) { onSet(it) }
+            is KindView.server -> TextOption(o.value.string(), "Server name", secret = false, enabled = enabled) { onSet(it) }
             else -> {}
         }
     }
@@ -437,7 +433,7 @@ private fun NumberField(value: Long, min: Long, max: Long, unit: String?, enable
 private fun FpsPresets(presets: List<Int>, onSet: (Long) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Rounded.ArrowDropDown, contentDescription = "The usual frame rates") }
+        IconButton(onClick = { open = true }) { Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Common frame rates") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Turu.Card) {
             for (fps in presets) {
                 DropdownMenuItem(text = { Text(if (fps == 0) "Off" else "$fps FPS") }, onClick = { open = false; onSet(fps.toLong()) })
@@ -490,10 +486,10 @@ private fun Footer(view: GameOptionsView, options: GameOptionsPanel, running: Bo
     val outside = (unsaved - mine).coerceAtLeast(0)
     val (status, color) = when {
         options.error != null -> "Couldn't do that: ${options.error}" to Turu.Danger
-        unsaved > 0 && outside > 0 -> "$outside changed outside this page (a script?): Save keeps them too" to Turu.Warning
-        unsaved > 0 -> "$unsaved changed here: they apply now, Save keeps them" to Turu.Warning
-        options.saved -> "Saved to options.json" to Turu.Success
-        else -> "Changes apply now; Save keeps them for next time" to Turu.Muted
+        unsaved > 0 && outside > 0 -> "$outside changed elsewhere (likely by a script). Save keeps them too." to Turu.Warning
+        unsaved > 0 -> "$unsaved unsaved ${if (unsaved == 1L) "change" else "changes"}. Tap Save to keep." to Turu.Warning
+        options.saved -> "Settings saved" to Turu.Success
+        else -> "Changes apply right away. Tap Save to keep them for next time." to Turu.Muted
     }
     Column(Modifier.fillMaxWidth()) {
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
@@ -512,8 +508,8 @@ private fun Footer(view: GameOptionsView, options: GameOptionsPanel, running: Bo
     when (ask) {
         "defaults" -> AlertDialog(
             onDismissRequest = { ask = null },
-            title = { Text("Back to the defaults?") },
-            text = { Text("Every game option goes back to its default now, also under a running script. Save keeps it.") },
+            title = { Text("Reset to defaults?") },
+            text = { Text("Resets all game options to their defaults right away, even while a script is running. Tap Save to keep the reset.") },
             confirmButton = { TextButton(onClick = { ask = null; options.reset() }) { Text("Reset", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { ask = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -521,7 +517,7 @@ private fun Footer(view: GameOptionsView, options: GameOptionsPanel, running: Bo
         "revert" -> AlertDialog(
             onDismissRequest = { ask = null },
             title = { Text("Revert all?") },
-            text = { Text("A script is running: Revert also undoes the $outside changed outside this page, most likely by it.") },
+            text = { Text("A script is running. Reverting will also undo $outside changes made outside this page (likely by the script).") },
             confirmButton = { TextButton(onClick = { ask = null; options.revert() }) { Text("Revert all", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { ask = null }) { Text("Cancel") } },
             containerColor = Turu.Card,

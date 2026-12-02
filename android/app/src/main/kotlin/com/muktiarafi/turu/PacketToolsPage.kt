@@ -142,7 +142,7 @@ class PacketPanel<V : Any, A>(private val model: ModelApi<V, A>, private val rea
 
     /** Runs `action`; `done` once it's done. */
     fun act(action: A, done: () -> Unit = {}) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(model, action) { e ->
             error = e
@@ -152,7 +152,7 @@ class PacketPanel<V : Any, A>(private val model: ModelApi<V, A>, private val rea
 
     /** Runs `action`, `answer` getting what it answered as `reply`. */
     fun <R> ask(action: A, reply: DeserializationStrategy<R>, answer: (R) -> Unit) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(model, action, reply, answer) { error = it }
     }
@@ -172,7 +172,7 @@ private fun <V : Any> Follow(state: ShellState, panel: PacketPanel<V, *>) {
 @Composable
 private fun Waiting(state: ShellState, what: String) {
     val down = state.tabs.active?.down != null || state.tabs.active?.api == null
-    Text(if (down) "This tab is starting again. The $what is back with it." else "Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+    Text(if (down) "This tab is restarting. $what will be right back." else "Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
 }
 
 private fun copy(context: Context, label: String, text: String) {
@@ -244,7 +244,7 @@ private fun SearchField(value: String, hint: String, modifier: Modifier, change:
         placeholder = { Text(hint) },
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
         trailingIcon = if (value.isNotEmpty()) {
-            { IconButton(onClick = { change("") }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+            { IconButton(onClick = { change("") }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
         } else {
             null
         },
@@ -342,12 +342,12 @@ fun PacketLoggerPage(state: ShellState, panel: PacketPanel<PacketLoggerView, Pac
                 Text("${shown.size}", style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = Turu.Muted, modifier = Modifier.padding(start = 12.dp))
             }
             panel.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Turu.Danger, modifier = Modifier.padding(horizontal = 16.dp)) }
-            Lines(shown, if (view.logging) "Nothing logged yet: play a moment" else "Start logging to see the packets the game sends", Modifier.weight(1f))
+            Lines(shown, if (view.logging) "No packets logged yet. Play the game to see activity." else "Tap Start logging to record packets sent by the game.", Modifier.weight(1f))
         }
         NoticeHost(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) { notice = null }
     }
     if (filtering && view != null) {
-        FiltersDialog(view.filters, "A kind turned off isn't logged from then on; what's logged stays.", { filtering = false }) { ticks ->
+        FiltersDialog(view.filters, "Unchecked packet types won't be logged going forward. Already logged packets will stay.", { filtering = false }) { ticks ->
             panel.act(PacketLoggerAct.filters(ticks))
         }
     }
@@ -394,7 +394,7 @@ fun SpammerPage(state: ShellState, panel: PacketPanel<SpammerView, SpammerAct>, 
             PageBar("Spammer", onBack = { state.back() }) {
                 FullWindowMenu("Load and save a list of packets", fullWindow) { close ->
                     DropdownMenuItem(
-                    text = { Text("Clear the queue") },
+                    text = { Text("Clear queue") },
                     enabled = view?.packets?.isNotEmpty() == true,
                     onClick = {
                         close()
@@ -440,7 +440,7 @@ fun SpammerPage(state: ShellState, panel: PacketPanel<SpammerView, SpammerAct>, 
             // Typing on a landscape phone leaves a strip: the composer takes it, the queue steps aside.
             if (!typing) Well(Modifier.weight(1f)) {
                 if (view.packets.isEmpty()) {
-                    Text("The queue is empty: type a packet below and Add it", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
+                    Text("Queue is empty. Enter a packet below and tap Add.", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
                     return@Well
                 }
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -609,7 +609,7 @@ fun InterceptorPage(state: ShellState, panel: PacketPanel<InterceptorView, Inter
             Well(Modifier.weight(1f)) {
                 if (view.rows.isEmpty()) {
                     Text(
-                        if (view.running) "Nothing captured yet: play a moment" else "No packets yet: Connect to capture the game's packets",
+                        if (view.running) "No packets captured yet. Play the game to see traffic." else "No packets captured yet. Tap Connect to start capturing.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Turu.Muted,
                         modifier = Modifier.padding(12.dp),
@@ -662,7 +662,7 @@ fun InterceptorPage(state: ShellState, panel: PacketPanel<InterceptorView, Inter
         NoticeHost(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) { notice = null }
     }
     if (filtering && view != null) {
-        FiltersDialog(view.filters, "Only the kinds checked show; the capture keeps them all.", { filtering = false }) { ticks ->
+        FiltersDialog(view.filters, "Only checked packet types are shown, though all packets are still captured.", { filtering = false }) { ticks ->
             panel.act(InterceptorAct.filters(ticks))
         }
     }

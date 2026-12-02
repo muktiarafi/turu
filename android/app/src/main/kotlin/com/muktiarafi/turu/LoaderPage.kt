@@ -115,7 +115,7 @@ class LoaderPanel {
     }
 
     fun act(action: LoaderAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.loader, action) { error = it }
     }
@@ -158,7 +158,7 @@ fun LoaderPage(state: ShellState, panel: LoaderPanel, fullWindow: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         PageBar("Loader", onBack = { state.back() }) {
             view?.let { Text("%,d cached".format(it.total.toLong()), style = MaterialTheme.typography.labelMedium, color = Turu.Muted) }
-            FullWindowMenu("The list and its tools side by side", fullWindow) { close ->
+            FullWindowMenu("Quest list and tools side by side", fullWindow) { close ->
                 val idle = view?.status?.busy == false
                 DropdownMenuItem(text = { Text("Download community cache") }, enabled = idle, onClick = { close(); panel.act(LoaderAct.download) })
                 DropdownMenuItem(text = { Text("Add missing quests") }, enabled = idle, onClick = { close(); panel.act(LoaderAct.add_missing) })
@@ -170,7 +170,7 @@ fun LoaderPage(state: ShellState, panel: LoaderPanel, fullWindow: () -> Unit) {
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. The Loader is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Loader will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -199,10 +199,10 @@ fun LoaderPage(state: ShellState, panel: LoaderPanel, fullWindow: () -> Unit) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("Search the cache: name or ID") },
+                    placeholder = { Text("Search quests by name or ID") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
                     trailingIcon = if (search.isNotEmpty()) {
-                        { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                        { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
                     } else {
                         null
                     },
@@ -217,9 +217,9 @@ fun LoaderPage(state: ShellState, panel: LoaderPanel, fullWindow: () -> Unit) {
                 item(key = "empty") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         val (title, about) = when {
-                            view.total == 0u && view.status.busy -> "Getting quests…" to "Reading the quest cache."
-                            view.total == 0u -> "The quest cache is empty" to "Download the community cache from the menu, or log in and use Add missing quests."
-                            else -> "No quests match" to "Search by part of a name or an ID."
+                            view.total == 0u && view.status.busy -> "Loading quests…" to "Loading the quest cache…"
+                            view.total == 0u -> "Quest cache is empty" to "Open ⋮ to download the community quest cache, or log in and use Add missing quests."
+                            else -> "No quests match" to "Search by name or ID."
                         }
                         Text(title, style = MaterialTheme.typography.bodyLarge)
                         Text(about, style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(top = 2.dp))
@@ -273,7 +273,7 @@ fun LoaderPage(state: ShellState, panel: LoaderPanel, fullWindow: () -> Unit) {
             title = "Update range",
             initial = "",
             confirm = "Update",
-            note = "The first and last quest IDs, like 2566, 2599. Loads them in game into the cache.",
+            note = "Enter a start and end quest ID (e.g. 2566, 2599) to load those quests from the game.",
             onDismiss = { ranging = false },
         ) {
             ranging = false
@@ -293,7 +293,7 @@ private fun LoadRow(panel: LoaderPanel) {
             OutlinedTextField(
                 value = panel.ids,
                 onValueChange = { panel.ids = it },
-                placeholder = { Text(if (panel.quests) "Quest IDs, like 2566, 2567" else "A shop's ID", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text(if (panel.quests) "Quest IDs (e.g. 2566, 2567)" else "Shop ID", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
                 colors = fieldColors(),

@@ -167,23 +167,23 @@ fun LoadoutsPage(state: ShellState, panel: LoadoutsPanel, fullWindow: () -> Unit
             title = shown?.let { if (open is Open.Current) "Currently equipped" else it.name } ?: "Loadouts Manager",
             onBack = { if (open != null) open = null else state.back() },
         ) {
-            FullWindowMenu("Both panes side by side, as VibeSkua's", fullWindow) { close ->
+            FullWindowMenu("Side-by-side desktop layout", fullWindow) { close ->
                 if (shown != null && open is Open.Saved && view != null) {
                     LoadoutItems(shown, view, panel, close) { ask = it }
                 }
-                DropdownMenuItem(text = { Text("Read again") }, onClick = { close(); panel.act(LoadoutsAct.open) })
+                DropdownMenuItem(text = { Text("Reload") }, onClick = { close(); panel.act(LoadoutsAct.open) })
                 HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             }
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         if (view.username.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Not logged in", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Loadouts are each character's. Log in, and this character's show here.",
+                    "Loadouts are saved per character. Log in to view this character's loadouts.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Turu.Muted,
                     textAlign = TextAlign.Center,
@@ -218,7 +218,7 @@ fun LoadoutsPage(state: ShellState, panel: LoadoutsPanel, fullWindow: () -> Unit
         is Ask.Delete -> AlertDialog(
             onDismissRequest = { ask = null },
             title = { Text("Delete this loadout?") },
-            text = { Text("${a.loadout.name}. Its items stay in your inventory and bank.") },
+            text = { Text("Delete ${a.loadout.name}? Your items will stay in your inventory and bank.") },
             confirmButton = { TextButton(onClick = { ask = null; open = null; renamedTo = null; panel.act(LoadoutsAct.delete(a.loadout.name)) }) { Text("Delete", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { ask = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -226,7 +226,7 @@ fun LoadoutsPage(state: ShellState, panel: LoadoutsPanel, fullWindow: () -> Unit
         is Ask.StopAndEquip -> AlertDialog(
             onDismissRequest = { ask = null },
             title = { Text("Stop ${a.script} and equip?") },
-            text = { Text("Equipping changes gear the script may rely on, so it stops first, and stays stopped.") },
+            text = { Text("Equipping changes gear that the running script may need. The script will stop and won't restart automatically.") },
             confirmButton = {
                 TextButton(onClick = { ask = null; panel.act(LoadoutsAct.equip(a.loadout.name, stop = true)) }) { Text("Stop and equip", color = Turu.Danger) }
             },
@@ -238,8 +238,8 @@ fun LoadoutsPage(state: ShellState, panel: LoadoutsPanel, fullWindow: () -> Unit
             title = { Text("Enhance as saved?") },
             text = {
                 Text(
-                    "${a.loadout.changes} worn ${if (a.loadout.changes == 1u) "item is" else "items are"} enhanced differently from ${a.loadout.name}. " +
-                        "CoreAdvanced may travel to the enhancement shops and spend gold, then comes back here. Stop in the Script Loader stops it.",
+                    "${a.loadout.changes} equipped ${if (a.loadout.changes == 1u) "item has a different enhancement" else "items have different enhancements"} than ${a.loadout.name}. " +
+                        "Turu may travel to enhancement shops and spend gold, then return here. You can stop it anytime in Script Loader.",
                 )
             },
             confirmButton = { TextButton(onClick = { ask = null; panel.act(LoadoutsAct.enhance(a.loadout.name)) }) { Text("Enhance") } },
@@ -258,7 +258,7 @@ private fun LoadoutItems(loadout: LoadoutView, view: LoadoutsView, panel: Loadou
         text = {
             Column {
                 Text("Replace with worn")
-                Text("Put what you wear now in it instead", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                Text("Overwrite with your currently equipped gear", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
             }
         },
         enabled = idle,
@@ -275,7 +275,7 @@ private fun ListBody(view: LoadoutsView, modifier: Modifier, onOpen: (Open) -> U
         item {
             LoadoutRow(
                 name = "Currently equipped",
-                detail = if (view.reading) "Reading your gear…" else view.current.`class`,
+                detail = if (view.reading) "Loading your gear…" else view.current.`class`,
                 worn = false,
             ) { onOpen(Open.Current) }
             HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
@@ -289,7 +289,7 @@ private fun ListBody(view: LoadoutsView, modifier: Modifier, onOpen: (Open) -> U
         if (view.loadouts.isEmpty()) {
             item {
                 Text(
-                    "No loadouts yet. Save current gear keeps what you wear now, under a name, to put back on later.",
+                    "No loadouts yet. Tap Save current gear to save what you're wearing so you can re-equip it later.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Turu.Muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -364,15 +364,15 @@ private fun DetailBody(loadout: LoadoutView, saved: Boolean, view: LoadoutsView,
         item {
             val notes = buildList {
                 if (saved && loadout.changes > 0u) {
-                    add("${loadout.changes} worn ${if (loadout.changes == 1u) "item is" else "items are"} enhanced differently: Enhance applies the saved ones" to Turu.Warning)
+                    add("${loadout.changes} equipped ${if (loadout.changes == 1u) "item has a different enhancement" else "items have different enhancements"}. Tap Enhance to apply saved ones." to Turu.Warning)
                 }
                 if (saved && view.script.isNotEmpty() && view.work != LoadoutWork.ENHANCING) {
-                    add("${view.script} is running. Equipping stops it first, and it stays stopped." to Turu.Warning)
+                    add("${view.script} is running. Equipping will stop it first, and it won't restart automatically." to Turu.Warning)
                 }
                 if (saved && loadout.slots.any { it.place == ItemPlace.UNKNOWN }) {
-                    add("The bank wasn't read yet: Equip looks there for what isn't in the bag." to Turu.Muted)
+                    add("Bank hasn't been loaded yet. Equip will check your bank for items not in your inventory." to Turu.Muted)
                 } else if (saved && view.bankRead.isNotEmpty() && loadout.slots.any { it.place == ItemPlace.BANK || it.place == ItemPlace.MISSING }) {
-                    add("Bank as read ${view.bankRead}." to Turu.Muted)
+                    add("Bank last checked ${view.bankRead}." to Turu.Muted)
                 }
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -429,7 +429,7 @@ private fun Footer(loadout: LoadoutView?, saved: Boolean, view: LoadoutsView, pa
             CircularProgressIndicator(Modifier.padding(start = 4.dp).size(20.dp), strokeWidth = 2.dp)
             Text(
                 when (view.work) {
-                    LoadoutWork.READING -> "Reading your gear…"
+                    LoadoutWork.READING -> "Loading your gear…"
                     LoadoutWork.EQUIPPING -> "Equipping…"
                     else -> "Enhancing…"
                 },
@@ -465,6 +465,6 @@ private fun Footer(loadout: LoadoutView?, saved: Boolean, view: LoadoutsView, pa
         }
     }
     if (saved && loadout != null && loadout.items == 0u) {
-        Text("This loadout holds no items", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
+        Text("This loadout has no items", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
     }
 }

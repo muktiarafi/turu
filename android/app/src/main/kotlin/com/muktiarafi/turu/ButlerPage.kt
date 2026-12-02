@@ -125,14 +125,14 @@ fun ButlerPage(state: ShellState, panel: ButlerPanel, fullWindow: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         PageBar("Butler", onBack = { state.back() }) {
-            FullWindowMenu("Opens the folder of saved logs too", fullWindow) { close ->
+            FullWindowMenu("Also lets you open the saved logs folder", fullWindow) { close ->
                 DropdownMenuItem(
                     text = { Text("Send to player…") },
                     enabled = view?.header?.enabled == true,
                     onClick = { close(); sending = true },
                 )
                 DropdownMenuItem(
-                    text = { Text("Copy the log") },
+                    text = { Text("Copy log") },
                     enabled = (view?.logCount ?: 0u) > 0u,
                     onClick = {
                         close()
@@ -142,13 +142,13 @@ fun ButlerPage(state: ShellState, panel: ButlerPanel, fullWindow: () -> Unit) {
                         }
                     },
                 )
-                DropdownMenuItem(text = { Text("Save the log") }, enabled = (view?.logCount ?: 0u) > 0u, onClick = { close(); panel.act(ButlerAct.save_log) })
-                DropdownMenuItem(text = { Text("Clear the log") }, enabled = (view?.logCount ?: 0u) > 0u, onClick = { close(); panel.act(ButlerAct.clear_log) })
+                DropdownMenuItem(text = { Text("Save log") }, enabled = (view?.logCount ?: 0u) > 0u, onClick = { close(); panel.act(ButlerAct.save_log) })
+                DropdownMenuItem(text = { Text("Clear log") }, enabled = (view?.logCount ?: 0u) > 0u, onClick = { close(); panel.act(ButlerAct.clear_log) })
                 HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             }
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         // With the keyboard up (a setting's number or text) the header and segments step aside,
@@ -197,7 +197,7 @@ private fun Accounts(view: ButlerView, panel: ButlerPanel, modifier: Modifier) {
             if (view.accounts.isEmpty()) {
                 item {
                     Text(
-                        "No other accounts online. Accounts show up here once they log in to Turu, in another tab or without a window.",
+                        "No other accounts are online. Accounts appear here once logged in on another tab or in headless mode.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Turu.Muted,
                         modifier = Modifier.padding(16.dp),
@@ -211,7 +211,7 @@ private fun Accounts(view: ButlerView, panel: ButlerPanel, modifier: Modifier) {
             val n = view.accounts.size
             Text(
                 when {
-                    !view.header.enabled -> "Butler is off: turn on Enable Butler in Settings"
+                    !view.header.enabled -> "Butler is off. Turn on Enable Butler in Settings."
                     !view.summonAll.enabled -> view.summonAll.reason
                     else -> "$n other ${if (n == 1) "account" else "accounts"} online"
                 },
@@ -311,8 +311,8 @@ private fun LogLines(view: ButlerView, modifier: Modifier) {
         item {
             Text(
                 when {
-                    !view.logging -> "Debug logs is off in Settings: nothing is recorded."
-                    view.logCount > view.log.size.toUInt() -> "The newest ${view.log.size} of ${view.logCount} lines · Copy or Save in ⋮ for all"
+                    !view.logging -> "Debug logs are turned off in Settings, so nothing is being recorded."
+                    view.logCount > view.log.size.toUInt() -> "Showing newest ${view.log.size} of ${view.logCount} lines · Use ⋮ to copy or save all"
                     view.log.isEmpty() -> "Nothing logged yet."
                     else -> "${view.logCount} lines"
                 },
@@ -345,7 +345,7 @@ private fun SendDialog(view: ButlerView, panel: ButlerPanel, onClose: () -> Unit
         text = {
             Column {
                 Text(
-                    "This account and every available butler /goto the player.",
+                    "This account and all available butlers will /goto this player.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Turu.Muted,
                 )

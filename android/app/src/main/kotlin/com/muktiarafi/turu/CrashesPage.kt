@@ -170,14 +170,14 @@ fun CrashList(state: ShellState, panel: CrashesPanel, models: TabModels) {
     Box(Modifier.fillMaxSize()) {
         when {
             view == null -> Text(
-                if (models.tab?.api == null) "The tab is starting…" else "Reading the tab…",
+                if (models.tab?.api == null) "Starting tab…" else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
             view.reports.isEmpty() -> Column(Modifier.padding(horizontal = 16.dp, vertical = 20.dp)) {
                 Text("No crash reports", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
                 Text(
-                    "When Turu closes unexpectedly, the next start writes what happened here.",
+                    "If Turu closes unexpectedly, a crash report will appear here the next time you open it.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Turu.Muted,
                     modifier = Modifier.padding(top = 4.dp),
@@ -272,7 +272,7 @@ fun CrashReportPage(state: ShellState, panel: CrashesPanel, name: String) {
             }
             if (report?.cut == true) {
                 Text(
-                    "Long report: the start is shown and shared, the rest stays in the file.",
+                    "This report is long. Only the beginning is shown and shared, while the full report stays saved on your device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Turu.Muted,
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -290,12 +290,12 @@ fun CrashReportPage(state: ShellState, panel: CrashesPanel, name: String) {
             ) {
                 when {
                     row == null && panel.view != null -> Text(
-                        "This report is gone: it was deleted, or pushed out by newer ones.",
+                        "This report is no longer available. It was either deleted or replaced by newer reports.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Turu.Muted,
                         modifier = Modifier.padding(12.dp),
                     )
-                    report == null -> Text("Reading the report…", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
+                    report == null -> Text("Loading report…", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(12.dp))
                     else -> SelectionContainer {
                         val lines = report.text.lines()
                         LazyColumn(Modifier.fillMaxSize()) {

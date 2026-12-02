@@ -141,7 +141,7 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
         Ask::AddToGroup { group, usernames } => {
             let group = group.trim();
             if group.is_empty() {
-                return AccountsAnswer::failed("Name the group");
+                return AccountsAnswer::failed("Enter a group name");
             }
             for username in &usernames {
                 list.add_to_group(group, username);
@@ -169,7 +169,7 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
         } => {
             let username = username.trim().to_owned();
             if username.is_empty() {
-                return AccountsAnswer::failed("A username is needed");
+                return AccountsAnswer::failed("Enter a username");
             }
             let renamed = original
                 .as_deref()
@@ -221,7 +221,7 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
             if let Some(password) = password.filter(|p| !p.is_empty())
                 && let Err(e) = accounts::save_password(&username, &password)
             {
-                return AccountsAnswer::failed(format!("Couldn't keep the password: {e}"));
+                return AccountsAnswer::failed(format!("Couldn't save password: {e}"));
             }
             saved(&list)
         }
@@ -254,7 +254,7 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
 fn servers_view() -> ServersView {
     // The shell is every tab's window: a failure here must not take it down.
     let fetched = std::panic::catch_unwind(turu_bot::api::servers::fetch_list)
-        .unwrap_or_else(|_| Err("the server list couldn't be read".into()));
+        .unwrap_or_else(|_| Err("Couldn't load the server list".into()));
     match fetched {
         Ok(servers) => {
             let pings = Pings::global();

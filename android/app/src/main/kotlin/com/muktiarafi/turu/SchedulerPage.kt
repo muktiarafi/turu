@@ -145,7 +145,7 @@ fun SchedulerPage(state: ShellState, panel: SchedulerPanel, openOptions: () -> U
             FullWindowMenu("Load and save playlists anywhere on the device", fullWindow)
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         Row(
@@ -170,7 +170,7 @@ fun SchedulerPage(state: ShellState, panel: SchedulerPanel, openOptions: () -> U
                     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("The playlist is empty", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Add scripts from Search Scripts (Add to the queue) and they run here top to bottom, one after another.",
+                            "Add scripts from Search Scripts using Add to queue, and they will run here in order.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Turu.Muted,
                             textAlign = TextAlign.Center,
@@ -211,7 +211,7 @@ fun SchedulerPage(state: ShellState, panel: SchedulerPanel, openOptions: () -> U
             title = "Save playlist",
             initial = "playlist",
             confirm = "Save",
-            note = view?.playlists?.takeIf { it.isNotEmpty() }?.let { "A name already saved is replaced." },
+            note = view?.playlists?.takeIf { it.isNotEmpty() }?.let { "Using an existing name will overwrite that playlist." },
             onDismiss = { saving = false },
         ) { name -> saving = false; panel.act(SchedulerAct.save(name)) }
     }
@@ -222,7 +222,7 @@ fun SchedulerPage(state: ShellState, panel: SchedulerPanel, openOptions: () -> U
             text = {
                 val names = view?.playlists.orEmpty()
                 if (names.isEmpty()) {
-                    Text("No saved playlists yet. Save one, or load another file from the full window.", color = Turu.Muted)
+                    Text("No saved playlists yet. Save your current queue, or open Full window to load a file.", color = Turu.Muted)
                 } else {
                     LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         itemsIndexed(names) { _, name ->

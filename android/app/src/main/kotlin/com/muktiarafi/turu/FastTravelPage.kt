@@ -149,18 +149,18 @@ fun FastTravelPage(state: ShellState, panel: FastTravelPanel, fullWindow: () -> 
 
     Column(Modifier.fillMaxSize()) {
         PageBar("Fast Travel", onBack = { state.back() }) {
-            FullWindowMenu("The tiles and the form side by side", fullWindow) { close ->
+            FullWindowMenu("Saved places and editor side by side", fullWindow) { close ->
                 DropdownMenuItem(
                     text = { Text("Clear…", color = if (view?.destinations?.isNotEmpty() == true) Turu.Danger else Turu.Muted) },
                     enabled = view?.destinations?.isNotEmpty() == true,
                     onClick = { close(); clearing = true },
                 )
-                DropdownMenuItem(text = { Text("Read again") }, onClick = { close(); panel.act(FastTravelAct.open) })
+                DropdownMenuItem(text = { Text("Reload") }, onClick = { close(); panel.act(FastTravelAct.open) })
                 HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             }
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         // With the keyboard up the panel has room for one field: the one not typed in steps aside.
@@ -170,7 +170,7 @@ fun FastTravelPage(state: ShellState, panel: FastTravelPanel, fullWindow: () -> 
             onValueChange = { search = it },
             placeholder = { Text("Search name, map or cell") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
-            trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } },
+            trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } },
             singleLine = true,
             shape = MaterialTheme.shapes.medium,
             colors = fieldColors(),
@@ -186,7 +186,7 @@ fun FastTravelPage(state: ShellState, panel: FastTravelPanel, fullWindow: () -> 
             if (shown.isEmpty()) {
                 item {
                     Text(
-                        if (view.destinations.isEmpty()) "No destinations yet. Add one: Use where I am fills in the map, cell and pad you're in."
+                        if (view.destinations.isEmpty()) "No saved destinations yet. Tap Add, or use Use current location to fill in where you are now."
                         else "No destinations match \"$q\".",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Turu.Muted,
@@ -203,7 +203,7 @@ fun FastTravelPage(state: ShellState, panel: FastTravelPanel, fullWindow: () -> 
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             val note = panel.error?.let { it to Turu.Danger } ?: view.note?.let { it.text to it.tint.color() }
             Text(
-                note?.first ?: "${view.destinations.size} saved · a tap travels",
+                note?.first ?: "${view.destinations.size} saved · tap one to travel",
                 style = MaterialTheme.typography.bodySmall,
                 color = note?.second ?: Turu.Muted,
                 maxLines = 2,
@@ -223,7 +223,7 @@ fun FastTravelPage(state: ShellState, panel: FastTravelPanel, fullWindow: () -> 
         AlertDialog(
             onDismissRequest = { clearing = false },
             title = { Text("Clear Fast Travel?") },
-            text = { Text("Every saved destination goes. The defaults don't come back.") },
+            text = { Text("This removes all saved destinations. Default places won't be restored.") },
             confirmButton = { TextButton(onClick = { clearing = false; panel.act(FastTravelAct.clear) }) { Text("Clear", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { clearing = false }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -249,7 +249,7 @@ private fun PrivateRoom(view: FastTravelView, panel: FastTravelPanel, onFocus: (
         ) {
             Text("Private room")
             Text(
-                if (view.privateRoom) "Travels join this room number" else "Off: travels join the public room",
+                if (view.privateRoom) "Joins this private room number" else "Off: joins public rooms",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
             )
@@ -363,7 +363,7 @@ private fun FormPage(form: Form, view: FastTravelView, panel: FastTravelPanel, o
                 TextButton(onClick = { panel.act(FastTravelAct.get_current) }, modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp)) {
                     Icon(Icons.Rounded.Place, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Use where I am")
+                    Text("Use current location")
                 }
                 (panel.error ?: view.note?.takeIf { it.tint == com.muktiarafi.turu.models.Tint.DANGER }?.text)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Turu.Danger, modifier = Modifier.padding(horizontal = 16.dp))

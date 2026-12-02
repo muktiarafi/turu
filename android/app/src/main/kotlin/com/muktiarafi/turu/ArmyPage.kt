@@ -129,7 +129,7 @@ class ArmyPanel {
     }
 
     fun act(action: ArmyAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.army, action) { error = it }
     }
@@ -185,7 +185,7 @@ fun ArmyPage(
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Army Control is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Army Control will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -216,7 +216,7 @@ fun ArmyPage(
             if (view.rows.size < 2) {
                 item {
                     Text(
-                        "Open accounts in more tabs (Tabs > New tab) to command them together.",
+                        "Open more accounts in Tabs > New tab to control them together.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Turu.Muted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -261,7 +261,7 @@ fun ArmyPage(
                             Action("Stop Auto-Attack", enabled = any) { panel.send(ArmyCommand.stop_auto) },
                         ),
                     )
-                    Reason("Each client's equipped class; clients running a script are skipped.")
+                    Reason("Uses each client's equipped class. Clients running a script are skipped.")
                 }
             }
             item { Fold("Quest") { QuestForm(any) { id, reward -> panel.send(ArmyCommand.quest(id, reward)) } } }
@@ -317,9 +317,9 @@ fun ArmyPage(
         AlertDialog(
             onDismissRequest = { asking = null },
             title = { Text(question) },
-            text = { Text("No client is checked, so it goes to every one. Check rows to pick some.", color = Turu.Muted) },
+            text = { Text("No clients are selected, so this will apply to all of them. Select specific rows to target only those.", color = Turu.Muted) },
             confirmButton = {
-                TextButton(onClick = { asking = null; send() }) { Text("Yes, all", color = Turu.Danger) }
+                TextButton(onClick = { asking = null; send() }) { Text("Apply to all", color = Turu.Danger) }
             },
             dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -328,7 +328,7 @@ fun ArmyPage(
     if (history) {
         AlertDialog(
             onDismissRequest = { history = false },
-            title = { Text("Outcomes") },
+            title = { Text("Results") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 280.dp)) {
                     items(view?.results.orEmpty().reversed()) { line ->
@@ -524,11 +524,11 @@ private fun ClientRow(row: ArmyRow, panel: ArmyPanel, shown: Boolean, select: (I
 @Composable
 fun ArmyTarget(targets: List<ArmyRow>, everyone: Boolean) {
     val text = when {
-        targets.isEmpty() -> "No client to send to"
-        everyone && targets.size == 1 -> "To the only client"
-        everyone -> "To all ${targets.size} clients · check rows to pick"
-        targets.size <= 3 -> "To ${targets.joinToString(", ") { it.label }}"
-        else -> "To the ${targets.size} selected"
+        targets.isEmpty() -> "No clients available"
+        everyone && targets.size == 1 -> "Applies to 1 client"
+        everyone -> "Applies to all ${targets.size} clients · select rows to filter"
+        targets.size <= 3 -> "Applies to ${targets.joinToString(", ") { it.label }}"
+        else -> "Applies to ${targets.size} selected clients"
     }
     Text(
         text,
@@ -668,7 +668,7 @@ private fun QuestForm(any: Boolean, accept: (Long, Long?) -> Unit) {
 /** The last outcome (or the error sending it), on one line, with the earlier ones a tap away. */
 @Composable
 private fun Outcome(error: String?, last: String?, history: () -> Unit) {
-    val text = error ?: last ?: "Outcomes show here"
+    val text = error ?: last ?: "Command results will appear here"
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

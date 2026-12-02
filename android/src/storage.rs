@@ -62,7 +62,7 @@ impl SecretStore for KeystoreStore {
             let password = env.new_string(password)?;
             Storage::save_password(env, &name, &password)
         })
-        .map_err(|e| format!("couldn't save the password in the Android Keystore: {e}"))
+        .map_err(|e| format!("couldn't save the password securely: {e}"))
     }
 
     fn get(&self, username: &str) -> Result<Option<String>, String> {
@@ -71,7 +71,7 @@ impl SecretStore for KeystoreStore {
             let password = Storage::password(env, &name)?;
             optional_string(env, password.into())
         })
-        .map_err(|e| format!("couldn't read the password from the Android Keystore: {e}"))
+        .map_err(|e| format!("couldn't read the saved password: {e}"))
     }
 
     fn delete(&self, username: &str) -> Result<(), String> {

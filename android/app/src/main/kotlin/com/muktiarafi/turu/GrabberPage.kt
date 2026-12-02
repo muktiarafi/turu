@@ -131,7 +131,7 @@ class GrabberPanel {
     }
 
     fun act(action: GrabberAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.grabber, action) { error = it }
     }
@@ -143,7 +143,7 @@ class GrabberPanel {
     fun run(label: String) = act(GrabberAct.run(kind = null, label = label, positions = positions(), revision = revision()))
 
     fun copy(context: Context) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         val copy = GrabberAct.copy(kind = null, positions = positions(), revision = revision())
         client.act(Api.grabber, copy, CopiedText.serializer(), { copied ->
@@ -175,7 +175,7 @@ fun GrabberPage(state: ShellState, panel: GrabberPanel, fullWindow: () -> Unit) 
     Column(Modifier.fillMaxSize()) {
         val context = LocalContext.current
         PageBar("Grabber", onBack = { state.back() }) {
-            FullWindowMenu("The list beside its details, and Export to a file", fullWindow) { close ->
+            FullWindowMenu("Side-by-side details and export to a file", fullWindow) { close ->
                 val n = panel.checked.size
                 val can = view != null && view.grabbed > 0u && !view.busy
                 DropdownMenuItem(
@@ -189,7 +189,7 @@ fun GrabberPage(state: ShellState, panel: GrabberPanel, fullWindow: () -> Unit) 
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. The Grabber is back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Grabber will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -237,7 +237,7 @@ fun GrabberPage(state: ShellState, panel: GrabberPanel, fullWindow: () -> Unit) 
                         placeholder = { Text("Search ${view.kind.lowercase()}") },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Turu.Muted) },
                         trailingIcon = if (search.isNotEmpty()) {
-                            { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                            { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
                         } else {
                             null
                         },
@@ -253,9 +253,9 @@ fun GrabberPage(state: ShellState, panel: GrabberPanel, fullWindow: () -> Unit) 
                 item(key = "empty") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         val (title, about) = when {
-                            view.busy && view.grabbed == 0u -> "Grabbing…" to "Reading ${view.kind.lowercase()} from the game."
-                            view.grabbed == 0u -> "Nothing grabbed yet" to "Grab reads ${view.kind.lowercase()} from the game as it is now."
-                            else -> "Nothing matches" to "Search by part of a name or an ID."
+                            view.busy && view.grabbed == 0u -> "Grabbing…" to "Loading ${view.kind.lowercase()} from the game…"
+                            view.grabbed == 0u -> "Nothing grabbed yet" to "Tap Grab to load your current ${view.kind.lowercase()} from the game."
+                            else -> "Nothing matches" to "Search by name or ID."
                         }
                         Text(title, style = MaterialTheme.typography.bodyLarge)
                         Text(about, style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(top = 2.dp))
@@ -324,7 +324,7 @@ private fun Foot(view: GrabberView, panel: GrabberPanel) {
     // Why buttons are off, as a disabled button can't say: a fight waits for the script, or
     // nothing is checked (VibeSkua answers "No quests found/selected." after the tap).
     val reason = shown.firstOrNull { !it.control.enabled && it.control.reason != "Busy" }?.control?.reason
-        ?: if (count == 0 && view.grabbed > 0u && shown.any { it.label !in WITHOUT_ROWS }) "Check ${view.kind.lowercase()} in the list to use these" else null
+        ?: if (count == 0 && view.grabbed > 0u && shown.any { it.label !in WITHOUT_ROWS }) "Select ${view.kind.lowercase()} in the list to use these actions" else null
     HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
     val status = panel.error ?: view.message ?: if (count > 0) "$count checked" else reason
     if (status != null || view.busy) {

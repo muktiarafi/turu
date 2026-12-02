@@ -419,7 +419,7 @@ private fun statusLine(tab: ShellTab): String {
     return when {
         tab.down != null -> "Starting…"
         tab.held != null -> "Closed for memory"
-        tab.waits != null -> "Waits for you: ${tab.waits}"
+        tab.waits != null -> "Waiting for you: ${tab.waits}"
         tab.dropped -> "Disconnected"
         tab.game == "relogging" -> "Logging back in…"
         tab.game == "logged_out" -> if (tab.account) "Not logged in" else "At the login screen"
@@ -561,7 +561,7 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
         if (tabs.full && tabs.raisable) {
             Text(
-                "${tabs.tabs.size} ${if (tabs.tabs.size == 1) "tab is" else "tabs are"} open, as many as your Tab Limit allows. Close one, or raise the limit.",
+                "You've reached your Tab Limit (${tabs.tabs.size}). Close a tab or raise the limit.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Turu.Muted,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -614,9 +614,9 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
             text = {
                 Text(
                     if (tab.busy) {
-                        "Its script is running. Closing the tab stops it and logs ${tab.label} out."
+                        "A script is running on this tab. Closing it will stop the script and log ${tab.label} out."
                     } else {
-                        "${tab.label} is logged in. Closing the tab logs them out."
+                        "${tab.label} is logged in. Closing this tab will log them out."
                     },
                 )
             },
@@ -649,7 +649,7 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
             if (accounts.loaded && listed.isEmpty()) {
                 item {
                     Text(
-                        "No saved accounts. Add one in Accounts, or log in by hand.",
+                        "No saved accounts yet. Add one in Accounts, or open a blank tab to log in manually.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Turu.Muted,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -688,7 +688,7 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Rounded.Person, contentDescription = null, tint = Turu.Muted) }
             },
-            supportingContent = { Text("Log in by hand", color = Turu.Muted) },
+            supportingContent = { Text("Log in manually", color = Turu.Muted) },
         ) { Text("Blank tab") }
     }
 }

@@ -89,14 +89,14 @@ class StatsPanel {
     }
 
     fun act(action: StatsAct) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.stats, action) { error = it }
     }
 
     /** Export: `exported` gets the CSV, when there is any. */
     fun export(exported: (String) -> Unit) {
-        val client = client ?: run { error = "The tab isn't answering: it's starting again"; return }
+        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
         error = null
         client.act(Api.stats, StatsAct.export, StatsCsv.serializer(), { it.csv?.takeIf(String::isNotEmpty)?.let(exported) }) { error = it }
     }
@@ -141,7 +141,7 @@ fun StatsPage(state: ShellState, panel: StatsPanel, fullWindow: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         PageBar("Stats", onBack = { state.back() }) {
-            FullWindowMenu("The history as a table, sorted by any column", fullWindow) { close ->
+            FullWindowMenu("Sortable rate history table", fullWindow) { close ->
                 DropdownMenuItem(text = { Text("Reset…") }, onClick = { close(); resetting = true })
                 HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             }
@@ -149,7 +149,7 @@ fun StatsPage(state: ShellState, panel: StatsPanel, fullWindow: () -> Unit) {
         if (view == null) {
             val down = state.tabs.active?.down != null || state.tabs.active?.api == null
             Text(
-                if (down) "This tab is starting again. Its stats are back with it." else "Reading the tab…",
+                if (down) "This tab is restarting. Stats will be right back." else "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )
@@ -217,7 +217,7 @@ fun StatsPage(state: ShellState, panel: StatsPanel, fullWindow: () -> Unit) {
                         Text(" ${view.history.size}", style = MaterialTheme.typography.labelLarge.tabular(), color = Turu.Muted)
                     }
                     Text(
-                        "Save a checkpoint of the current rates to compare runs. Rates are in the unit shown when saved.",
+                        "Save a snapshot of your current farming rates to compare runs later.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Turu.Muted,
                     )
@@ -230,7 +230,7 @@ fun StatsPage(state: ShellState, panel: StatsPanel, fullWindow: () -> Unit) {
                         }
                     }
                     if (view.history.isEmpty()) {
-                        Text("No snapshots yet. Save one to start a history.", style = MaterialTheme.typography.bodyMedium, color = Turu.Muted, modifier = Modifier.padding(vertical = 8.dp))
+                        Text("No snapshots yet. Tap Save to record your current rates.", style = MaterialTheme.typography.bodyMedium, color = Turu.Muted, modifier = Modifier.padding(vertical = 8.dp))
                     }
                 }
                 items(view.history) { Snapshot(it) }
@@ -247,8 +247,8 @@ fun StatsPage(state: ShellState, panel: StatsPanel, fullWindow: () -> Unit) {
     if (resetting) {
         AlertDialog(
             onDismissRequest = { resetting = false },
-            title = { Text("Reset the stats?") },
-            text = { Text("The counters and the session's rates start over. The rate history stays.", color = Turu.Muted) },
+            title = { Text("Reset stats?") },
+            text = { Text("Resets your current counters and session rates. Saved rate history will be kept.", color = Turu.Muted) },
             confirmButton = { TextButton(onClick = { resetting = false; panel.act(StatsAct.reset) }) { Text("Reset") } },
             dismissButton = { TextButton(onClick = { resetting = false }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -257,8 +257,8 @@ fun StatsPage(state: ShellState, panel: StatsPanel, fullWindow: () -> Unit) {
     if (clearing) {
         AlertDialog(
             onDismissRequest = { clearing = false },
-            title = { Text("Clear the rate history?") },
-            text = { Text("Every saved snapshot goes, for every client. It can't be undone.", color = Turu.Muted) },
+            title = { Text("Clear rate history?") },
+            text = { Text("Deletes all saved rate snapshots across all clients. This can't be undone.", color = Turu.Muted) },
             confirmButton = { TextButton(onClick = { clearing = false; panel.act(StatsAct.clear) }) { Text("Clear", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { clearing = false }) { Text("Cancel") } },
             containerColor = Turu.Card,

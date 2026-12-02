@@ -118,10 +118,10 @@ fun AppOptionsPage(state: ShellState, options: AppOptionsPanel, fullWindow: () -
     var refused by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         PageBar("Application Options", onBack = { state.back() }) {
-            FullWindowMenu("The Web Monitor's links, QR code and keys", fullWindow)
+            FullWindowMenu("Web Monitor links, QR code, and keys", fullWindow)
         }
         if (view == null) {
-            Text("Reading the tab…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
+            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
         OutlinedTextField(
@@ -130,7 +130,7 @@ fun AppOptionsPage(state: ShellState, options: AppOptionsPanel, fullWindow: () -
             placeholder = { Text("Search application options") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = if (search.isNotEmpty()) {
-                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear the search") } }
+                { IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
             } else {
                 null
             },
@@ -197,8 +197,8 @@ fun AppOptionsPage(state: ShellState, options: AppOptionsPanel, fullWindow: () -
     clearing?.let { o ->
         AlertDialog(
             onDismissRequest = { clearing = null },
-            title = { Text("Clear the Flash cache?") },
-            text = { Text("The game's saved data goes, such as the remembered login. Restart Turu afterwards.") },
+            title = { Text("Clear Flash cache?") },
+            text = { Text("This deletes saved game data, including remembered logins. Restart Turu afterward.") },
             confirmButton = { TextButton(onClick = { clearing = null; options.run(o) }) { Text("Clear", color = Turu.Danger) } },
             dismissButton = { TextButton(onClick = { clearing = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
@@ -234,9 +234,9 @@ internal fun tabLimitWarning(tabs: Long, gb: Int): String {
     // In tenths of a GB: 200 MB a tab at least, 400 at most.
     val gbs = { tenths: Long -> if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}" }
     val need = "${gbs(tabs * 2)} to ${gbs(tabs * 4)} GB"
-    val phone = if (gb > 0) " of this phone's $gb GB, which Android and your other apps share too" else ""
-    return "Each tab takes 200 to 400 MB, so $tabs need about $need$phone. " +
-        "When memory runs short, Android closes tabs; each comes back, logs in and starts its script again."
+    val phone = if (gb > 0) " of your device's $gb GB RAM (shared with Android and other apps)" else ""
+    return "Each tab uses about 200 to 400 MB, so $tabs tabs need roughly $need$phone. " +
+        "If your device runs low on memory, Android may close tabs. Turu will automatically reopen them, log back in, and restart their scripts."
 }
 
 /** This phone's memory in whole GB, as sold (0 when unknown). */

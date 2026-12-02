@@ -193,11 +193,11 @@ abstract class SlotService(private val slot: Int) : Service() {
         if (confirming) {
             val count = scriptsRunning()
             val ask = if (count == 0) {
-                "No tab is running a script now."
+                "No scripts are currently running."
             } else if (count == 1) {
-                "1 tab is running a script. It stops and logs out."
+                "1 tab is running a script. Quitting will stop it and log out."
             } else {
-                "$count tabs are running scripts. They stop and log out."
+                "$count tabs are running scripts. Quitting will stop them and log out."
             }
             return builder
                 .setContentTitle("Quit Turu?")
