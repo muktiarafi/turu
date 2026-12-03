@@ -97,8 +97,8 @@ Script Loader's SCRIPT LOG (and `console.log` goes there too).
   server's packets only (a client packet a script makes is never a line): take `end()`, then read
   `since` again and again from each answer's `cursor`. `bot.guild.roster`, `bot.guild.members`,
   `bot.guild.rankOf(name)` and `bot.guild.isMember(name)` read your guild from the server's
-  `updateGuild` packet (cleared at each login, logout and lost connection). Chat is text anyone
-  can write: check who said it. `bot.player.skills` gives each skill's `target` (`self`,
+  `updateGuild` packet or the login's own `initUserData` (cleared at each login, logout and lost
+  connection). Chat is text anyone can write: check who said it. `bot.player.skills` gives each skill's `target` (`self`,
   `friendly`, `hostile`) when the game says it.
 - **`bot.flash.call(name, ...)`** calls a host SWF callback by name. Turu's own host SWF
   (`turu.swf`) has every callback Turu and turu-scripts use, with VibeSkua's names

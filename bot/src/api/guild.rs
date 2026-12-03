@@ -1,5 +1,6 @@
 //! `bot.guild`: this character's guild and its members (`crate::guild`), from the server's
-//! `updateGuild` packet, so a script can tell a guild member from a stranger.
+//! `updateGuild` packet (or its login's own `initUserData`), so a script can tell a guild member
+//! from a stranger.
 
 use super::{Args, ok};
 use crate::Bot;

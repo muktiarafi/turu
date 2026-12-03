@@ -431,6 +431,8 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
                 part(2)
             ));
             bot.state.lock().intentional_logout = true;
+            // The session ends here: its socket's close mustn't leave it to be resumed.
+            bot.guild.end_session();
             crate::api::servers::cancel_relogin(bot);
             crate::script::stop(bot);
         }

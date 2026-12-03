@@ -1,8 +1,9 @@
 //! The guild roster (`turu_bot::guild`, docs/PROPOSAL of turu-guild, G0) and saying things in
 //! the game's chat (`send.chat`, `send.whisper`):
 //!
-//! * The roster comes from the server's socket only (`updateGuild`), never the host SWF's `pext`;
-//!   a new login, a logout, a lost connection and a closed socket clear it.
+//! * The roster comes from the server's socket only (the login's own `initUserData`, then
+//!   `updateGuild`), never the host SWF's `pext`; a new login, a logout, a lost connection and a
+//!   closed socket clear it.
 //! * `GET /guild` serves it to the full token, never the agent's; `/events` sends a `guild`
 //!   frame at the start and on each change, on the user's streams only.
 //! * `send.chat` and `send.whisper` escape and split the text; the agent calls them only with
@@ -239,7 +240,7 @@ fn the_roster_comes_from_the_socket_and_ends_with_the_session() {
     assert_eq!(typed.members.len(), 2);
 
     // Each way a session ends or begins clears it.
-    let ends: [SessionEnd; 4] = [
+    let ends: [SessionEnd; 5] = [
         (
             "login",
             Box::new(|| said(bot, "%xt%loginResponse%-1%true%1%Questwalker%")),
@@ -253,6 +254,15 @@ fn the_roster_comes_from_the_socket_and_ends_with_the_session() {
             }),
         ),
         ("logout", Box::new(|| bot.events.emit(BotEvent::Logout))),
+        (
+            // Logout or Change Server in the game: then its socket's close resumes nothing.
+            "in-game exit",
+            Box::new(|| {
+                bot.on_socket(3, Direction::Sent, b"%xt%zm%eLO%1%\0");
+                bot.on_socket_closed(3);
+                said_on(bot, 7, &dawnwatch());
+            }),
+        ),
         (
             "lost connection",
             Box::new(|| bot.events.emit(BotEvent::ConnectionLost)),
@@ -280,6 +290,16 @@ fn the_roster_comes_from_the_socket_and_ends_with_the_session() {
     assert!(bot.guild.roster().received, "another socket's close");
     bot.on_socket_closed(4);
     assert!(!bot.guild.roster().received, "the session's own socket");
+    // The client carries the session on over a new socket, with no new login.
+    said_on(bot, 4, &dawnwatch());
+    assert!(!bot.guild.roster().received, "the closed socket's");
+    said_on(bot, 6, &dawnwatch());
+    assert!(
+        bot.guild.roster().received,
+        "a reconnect's socket resumes the session"
+    );
+    bot.on_socket_closed(6);
+    assert!(!bot.guild.roster().received, "the resumed session's socket");
 
     // A failed login starts no session: its socket's roster isn't taken.
     said_on(bot, 5, "%xt%loginResponse%-1%false%-1%%Invalid login%");
@@ -294,6 +314,82 @@ fn the_roster_comes_from_the_socket_and_ends_with_the_session() {
     );
     said(bot, LOGIN);
     said(bot, &update_guild(&Value::Null));
+    let (_, reply) = request(&turu.base, FULL, "GET", "/guild", None);
+    assert_eq!(
+        (&reply["received"], &reply["guild"]),
+        (&json!(true), &Value::Null)
+    );
+}
+
+/// The server's `initUserData` for user `uid`, its record holding `guild` (when not null).
+fn init_user_data(uid: i64, guild: Value) -> String {
+    let mut data = json!({"strUsername": "Questwalker", "intLevel": 100});
+    if !guild.is_null() {
+        data["guild"] = guild;
+    }
+    json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "initUserData", "uid": uid,
+        "strFrame": "Enter", "strPad": "Spawn", "data": data}}})
+    .to_string()
+}
+
+#[test]
+fn the_logins_own_record_fills_the_roster_before_any_update_guild() {
+    let turu = start();
+    let bot = &turu.bot;
+    let roster = json!({"Name": "Dawnwatch", "ul": [
+        {"userName": "Moonfarer", "Rank": 3, "Server": "Yorumi"},
+        {"userName": "Lumenward", "Rank": 2, "Server": "Offline"},
+    ]});
+    // Before any login, whose record is whose isn't known.
+    said(bot, &init_user_data(18290, roster.clone()));
+    assert!(!bot.guild.roster().received, "no login seen");
+
+    said(bot, "%xt%loginResponse%-1%true%18290%Questwalker%Welcome!%");
+    // Another player in the room: their guild's name only, and never a roster.
+    said(
+        bot,
+        &init_user_data(12190, json!({"Name": "Lord Of Order"})),
+    );
+    said(bot, &init_user_data(12191, roster.clone()));
+    // The same id on another socket (an old session's) isn't this one's.
+    said_on(bot, 9, &init_user_data(18290, roster.clone()));
+    assert!(!bot.guild.roster().received);
+
+    // A script's client packet reaches the client as a `pext`, never the roster.
+    let pext = json!({"params": {"type": "json", "dataObj": serde_json::from_str::<Value>(
+        &init_user_data(18290, roster.clone())).unwrap()["b"]["o"]}});
+    bot.on_flash_call("pext", vec![json!(pext.to_string())]);
+    assert!(!bot.guild.roster().received, "a pext");
+
+    // The room's records together (`initUserDatas`), the own one among them.
+    let many = json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "initUserDatas", "a": [
+        {"uid": 12190, "data": {"strUsername": "Astra", "guild": {"Name": "Lord Of Order"}}},
+        {"uid": 18290, "data": {"strUsername": "Questwalker", "guild": roster.clone()}},
+    ]}}});
+    said(bot, &many.to_string());
+    let (_, reply) = request(&turu.base, FULL, "GET", "/guild", None);
+    assert_eq!(reply["received"], true, "{reply}");
+    assert_eq!(reply["guild"], "Dawnwatch");
+    assert_eq!(
+        reply["members"],
+        json!([
+            {"name": "Moonfarer", "rank": 3, "server": "Yorumi"},
+            {"name": "Lumenward", "rank": 2, "server": "Offline"},
+        ])
+    );
+    // A later `updateGuild` replaces it whole.
+    said(
+        bot,
+        &update_guild(&json!({"Name": "Dawnwatch", "ul": [{"userName": "Astra", "Rank": 1}]})),
+    );
+    assert_eq!(bot.guild.roster().guild.unwrap().members[0].name, "Astra");
+
+    // A relogin clears it, and only the new session's id fills it again; the record of a
+    // character in no guild says so.
+    said(bot, "%xt%loginResponse%-1%true%18291%Questwalker%Welcome!%");
+    said(bot, &init_user_data(18290, roster));
+    assert!(!bot.guild.roster().received, "the last session's id");
+    said(bot, &init_user_data(18291, Value::Null));
     let (_, reply) = request(&turu.base, FULL, "GET", "/guild", None);
     assert_eq!(
         (&reply["received"], &reply["guild"]),

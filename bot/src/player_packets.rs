@@ -107,8 +107,15 @@ impl Bot {
     pub fn on_socket(self: &Arc<Self>, socket: u64, direction: Direction, data: &[u8]) {
         let tape = self.flash.tape.get();
         for message in self.socket_buffers.messages(socket, direction, data) {
+            // How the client carries a session on after its socket closed (`crate::guild`): the
+            // first 24 packets on up to 4 new sockets for a minute, by name only.
+            let resuming = self.guild.resuming(socket);
             match direction {
                 Direction::Sent => {
+                    if resuming {
+                        let name = crate::guild::packet_name(&message);
+                        tracing::info!(target: "turu_guild", "after the close, socket {socket} sent: {name}");
+                    }
                     if let Some(tape) = &tape {
                         // A sent message never opens the recording.
                         tape.socket(socket, true, &message);
@@ -121,6 +128,10 @@ impl Bot {
                     // The server compresses its longer messages (`Z`, zlib in Base64): a
                     // monster's drops, `moveToArea`, `getQuests`, ...; the client unpacks them.
                     let message = crate::capture::unpack(&message).unwrap_or(message);
+                    if resuming {
+                        let name = crate::guild::packet_name(&message);
+                        tracing::info!(target: "turu_guild", "after the close, socket {socket} received: {name}");
+                    }
                     if let Some(tape) = &tape
                         && tape.socket(socket, false, &message)
                     {
@@ -130,10 +141,19 @@ impl Bot {
                     // guild roster is gone either way (`crate::guild`).
                     if let Some(rest) = message.strip_prefix("%xt%loginResponse%") {
                         let succeeded = rest.split('%').nth(1) == Some("true");
-                        self.guild.login(socket, succeeded);
+                        let me = crate::guild::login_user_id(rest);
+                        self.guild.login(socket, succeeded, me);
                     }
                     if let Some(guild) = crate::guild::from_message(&message) {
                         self.guild.set(socket, guild);
+                    }
+                    // The login's own `initUserData` holds the roster first (`crate::guild`).
+                    // The text check first: no lock for a message that can't be one.
+                    if crate::guild::may_be_user_data(&message)
+                        && let Some(me) = self.guild.awaiting_own(socket)
+                        && let Some(guild) = crate::guild::own_user_data(&message, me)
+                    {
+                        self.guild.set_own(socket, me, guild);
                     }
                     // Chat from the server's socket only: never the host SWF's `pext`.
                     if let Some(heard) = crate::chat::from_message(&message) {
@@ -155,7 +175,8 @@ impl Bot {
     /// A socket of the game's closed.
     pub fn on_socket_closed(&self, socket: u64) {
         self.socket_buffers.closed(socket);
-        // The session's socket: its guild roster ends with it.
+        // The session's socket: its guild roster goes with it, until a new socket resumes the
+        // session or something ends it (`crate::guild`).
         self.guild.socket_closed(socket);
     }
 }

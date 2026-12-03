@@ -71,7 +71,8 @@ pub struct ChatRead {
     pub gap: Option<ChatGap>,
 }
 
-/// One member of the guild, as the server's `updateGuild` names them.
+/// One member of the guild, as the server's roster names them (`updateGuild`, or the login's own
+/// `initUserData`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GuildMember {
@@ -89,7 +90,7 @@ pub struct GuildMember {
 pub struct GuildRoster {
     /// False on a host without the player's packets, which never hears the roster.
     pub available: bool,
-    /// The server sent the roster this session (`updateGuild`); until then `guild` is `None`
+    /// The server sent the roster this session (the login's own `initUserData`, or `updateGuild`); until then `guild` is `None`
     /// because nothing is known, not because there's no guild.
     pub received: bool,
     /// The guild's name; `None` in no guild (or before `received`).
