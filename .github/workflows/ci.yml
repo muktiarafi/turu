@@ -140,6 +140,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: x86_64-pc-windows-msvc
 
       # Ruffle compiles its Flash classes (playerglobal) with asc.jar.
       - uses: actions/setup-java@v5
@@ -214,6 +215,12 @@ jobs:
           cargo clippy --locked -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu \
             -p turu_api_types -p turu_mcp --all-targets \
             --no-default-features --features "$FEATURES" -- -D warnings -A clippy::redundant_clone
+
+      # wgpu's DX12 backend (Ruffle's patched wgpu-hal) builds only for Windows, which nothing
+      # else here compiles: until now only the nightly's Windows build found its breaks. The
+      # renderer is pure Rust, so it checks for Windows from Linux (the app's C libraries don't).
+      - name: Check the renderer for Windows
+        run: cargo check --locked -p ruffle_render_wgpu --target x86_64-pc-windows-msvc
 
   # turu_android is empty off Android, so the Clippy job above never sees it: checked here for
   # arm64 with the NDK, its path dependencies (the engine, the frontend, Ruffle's crates) with it.
