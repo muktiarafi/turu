@@ -24,6 +24,9 @@ import com.muktiarafi.turu.models.TabRequest
 class ShellScreens(private val activity: TuruActivity) {
     val state = ShellState()
 
+    /** Turu's memory and CPU, for the Tabs page's line and Usage (read while the activity lives). */
+    val usage = UsageMonitor(activity, askSlots = { activity.shell?.askUsage() }, askHour = { activity.shell?.askUsageHour() }).also { it.start() }
+
     /** The tab on screen's view models, read for the rail and its pages. */
     private val models = TabModels()
 
@@ -38,6 +41,7 @@ class ShellScreens(private val activity: TuruActivity) {
         close = { id -> activity.shell?.asShown(TabRequest.close_tab(id.toUInt())) },
         startAgain = { id -> activity.shell?.toSlot(id, SlotMessage.start_again) },
         blank = { activity.shell?.asShown(TabRequest.open_tab) },
+        usage = usage,
         accounts = AccountsPanel { actions -> activity.shell?.actions(actions) },
         scripts = scripts,
         window = ::openWindow,
@@ -139,6 +143,7 @@ class ShellScreens(private val activity: TuruActivity) {
     /** The shell's tab list (`slots::NativeTabs`), on the main thread. */
     fun tabs(tabs: NativeTabs) {
         state.tabs = ShellTabs.from(tabs)
+        usage.tabs(state.tabs.tabs)
         models.follow(state.tabs.active)
         updateRail()
         // A tab opened or closed: where each account plays changed.

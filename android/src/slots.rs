@@ -13,6 +13,7 @@ use jni::{Env, EnvUnowned, JavaVM};
 use ndk::native_window::NativeWindow;
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use turu_bot::accounts::SecretStore;
@@ -357,6 +358,33 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeFromShell<'local>(
                 }
                 // The tab list's Start again, for a slot held after kills for memory.
                 Ok(ToClient::StartAgain) => crate::memory_kills::start_again(),
+                // The shell's Usage: this process's own reading (`/proc/self` reads in any
+                // build, where another process's `smaps_rollup` may be closed), off the
+                // service's main thread: `smaps_rollup` walks every mapping, longer the more the
+                // tab holds.
+                Ok(ToClient::Usage) => {
+                    // One read at a time: a slow one (a big heap under memory pressure) skips
+                    // the asks that come meanwhile rather than piling up threads.
+                    static READING: AtomicBool = AtomicBool::new(false);
+                    if !READING.swap(true, Ordering::AcqRel) {
+                        let spawned =
+                            std::thread::Builder::new()
+                                .name("Turu Usage".into())
+                                .spawn(|| {
+                                    let usage = turu_frontend::process_memory::usage_now();
+                                    READING.store(false, Ordering::Release);
+                                    to_shell(ToShell::Usage { usage });
+                                });
+                        if let Err(e) = spawned {
+                            READING.store(false, Ordering::Release);
+                            tracing::warn!("Slot {:?}: couldn't read its usage: {e}", slot());
+                        }
+                    }
+                }
+                // The shell's Usage: this tab's last hour, as its memory log kept it.
+                Ok(ToClient::UsageHour) => to_shell(ToShell::UsageHour {
+                    minutes: turu_frontend::process_memory::usage_hour(),
+                }),
                 // The display's refresh rate, from the shell's activity.
                 Ok(ToClient::RefreshRate { millihertz }) => {
                     crate::ui::set_refresh_millihertz(millihertz)

@@ -64,6 +64,56 @@ impl Reading {
     }
 }
 
+/// This process's memory and CPU time so far, for the shell's Usage (`ToClient::Usage`): two
+/// small files, without [`Reading::now`]'s count of every mapping. What can't be read is `None`,
+/// so the tab still answers.
+pub fn usage_now() -> crate::shell::ProcessUsage {
+    crate::shell::ProcessUsage {
+        pss: std::fs::read_to_string("/proc/self/smaps_rollup")
+            .ok()
+            .and_then(|text| field_kb(&text, "Pss:")),
+        cpu_ms: std::fs::read_to_string("/proc/self/stat")
+            .ok()
+            .and_then(|text| parse_cpu_time(&text))
+            .map(|time| time.as_millis() as u64),
+    }
+}
+
+/// The minutes a tab keeps for Usage's last hour.
+pub const USAGE_MINUTES: usize = 60;
+
+/// A tab's last hour for Usage: the memory log's reading each minute, the newest
+/// [`USAGE_MINUTES`] kept.
+#[derive(Debug, Default)]
+pub struct MinuteRing(std::collections::VecDeque<crate::shell::UsageMinute>);
+
+impl MinuteRing {
+    pub fn push(&mut self, minute: crate::shell::UsageMinute) {
+        self.0.push_back(minute);
+        while self.0.len() > USAGE_MINUTES {
+            self.0.pop_front();
+        }
+    }
+
+    /// Oldest first.
+    pub fn minutes(&self) -> Vec<crate::shell::UsageMinute> {
+        self.0.iter().copied().collect()
+    }
+}
+
+/// This process's last hour ([`record_minute`], [`usage_hour`]).
+static HOUR: std::sync::Mutex<MinuteRing> = std::sync::Mutex::new(MinuteRing(std::collections::VecDeque::new()));
+
+/// Keeps a minute's reading for Usage's last hour (the memory log, every minute).
+pub fn record_minute(minute: crate::shell::UsageMinute) {
+    HOUR.lock().unwrap_or_else(|e| e.into_inner()).push(minute);
+}
+
+/// This process's last hour, oldest first (`ToClient::UsageHour`).
+pub fn usage_hour() -> Vec<crate::shell::UsageMinute> {
+    HOUR.lock().unwrap_or_else(|e| e.into_inner()).minutes()
+}
+
 /// The share of one core `now` used since `before`, `elapsed` apart, in percent (above 100 when
 /// several threads are busy); `None` without both CPU times.
 pub fn cpu_percent(before: &Reading, now: &Reading, elapsed: Duration) -> Option<f64> {
@@ -324,6 +374,22 @@ mod tests {
         assert!((percent - 15.0).abs() < 1e-9);
         assert_eq!(cpu_percent(&Reading::default(), &at(19), Duration::from_secs(60)), None);
         assert_eq!(cpu_percent(&at(10), &at(19), Duration::ZERO), None);
+    }
+
+    #[test]
+    fn the_hour_keeps_the_newest_sixty_minutes() {
+        let mut ring = MinuteRing::default();
+        for minute in 0..65 {
+            ring.push(crate::shell::UsageMinute {
+                at_ms: minute * 60_000,
+                pss: Some(minute),
+                cpu_ms: None,
+            });
+        }
+        let kept = ring.minutes();
+        assert_eq!(kept.len(), USAGE_MINUTES);
+        assert_eq!(kept.first().map(|m| m.at_ms), Some(5 * 60_000));
+        assert_eq!(kept.last().map(|m| m.at_ms), Some(64 * 60_000));
     }
 
     #[test]

@@ -86,6 +86,8 @@ class TabActions(
     val startAgain: (Int) -> Unit,
     /** A new tab at the game's login screen. */
     val blank: () -> Unit,
+    /** Turu's memory and CPU (the Tabs page's line, Usage). */
+    val usage: UsageMonitor,
     val accounts: AccountsPanel,
     val scripts: ScriptsPanel,
     /** One of the slot's egui windows, by its key (`Windows::open`). */
@@ -127,7 +129,7 @@ class TabActions(
 private val PanelWidth = 320.dp
 
 /** Pages whose rows need more room than a list of tabs. */
-private val widePages = setOf(Page.More, Page.Search, Page.GameOptions, Page.AppOptions, Page.CoreBots, Page.Scheduler, Page.Army, Page.Notifications, Page.Stats, Page.CurrentDrops, Page.Skills, Page.Loadouts, Page.FastTravel, Page.Butler, Page.Cosmetics, Page.Runtime, Page.NotifyDrop, Page.Loader, Page.Grabber, Page.JunkItems, Page.Console, Page.PacketLogger, Page.Spammer, Page.Interceptor, Page.ArmyTravel, Page.ScriptOptions)
+private val widePages = setOf(Page.More, Page.Search, Page.GameOptions, Page.AppOptions, Page.CoreBots, Page.Scheduler, Page.Army, Page.Notifications, Page.Stats, Page.CurrentDrops, Page.Skills, Page.Loadouts, Page.FastTravel, Page.Butler, Page.Cosmetics, Page.Runtime, Page.NotifyDrop, Page.Loader, Page.Grabber, Page.JunkItems, Page.Console, Page.PacketLogger, Page.Spammer, Page.Interceptor, Page.ArmyTravel, Page.ScriptOptions, Page.Usage)
 
 /**
  * The Tabs item at the top of the rail (64 x 52 dp, plus the cutout's inset): the tab on screen's
@@ -348,6 +350,7 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
                             is Page.ArmyLogs -> ArmyLogsPage(state, actions.armyClient, page.key, page.label) { actions.window("army") }
                             is Page.AccountForm -> AccountFormPage(state, actions.accounts, page.original)
                             Page.LaunchOptions -> LaunchOptionsPage(state, actions.accounts)
+                            Page.Usage -> UsagePage(state, actions.usage, select = actions.select)
                         }
                     }
                 }
@@ -610,6 +613,8 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
             }
         }
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
+        // What the tabs take of the phone: whether another fits; Usage has the detail.
+        UsageLine(actions.usage) { state.push(Page.Usage) }
         if (tabs.full && tabs.raisable) {
             Text(
                 "You've reached your Tab Limit (${tabs.tabs.size}). Close a tab or raise the limit.",

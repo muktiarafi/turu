@@ -1247,6 +1247,8 @@ impl<S: SharedSurface> Shell<S> {
             | ToShell::PreferRefreshRate { .. }
             // Android's: the desktop's clients keep their own Accounts window.
             | ToShell::OpenScreen { .. }
+            | ToShell::Usage { .. }
+            | ToShell::UsageHour { .. }
             | ToShell::Unknown => {}
         }
     }

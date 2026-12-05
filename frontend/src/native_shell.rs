@@ -15,7 +15,7 @@
 //! rename inside them as serde does; Kotlin's properties are camelCase all the same): the link's
 //! own messages are snake_case, and so are these.
 
-use crate::shell::{Answered, FieldId, NativeScreen, ToShell};
+use crate::shell::{Answered, FieldId, NativeScreen, ProcessUsage, ToShell, UsageMinute};
 use crate::slots::NativeTabs;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,10 @@ pub enum ShellAction {
     Activity { slot: u32, message: ActivityMessage },
     /// The native Tabs item and panel show this list.
     Tabs { tabs: NativeTabs },
+    /// Slot `slot`'s process reading, for the activity's Usage (`ToShell::Usage`).
+    Usage { slot: u32, usage: ProcessUsage },
+    /// Slot `slot`'s last hour, oldest first, for the activity's Usage (`ToShell::UsageHour`).
+    UsageHour { slot: u32, minutes: Vec<UsageMinute> },
 }
 
 /// The actions as the JNI calls answer them.

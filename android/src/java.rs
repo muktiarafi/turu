@@ -178,6 +178,14 @@ jni::bind_java_type! {
             sig = (slot: jint) -> JString,
             fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeStillShown,
         },
+        static raw fn native_ask_usage {
+            sig = () -> JString,
+            fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeAskUsage,
+        },
+        static raw fn native_ask_usage_hour {
+            sig = () -> JString,
+            fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeAskUsageHour,
+        },
     },
 }
 

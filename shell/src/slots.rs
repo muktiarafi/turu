@@ -12,7 +12,7 @@
 //! shares textures.
 
 use std::collections::BTreeMap;
-use turu_frontend::shell::{TabGame, TabInfo, ToClient, ToShell};
+use turu_frontend::shell::{ProcessUsage, TabGame, TabInfo, ToClient, ToShell, UsageMinute};
 use turu_frontend::slots::{NativeTab, NativeTabs, POOL, RAIL_TOP, SlotRecord, exit_args, open_args, playlist_args};
 
 /// What the shell does, in the activity.
@@ -35,6 +35,10 @@ pub enum Action {
     Activity(u32, ToShell),
     /// The activity's native Tabs item and panel show this list.
     Tabs(NativeTabs),
+    /// Slot `slot`'s process reading, for the activity's Usage.
+    Usage(u32, ProcessUsage),
+    /// Slot `slot`'s last hour, a reading a minute, for the activity's Usage.
+    UsageHour(u32, Vec<UsageMinute>),
 }
 
 /// A slot whose process is bound and has said hello.
@@ -222,8 +226,29 @@ impl SlotShell {
             | ToShell::PickFile { .. }
             | ToShell::SaveFile { .. }
             | ToShell::Install { .. }) => vec![Action::Activity(slot, call)],
+            ToShell::Usage { usage } => vec![Action::Usage(slot, usage)],
+            ToShell::UsageHour { minutes } => vec![Action::UsageHour(slot, minutes)],
             _ => Vec::new(),
         }
+    }
+
+    /// Asks every slot that's up for its process reading (the activity's Usage, while it shows):
+    /// each answers with [`Action::Usage`].
+    pub fn ask_usage(&self) -> Vec<Action> {
+        self.ask_all(ToClient::Usage)
+    }
+
+    /// Asks every slot that's up for its last hour, which it keeps itself (Android pauses the
+    /// activity's process in the background): each answers with [`Action::UsageHour`].
+    pub fn ask_usage_hour(&self) -> Vec<Action> {
+        self.ask_all(ToClient::UsageHour)
+    }
+
+    fn ask_all(&self, message: ToClient) -> Vec<Action> {
+        self.live
+            .keys()
+            .map(|&slot| Action::Send(slot, message.clone()))
+            .collect()
     }
 
     /// How many tabs may be open: Tab Limit, within the slots.
@@ -652,6 +677,48 @@ mod tests {
             path: "/u.apk".into(),
         };
         assert_eq!(shell.message(1, install.clone()), [Action::Activity(1, install)]);
+    }
+
+    #[test]
+    fn usage_is_asked_of_the_slots_up_and_answered_by_slot() {
+        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        // No slot has said hello yet: nobody to ask.
+        assert!(shell.ask_usage().is_empty());
+        shell.connected(1, &hello());
+        shell.open(Vec::new(), None);
+        // Slot 2 is starting, not up: only slot 1 is asked.
+        assert_eq!(shell.ask_usage(), [Action::Send(1, ToClient::Usage)]);
+        shell.connected(2, &hello());
+        assert_eq!(
+            shell.ask_usage(),
+            [Action::Send(1, ToClient::Usage), Action::Send(2, ToClient::Usage)]
+        );
+        let usage = ProcessUsage {
+            pss: Some(300 << 20),
+            cpu_ms: Some(9_000),
+        };
+        assert_eq!(shell.message(2, ToShell::Usage { usage }), [Action::Usage(2, usage)]);
+        assert_eq!(
+            shell.ask_usage_hour(),
+            [
+                Action::Send(1, ToClient::UsageHour),
+                Action::Send(2, ToClient::UsageHour)
+            ]
+        );
+        let minutes = vec![UsageMinute {
+            at_ms: 60_000,
+            pss: Some(300 << 20),
+            cpu_ms: Some(9_000),
+        }];
+        assert_eq!(
+            shell.message(
+                1,
+                ToShell::UsageHour {
+                    minutes: minutes.clone()
+                }
+            ),
+            [Action::UsageHour(1, minutes)]
+        );
     }
 
     #[test]

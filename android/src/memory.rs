@@ -432,6 +432,18 @@ pub fn free_now(player: &mut Player) {
     );
 }
 
+/// Milliseconds since the phone started, sleep included (`CLOCK_BOOTTIME`): the clock every
+/// process shares, the shell's `SystemClock.elapsedRealtime`.
+fn boot_ms() -> Option<u64> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes the time into `time`, which lives through the call.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+    (read == 0).then(|| time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
+}
+
 /// Logs the process's memory, keeps it in `crash/memory-<pid>.log` and, every [`DETAIL_EVERY`]
 /// readings, logs the largest mappings and sends the reading to Sentry.
 fn log_memory(log: &mut MemoryLog, now: Instant) {
@@ -441,6 +453,15 @@ fn log_memory(log: &mut MemoryLog, now: Instant) {
     };
     // SAFETY: `mallinfo` only reads the allocator's statistics.
     reading.heap = Some(unsafe { libc::mallinfo() }.uordblks as u64);
+    // The shell's Usage: the tab keeps its own last hour, as Android pauses the shell's process
+    // in the background.
+    if let Some(at_ms) = boot_ms() {
+        process_memory::record_minute(turu_frontend::shell::UsageMinute {
+            at_ms,
+            pss: reading.pss,
+            cpu_ms: reading.cpu_time.map(|time| time.as_millis() as u64),
+        });
+    }
     let detail = log.readings.is_multiple_of(DETAIL_EVERY);
     log.readings += 1;
     let up = now.duration_since(log.started).as_secs() / 60;

@@ -215,6 +215,16 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         run(nativeFromSlot(current, SHELL_JSON.encodeToString(TabRequest.JsonSerializer, request)))
     }
 
+    /** Asks every slot up for its process reading; each answers as a [ShellAction.usage]. */
+    fun askUsage() {
+        if (!stopped) run(nativeAskUsage())
+    }
+
+    /** Asks every slot up for its last hour; each answers as a [ShellAction.usage_hour]. */
+    fun askUsageHour() {
+        if (!stopped) run(nativeAskUsageHour())
+    }
+
     /** A message to every slot up. */
     fun toAll(message: SlotMessage) {
         for (slot in messengers.keys) send(slot, message)
@@ -260,6 +270,12 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 is ShellAction.activity -> forActivity(action.slot.toInt(), action.message)
                 // The native Tabs item and panel (`slots::NativeTabs`).
                 is ShellAction.tabs -> activity.screens.tabs(action.tabs)
+                // A tab's process reading, for Usage (`ToShell::Usage`).
+                is ShellAction.usage -> activity.screens.usage.reading(action.slot.toInt(), action.usage.pss?.toLong(), action.usage.cpuMs?.toLong())
+                is ShellAction.usage_hour -> activity.screens.usage.hour(
+                    action.slot.toInt(),
+                    action.minutes.map { ProcReading(it.pss?.toLong(), it.cpuMs?.toLong(), it.atMs.toLong()) },
+                )
             }
         }
     }
@@ -669,5 +685,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
         @JvmStatic
         private external fun nativeStillShown(slot: Int): String
+
+        @JvmStatic
+        private external fun nativeAskUsage(): String
+
+        @JvmStatic
+        private external fun nativeAskUsageHour(): String
     }
 }

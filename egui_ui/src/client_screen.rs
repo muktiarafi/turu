@@ -788,6 +788,8 @@ impl ClientScreen {
             | ToClient::OpenWindow { .. }
             | ToClient::RailHidden { .. }
             | ToClient::StartAgain
+            | ToClient::Usage
+            | ToClient::UsageHour
             | ToClient::Unknown => {}
         }
         if self.shown.is_some() && !self.events.is_empty() {

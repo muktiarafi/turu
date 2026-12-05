@@ -1502,6 +1502,40 @@ above, and why:
   every place that chooses a script offers Search scripts…, which opens it picking for that
   place: Army Control (load in the clients), Accounts' launch options (the launch script), the
   Scheduler's Add scripts (its queue). A new screen that chooses a script does the same.
+* **Usage** (2026-12-05, Android only for now; `Usage.kt`, `UsagePage.kt`): what Turu's tabs
+  take of the phone, so the user can tell whether another tab fits and which tab is heavy. A
+  line at the foot of the Tabs page, above New tab ("517 MB of 5.8 GB · CPU 18%" over a thin bar
+  of the phone's memory: Turu's, other apps', available; amber with "Memory low" while available
+  memory is under twice Android's threshold for closing apps), one 48-dp target read out as a
+  sentence, opens the Usage page: the two totals, the memory bar with what each part is, the
+  last hour (memory and CPU as two thin lines, a point a minute, a dot for a minute between
+  gaps), then a row per tab, heaviest first (starting and closed-for-memory tabs last, with a
+  dash; the order holds 10 s unless the tabs change, so a row doesn't move under a finger),
+  memory and CPU in fixed columns; a tap switches to that tab. The shell's own process is the muted "Turu app" row,
+  counted in the totals. Memory is PSS, so the tabs add up; CPU is the share of all the
+  phone's cores (0 to 100%), not of one core as the memory log says it. Unknown figures are a
+  dash, never 0, and a total that's missing a tab says "Some tabs not counted yet". *Where the
+  numbers come from:* each tab reads its own `/proc/self` (`process_memory::usage_now`) when
+  the shell asks (`ToClient::Usage`, answered by `ToShell::Usage`), since another process's
+  `smaps_rollup` may be closed to the shell (unverified in a release build; reading its own works
+  in any); the shell reads its own, and the
+  phone's memory from `ActivityManager.MemoryInfo`. Android doesn't let an app read the phone's
+  whole CPU, so there's no phone-wide CPU figure. It reads every 2 s while the line or the page
+  shows with the app on screen, and nothing otherwise. Each tab reads on a thread of its own
+  (`smaps_rollup` walks every mapping); a round shows once every tab has answered, or after 1.5 s
+  with what came. A tab's slot that starts again is measured afresh. *The last hour* is each
+  tab's own: off screen Android pauses the shell's process (only the tabs run foreground
+  services; seen on the emulator, 2026-12-05), so the shell can't keep it. Each tab keeps the
+  reading its memory log takes every minute (`android/src/memory.rs`, the newest 60 in
+  `process_memory::record_minute`, timed on `CLOCK_BOOTTIME`, the shell's `elapsedRealtime`), and
+  hands them over when a screen starts watching and each minute after (`ToClient::UsageHour`,
+  answered by `ToShell::UsageHour`), waiting for every tab's or 1.5 s. The shell lays them on a
+  minute grid ending at that answer (`lastHour`): each minute takes each tab's latest reading in
+  the minute and a half before it; every tab up counts from its first reading on (one that hasn't
+  given its hour yet, at the newest minute; one that didn't answer keeps its hour from before), and
+  a minute where a counted tab has none is a gap in the line rather than a dip. Memory adds the shell's own as read now (it keeps no
+  minutes); the hour's CPU is the tabs'. A tab that closes takes its hour with it, and a tab
+  started again starts its hour over.
 * **Full window**: every native page's ⋮ ends with Full window, the slot's egui window (which
   stays egui until it closes), and says what it adds there.
 * **Contrast**: white on the accent (`#7C6CF0`) is about 4.0:1, under 4.5:1 for small text. The

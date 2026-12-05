@@ -203,6 +203,9 @@ sealed interface Page {
 
     /** Accounts > Launch options: the server, the script and Auto-start every Start uses. */
     data object LaunchOptions : Page
+
+    /** Tabs > the usage line: Turu's memory and CPU, by tab. */
+    data object Usage : Page
 }
 
 /** Search Scripts opened to pick a script for another page, which the bar and each row say. */

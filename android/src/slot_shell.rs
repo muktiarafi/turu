@@ -74,6 +74,9 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
             },
             // The activity's native Tabs item and panel.
             Action::Tabs(tabs) => list.push(ShellAction::Tabs { tabs }),
+            // A slot's process reading, for the activity's Usage.
+            Action::Usage(slot, usage) => list.push(ShellAction::Usage { slot, usage }),
+            Action::UsageHour(slot, minutes) => list.push(ShellAction::UsageHour { slot, minutes }),
             // Passed on as the link writes it: the activity doesn't read it.
             Action::Send(slot, message) => match serde_json::to_string(&message) {
                 Ok(json) => list.push(ShellAction::Send { slot, json }),
@@ -259,6 +262,36 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeSlotGone<'local>(
     unowned_env
         .with_env(|env| -> jni::errors::Result<JString<'local>> {
             let answer = with_shell(|shell| shell.disconnected(slot as u32));
+            env.new_string(actions_json(&answer))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `SlotShell.nativeAskUsage()`: asks every slot that's up for its process reading (the
+/// activity's Usage); each answers through `nativeFromSlot` as a [`ShellAction::Usage`].
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeAskUsage<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> JString<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JString<'local>> {
+            let answer = with_shell(|shell| shell.ask_usage());
+            env.new_string(actions_json(&answer))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `SlotShell.nativeAskUsageHour()`: asks every slot that's up for its last hour (the activity's
+/// Usage); each answers through `nativeFromSlot` as a [`ShellAction::UsageHour`].
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeAskUsageHour<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> JString<'local> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JString<'local>> {
+            let answer = with_shell(|shell| shell.ask_usage_hour());
             env.new_string(actions_json(&answer))
         })
         .resolve::<ThrowRuntimeExAndDefault>()

@@ -1046,7 +1046,8 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   Scripts, Scheduler, Logs, Auto, Jump, Options (Game, Application, CoreBots), Army Control and
   Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console and the packet tools (with the engine's dialogs);
   each window's page has Full window for the egui window and what only it has (Auto and Jump are
-  the rail's popups, with no window). Checked on the emulator.
+  the rail's popups, with no window). Checked on the emulator. The Tabs page's foot shows Turu's
+  memory and CPU, and opens Usage, by tab (2026-12-05, Android only; docs/UI.md, "Usage").
   Vulkan misdrew on an Infinix Hot 30i (PowerVR): the debug log now names the
   GPU and driver (docs/ANDROID.md, "Misdrawing"; Safe Drawing, untried there, turns Mugetsu's
   speed-ups off: removed on 2026-11-17, back on 2026-11-19).

@@ -193,6 +193,10 @@ pub enum ToClient {
     /// The shell is done with shared surface `id` ([`ToShell::Surface`]): the client may draw
     /// into it again.
     Release { id: u64 },
+    /// Android: the shell's Usage wants this tab's process reading now ([`ToShell::Usage`]).
+    Usage,
+    /// Android: the shell's Usage wants this tab's last hour ([`ToShell::UsageHour`]).
+    UsageHour,
     /// A message this client doesn't know.
     #[serde(other)]
     Unknown,
@@ -489,6 +493,11 @@ pub enum ToShell {
     /// This tab turned Headless Mode (the game option) on or off: the shell passes it on to the
     /// other tabs (`ToClient::HeadlessMode`).
     HeadlessMode { on: bool },
+    /// Android: this tab's process reading, the answer to [`ToClient::Usage`].
+    Usage { usage: ProcessUsage },
+    /// Android: this tab's last hour, a reading a minute, oldest first: the answer to
+    /// [`ToClient::UsageHour`].
+    UsageHour { minutes: Vec<UsageMinute> },
     /// A message this shell doesn't know.
     #[serde(other)]
     Unknown,
@@ -646,6 +655,37 @@ impl UpdateInfo {
             state.install = self.install;
         });
     }
+}
+
+/// One process's memory and CPU time so far, as it reads them itself (`/proc/self`): Android's
+/// shell adds its tabs' up on its Usage page (docs/UI.md, "Usage"). Another process's
+/// `smaps_rollup` may be closed to the shell, so each tab reads its own, which works in any build.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsage {
+    /// Its proportional set size in bytes (shared pages split between the processes sharing
+    /// them, so the tabs' add up), when `smaps_rollup` could be read.
+    pub pss: Option<u64>,
+    /// CPU time used since it started, all threads, user and system, in milliseconds. The shell
+    /// takes the difference between two readings, so no other reader shortens its window.
+    pub cpu_ms: Option<u64>,
+}
+
+/// One minute's reading of a tab's process for Usage's last hour, as its memory log takes it
+/// (`android/src/memory.rs`): the tab keeps its own, so the hour has no gaps while Android pauses
+/// the shell's process in the background.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct UsageMinute {
+    /// When, in milliseconds since the phone started, sleep included (`CLOCK_BOOTTIME`, the
+    /// shell's `SystemClock.elapsedRealtime`): one clock for every process.
+    pub at_ms: u64,
+    /// Its proportional set size in bytes, when it could be read.
+    pub pss: Option<u64>,
+    /// CPU time used since it started, in milliseconds.
+    pub cpu_ms: Option<u64>,
 }
 
 /// Which of Android's two text fields above the keyboard: the game's focused text field, or Turu's
@@ -1313,6 +1353,19 @@ mod tests {
             },
             ToShell::SoftKeyboard { show: true },
             ToShell::HeadlessMode { on: true },
+            ToShell::Usage {
+                usage: ProcessUsage {
+                    pss: Some(400 << 20),
+                    cpu_ms: Some(12_345),
+                },
+            },
+            ToShell::UsageHour {
+                minutes: vec![UsageMinute {
+                    at_ms: 90_000,
+                    pss: Some(400 << 20),
+                    cpu_ms: None,
+                }],
+            },
             ToShell::Surface {
                 id: 7,
                 width: 1280,
@@ -1519,6 +1572,8 @@ mod tests {
                 },
                 ToClient::HeadlessMode { on: true },
                 ToClient::Release { id: 7 },
+                ToClient::Usage,
+                ToClient::UsageHour,
                 ToClient::Covered { covered: true },
                 ToClient::FullScreen { on: true },
                 ToClient::ArmyClients {
