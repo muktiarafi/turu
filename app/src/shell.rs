@@ -503,12 +503,13 @@ impl ShellApp {
     }
 
     fn key(&mut self, event: &KeyEvent) {
+        let pressed = event.state == ElementState::Pressed;
         // Windows: winit still sends the keys an input method processed (egui-winit drops them
-        // too); they're the input method's.
-        if event.logical_key == Key::Named(NamedKey::Process) {
+        // too); they're the input method's. Not their release: the client lets go only of a key
+        // the game has down, which one taken before the input method's turn may be.
+        if pressed && event.logical_key == Key::Named(NamedKey::Process) {
             return;
         }
-        let pressed = event.state == ElementState::Pressed;
         // Esc leaves full screen, as in the window (the tab gets it too).
         if pressed
             && self.shell.full_screen()

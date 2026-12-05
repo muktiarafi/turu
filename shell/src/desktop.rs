@@ -905,8 +905,11 @@ impl<S: SharedSurface> Shell<S> {
                 (false, None) => {}
             }
         }
+        // The window's focus (a tab shown has none since its `Hide`); the client ignores it
+        // unchanged, as this runs again at every resize and tab change.
+        let focused = self.focused;
         if let Some(tab) = self.tab(id) {
-            send(tab, &ToClient::Focus { focused: true });
+            send(tab, &ToClient::Focus { focused });
         }
         self.update_title();
         self.apply_ime();

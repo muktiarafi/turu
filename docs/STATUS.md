@@ -459,6 +459,18 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
     game of the keys and mouse button it had down and loses the focus (Flash's `deactivate`):
     their release would go to the next tab, and a tab left with W held walked on hidden. A key
     the game has down is let go there even if the focus went to Turu's UI meanwhile.
+  * **Stuck and dead keys** (2026-12-05): the window losing the focus (and on macOS and Linux
+    gaining it) now lets go of the game's held keys first (Turu: Ruffle forgets them at a focus
+    event there without telling the game, then drops their release as stray, and a key let go
+    while the window is away never arrives: AQW walked on). The shell told the tab on screen
+    "focused" again at every resize and whenever another tab connected or closed, which did the
+    same mid-walk: it now sends the window's real focus, and the client ignores an unchanged
+    one. Tab and Shift+Tab (AQW's next target) pressed while none of Turu's widgets has the
+    focus no longer leave it on one: egui gave it to the bar's first button, which then took
+    every key, WASD included, until a click. HotKeys still hear plain Tab (Turu: the window
+    keeps it from egui then), not Shift+Tab (egui focuses the last widget for it, often a box). A press on the game drops a widget's focus at once (egui gives it up only
+    at a click's release, never for a long press, which left WASD with the box). The shell no longer drops a key's release an input method marked (Windows'
+    `Process`), only its press.
   * **The game's links** (upgrade, buying AC, account pages) open in the browser through the
     shell, unless Options deny websites; they were only logged (`engine::NoDialogs`, now with
     `open_links`). Turu: the window asks first with Options' "Ask"; a client has nobody to ask in.

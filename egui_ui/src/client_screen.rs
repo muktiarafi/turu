@@ -208,6 +208,11 @@ pub struct ClientScreen {
     /// the shell last said): let go of and lost when the tab stops taking input (`stop_input`).
     held_keys: Vec<KeyDescriptor>,
     game_focused: bool,
+    /// A press on Turu's UI since egui's last pass (it may have focused a box).
+    ui_pressed: bool,
+    /// Tab or Shift+Tab went to egui (for HotKeys) while none of its widgets had the focus: the
+    /// focus egui gives the first widget for it is taken back after the pass (see `moves_focus`).
+    tab_unfocused: bool,
     /// Flash's right-click menu, while it's open (see `open_menu`).
     menu: Option<Menu>,
     /// Mugetsu's present thread, when the game's pictures are finished and submitted there (see
@@ -299,6 +304,8 @@ impl ClientScreen {
             ime_sent: None,
             composing: false,
             held_keys: Vec::new(),
+            ui_pressed: false,
+            tab_unfocused: false,
             game_focused: false,
             menu: None,
             present: None,
@@ -457,7 +464,7 @@ impl ClientScreen {
     /// An input method's composition from the shell: Turu's focused text box's, as egui-winit
     /// hands it over in a window, else the game's, as the window's `app.rs` does.
     fn ime(&mut self, player: &mut Player, ime: ImeInput) {
-        let to_ui = self.ui_ime.is_some() || self.egui.egui_wants_keyboard_input();
+        let to_ui = self.ui_ime.is_some() || self.ui_has_keys();
         match ime {
             ImeInput::Preedit { text, cursor } => {
                 self.composing = !text.is_empty();
@@ -744,7 +751,7 @@ impl ClientScreen {
             ToClient::Dropped { path } => self.dropped(path),
             ToClient::Text { text } => {
                 let mods = self.modifiers;
-                if self.egui.egui_wants_keyboard_input() {
+                if self.ui_has_keys() {
                     // As egui-winit: no text with Ctrl or Cmd (its shortcuts').
                     if !(mods.ctrl || mods.command || mods.mac_cmd) {
                         self.events.push(egui::Event::Text(text));
@@ -759,10 +766,24 @@ impl ClientScreen {
                     }
                 }
             }
+            // The shell tells the tab on screen again when its layout changes (a resize, another
+            // tab connecting or closing): nothing for the game, whose keys Ruffle forgets at every
+            // focus event on macOS and Linux.
+            ToClient::Focus { focused } if focused == self.game_focused => {
+                self.events.push(egui::Event::WindowFocused(focused));
+            }
             ToClient::Focus { focused } => {
                 // The window's input method went with the focus (the shell turns it off).
                 if !focused {
                     self.composing = false;
+                }
+                // Turu: what the game has down is let go first. A key let go while the window is
+                // away never comes, and Ruffle forgets held keys at either focus event on macOS
+                // and Linux without telling the game, then drops their release as stray: AQW
+                // walked on with W. (On Windows Ruffle keeps them, and winit presses again the
+                // keys still down as the focus comes back.)
+                if !focused || cfg!(any(target_os = "linux", target_os = "macos")) {
+                    self.release_keys(player);
                 }
                 self.game_focused = focused;
                 self.events.push(egui::Event::WindowFocused(focused));
@@ -1213,6 +1234,7 @@ impl ClientScreen {
                 // (Flash's too, which takes every press while it's open).
                 let on_ui = self.menu.is_some() || self.on_ui(x, y) || self.egui.egui_wants_pointer_input();
                 self.pressed = Some((button, on_ui));
+                self.ui_pressed |= on_ui;
                 self.events.push(egui::Event::PointerMoved(pos));
                 self.events.push(egui::Event::PointerButton {
                     pos,
@@ -1221,6 +1243,10 @@ impl ClientScreen {
                     modifiers: self.modifiers,
                 });
                 if !on_ui {
+                    // A press on the game drops a Turu widget's focus (docs/UI.md) now: egui gives
+                    // it up only at a click's release (`SurrenderFocusOn::Clicks`), and never for
+                    // a long press, which left WASD with the box.
+                    self.egui.memory_mut(|memory| memory.stop_text_input());
                     let handled = player.handle_event(PlayerEvent::MouseDown {
                         x: game_x,
                         y: game_y,
@@ -1301,7 +1327,7 @@ impl ClientScreen {
             return;
         }
         // Cut, copy and paste in Turu's text boxes, as egui-winit makes them in a window.
-        if pressed && mods.command && self.egui.egui_wants_keyboard_input() {
+        if pressed && mods.command && self.ui_has_keys() {
             let event = match name {
                 "X" => Some(egui::Event::Cut),
                 "C" => Some(egui::Event::Copy),
@@ -1317,7 +1343,15 @@ impl ClientScreen {
                 return;
             }
         }
-        if let Some(key) = egui::Key::from_name(name) {
+        let unfocused_tab = pressed && !self.ui_has_keys() && name == "Tab";
+        // Shift+Tab with nothing focused: egui would focus the last widget of its last pass, a
+        // window's box as like as not; it isn't the UI's then (as in the window).
+        if let Some(key) = egui::Key::from_name(name)
+            && !(unfocused_tab && self.modifiers.shift_only())
+        {
+            if unfocused_tab && moves_focus(key, self.modifiers) {
+                self.tab_unfocused = true;
+            }
             self.events.push(egui::Event::Key {
                 key,
                 physical_key: None,
@@ -1327,7 +1361,7 @@ impl ClientScreen {
             });
         }
         if !pressed
-            || self.egui.egui_wants_keyboard_input()
+            || self.ui_has_keys()
             || (key.physical_key == PhysicalKey::Unknown && key.logical_key == LogicalKey::Unknown)
         {
             return;
@@ -1351,17 +1385,27 @@ impl ClientScreen {
         }
     }
 
-    /// The tab stops taking input (hidden, or another tab's tile in Grid View): what the game has
-    /// down is let go, as the release would go to the next tab (the character walked on in a
-    /// tab left with W held), and the game loses the focus, as when the window does.
-    fn stop_input(&mut self, player: &mut Player) {
+    /// Whether keys are Turu's UI's: one of its widgets has the focus.
+    fn ui_has_keys(&self) -> bool {
+        self.egui.egui_wants_keyboard_input()
+    }
+
+    /// Lets go in the game of every key it has down.
+    fn release_keys(&mut self, player: &mut Player) {
         let held = std::mem::take(&mut self.held_keys);
         if !held.is_empty() {
-            tracing::info!("Stopped taking input: let go of {} key(s) in the game", held.len());
+            tracing::info!("Let go of {} key(s) in the game", held.len());
         }
         for key in held {
             player.handle_event(PlayerEvent::KeyUp { key });
         }
+    }
+
+    /// The tab stops taking input (hidden, or another tab's tile in Grid View): what the game has
+    /// down is let go, as the release would go to the next tab (the character walked on in a
+    /// tab left with W held), and the game loses the focus, as when the window does.
+    fn stop_input(&mut self, player: &mut Player) {
+        self.release_keys(player);
         if let Some((button, false)) = self.pressed.take()
             && let Some((x, y)) = self.pointer_at
         {
@@ -1473,6 +1517,7 @@ impl ClientScreen {
         let fps = (crate::host::host().show_fps() == Some(true)).then_some(self.fps);
         let mut menu = self.menu.as_mut();
         let mut menu_done = None;
+        let ui_pressed = std::mem::take(&mut self.ui_pressed);
         let output = self.egui.run_ui(raw_input, |root| {
             if tile {
                 return;
@@ -1489,6 +1534,13 @@ impl ClientScreen {
                 menu_done = show_menu(root.ctx(), menu);
             }
         });
+        // Tab's focus, given with none before for HotKeys' sake, goes back: else the bar's first
+        // button (the nav bar, drawn first, has no text box) took every key after it, WASD too,
+        // until a click. Not a box's: one a press on the UI focused, or a window a Tab HotKey
+        // opened asked for (`request_focus`).
+        if std::mem::take(&mut self.tab_unfocused) && !ui_pressed && !self.egui.text_edit_focused() {
+            self.egui.memory_mut(|memory| memory.stop_text_input());
+        }
         // Flash's menu: an item picked, or closed by a press elsewhere (after the UI's frame,
         // which has the player's turn now).
         if let Some(picked) = menu_done {
@@ -1807,6 +1859,15 @@ fn logical_key(name: &str) -> Option<(LogicalKey, KeyLocation)> {
     Some((LogicalKey::Named(named), KeyLocation::Standard))
 }
 
+/// Whether `key` pressed with `modifiers` moves egui's focus (Tab, Shift+Tab). With none of
+/// Turu's widgets focused, egui gives Tab's to the first widget it draws (the nav bar's button),
+/// which then took every key, WASD too: the window keeps Tab from egui then
+/// (`app/src/gui/controller.rs`); a tab lets HotKeys hear plain Tab and takes the focus back
+/// (`tab_unfocused`), and keeps Shift+Tab from egui. Tab is also the game's (AQW's next target).
+fn moves_focus(key: egui::Key, modifiers: egui::Modifiers) -> bool {
+    key == egui::Key::Tab && (modifiers.is_none() || modifiers.shift_only())
+}
+
 /// The same key for Ruffle (it tells keys held apart by their place on the keyboard and location).
 fn same_key(a: &KeyDescriptor, b: &KeyDescriptor) -> bool {
     a.physical_key == b.physical_key && a.key_location == b.key_location
@@ -1965,5 +2026,79 @@ mod tests {
         }
         assert_eq!(physical_key_for("Minus"), Some(PhysicalKey::Minus));
         assert_eq!(physical_key_for("Nothing"), None);
+    }
+
+    /// Tab while none of Turu's widgets has the focus: HotKeys hear it, and the focus egui gives
+    /// the bar's first button for it is taken back (it then took every key, WASD too).
+    #[test]
+    fn tab_reaches_hotkeys_but_leaves_no_focus() {
+        let ctx = egui::Context::default();
+        let pass = |key: Option<egui::Key>| {
+            let events = key
+                .into_iter()
+                .flat_map(|key| {
+                    [true, false].map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                })
+                .collect();
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut heard = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                heard = ui.input(|i| i.key_pressed(egui::Key::Tab));
+                let _ = ui.button("Scripts");
+                let _ = ui.button("Options");
+            });
+            output.textures_delta.clear();
+            heard
+        };
+        pass(None);
+        let none = egui::Modifiers::NONE;
+        assert!(moves_focus(egui::Key::Tab, none) && !ctx.egui_wants_keyboard_input());
+        assert!(pass(Some(egui::Key::Tab)), "HotKeys hear Tab");
+        // What egui does with it: a button has the focus, and every key after it is the UI's.
+        assert!(ctx.egui_wants_keyboard_input());
+        // What the tab does after the pass.
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        assert!(!ctx.egui_wants_keyboard_input());
+        pass(None);
+        assert!(!ctx.egui_wants_keyboard_input());
+        assert!(moves_focus(egui::Key::Tab, egui::Modifiers::SHIFT));
+        // Ctrl+Tab moves no focus.
+        assert!(!moves_focus(egui::Key::Tab, egui::Modifiers::CTRL));
+        assert!(!moves_focus(egui::Key::W, none));
+    }
+
+    /// A press on the game drops a text box's focus between egui's passes: the box still hears
+    /// that it lost it (Loadouts' rename commits then).
+    #[test]
+    fn a_box_unfocused_between_passes_still_hears_it() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("Farm");
+        let mut pass = |focus: bool| {
+            let mut lost = false;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let response = ui.text_edit_singleline(&mut text);
+                if focus {
+                    response.request_focus();
+                }
+                lost = response.lost_focus();
+            });
+            output.textures_delta.clear();
+            lost
+        };
+        pass(true);
+        pass(false);
+        assert!(ctx.egui_wants_keyboard_input());
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        assert!(pass(false), "lost_focus");
+        assert!(!ctx.egui_wants_keyboard_input());
     }
 }

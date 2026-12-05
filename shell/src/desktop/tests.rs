@@ -204,3 +204,26 @@ fn a_client_that_stops_reading_is_let_go_not_waited_for() {
     let mut sink = Vec::new();
     std::io::Read::read_to_end(&mut theirs, &mut sink).expect("reads to the end");
 }
+
+/// The tab on screen is told the window's focus as it is when the layout changes (a resize,
+/// another tab connecting or closing), never "focused" while the window isn't: each focus event
+/// made Ruffle forget the keys the game had down (WASD walked on).
+#[test]
+fn a_resize_tells_the_tab_the_windows_real_focus() {
+    let mut shell = shell();
+    let (tab, mut theirs) = running_tab(1);
+    shell.tabs.push(tab);
+    shell.shown = 1;
+    shell.focused(false);
+    shell.resized(800, 600, 1.0, false);
+    theirs
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("sets a timeout");
+    let mut focus = Vec::new();
+    while let Ok(Some(message)) = turu_frontend::shell::read::<ToClient>(&mut theirs) {
+        if let ToClient::Focus { focused } = message {
+            focus.push(focused);
+        }
+    }
+    assert_eq!(focus, [false, false]);
+}
