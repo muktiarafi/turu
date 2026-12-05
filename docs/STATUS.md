@@ -1293,6 +1293,10 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   back), you first, then by name, 8 rows (5 on a short screen) and "+N more";
   under a quarter of their HP a player's bar turns red and says "Low HP". On Android (its menus
   are native, `models::rail`) the switch is in Options > Application.
+  Options > Application > HUD Size (`hudSize`, 60 to 150 %) sizes it and Target Auras together:
+  100 % on the desktop, 70 % on Android (2026-12-05: a phone has about 400 points of game
+  height, and the two panels at 100 % took 60 % of the game's width; 70 % is the game's own
+  scale there).
   It follows the packets, without polling the game: `moveToArea`'s `uoBranch` (the room),
   JSON `uotls` (an arrival's whole entry, max HP and MP changing with gear), string `uotls`
   (others' cells, resting), `ct` (combat), `exitArea`, and the `moveToCell` you send (the

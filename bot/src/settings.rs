@@ -94,6 +94,10 @@ pub struct AppSettings {
     /// Where it was dragged to, as [`AppSettings::player_hud_pos`]; `None` on the right, under
     /// the game's portrait of your target.
     pub target_auras_pos: Option<[f32; 2]>,
+    /// The Player HUD's and Target Auras' size, in percent ([`HUD_SIZE_MIN`] to [`HUD_SIZE_MAX`]).
+    /// Turu: smaller on Android, where a phone has about 400 points of game height and the panels
+    /// drawn at the desktop's size cover half of it.
+    pub hud_size: i32,
     // Army Queue
     /// Its "How to Use" guide was dismissed (VibeSkua `ArmyQueueHelpDismissed`).
     pub army_queue_help_dismissed: bool,
@@ -145,6 +149,12 @@ impl<'de> Deserialize<'de> for AppSettings {
     }
 }
 
+/// The smallest [`AppSettings::hud_size`]: the 11-point figures are drawn at 6.6 points, about the
+/// smallest still legible on a phone.
+pub const HUD_SIZE_MIN: i32 = 60;
+/// The largest [`AppSettings::hud_size`].
+pub const HUD_SIZE_MAX: i32 = 150;
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -186,6 +196,7 @@ impl Default for AppSettings {
             player_hud_pos: None,
             show_target_auras: false,
             target_auras_pos: None,
+            hud_size: if cfg!(target_os = "android") { 70 } else { 100 },
             army_queue_help_dismissed: false,
             tab_limit: 4,
             side_bar_hidden: false,

@@ -1,6 +1,9 @@
 //! Combat > Player HUD (Turu's): the HP and MP of the players in your cell, in a small panel over
 //! the game (`turu_bot::vitals` follows the numbers). It starts on the left under the game's portrait of you; dragged
-//! elsewhere it stays there (`AppSettings::player_hud_pos`), and a double-click puts it back.
+//! elsewhere it stays there (`AppSettings::player_hud_pos`), and a double-click puts it back. Its
+//! size, shared with Target Auras, is `AppSettings::hud_size` (Options > Application > HUD Size):
+//! every length of the panel below is at 100 %, scaled by [`Hud`]; the tooltip of a name cut short
+//! stays at the UI's size, as egui's own tooltips.
 
 use super::theme::{DANGER, EDGE, MANA, MUTED, PANEL, SMALL_RADIUS, SUCCESS, TEXT, TRACK, WARNING};
 use egui::text::{LayoutJob, TextWrapping};
@@ -49,7 +52,8 @@ pub fn show(ctx: &Context) {
         return;
     };
     let area = super::window_area(ctx);
-    if area.width() < WIDTH + 2.0 * PAD || area.height() < 80.0 {
+    let k = scale();
+    if area.width() < k * WIDTH + 2.0 * PAD || area.height() < 80.0 {
         return;
     }
     let max_rows = if area.height() < 420.0 {
@@ -57,7 +61,7 @@ pub fn show(ctx: &Context) {
     } else {
         MAX_ROWS
     };
-    let size = vec2(WIDTH, height(room.players.len(), max_rows));
+    let size = vec2(k * WIDTH, k * height(room.players.len(), max_rows));
     let saved = bot.settings.read().player_hud_pos;
     let mut cut = Vec::new();
     let moved = movable(
@@ -68,7 +72,7 @@ pub fn show(ctx: &Context) {
         saved,
         [0.0, UNDER_PORTRAIT],
         |painter, rect| {
-            cut = draw(painter, rect, &room, max_rows);
+            cut = draw(&Hud { painter, k }, rect, &room, max_rows);
         },
     );
     if let Some(spot) = moved {
@@ -91,7 +95,108 @@ pub fn show(ctx: &Context) {
     }
 }
 
-/// The panel's height for `players` rows, `max_rows` of them shown.
+/// The size the HUDs are drawn at, 1 for 100 % (`AppSettings::hud_size`).
+pub(super) fn scale() -> f32 {
+    let size = crate::turu::bot().settings.read().hud_size;
+    size.clamp(turu_bot::settings::HUD_SIZE_MIN, turu_bot::settings::HUD_SIZE_MAX) as f32 / 100.0
+}
+
+/// A painter that draws a HUD at its size: font sizes and thicknesses given to it are at 100 %
+/// and scaled here, positions and widths are where they land (the callers scale them with
+/// [`Hud::px`]).
+pub(super) struct Hud<'a> {
+    pub painter: &'a Painter,
+    /// 1 at 100 %.
+    pub k: f32,
+}
+
+impl Hud<'_> {
+    /// `length` at 100 %, at the HUD's size.
+    pub fn px(&self, length: f32) -> f32 {
+        self.k * length
+    }
+
+    /// The height of a line of text.
+    pub fn line(&self) -> f32 {
+        self.px(LINE)
+    }
+
+    /// A proportional font of `size` (at 100 %).
+    pub fn font(&self, size: f32) -> FontId {
+        FontId::proportional(self.px(size))
+    }
+
+    /// A fixed-width font of `size` (at 100 %).
+    pub fn mono(&self, size: f32) -> FontId {
+        FontId::monospace(self.px(size))
+    }
+
+    /// `value`'s galley on one line.
+    pub fn layout(&self, value: String, font: FontId, color: Color32) -> std::sync::Arc<egui::Galley> {
+        self.painter.layout_no_wrap(value, font, color)
+    }
+
+    /// A galley drawn again a fraction of a point to the right: a strong line without a bold face.
+    pub fn strong(&self, at: Pos2, galley: std::sync::Arc<egui::Galley>, color: Color32) {
+        let y = at.y + (self.line() - galley.size().y) / 2.0;
+        self.painter.galley(pos2(at.x + self.px(0.6), y), galley, color);
+    }
+
+    /// A bar `thickness` (at 100 %) high centred on `mid`; without a fraction (no max known) only
+    /// its track.
+    pub fn bar(&self, left: f32, right: f32, mid: f32, thickness: f32, fraction: Option<f32>, color: Color32) {
+        if right <= left {
+            return;
+        }
+        let thickness = self.px(thickness);
+        let track = Rect::from_min_max(pos2(left, mid - thickness / 2.0), pos2(right, mid + thickness / 2.0));
+        let radius = CornerRadius::same((thickness / 2.0) as u8);
+        self.painter.rect_filled(track, radius, TRACK);
+        if let Some(f) = fraction.filter(|f| *f > 0.0) {
+            let fill = Rect::from_min_max(track.min, pos2(left + (right - left) * f, track.max.y));
+            self.painter.rect_filled(fill, radius, color);
+        }
+    }
+
+    /// A figure right-aligned at `right`, in a fixed-width face so it doesn't shift as it changes.
+    pub fn figure(&self, right: f32, top: f32, value: &str, color: Color32) {
+        let galley = self.layout(value.to_owned(), self.mono(11.0), color);
+        let y = top + (self.line() - galley.size().y) / 2.0;
+        self.painter.galley(pos2(right - galley.size().x, y), galley, color);
+    }
+
+    /// One line of text of `size` (at 100 %) cut with "…" at `width`, its left edge (or right,
+    /// with `Align::Max`) at `at`; the galley, to draw again.
+    pub fn text(
+        &self,
+        at: Pos2,
+        value: &str,
+        size: f32,
+        color: Color32,
+        width: f32,
+        align: Align,
+    ) -> std::sync::Arc<egui::Galley> {
+        let mut job = LayoutJob::single_section(
+            value.to_owned(),
+            TextFormat {
+                font_id: self.font(size),
+                color,
+                ..Default::default()
+            },
+        );
+        job.wrap = TextWrapping::truncate_at_width(width.max(1.0));
+        let galley = self.painter.layout_job(job);
+        let x = match align {
+            Align::Max => at.x - galley.size().x,
+            _ => at.x,
+        };
+        let y = at.y + (self.line() - galley.size().y) / 2.0;
+        self.painter.galley(pos2(x, y), galley.clone(), color);
+        galley
+    }
+}
+
+/// The panel's height for `players` rows, `max_rows` of them shown, at 100 %.
 fn height(players: usize, max_rows: usize) -> f32 {
     let shown = players.min(max_rows);
     let rows_height = shown as f32 * (2.0 * LINE + ROW_GAP) - ROW_GAP;
@@ -168,87 +273,70 @@ fn spot(rect: Rect, area: Rect) -> [f32; 2] {
 }
 
 /// Draws the panel in `rect`; the names cut short, with where they are.
-fn draw(painter: &Painter, rect: Rect, room: &RoomVitals, max_rows: usize) -> Vec<(Rect, String)> {
+fn draw(hud: &Hud, rect: Rect, room: &RoomVitals, max_rows: usize) -> Vec<(Rect, String)> {
+    let painter = hud.painter;
     let shown = room.players.len().min(max_rows);
     let more = room.players.len() - shown;
     let radius = CornerRadius::same(SMALL_RADIUS);
     painter.rect_filled(rect, radius, PANEL.gamma_multiply(0.88));
     painter.rect_stroke(rect, radius, Stroke::new(1.0, EDGE), StrokeKind::Inside);
 
-    let inner = rect.shrink(PAD);
+    let inner = rect.shrink(hud.px(PAD));
     // The header: the cell, and how many are in it.
     let cell = if room.cell.is_empty() {
         "Cell"
     } else {
         room.cell.as_str()
     };
-    text(
-        painter,
+    let count_width = hud.px(40.0);
+    hud.text(
         inner.left_top(),
         cell,
         12.0,
         TEXT,
-        inner.width() - 40.0,
+        inner.width() - count_width,
         Align::Min,
     );
     let count = room.players.len().to_string();
-    text(
-        painter,
+    hud.text(
         pos2(inner.right(), inner.top()),
         &count,
         12.0,
         MUTED,
-        40.0,
+        count_width,
         Align::Max,
     );
 
-    let mut y = inner.top() + HEADER;
+    let mut y = inner.top() + hud.px(HEADER);
     let mut cut = Vec::new();
     for player in &room.players[..shown] {
-        if row(painter, inner.left(), inner.right(), y, player) {
-            let rect = Rect::from_min_size(pos2(inner.left(), y), vec2(NAME_WIDTH, LINE));
+        if row(hud, inner.left(), inner.right(), y, player) {
+            let rect = Rect::from_min_size(pos2(inner.left(), y), vec2(hud.px(NAME_WIDTH), hud.line()));
             cut.push((rect, player.name.clone()));
         }
-        y += 2.0 * LINE + ROW_GAP;
+        y += hud.px(2.0 * LINE + ROW_GAP);
     }
     if more > 0 {
         let label = format!("+{more} more");
-        text(
-            painter,
-            pos2(inner.left(), y),
-            &label,
-            11.0,
-            MUTED,
-            inner.width(),
-            Align::Min,
-        );
+        hud.text(pos2(inner.left(), y), &label, 11.0, MUTED, inner.width(), Align::Min);
     }
     cut
 }
 
 /// One player: the name, the HP bar and its figure; under them "Low HP" (under a quarter) or
 /// nothing, the MP bar and its figure. True when the name was cut short.
-fn row(painter: &Painter, left: f32, right: f32, top: f32, player: &Vital) -> bool {
+fn row(hud: &Hud, left: f32, right: f32, top: f32, player: &Vital) -> bool {
     let name_color = if player.dead { MUTED } else { TEXT };
-    let size = 12.0;
-    let galley = text(
-        painter,
-        pos2(left, top),
-        &player.name,
-        size,
-        name_color,
-        NAME_WIDTH,
-        Align::Min,
-    );
-    let whole = painter.layout_no_wrap(player.name.clone(), FontId::proportional(size), name_color);
-    let cut = whole.size().x > NAME_WIDTH;
+    let name_width = hud.px(NAME_WIDTH);
+    let galley = hud.text(pos2(left, top), &player.name, 12.0, name_color, name_width, Align::Min);
+    let whole = hud.layout(player.name.clone(), hud.font(12.0), name_color);
+    let cut = whole.size().x > name_width;
     if player.me {
-        // You: a strong name (drawn twice, a fraction of a point apart), not a colour.
-        let y = top + (LINE - galley.size().y) / 2.0;
-        painter.galley(pos2(left + 0.6, y), galley, name_color);
+        // You: a strong name, not a colour.
+        hud.strong(pos2(left, top), galley, name_color);
     }
-    let bar_left = left + NAME_WIDTH + GAP;
-    let bar_right = right - VALUE_WIDTH - GAP;
+    let bar_left = left + name_width + hud.px(GAP);
+    let bar_right = right - hud.px(VALUE_WIDTH + GAP);
     let hp_fraction = fraction(player.hp, player.max_hp);
     let hp_color = if player.dead {
         MUTED
@@ -259,8 +347,8 @@ fn row(painter: &Painter, left: f32, right: f32, top: f32, player: &Vital) -> bo
             _ => SUCCESS,
         }
     };
-    let hp_mid = top + LINE / 2.0;
-    bar(painter, bar_left, bar_right, hp_mid, HP_BAR, hp_fraction, hp_color);
+    let line = hud.line();
+    hud.bar(bar_left, bar_right, top + line / 2.0, HP_BAR, hp_fraction, hp_color);
     let hp_text = if player.dead {
         "Dead".to_owned()
     } else {
@@ -271,92 +359,17 @@ fn row(painter: &Painter, left: f32, right: f32, top: f32, player: &Vital) -> bo
     } else {
         hp_color
     };
-    figure(painter, right, top, &hp_text, value_color);
+    hud.figure(right, top, &hp_text, value_color);
 
-    let mp_top = top + LINE;
+    let mp_top = top + line;
     // In words too, so the colour isn't the only sign.
     if hp_color == DANGER {
-        text(
-            painter,
-            pos2(left, mp_top),
-            "Low HP",
-            11.0,
-            DANGER,
-            NAME_WIDTH,
-            Align::Min,
-        );
+        hud.text(pos2(left, mp_top), "Low HP", 11.0, DANGER, name_width, Align::Min);
     }
     let mp_fraction = fraction(player.mp, player.max_mp);
-    bar(
-        painter,
-        bar_left,
-        bar_right,
-        mp_top + LINE / 2.0,
-        MP_BAR,
-        mp_fraction,
-        MANA,
-    );
-    figure(painter, right, mp_top, &short(player.mp), MUTED);
+    hud.bar(bar_left, bar_right, mp_top + line / 2.0, MP_BAR, mp_fraction, MANA);
+    hud.figure(right, mp_top, &short(player.mp), MUTED);
     cut
-}
-
-/// A bar `thickness` high centred on `mid`; without a fraction (no max known) only its track.
-pub(super) fn bar(
-    painter: &Painter,
-    left: f32,
-    right: f32,
-    mid: f32,
-    thickness: f32,
-    fraction: Option<f32>,
-    color: Color32,
-) {
-    if right <= left {
-        return;
-    }
-    let track = Rect::from_min_max(pos2(left, mid - thickness / 2.0), pos2(right, mid + thickness / 2.0));
-    let radius = CornerRadius::same((thickness / 2.0) as u8);
-    painter.rect_filled(track, radius, TRACK);
-    if let Some(f) = fraction.filter(|f| *f > 0.0) {
-        let fill = Rect::from_min_max(track.min, pos2(left + (right - left) * f, track.max.y));
-        painter.rect_filled(fill, radius, color);
-    }
-}
-
-/// A figure right-aligned at `right`, in a fixed-width face so it doesn't shift as it changes.
-pub(super) fn figure(painter: &Painter, right: f32, top: f32, value: &str, color: Color32) {
-    let galley = painter.layout_no_wrap(value.to_owned(), FontId::monospace(11.0), color);
-    let y = top + (LINE - galley.size().y) / 2.0;
-    painter.galley(pos2(right - galley.size().x, y), galley, color);
-}
-
-/// One line of text cut with "…" at `width`, its left edge (or right, with `Align::Max`) at
-/// `at`; the galley, to draw again.
-pub(super) fn text(
-    painter: &Painter,
-    at: Pos2,
-    value: &str,
-    size: f32,
-    color: Color32,
-    width: f32,
-    align: Align,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = LayoutJob::single_section(
-        value.to_owned(),
-        TextFormat {
-            font_id: FontId::proportional(size),
-            color,
-            ..Default::default()
-        },
-    );
-    job.wrap = TextWrapping::truncate_at_width(width.max(1.0));
-    let galley = painter.layout_job(job);
-    let x = match align {
-        Align::Max => at.x - galley.size().x,
-        _ => at.x,
-    };
-    let y = at.y + (LINE - galley.size().y) / 2.0;
-    painter.galley(pos2(x, y), galley.clone(), color);
-    galley
 }
 
 /// How full a bar is, `None` when the max isn't known.

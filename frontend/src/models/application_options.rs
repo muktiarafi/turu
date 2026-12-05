@@ -183,6 +183,17 @@ pub fn entries() -> Vec<Entry> {
         "A small panel over the game with the auras on the monster you attack, who cast each one and the time it has left. Also in Combat > Target Auras",
         Field::Bool(|s| &mut s.show_target_auras)
     ));
+    entries.push(entry!(
+        General,
+        "HUD Size",
+        "How big the Player HUD and Target Auras are drawn over the game, in percent",
+        Field::Int(
+            |s| &mut s.hud_size,
+            "%",
+            turu_bot::settings::HUD_SIZE_MIN,
+            turu_bot::settings::HUD_SIZE_MAX
+        )
+    ));
     if platform.frame_pacing().is_some() {
         entries.push(entry!(
             General,

@@ -5,11 +5,12 @@
 //! has left, or how long since it came off: the gaps the party has to cover. Under it each caster's auras
 //! (you first, the boss's own last) with their icons, stacks and a bar for the time left. It starts on
 //! the right; dragged elsewhere it stays there (`AppSettings::target_auras_pos`), and a
-//! double-click puts it back.
+//! double-click puts it back. Its size is the Player HUD's (`AppSettings::hud_size`): every length
+//! below is at 100 %, scaled by [`Hud`].
 
-use super::player_hud::{LINE, PAD, UNDER_PORTRAIT, bar, figure, movable, short, text};
+use super::player_hud::{Hud, LINE, PAD, UNDER_PORTRAIT, movable, scale, short};
 use super::theme::{CARD, DANGER, EDGE, INSET, MUTED, PANEL, SMALL_RADIUS, TEXT, TRACK, WARNING};
-use egui::{Align, Color32, Context, CornerRadius, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align, Color32, Context, CornerRadius, Id, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,7 +56,8 @@ pub fn show(ctx: &Context) {
     // The bars drain between packets.
     ctx.request_repaint_after(Duration::from_millis(100));
     let area = super::window_area(ctx);
-    if area.width() < WIDTH + 2.0 * PAD || area.height() < 120.0 {
+    let k = scale();
+    if area.width() < k * WIDTH + 2.0 * PAD || area.height() < 120.0 {
         return;
     }
     let max_lines = if area.height() < 420.0 {
@@ -65,8 +67,8 @@ pub fn show(ctx: &Context) {
     };
     // Laid out once to know its height, then drawn where the panel lands.
     let measure = ctx.layer_painter(egui::LayerId::background());
-    let height = lay(&measure, None, &view, max_lines);
-    let size = vec2(WIDTH, height);
+    let height = lay(&Hud { painter: &measure, k }, None, &view, max_lines);
+    let size = vec2(k * WIDTH, height);
     let saved = bot.settings.read().target_auras_pos;
     let moved = movable(
         ctx,
@@ -79,7 +81,7 @@ pub fn show(ctx: &Context) {
             let radius = CornerRadius::same(SMALL_RADIUS);
             painter.rect_filled(rect, radius, PANEL.gamma_multiply(0.88));
             painter.rect_stroke(rect, radius, Stroke::new(1.0, EDGE), StrokeKind::Inside);
-            lay(painter, Some(rect.min), &view, max_lines);
+            lay(&Hud { painter, k }, Some(rect.min), &view, max_lines);
         },
     );
     if let Some(spot) = moved {
@@ -89,23 +91,24 @@ pub fn show(ctx: &Context) {
 }
 
 /// Lays the panel out from `origin` (drawing it there; with `None` only measuring); its height.
-fn lay(painter: &Painter, origin: Option<Pos2>, view: &TargetView, max_lines: usize) -> f32 {
+fn lay(hud: &Hud, origin: Option<Pos2>, view: &TargetView, max_lines: usize) -> f32 {
     let at = origin.unwrap_or(Pos2::ZERO);
-    let left = at.x + PAD;
-    let right = at.x + WIDTH - PAD;
+    let left = at.x + hud.px(PAD);
+    let right = at.x + hud.px(WIDTH - PAD);
     let draw = origin.is_some();
-    let mut y = at.y + PAD;
+    let line = hud.line();
+    let mut y = at.y + hud.px(PAD);
 
     if draw {
-        header(painter, left, right, y, view);
+        header(hud, left, right, y, view);
     }
-    y += HEADER;
+    y += hud.px(HEADER);
 
     for pin in &view.pins {
         if draw {
-            pinned(painter, left, right, y, pin);
+            pinned(hud, left, right, y, pin);
         }
-        y += PIN_HEIGHT + SECTION_GAP;
+        y += hud.px(PIN_HEIGHT + SECTION_GAP);
     }
 
     // Each caster: their name, then their auras in lines, as many as fit in `max_lines`.
@@ -117,10 +120,10 @@ fn lay(painter: &Painter, origin: Option<Pos2>, view: &TargetView, max_lines: us
             continue;
         }
         if draw {
-            caster_name(painter, left, right, y, caster);
+            caster_name(hud, left, right, y, caster);
         }
-        y += LINE + 2.0;
-        let rows = flow(painter, left, right, &caster.auras);
+        y += line + hud.px(2.0);
+        let rows = flow(hud, left, right, &caster.auras);
         let fit = rows.len().min(max_lines - lines);
         for (i, row) in rows.iter().enumerate() {
             if i >= fit {
@@ -129,40 +132,32 @@ fn lay(painter: &Painter, origin: Option<Pos2>, view: &TargetView, max_lines: us
             }
             if draw {
                 for (x, width, aura) in row {
-                    chip(painter, *x, *width, y, aura, caster.kind);
+                    chip(hud, *x, *width, y, aura, caster.kind);
                 }
             }
-            y += CHIP + 4.0;
+            y += hud.px(CHIP + 4.0);
         }
         lines += fit;
-        y += 4.0;
+        y += hud.px(4.0);
     }
     if view.casters.is_empty() {
         if draw {
-            text(
-                painter,
-                pos2(left, y),
-                "No other auras",
-                11.0,
-                MUTED,
-                right - left,
-                Align::Min,
-            );
+            hud.text(pos2(left, y), "No other auras", 11.0, MUTED, right - left, Align::Min);
         }
-        y += LINE + 4.0;
+        y += line + hud.px(4.0);
     }
     if hidden > 0 {
         if draw {
             let label = format!("+{hidden} more");
-            text(painter, pos2(left, y), &label, 11.0, MUTED, right - left, Align::Min);
+            hud.text(pos2(left, y), &label, 11.0, MUTED, right - left, Align::Min);
         }
-        y += LINE + 4.0;
+        y += line + hud.px(4.0);
     }
-    y - 4.0 + PAD - at.y
+    y + hud.px(PAD - 4.0) - at.y
 }
 
 /// The monster's name, its HP as a share of its max (or the figure, without a max) and a thin bar.
-fn header(painter: &Painter, left: f32, right: f32, top: f32, view: &TargetView) {
+fn header(hud: &Hud, left: f32, right: f32, top: f32, view: &TargetView) {
     let hp = view.hp.unwrap_or(0).max(0);
     let share = (view.max_hp > 0).then(|| (hp as f32 / view.max_hp as f32).clamp(0.0, 1.0));
     let value = match (view.hp, share) {
@@ -170,35 +165,25 @@ fn header(painter: &Painter, left: f32, right: f32, top: f32, view: &TargetView)
         (Some(_), None) => short(hp),
         (None, _) => String::new(),
     };
-    let galley = text(
-        painter,
-        pos2(left, top),
-        &view.monster,
-        12.0,
-        TEXT,
-        right - left - 44.0,
-        Align::Min,
-    );
-    // A strong name (drawn twice, a fraction of a point apart), as the Player HUD marks you.
-    painter.galley(pos2(left + 0.6, top + (LINE - galley.size().y) / 2.0), galley, TEXT);
-    figure(painter, right, top, &value, MUTED);
-    bar(painter, left, right, top + LINE + 2.5, 3.0, share, DANGER);
+    let width = right - left - hud.px(44.0);
+    let galley = hud.text(pos2(left, top), &view.monster, 12.0, TEXT, width, Align::Min);
+    // A strong name, as the Player HUD marks you.
+    hud.strong(pos2(left, top), galley, TEXT);
+    hud.figure(right, top, &value, MUTED);
+    hud.bar(left, right, top + hud.px(LINE + 2.5), 3.0, share, DANGER);
 }
 
 /// A pinned line ("Focus"): who last cast it, then each of its auras with a bar and the seconds
 /// left; while none is on, how long since they came off.
-fn pinned(painter: &Painter, left: f32, right: f32, top: f32, pin: &PinView) {
-    let rect = Rect::from_min_max(pos2(left, top), pos2(right, top + PIN_HEIGHT));
+fn pinned(hud: &Hud, left: f32, right: f32, top: f32, pin: &PinView) {
+    let painter = hud.painter;
+    let rect = Rect::from_min_max(pos2(left, top), pos2(right, top + hud.px(PIN_HEIGHT)));
     let radius = CornerRadius::same(6);
     painter.rect_filled(rect, radius, INSET);
     painter.rect_stroke(rect, radius, Stroke::new(1.0, CARD), StrokeKind::Inside);
-    let inner = rect.shrink(PIN_PAD);
-    let label = text(painter, inner.left_top(), pin.label, 12.0, TEXT, 60.0, Align::Min);
-    painter.galley(
-        pos2(inner.left() + 0.6, inner.top() + (LINE - label.size().y) / 2.0),
-        label,
-        TEXT,
-    );
+    let inner = rect.shrink(hud.px(PIN_PAD));
+    let label = hud.text(inner.left_top(), pin.label, 12.0, TEXT, hud.px(60.0), Align::Min);
+    hud.strong(inner.left_top(), label, TEXT);
     // In words too, so the colour isn't the only sign.
     let (status, color) = match pin.state {
         PinState::Up => (pin.caster.clone().unwrap_or_default(), TEXT),
@@ -208,22 +193,22 @@ fn pinned(painter: &Painter, left: f32, right: f32, top: f32, pin: &PinView) {
         }
         PinState::Never => ("Not on yet".into(), MUTED),
     };
-    let status_left = inner.left() + 64.0;
-    text(
-        painter,
+    let status_left = inner.left() + hud.px(64.0);
+    let status_width = inner.right() - status_left;
+    hud.text(
         pos2(inner.right(), inner.top()),
         &status,
         11.0,
         color,
-        inner.right() - status_left,
+        status_width,
         Align::Max,
     );
 
     // Its auras side by side: name, bar, seconds.
     let count = pin.auras.len().max(1) as f32;
-    let gap = 10.0;
+    let gap = hud.px(10.0);
     let slot = (inner.width() - gap * (count - 1.0)) / count;
-    let y = inner.top() + LINE;
+    let y = inner.top() + hud.line();
     for (i, (name, aura)) in pin.auras.iter().enumerate() {
         let x = inner.left() + i as f32 * (slot + gap);
         let on = aura.is_some();
@@ -234,45 +219,41 @@ fn pinned(painter: &Painter, left: f32, right: f32, top: f32, pin: &PinView) {
         } else {
             name
         };
-        let galley = text(painter, pos2(x, y), name, 11.0, name_color, slot * 0.5, Align::Min);
+        let galley = hud.text(pos2(x, y), name, 11.0, name_color, slot * 0.5, Align::Min);
         let seconds = aura
             .as_ref()
             .and_then(|a| a.left)
             .map_or_else(|| "–".to_owned(), |left| format!("{}s", left.ceil() as i64));
-        let bar_left = if name.is_empty() { x } else { x + galley.size().x + 6.0 };
-        let bar_right = x + slot - 24.0;
+        let bar_left = if name.is_empty() {
+            x
+        } else {
+            x + galley.size().x + hud.px(6.0)
+        };
+        let bar_right = x + slot - hud.px(24.0);
         let (share, color) = drain(aura.as_ref());
-        bar(painter, bar_left, bar_right, y + LINE / 2.0, 3.0, share, color);
-        figure(painter, x + slot, y, &seconds, if on { TEXT } else { MUTED });
+        hud.bar(bar_left, bar_right, y + hud.line() / 2.0, 3.0, share, color);
+        hud.figure(x + slot, y, &seconds, if on { TEXT } else { MUTED });
     }
 }
 
 /// A caster's name: you strong, a caster not known and the boss's own in grey.
-fn caster_name(painter: &Painter, left: f32, right: f32, top: f32, caster: &CasterAuras) {
+fn caster_name(hud: &Hud, left: f32, right: f32, top: f32, caster: &CasterAuras) {
     let color = match caster.kind {
         CasterKind::Me | CasterKind::Player => TEXT,
         CasterKind::Unknown | CasterKind::Monster => MUTED,
     };
-    let galley = text(
-        painter,
-        pos2(left, top),
-        &caster.name,
-        12.0,
-        color,
-        right - left,
-        Align::Min,
-    );
+    let galley = hud.text(pos2(left, top), &caster.name, 12.0, color, right - left, Align::Min);
     if caster.kind == CasterKind::Me {
-        painter.galley(pos2(left + 0.6, top + (LINE - galley.size().y) / 2.0), galley, color);
+        hud.strong(pos2(left, top), galley, color);
     }
 }
 
 /// `auras` in lines across `left..right`: each one's left edge and width.
-fn flow<'a>(painter: &Painter, left: f32, right: f32, auras: &'a [AuraView]) -> Vec<Vec<(f32, f32, &'a AuraView)>> {
+fn flow<'a>(hud: &Hud, left: f32, right: f32, auras: &'a [AuraView]) -> Vec<Vec<(f32, f32, &'a AuraView)>> {
     let mut rows: Vec<Vec<(f32, f32, &AuraView)>> = Vec::new();
     let mut x = left;
     for aura in auras {
-        let width = chip_width(painter, aura).min(right - left);
+        let width = chip_width(hud, aura).min(right - left);
         if rows.is_empty() || (x > left && x + width > right) {
             rows.push(Vec::new());
             x = left;
@@ -280,21 +261,20 @@ fn flow<'a>(painter: &Painter, left: f32, right: f32, auras: &'a [AuraView]) -> 
         if let Some(row) = rows.last_mut() {
             row.push((x, width, aura));
         }
-        x += width + CHIP_GAP;
+        x += width + hud.px(CHIP_GAP);
     }
     rows
 }
 
-fn chip_width(painter: &Painter, aura: &AuraView) -> f32 {
-    let name = painter
-        .layout_no_wrap(aura.name.clone(), FontId::proportional(11.0), TEXT)
-        .size()
-        .x;
-    let stacks = stacks(aura).map_or(0.0, |s| {
-        3.0 + painter.layout_no_wrap(s, FontId::monospace(11.0), MUTED).size().x
-    });
-    let icon = if aura.icon.is_some() { ICON + ICON_GAP } else { 0.0 };
-    (icon + name + stacks).max(28.0)
+fn chip_width(hud: &Hud, aura: &AuraView) -> f32 {
+    let name = hud.layout(aura.name.clone(), hud.font(11.0), TEXT).size().x;
+    let stacks = stacks(aura).map_or(0.0, |s| hud.px(3.0) + hud.layout(s, hud.mono(11.0), MUTED).size().x);
+    let icon = if aura.icon.is_some() {
+        hud.px(ICON + ICON_GAP)
+    } else {
+        0.0
+    };
+    (icon + name + stacks).max(hud.px(28.0))
 }
 
 /// "×10" for an aura of more than one stack.
@@ -304,13 +284,16 @@ fn stacks(aura: &AuraView) -> Option<String> {
 
 /// One aura: its name and stacks, a bar under it for the time it has left (none for one that
 /// doesn't run out).
-fn chip(painter: &Painter, left: f32, width: f32, top: f32, aura: &AuraView, kind: CasterKind) {
+fn chip(hud: &Hud, left: f32, width: f32, top: f32, aura: &AuraView, kind: CasterKind) {
+    let painter = hud.painter;
     let color = if kind == CasterKind::Monster { MUTED } else { TEXT };
+    let line = hud.line();
     let mut x = left;
     // Its icon, where the game has one; until it is drawn, an empty square of its size, so
     // nothing moves when it comes.
     if let Some(link) = &aura.icon {
-        let rect = Rect::from_min_size(pos2(x, top + (LINE - ICON) / 2.0), vec2(ICON, ICON));
+        let icon = hud.px(ICON);
+        let rect = Rect::from_min_size(pos2(x, top + (line - icon) / 2.0), vec2(icon, icon));
         match icon_texture(painter.ctx(), link) {
             Some(texture) => {
                 let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -325,33 +308,20 @@ fn chip(painter: &Painter, left: f32, width: f32, top: f32, aura: &AuraView, kin
                 painter.rect_filled(rect, CornerRadius::same(3), TRACK);
             }
         }
-        x += ICON + ICON_GAP;
+        x += hud.px(ICON + ICON_GAP);
     }
     let width = width - (x - left);
-    let stacks = stacks(aura);
-    let stacks_width = stacks.as_ref().map_or(0.0, |s| {
-        3.0 + painter
-            .layout_no_wrap(s.clone(), FontId::monospace(11.0), MUTED)
-            .size()
-            .x
-    });
-    let name = text(
-        painter,
-        pos2(x, top),
-        &aura.name,
-        11.0,
-        color,
-        width - stacks_width,
-        Align::Min,
-    );
-    if let Some(stacks) = stacks {
-        let galley = painter.layout_no_wrap(stacks, FontId::monospace(11.0), MUTED);
-        let y = top + (LINE - galley.size().y) / 2.0;
-        painter.galley(pos2(x + name.size().x + 3.0, y), galley, MUTED);
+    let stacks = stacks(aura).map(|s| hud.layout(s, hud.mono(11.0), MUTED));
+    let stacks_width = stacks.as_ref().map_or(0.0, |g| hud.px(3.0) + g.size().x);
+    let name = hud.text(pos2(x, top), &aura.name, 11.0, color, width - stacks_width, Align::Min);
+    if let Some(galley) = stacks {
+        let y = top + (line - galley.size().y) / 2.0;
+        painter.galley(pos2(x + name.size().x + hud.px(3.0), y), galley, MUTED);
     }
     if aura.left.is_some() {
         let (share, color) = drain(Some(aura));
-        bar(painter, left, x + width, top + LINE + DRAIN + 1.0, DRAIN, share, color);
+        let drain = hud.px(DRAIN);
+        hud.bar(left, x + width, top + line + drain + hud.px(1.0), DRAIN, share, color);
     }
 }
 
