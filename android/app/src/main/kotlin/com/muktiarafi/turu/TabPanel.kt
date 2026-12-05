@@ -442,6 +442,29 @@ private fun statusColor(tab: ShellTab, dot: Boolean): Color = when {
 private fun loggedIn(tab: ShellTab): Boolean =
     tab.down == null && (tab.busy || tab.game == "in_game" || tab.game == "relogging")
 
+/** "Questwalker", "Questwalker and Hero", "Questwalker, Hero and Ash", "Questwalker, Hero, Ash and 2 more". */
+private fun names(tabs: List<ShellTab>): String {
+    val shown = tabs.take(3).map { it.label }
+    val rest = tabs.size - shown.size
+    return when {
+        rest > 0 -> shown.joinToString(", ") + " and $rest more"
+        shown.size > 1 -> shown.dropLast(1).joinToString(", ") + " and " + shown.last()
+        else -> shown.firstOrNull().orEmpty()
+    }
+}
+
+/** Close other tabs' question: whose scripts stop, and how many characters log out. */
+private fun closeOthersText(others: List<ShellTab>): String {
+    val loggedIn = others.filter(::loggedIn)
+    val running = loggedIn.filter { it.busy }
+    val out = if (loggedIn.size == 1) "them" else "${loggedIn.size} characters"
+    return when {
+        running.isEmpty() -> "${names(loggedIn)} ${if (loggedIn.size == 1) "is" else "are"} logged in. Closing will log $out out."
+        running.size == 1 -> "A script is running on ${names(running)}. Closing will stop it and log $out out."
+        else -> "Scripts are running on ${names(running)}. Closing will stop them and log $out out."
+    }
+}
+
 /** It can log itself in from the panel: out of the game, not on its way back, with a saved login. */
 private fun canLogIn(tab: ShellTab): Boolean =
     tab.down == null && tab.held == null && tab.account && tab.api != null && (tab.game == "dropped" || tab.game == "logged_out")
@@ -449,6 +472,10 @@ private fun canLogIn(tab: ShellTab): Boolean =
 @Composable
 private fun TabsPage(state: ShellState, actions: TabActions) {
     var closing by remember { mutableStateOf<ShellTab?>(null) }
+    // Close other tabs asks first while one of them is logged in: what it closes is read again on
+    // confirming, since tabs can come and go while the dialog is up.
+    var closingOthers by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     // Tabs logging themselves in from here, and why one couldn't.
     var loggingIn by remember { mutableStateOf(emptySet<Int>()) }
     var loginErrors by remember { mutableStateOf(emptyMap<Int, String>()) }
@@ -466,14 +493,38 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
             if (error != null) loginErrors = loginErrors + (tab.id to error)
         }
     }
+    // Every tab but the one on screen, which stays (the shell keeps a tab open).
+    val others = tabs.tabs.filter { it.id != tabs.shown }
+    fun closeOthers() = others.forEach { actions.close(it.id) }
     Column(Modifier.fillMaxSize()) {
         PageBar("Tabs", onBack = null) {
             Text(
                 "${tabs.tabs.size} of ${tabs.limit}",
                 style = MaterialTheme.typography.labelMedium,
                 color = Turu.Muted,
-                modifier = Modifier.padding(end = 16.dp),
+                modifier = Modifier.padding(end = if (others.isEmpty()) 16.dp else 0.dp),
             )
+            // With one tab there's nothing else to close, as its row has no ✕.
+            if (others.isNotEmpty()) {
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More for tabs", tint = Turu.Muted)
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = menu,
+                        onDismissRequest = { menu = false },
+                        containerColor = Turu.Card,
+                    ) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Close other tabs", color = Turu.Danger) },
+                            onClick = {
+                                menu = false
+                                if (others.any(::loggedIn)) closingOthers = true else closeOthers()
+                            },
+                        )
+                    }
+                }
+            }
         }
         LazyColumn(Modifier.weight(1f)) {
             items(tabs.tabs, key = { it.id }) { tab ->
@@ -629,6 +680,34 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
             dismissButton = { TextButton(onClick = { closing = null }) { Text("Cancel") } },
             containerColor = Turu.Card,
         )
+    }
+    // The other tabs closed themselves meanwhile: nothing left to ask about.
+    LaunchedEffect(others.isEmpty()) { if (others.isEmpty()) closingOthers = false }
+    if (closingOthers) {
+        if (others.isNotEmpty()) {
+            val count = if (others.size == 1) "1 other tab" else "${others.size} other tabs"
+            AlertDialog(
+                onDismissRequest = { closingOthers = false },
+                title = { Text("Close $count?") },
+                text = {
+                    Text(
+                        if (others.any(::loggedIn)) {
+                            closeOthersText(others)
+                        } else {
+                            "None of them is logged in any more."
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        closingOthers = false
+                        closeOthers()
+                    }) { Text(if (others.size == 1) "Close 1 tab" else "Close ${others.size} tabs", color = Turu.Danger) }
+                },
+                dismissButton = { TextButton(onClick = { closingOthers = false }) { Text("Cancel") } },
+                containerColor = Turu.Card,
+            )
+        }
     }
 }
 

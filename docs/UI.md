@@ -1078,7 +1078,15 @@ above, and why:
   idle tab's grey one. The Tabs item's count stays when another tab needs you: amber while one
   waits, red while one dropped (the "!" took the count's place).
 * **✕ asks first whenever the tab is logged in** (or its script runs), since closing it logs the
-  character out; a tab out of the game closes at once. Full: "Close a tab to open another", or
+  character out; a tab out of the game closes at once.
+* **Close other tabs** (2026-12-05, shaped with Impeccable): the Tabs bar's ⋮ (after "3 of 4",
+  only with two tabs or more) has it, in red, as Army's Close all launched clients. Every tab but
+  the one on screen closes (the shell keeps a tab, so not "Close all"), each as its ✕ would. It
+  asks once while one of them is logged in, as ✕ does: "Close 3 other tabs?", naming whose
+  scripts stop ("Scripts are running on Questwalker and Hero. Closing will stop them and log 3
+  characters out.", three names and "and N more"), with **Close 3 tabs** in red; what it closes is
+  read again on confirming. With none logged in they close at once. The panel stays on Tabs.
+  Kotlin only (`TabsPage`); the desktop's tab bar has no such action yet. Full: "Close a tab to open another", or
   with Tab Limit under 9, the reason over Raise Tab Limit (Application Options) in New tab's place.
 * **New tab lists the accounts to start first** and those already in a tab last, with "On
   screen" or **Switch to** (not "In tab 3": a slot's number, which the list doesn't show), and
