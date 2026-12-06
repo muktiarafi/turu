@@ -97,6 +97,11 @@ impl Pacing {
         self.frame_cost_ms = self.frame_cost_ms * 0.9 + cost * 0.1;
     }
 
+    /// What a tick's SWF frames recently took ([`Pacing::record_frame`]).
+    pub fn frame_cost(&self) -> Duration {
+        Duration::from_secs_f64(self.frame_cost_ms.max(0.0) / 1000.0)
+    }
+
     /// Drawing the movie (only: presenting can include waiting for the refresh) took `movie_ms`;
     /// one-off slow draws, e.g. of new shapes, count at most 3x the average.
     pub fn record_draw(&mut self, movie_ms: f64) {
@@ -268,9 +273,162 @@ pub fn fps_limit(setting: u32, refresh_interval: Duration) -> Option<f64> {
     }
 }
 
+/// Of a frame: what a draw that never fits before the next frame leaves to spare before it would
+/// cost the game time ([`skip_draw`]), for a draw longer than its average.
+const DEAR_DRAW_MARGIN: f64 = 0.25;
+
+/// Android's screen without frame interpolation (`Screen::behind`): whether to skip drawing the
+/// game's new picture after a tick, so the game isn't made late. `time_left` is the time to the
+/// movie's next frame as of now (the player counts it as of the tick's start: less the time since
+/// then), `draw_cost` how long a new picture recently held the engine thread, `frame` the movie's
+/// frame time and `frame_cost` what a tick's frames recently took ([`Pacing::frame_cost`]).
+///
+/// A draw that fits in what a tick on time leaves of a frame (`frame - frame_cost`) is skipped
+/// until it fits before the next frame (0.4.0-beta.5's rule: fewer hitches in a crowded room than
+/// "half a frame left"). A dearer one never fits, so skipping it only waits: it's drawn, making
+/// the next frame late, unless that would leave the game unable to catch up. After a draw the
+/// next tick runs the frame it owes and drops what's still owed past a frame (`Player::tick`), so
+/// a draw is skipped when it would make the next frame late by more than `1 - DEAR_DRAW_MARGIN`
+/// of a frame, the margin for a draw longer than its average. Draws that cost about
+/// `2 - DEAR_DRAW_MARGIN` frames less `frame_cost` or more are all skipped (the screen's forced
+/// draws are left). With the render thread the tick may run two frames (its renders are short):
+/// this then skips more than it must, never less.
+///
+/// Turu: 0.4.0-beta.5 skipped every draw that didn't fit, and a draw dearer than a frame never
+/// does: only the screen's forced draws were left, 4 pictures a second in a crowded room with the
+/// game at 30 (on the emulator in battleon-1 without the render thread, or with Safe Drawing; a
+/// draw cost ~48 ms when rare and ~20 ms when drawn every frame, so it stayed there for minutes).
+pub fn skip_draw(time_left: Duration, draw_cost: Duration, frame: Duration, frame_cost: Duration) -> bool {
+    if draw_cost <= frame.saturating_sub(frame_cost) {
+        time_left < draw_cost
+    } else {
+        time_left + frame.mul_f64(1.0 - DEAR_DRAW_MARGIN) < draw_cost
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game at 30 FPS on Android's engine thread, as `run_loop_paced` and `Player::tick` run
+    /// it (one frame of `run` ms a tick, two when the draws leave time; what's owed past a frame
+    /// after the tick dropped), drawn as `Screen` draws it (at least every 250 ms) with `skip`
+    /// deciding. `cost` gives a draw's cost (ms) from the time since the last picture started.
+    /// Returns pictures and game frames a second, and the game time dropped (ms a second).
+    fn simulate(
+        skip: impl Fn(Duration, Duration, Duration, Duration) -> bool,
+        cost: impl Fn(f64) -> f64,
+        start_cost: f64,
+        run: f64,
+    ) -> (f64, f64, f64) {
+        const SECONDS: f64 = 60.0;
+        let frame = 1000.0 / 30.0;
+        let ms = |ms: f64| Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        let (mut now, mut tick_at, mut owed, mut cost_avg) = (0.0, 0.0, 0.0, start_cost);
+        let (mut picture_at, mut pictures, mut frames, mut dropped) = (0.0, 0, 0, 0.0);
+        while now < SECONDS * 1000.0 {
+            owed += now - tick_at;
+            tick_at = now;
+            let most = if cost_avg + run > frame { 1 } else { 2 };
+            for _ in 0..most {
+                // A hair under a frame from rounding: the frame is due.
+                if owed + 1e-6 < frame {
+                    break;
+                }
+                owed -= frame;
+                now += run;
+                frames += 1;
+            }
+            if owed + 1e-6 >= frame {
+                dropped += owed;
+                owed = 0.0;
+            }
+            let til = if owed <= 0.0 { frame } else { frame - owed };
+            let time_left = til - (now - tick_at);
+            let gap = now - picture_at;
+            if gap >= 250.0 || !skip(ms(time_left), ms(cost_avg), ms(frame), ms(run)) {
+                let took = cost(gap);
+                picture_at = now;
+                now += took;
+                cost_avg = (cost_avg * 3.0 + took) / 4.0;
+                pictures += 1;
+            }
+            now = now.max(tick_at + til);
+        }
+        (pictures as f64 / SECONDS, frames as f64 / SECONDS, dropped / SECONDS)
+    }
+
+    /// battleon-1 on the emulator without the render thread: a draw is dearer the longer since
+    /// the last (more has changed): ~20 ms at 30 pictures a second, 32 at 24, 42 at 16, 48 at 4.
+    fn crowded(gap: f64) -> f64 {
+        let points = [(33.3, 20.0), (41.7, 32.0), (62.5, 42.0), (250.0, 48.0)];
+        if gap <= points[0].0 {
+            return points[0].1;
+        }
+        for pair in points.windows(2) {
+            let ((g0, c0), (g1, c1)) = (pair[0], pair[1]);
+            if gap <= g1 {
+                return c0 + (c1 - c0) * (gap - g0) / (g1 - g0);
+            }
+        }
+        points[3].1
+    }
+
+    /// beta.5's rule, for comparison.
+    fn beta5(left: Duration, cost: Duration, _: Duration, _: Duration) -> bool {
+        left < cost
+    }
+
+    /// The game's frames: ~1 ms on the emulator in battleon-1, ~3 ms with Safe Drawing, more on
+    /// a slow phone.
+    const RUNS: [f64; 4] = [1.0, 3.0, 8.0, 12.0];
+
+    #[test]
+    fn a_crowded_room_is_drawn_without_slowing_the_game() {
+        for run in RUNS {
+            let (pictures, frames, _) = simulate(beta5, crowded, 48.0, run);
+            assert!(pictures < 5.0, "run {run}: beta.5 stays at the floor: {pictures}");
+            assert!(frames > 29.5);
+
+            let (pictures, frames, dropped) = simulate(skip_draw, crowded, 48.0, run);
+            assert!(pictures > 15.0, "run {run}: {pictures} pictures/s");
+            assert!(frames > 29.5, "run {run}: {frames} frames/s");
+            assert!(dropped < 1.0, "run {run}: {dropped} ms/s dropped");
+        }
+    }
+
+    #[test]
+    fn draws_dearer_than_a_frame_keep_the_game_at_full_speed() {
+        for run in RUNS {
+            // Up to where the dearest draws (20% over), with the frame, would cost the game time.
+            for cost in [20.0, 30.0, 34.0, 40.0, 45.0]
+                .into_iter()
+                .filter(|cost| cost * 1.2 + run < 58.0)
+            {
+                // Each draw within 20% of its average, as a busy room's are.
+                let draw = std::cell::Cell::new(0u32);
+                let jittered = |_| {
+                    draw.set(draw.get() + 1);
+                    cost * (1.0 + 0.2 * f64::from(draw.get()).sin())
+                };
+                let (pictures, frames, dropped) = simulate(skip_draw, jittered, cost, run);
+                assert!(pictures > 10.0, "run {run}, {cost} ms: {pictures} pictures/s");
+                assert!(frames > 29.5, "run {run}, {cost} ms: {frames} frames/s");
+                assert!(dropped < 1.0, "run {run}, {cost} ms: {dropped} ms/s dropped");
+            }
+        }
+    }
+
+    #[test]
+    fn draws_of_two_frames_fall_to_the_floor() {
+        // Every draw would cost the game time: only the screen's forced ones, as before.
+        let (pictures, _, _) = simulate(skip_draw, |_| 70.0, 70.0, 1.0);
+        let (before, _, _) = simulate(beta5, |_| 70.0, 70.0, 1.0);
+        assert!(
+            (pictures - before).abs() < 0.1 && pictures < 4.5,
+            "{pictures} against {before}"
+        );
+    }
 
     #[test]
     fn cheap_draws_interpolate_on_every_refresh() {

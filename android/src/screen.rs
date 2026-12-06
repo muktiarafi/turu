@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use turu_egui::gui::turu::TuruUi;
 use turu_frontend::engine::Step;
 pub use turu_frontend::movie_texture::{Blit, MovieTexture};
-use turu_frontend::pacing::Pacing;
+use turu_frontend::pacing::{self, Pacing};
 use turu_frontend::touch::GameTouches;
 use turu_frontend::turu;
 
@@ -146,6 +146,8 @@ pub struct Screen {
     /// How long a draw of a new picture holds the engine thread, averaged over the last few
     /// ([`Screen::draw_picture`]): what [`Screen::behind`] weighs against the next frame.
     draw_cost: Duration,
+    /// When the last tick started ([`Screen::behind`]).
+    ticked_at: Instant,
     /// When the UI wants drawing again (egui's repaint delay after the last draw), if it does.
     ui_due: Option<Instant>,
     /// Whether the surface's last `configure` worked, and when to try again if it didn't
@@ -310,6 +312,7 @@ impl Screen {
             draw_started: Instant::now(),
             picture_started: Instant::now(),
             draw_cost: Duration::ZERO,
+            ticked_at: Instant::now(),
             ui_due: None,
             configured: false,
             retry_configure: Instant::now(),
@@ -608,11 +611,13 @@ impl Screen {
     /// (presenting waits for vsync), with a new in-between picture when [`Pacing`] says one is
     /// due; ticks only plan (as the desktop's `pace_interpolation`).
     pub fn step(&mut self, player: &mut Player, step: Step) -> Option<Instant> {
-        if let Step::Ticked {
-            frame_ms: Some(frame_ms),
-        } = step
-        {
-            self.pacing.record_frame(frame_ms);
+        if let Step::Ticked { frame_ms, took } = step {
+            self.ticked_at = Instant::now()
+                .checked_sub(took)
+                .unwrap_or_else(Instant::now);
+            if let Some(frame_ms) = frame_ms {
+                self.pacing.record_frame(frame_ms);
+            }
         }
         // The graphics tips count only windows in which the game's pictures were drawn all along,
         // one per game frame: not without a window (another slot on screen), in Headless Mode,
@@ -727,7 +732,9 @@ impl Screen {
     }
 
     /// Whether to skip this tick's draw because the game is behind: the draw would still hold
-    /// the engine thread when the game's next frame is due ([`Screen::draw_cost`]). A phone that
+    /// the engine thread when the game's next frame is due ([`Screen::draw_cost`]), or with a draw
+    /// dearer than most of a frame, make it late by more than the game can take
+    /// (`pacing::skip_draw`). A phone that
     /// renders a crowded room in more than a frame (50 ms on the emulator in battleon, 280
     /// render passes) otherwise ran one game frame per render (`Player::max_frames_per_tick`
     /// leaves no time to catch up), so the game itself played at 15-18 FPS instead of 30, in
@@ -741,10 +748,18 @@ impl Screen {
     /// ~5 ms), with nothing late. And the draw's own cost, not half a frame: in a crowded room
     /// (a render ~30 ms) the movie's time against half a frame drew more, and the game's hitches
     /// went up.
+    ///
+    /// Turu: a draw dearer than a frame never fits, and 0.4.0-beta.5 skipped all of those but
+    /// the forced ones (`pacing::skip_draw` says more). The player counts the time to the next
+    /// frame as of the tick's start, so the time since then ([`Screen::ticked_at`]) is taken off.
     fn behind(&self, player: &Player) -> bool {
+        let frame = Duration::from_secs_f64(1.0 / player.frame_rate().max(1.0));
+        let time_left = player
+            .time_til_next_movie_frame()
+            .saturating_sub(self.ticked_at.elapsed());
         player.is_playing()
             && self.picture_started.elapsed() < MAX_DRAW_GAP
-            && player.time_til_next_movie_frame() < self.draw_cost
+            && pacing::skip_draw(time_left, self.draw_cost, frame, self.pacing.frame_cost())
     }
 
     /// A game running faster than 60 FPS (Options > Game > Set FPS) asks the activity for a display

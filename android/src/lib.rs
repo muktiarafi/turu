@@ -750,7 +750,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
         &mut players,
         events,
         |player, step| {
-            if let engine::Step::Ticked { frame_ms } = step {
+            if let engine::Step::Ticked { frame_ms, .. } = step {
                 if let Some(frame_ms) = frame_ms {
                     frame_perf::frames(
                         player.frames_run().saturating_sub(frames_seen.get()),

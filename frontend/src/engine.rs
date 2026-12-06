@@ -14,7 +14,7 @@ use ruffle_frontend_utils::backends::navigator::{FutureSpawner, NavigatorInterfa
 use std::fs::File;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// turu.swf's stage.
@@ -61,8 +61,9 @@ pub fn run_loop_with<E>(
 /// What [`run_loop_paced`]'s loop just did.
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
-    /// The player ticked; `frame_ms` is how long that took when it ran SWF frames.
-    Ticked { frame_ms: Option<f64> },
+    /// The player ticked; `frame_ms` is how long that took when it ran SWF frames, `took` how long
+    /// it took in any case (timers and sockets too).
+    Ticked { frame_ms: Option<f64>, took: Duration },
     /// The time the callback asked for came, before the next frame.
     Due,
     /// Work ran on the active tab's player between frames ([`EngineEvent::Run`]: input, the
@@ -90,7 +91,7 @@ pub fn run_loop_paced<E>(
                 player.tick(FloatDuration::from_std(now.duration_since(time)));
                 let took = now.elapsed();
                 let frame_ms = (player.frames_run() != frames_before).then_some(took.as_secs_f64() * 1000.0);
-                let next_step = step(&mut player, Step::Ticked { frame_ms });
+                let next_step = step(&mut player, Step::Ticked { frame_ms, took });
                 let next_frame = now + player.time_til_next_frame();
                 drop(player);
                 players.record_tick(took);

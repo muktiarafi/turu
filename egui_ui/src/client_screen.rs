@@ -808,7 +808,7 @@ impl ClientScreen {
     /// has a new frame or the UI wants it, or with frame interpolation when the pace says (see the
     /// module's comment). When to be called again, if before the next tick.
     pub fn step(&mut self, player: &mut Player, step: Step) -> Option<Instant> {
-        if let Step::Ticked { frame_ms } = step {
+        if let Step::Ticked { frame_ms, .. } = step {
             if let Some(frame_ms) = frame_ms {
                 self.pacing.record_frame(frame_ms);
             }

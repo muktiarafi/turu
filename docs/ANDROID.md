@@ -375,9 +375,13 @@ when rare and ~20 ms when drawn every frame, so it stays there). Now
 `turu_frontend::pacing::skip_draw` decides. A draw that fits in what a tick on time leaves of a
 frame (the frame less the game's frames' recent cost) waits until it fits, as before. A dearer
 one never fits, so waiting gains nothing: it's drawn unless it would make the next frame more
-than 3/4 of a frame late, past which the next tick couldn't catch the game up (`Player::tick`
-drops what's still owed past a frame). The time since the tick started comes off the player's
-count. (RESULTS) Also, cacheAsBitmap textures freed by objects that changed size are reused
+than 3/4 of a frame late (at a whole frame the next tick couldn't catch the game up:
+`Player::tick` drops what's still owed past a frame; the quarter is for a draw slower than its
+average). The time since the tick started comes off the player's count. Without the render
+thread, the same room: 29.4 pictures a second, the game at 30, 0.4 hitches per 10 s (beta.5:
+3.8, 26). With Safe Drawing (~800 render passes, a draw 50-90 ms) every draw would cost the game
+time, so it stays at the forced draws: 5.0 pictures a second against 3.8, the game at ~25 either
+way. Also, cacheAsBitmap textures freed by objects that changed size are reused
 at the same size for ~1 s (ruffle-aqw `TextureRecycler`): ~4.5 new textures a frame, ~1 ms each on
 the emulator's Vulkan, of which ~25% are now reused (`texture_create` 6-9 -> ~3 ms a render). A
 phone's balance between the CPU's command recording and the GPU's drawing (`gpu_wait`) isn't
