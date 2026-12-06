@@ -1003,6 +1003,13 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
 
 ## Known gaps
 
+- **Character page badges are cached in the scripts, not the engine** (2026-12-06):
+  `player.webBadges` (`web_badges`, `bot/src/api/player.rs`) is one uncached GET to
+  `account.aq.com/CharPage/Badges` per call, and AllBadges makes dozens in a row (the site answers
+  429). `Core.badges` (`scripts/core/CoreBots.ts`) now keeps the list for a minute per character
+  and retries a refused read (2, 4, 8 s), using the last list if all fail. To do: the same cache
+  and retry in `web_badges` (honour `Retry-After`), so every script and the control API share it,
+  then remove the scripts' copy.
 - **Tabs are processes since M6** (2026-11-17): a crash or a lost GPU device ends one tab, which
   the shell starts again logged in. Since 2026-11-18 a tab's client has the window's input
   methods, gamepads, dropped files and Flash's right-click menu too ("What works", "Tabs' input").
