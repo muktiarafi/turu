@@ -54,6 +54,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         // processes ended since (collected once across processes), as the app's service does.
         CrashUploads.start(applicationContext, CRASH_APP)
         CrashReports.collect(applicationContext, CRASH_APP)
+        Thermal.start(applicationContext)
         // Alerts (Notify Drop, a script stopped) from this slot: numbered apart from the other
         // slots', and posted while the shell says the app isn't on screen (no shell: it isn't).
         Alerts.init(applicationContext, R.drawable.ic_notification, ALERT_IDS * slot)

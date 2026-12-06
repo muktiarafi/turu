@@ -396,7 +396,15 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
 * `memory-<pid>.log`: the running process's memory and CPU share, a reading a minute (GPU memory,
   below). An
   exit report gets its process's log under "Memory over the run", and the logs of earlier
-  processes are then deleted. Each reading says how many tabs were open.
+  processes are then deleted. Each reading says how many tabs were open, and how hot the phone
+  was (`android/src/thermal.rs`, docs/THERMAL_PROPOSAL.md, M0): Android's thermal status, the
+  headroom polls since the reading before (the slot on screen polls every 5 s; "not polled"
+  elsewhere), charging and Battery Saver. A process that sees the status at `SEVERE` or worse
+  sends Sentry one warning, "The phone got hot", at most once a day per install: the slot that
+  makes the day's marker in the data folder, `thermal-reported-<YYYY-MM-DD>` (the phone's local
+  date), sends it. `adb shell cmd thermalservice override-status 3` fakes the status (undo with
+  `cmd thermalservice reset`); make today's marker first (an empty file of that name) to keep a
+  test out of Sentry, and remove it after. The emulator's headroom is a constant 0.90.
 * `tabs-<pid>.log` (`turu_frontend::tabs_log`, Turu Mas too): a line each time the tabs change:
   how many are open, the most this run, and each one's state (not logged in, in game, script
   running; which is shown), with no account names. An exit report starts with "Tabs at the end"

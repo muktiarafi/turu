@@ -54,5 +54,25 @@ class TuruService private constructor() {
         /** Called by the Rust side (any thread): the GPU dropped the device. */
         @JvmStatic
         fun gpuLost(why: String) = CrashUploads.gpuLost(why)
+
+        /** Called by the Rust side (any thread): [Thermal.status]. */
+        @JvmStatic
+        fun thermalStatus(): Int = Thermal.status()
+
+        /** Called by the Rust side (any thread): [Thermal.headroom], 30 s ahead. */
+        @JvmStatic
+        fun thermalHeadroom(): Float = Thermal.headroom(30)
+
+        /** Called by the Rust side (any thread): [Thermal.powerSave]. */
+        @JvmStatic
+        fun powerSave(): Boolean = Thermal.powerSave()
+
+        /** Called by the Rust side (any thread): [Thermal.charging]. */
+        @JvmStatic
+        fun charging(): Boolean = Thermal.charging()
+
+        /** Called by the Rust side (any thread): the phone got hot, sent to Sentry as a warning. */
+        @JvmStatic
+        fun phoneHot(summary: String) = CrashUploads.phoneHot(summary)
     }
 }

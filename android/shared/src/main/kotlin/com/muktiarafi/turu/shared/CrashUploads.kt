@@ -135,6 +135,20 @@ object CrashUploads {
     }
 
     /**
+     * The phone reached Android's `SEVERE` thermal status (docs/THERMAL_PROPOSAL.md, M0): how often
+     * phones get hot, beside the exits. A warning of its own, grouped as one issue.
+     */
+    fun phoneHot(summary: String) {
+        if (!started) {
+            return
+        }
+        Sentry.captureMessage("The phone got hot: $summary", SentryLevel.WARNING) { scope ->
+            scope.setTag("thermal", "severe")
+            scope.fingerprint = listOf("phone-hot")
+        }
+    }
+
+    /**
      * An exit Sentry doesn't catch itself (low memory, a kill), with the app's report attached.
      * `tabs`: the tabs open at the end and the most this run, when the tabs log had them;
      * `process`: the process that ended (Turu's process tabs: `com.muktiarafi.turu:c1` for slot 1);

@@ -33,6 +33,7 @@ mod shell_accounts;
 mod slot_shell;
 mod slots;
 mod storage;
+mod thermal;
 mod ui;
 mod ui_field;
 
@@ -763,6 +764,11 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
                     });
                 }
                 memory::tick(player);
+                thermal::tick(
+                    !turu::headless_mode()
+                        && SCREEN
+                            .with_borrow(|screen| screen.as_ref().is_some_and(Screen::has_surface)),
+                );
                 gl_guard::report_gl_errors();
                 if let Some(audio) =
                     <dyn Any>::downcast_mut::<audio::AAudioAudioBackend>(player.audio_mut())

@@ -1078,6 +1078,9 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   each window's page has Full window for the egui window and what only it has (Auto and Jump are
   the rail's popups, with no window). Checked on the emulator. The Tabs page's foot shows Turu's
   memory and CPU, and opens Usage, by tab (2026-12-05, Android only; docs/UI.md, "Usage").
+  How hot the phone is goes into each memory reading, and `SEVERE` into one Sentry warning a day
+  (2026-12-06, docs/THERMAL_PROPOSAL.md, M0: measured only, nothing reacts yet; docs/ANDROID.md,
+  "Crash reports").
   Vulkan misdrew on an Infinix Hot 30i (PowerVR): the debug log now names the
   GPU and driver (docs/ANDROID.md, "Misdrawing"; Safe Drawing, untried there, turns Mugetsu's
   speed-ups off: removed on 2026-11-17, back on 2026-11-19).

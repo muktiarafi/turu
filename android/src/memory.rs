@@ -21,9 +21,9 @@
 //! It also logs the process's own memory every minute ([`log_memory`]), with its share of a CPU
 //! core since the reading before and the busiest threads' shares (ColorOS closed Turu "for using
 //! too much CPU" in the background: TURU-ANDROID-D's log showed 12-16% at 2 FPS and stretches of
-//! ~94% for 10 minutes, and couldn't say whose): RSS and its parts, PSS,
-//! the `malloc` heap, the address space and the number of mappings, the shapes' geometry on the
-//! GPU ([`shape_geometry`]: is it shapes that grow?), every 5 minutes with the
+//! ~94% for 10 minutes, and couldn't say whose): RSS and its parts, PSS, the `malloc` heap, the
+//! address space and the number of mappings, the shapes' geometry on the GPU ([`shape_geometry`]:
+//! is it shapes that grow?), how hot the phone is (`crate::thermal`), every 5 minutes with the
 //! largest mappings by name. The last readings are kept in the data folder's
 //! `crash/memory-<pid>.log`, which `CrashReports.kt` adds to that process's exit report, and every
 //! 5 minutes one goes to Sentry as a breadcrumb. A Pixel 8 aborted on a failed allocation after 27
@@ -496,19 +496,20 @@ fn log_memory(log: &mut MemoryLog, now: Instant) {
     let tabs = turu::tabs().len();
     let (meshes, mesh_mb) = shape_geometry();
     let shapes = format!("; shape geometry {mesh_mb} MB ({meshes} meshes)");
+    let thermal = format!("; {}", crate::thermal::reading());
     let mut line = format!(
-        "{} up {up} min, {tabs} tab{}: {cpu}{reading}{shapes}",
+        "{} up {up} min, {tabs} tab{}: {cpu}{reading}{shapes}{thermal}",
         chrono::Local::now().format("%H:%M:%S"),
         if tabs == 1 { "" } else { "s" }
     );
-    tracing::info!("Memory: {cpu}{reading}{shapes}");
+    tracing::info!("Memory: {cpu}{reading}{shapes}{thermal}");
     if detail {
         let largest =
             process_memory::format_mappings(&process_memory::largest_mappings(LARGEST_MAPPINGS));
         tracing::info!("Largest mappings: {largest}");
         crate::notify::breadcrumb(
             "memory",
-            &format!("up {up} min: {cpu}{reading}{shapes}; largest: {largest}"),
+            &format!("up {up} min: {cpu}{reading}{shapes}{thermal}; largest: {largest}"),
         );
         line.push_str("\n    largest: ");
         line.push_str(&largest);

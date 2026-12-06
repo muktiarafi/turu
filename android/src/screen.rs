@@ -397,6 +397,11 @@ impl Screen {
         }
     }
 
+    /// Whether the slot is on screen (it has the shell's surface to draw in).
+    pub fn has_surface(&self) -> bool {
+        self.surface.is_some()
+    }
+
     /// Draws the UI again soon (the shell's tab list changed, say).
     pub fn request_repaint(&mut self) {
         self.ui_due = Some(Instant::now());

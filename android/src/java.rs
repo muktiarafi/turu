@@ -87,6 +87,11 @@ jni::bind_java_type! {
         static fn breadcrumb(category: JString, message: JString),
         static fn alert(kind: jint, title: JString, text: JString),
         static fn gpu_lost(why: JString),
+        static fn thermal_status() -> jint,
+        static fn thermal_headroom() -> jfloat,
+        static fn power_save() -> jboolean,
+        static fn charging() -> jboolean,
+        static fn phone_hot(summary: JString),
     },
 }
 
