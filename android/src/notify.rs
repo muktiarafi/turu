@@ -145,6 +145,15 @@ pub(crate) fn status() -> Status {
     if ruffle_render_wgpu::device_lost().is_some() {
         text.push_str(". Graphics stopped: restart Turu to see the game");
     }
+    // Drawing more lightly while the phone is hot or Battery Saver is on (`thermal.rs`).
+    if crate::thermal::cooling() {
+        // Its own line under a line per tab, else after the one.
+        text.push_str(if text.contains('\n') {
+            "\nCooling down"
+        } else {
+            ". Cooling down"
+        });
+    }
     // Held after kills for memory: why comes first (the group's summary shows the first line).
     let held = crate::memory_kills::held_text();
     if let Some(why) = &held {

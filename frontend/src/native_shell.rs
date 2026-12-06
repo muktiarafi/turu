@@ -47,6 +47,36 @@ pub enum ShellAction {
     Usage { slot: u32, usage: ProcessUsage },
     /// Slot `slot`'s last hour, oldest first, for the activity's Usage (`ToShell::UsageHour`).
     UsageHour { slot: u32, minutes: Vec<UsageMinute> },
+    /// Why the tab on screen draws more lightly now, as it was told (`level`: the phone's heat,
+    /// `battery_saver`; both after Options' switches), for Usage; `notice` as cooling begins, and
+    /// `withdraw` when the notice shown no longer holds (docs/THERMAL_PROPOSAL.md, M2).
+    Cooling {
+        level: crate::cooling::CoolingLevel,
+        battery_saver: bool,
+        notice: Option<CoolingNoticeView>,
+        withdraw: bool,
+    },
+}
+
+/// A cooling notice, as the activity shows it: Options opens Options > Application at `option`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CoolingNoticeView {
+    pub title: String,
+    pub text: String,
+    /// The switch that turns it off (its label).
+    pub option: String,
+}
+
+impl From<crate::cooling::CoolingNotice> for CoolingNoticeView {
+    fn from(notice: crate::cooling::CoolingNotice) -> Self {
+        Self {
+            title: notice.title().into(),
+            text: notice.text().into(),
+            option: notice.switch().label().into(),
+        }
+    }
 }
 
 /// The actions as the JNI calls answer them.
@@ -580,5 +610,25 @@ mod tests {
             serde_json::to_value(&answer).unwrap(),
             json!({ "error": null, "actions": [{ "kind": "show", "slot": 2 }] })
         );
+    }
+
+    /// The cooling action as `SlotShell.kt` reads it: the level snake_case, the notice camelCase.
+    #[test]
+    fn cooling_reads_as_kotlin_expects() {
+        let action = ShellAction::Cooling {
+            level: crate::cooling::CoolingLevel::Warm,
+            battery_saver: false,
+            notice: Some(crate::cooling::CoolingNotice::Hot.into()),
+            withdraw: false,
+        };
+        let text = serde_json::to_value(&action).unwrap();
+        assert_eq!(
+            text,
+            json!({ "kind": "cooling", "level": "warm", "battery_saver": false, "withdraw": false, "notice": {
+                "title": "The phone is hot",
+                "text": "Turu is drawing more lightly until it cools. Your settings are unchanged.",
+                "option": "Cool Down When Hot" } })
+        );
+        assert_eq!(serde_json::from_value::<ShellAction>(text).unwrap(), action);
     }
 }

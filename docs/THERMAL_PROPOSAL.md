@@ -145,7 +145,8 @@ for good. So while the level isn't `None` (or Battery Saver holds the levers), t
 
 ## What the user sees
 
-* **A notice**, once per episode (shown by the shell, so a tab switch doesn't repeat it): "The
+* **A notice**, once per episode (shown by the shell, so a tab switch doesn't repeat it; as built,
+  once until the phone cools: "M2 as built"): "The
   phone is hot: Turu is drawing more lightly until it cools. Your settings are unchanged." With a
   button to Options > Application. The first time Battery Saver holds the levers: "Battery Saver
   is on: Turu is drawing more lightly", with the same button.
@@ -238,6 +239,46 @@ they follow `Episode`, which the unit tests cover. Not run on a phone.
 
 **M2: the user's side.** The notices, the notification line, the two Options switches and the
 rows' hints, the Usage column. STATUS.md's Android section and docs/ANDROID.md describe it.
+
+**M2 as built** (2026-12-06): `turu_frontend::cooling` gains `Switches` (the two files, read and
+saved), `Notices` (when the shell tells the user) and `CoolingNotice`'s words; the shell's
+`nativeThermal` (`slot_shell.rs`) filters the level by the switches before the slot hears it, and
+answers a typed `ShellAction::Cooling` (the level for Usage, the notice as an episode begins),
+which `SlotShell.kt` hands to `ShellScreens.cooling`. The notice is drawn by `PromptsHost` as the
+engine's dialogs are (after any prompt of the tab's own): OK, or Options, which opens Application
+Options searching for the switch that turns it off. Options > Application gains the two switches
+(`Field::Cooling`, `Host::cooling_switches`, Android only), and `application_options::description`
+gives Performance Mode's and Frame Interpolation's rows "Lighter while the phone is hot" (or
+"while Battery Saver is on") for the egui window and the native page alike. The slot's
+notification adds "Cooling down"; Usage has a "Phone heat" line under the memory bar (Android's
+status by name, amber from `Moderate`, and what Turu does about it). Choices made here:
+
+* **Heat is told once until the phone cools**, not once per slot episode: the shell keys it on the
+  phone's own level, so a tab switch, the app leaving the screen and coming back, or Cool Down
+  When Hot turned off and on again doesn't tell it again. A notice still up goes when its own
+  cause ends (heat's when the phone cools or Cool Down When Hot is off, even with Battery Saver
+  still on; Battery Saver's when it's off), and when no tab draws.
+* **Battery Saver is told the first time ever**, kept by `turu-battery-saver-told.txt` in the data
+  folder: it may stay on for days, and a notice at each app start would nag.
+* **A switch turned off acts at once** in the tab that changed it (`thermal::switch_off`, on the
+  engine thread; the slot also checks the switches on each message, so one the shell sent just
+  before can't bring it back); in other tabs, and when turned on, at the shell's next reading
+  (5 s at most).
+* **The shell tells Usage the cause apart** (`ShellAction::Cooling`'s `level` and
+  `battery_saver`, as the slot was told them), so "until the phone cools" and "Battery Saver is
+  on" follow the switches, not the raw status.
+* **The hints show only when cooling changes what's drawn**: the render scale when cooling's
+  Performance mode is above the user's, frame interpolation when the user's is on.
+* **Usage's status is a line, not a third figure beside memory and CPU**: "Moderate" at the
+  figures' size doesn't fit a third of the panel at font scale 1.3.
+* **No `cooling:` line in the perf log** yet: the memory readings and the `Cooling:` lines carry it.
+
+Checked on the emulator (host GPU; no script started, everything set back after):
+`override-status 2` gave the notice and "… Cooling down" in the notification; Options opened at
+Cool Down When Hot with Performance Mode's hint; turning the switch off ended the episode at once
+and wrote the file, on again restarted it; with the status reset the level stepped down, and
+Battery Saver then gave its notice once and wrote the marker, and off took the notice away. Usage
+and the notices were looked at at font scale 1.0 and 1.3. Not run on a phone.
 
 **M3: on a phone.** A real phone: a one-hour farm on a quiet server with the game on screen,
 while charging, once with cooling on and once off, comparing the drawn FPS, the engine's tick

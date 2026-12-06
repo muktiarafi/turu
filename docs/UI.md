@@ -1469,7 +1469,8 @@ above, and why:
 * **The engine's dialogs** (L5b, 2026-11-21): a script's message box, Butler's "a script started
   while following", the crash notice, "Send crash reports?" (its Privacy policy a text button under
   the note, opening the policy and leaving the question up), the Tab Limit notice and the graphics
-  tips, one at a time
+  tips, one at a time, then the shell's own cooling notice ("The phone is hot", OK or Options,
+  which opens Application Options at the switch; docs/THERMAL_PROPOSAL.md, M2)
   over the game whether the panel is open or not, as Material dialogs on the panel's card colour:
   the title, the text (a script's or a report's scrolls past 320 dp), a smaller muted note, and
   the buttons as text buttons left to right, the last (the main one) in the accent and semibold.
@@ -1503,7 +1504,9 @@ above, and why:
   place: Army Control (load in the clients), Accounts' launch options (the launch script), the
   Scheduler's Add scripts (its queue). A new screen that chooses a script does the same.
 * **Usage** (2026-12-05, Android only for now; `Usage.kt`, `UsagePage.kt`): what Turu's tabs
-  take of the phone, so the user can tell whether another tab fits and which tab is heavy. A
+  take of the phone, so the user can tell whether another tab fits and which tab is heavy. Under
+  the memory bar, "Phone heat" with Android's thermal status by name (amber from Moderate) and,
+  while Turu draws the tab on screen more lightly, why (docs/THERMAL_PROPOSAL.md, M2). A
   line at the foot of the Tabs page, above New tab ("517 MB of 5.8 GB · CPU 18%" over a thin bar
   of the phone's memory: Turu's, other apps', available; amber with "Memory low" while available
   memory is under twice Android's threshold for closing apps), one 48-dp target read out as a

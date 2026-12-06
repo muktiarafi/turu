@@ -45,6 +45,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.muktiarafi.turu.models.CoolingLevel
 
 /** Numbers that change in place keep their width (tabular figures). */
 private fun TextStyle.tabular() = copy(fontFeatureSettings = "tnum")
@@ -141,6 +142,7 @@ fun UsagePage(state: ShellState, monitor: UsageMonitor, select: (Int) -> Unit) {
         PageBar("Usage", onBack = { state.back() }, subtitle = "Updated every 2 seconds")
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             item(key = "totals") { Totals(now) }
+            item(key = "heat") { Heat(now, monitor.cooling) }
             item(key = "hour") { LastHour(history) }
             item(key = "tabs-heading") {
                 Row(Modifier.padding(top = 20.dp, bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
@@ -234,6 +236,37 @@ private fun Totals(now: UsageNow?) {
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
+        }
+    }
+}
+
+/** Android's thermal statuses by number (`PowerManager.THERMAL_STATUS_*`). */
+private val HeatNames = listOf("Normal", "Light", "Moderate", "Severe", "Critical", "Emergency", "Shutdown")
+
+/**
+ * How hot the phone is (Android's thermal status) and what Turu does about it: drawing the tab on
+ * screen more lightly while it's hot or Battery Saver is on (docs/THERMAL_PROPOSAL.md).
+ */
+@Composable
+private fun Heat(now: UsageNow?, cooling: Cooling) {
+    val status = now?.thermal ?: -1
+    val name = HeatNames.getOrNull(status) ?: UNKNOWN
+    val saver = now?.batterySaver == true
+    val under = when {
+        cooling.level != CoolingLevel.NONE -> "Turu draws the tab on screen more lightly until the phone cools"
+        cooling.batterySaver -> "Battery Saver is on: Turu draws the tab on screen more lightly"
+        now == null -> "Measuring…"
+        status < 0 -> "This phone doesn't report it (Android 10 and later do)"
+        saver -> "Battery Saver is on"
+        else -> null
+    }
+    Column(Modifier.padding(top = 16.dp).semantics(mergeDescendants = true) {}) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Phone heat", style = MaterialTheme.typography.labelMedium, color = Turu.Muted, modifier = Modifier.weight(1f))
+            Text(name, style = MaterialTheme.typography.labelMedium, color = if (status >= 2) Turu.Warning else Turu.Text, maxLines = 1)
+        }
+        if (under != null) {
+            Text(under, style = MaterialTheme.typography.bodySmall, color = Turu.Muted, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

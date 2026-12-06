@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.muktiarafi.turu.models.CoolingLevel
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -38,6 +39,9 @@ data class UsageNow(
     /** Available memory is under twice the level where Android starts closing apps. */
     val tight: Boolean,
     val cores: Int,
+    /** Android's thermal status (`Thermal.status`: 0 none to 6 shutdown, -1 unknown). */
+    val thermal: Int = -1,
+    val batterySaver: Boolean = false,
 ) {
     /** What the rest of the phone uses (other apps, Android): what's neither Turu's nor available. */
     val others: Long get() = (phoneTotal - phoneAvailable - turuMemory).coerceAtLeast(0)
@@ -49,6 +53,13 @@ data class UsageNow(
  */
 @Immutable
 data class UsagePoint(val at: Long, val memory: Long?, val cpu: Float?)
+
+/**
+ * Why the tab on screen draws more lightly, as it was told: the phone's heat ([level], after Cool
+ * Down When Hot) and Battery Saver (after Draw Lightly in Battery Saver).
+ */
+@Immutable
+data class Cooling(val level: CoolingLevel, val batterySaver: Boolean)
 
 /** `Pss:` from `smaps_rollup`, in bytes (it gives kB); null when missing. */
 fun parsePss(smapsRollup: String): Long? =
@@ -145,6 +156,9 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
     var history by mutableStateOf<List<UsagePoint>>(emptyList())
         private set
 
+    /** Why the tab on screen draws more lightly (`ShellAction.cooling`), shown with the phone's heat. */
+    var cooling by mutableStateOf(Cooling(CoolingLevel.NONE, false))
+
     private val main = Handler(Looper.getMainLooper())
 
     /** /proc and Android's memory are read here, off the main thread. */
@@ -173,6 +187,9 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
 
     /** The phone's memory, as last read. */
     private var phone: ActivityManager.MemoryInfo? = null
+
+    /** The phone's thermal status and Battery Saver, as last read. */
+    private var heat = -1 to false
 
     /** The tabs whose figures count: up, not starting or held ([tabs]). */
     private var up: Set<Int> = emptySet()
@@ -315,9 +332,11 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
                 val info = runCatching {
                     ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
                 }.getOrNull()
+                val heat = Thermal.status() to Thermal.powerSave()
                 main.post {
                     latest[SHELL] = reading
                     if (info != null) phone = info
+                    this.heat = heat
                     shellIn = true
                     composeIfAllIn()
                 }
@@ -348,6 +367,8 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
             phoneAvailable = info?.availMem ?: 0,
             tight = info != null && info.availMem < info.threshold * 2,
             cores = cores,
+            thermal = heat.first,
+            batterySaver = heat.second,
         )
         // The shell's own memory may have come after the tabs' hours.
         recomputeHour()

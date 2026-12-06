@@ -11,7 +11,8 @@ use egui::{RichText, ScrollArea, Ui, vec2};
 use turu_bot::settings::AppSettings;
 use turu_bot::webhooks::Notice;
 
-use crate::models::application_options::{Entry, Field, Section, entries, save_relogin_options};
+use crate::models::application_options::{Entry, Field, Section, description, entries, save_relogin_options};
+use turu_frontend::cooling::Switch;
 
 pub struct ApplicationOptionsWindow {
     entries: Vec<Entry>,
@@ -99,6 +100,9 @@ impl ApplicationOptionsWindow {
         let mut options = bot.options.read().clone();
         let mut settings_changed = false;
         let mut options_changed = false;
+        let lightens = crate::host::host().cooling_lightens();
+        // Read once a frame: they're files.
+        let cooling_switches = crate::host::host().cooling_switches();
         ScrollArea::vertical()
             .id_salt("application_options_list")
             .auto_shrink([false, false])
@@ -131,7 +135,8 @@ impl ApplicationOptionsWindow {
                                     ui.label(RichText::new("Restart required").small().color(MUTED));
                                 }
                             };
-                            widgets::setting_row(ui, title, entry.description, control_width(&entry.field), |ui| {
+                            let about = description(entry, &settings, lightens);
+                            widgets::setting_row(ui, title, about, control_width(&entry.field), |ui| {
                                 match &entry.field {
                                     Field::Bool(access) => {
                                         settings_changed |= widgets::switch(ui, access(&mut settings)).changed();
@@ -312,6 +317,16 @@ impl ApplicationOptionsWindow {
                                                 }
                                             }
                                         });
+                                    }
+                                    Field::Cooling(switch) => {
+                                        let platform = crate::host::host();
+                                        let mut on = cooling_switches.is_some_and(|on| match switch {
+                                            Switch::Hot => on.hot,
+                                            Switch::BatterySaver => on.battery_saver,
+                                        });
+                                        if widgets::switch(ui, &mut on).changed() {
+                                            platform.set_cooling_switch(*switch, on);
+                                        }
                                     }
                                     Field::MemoryLimit => {
                                         let platform = crate::host::host();
@@ -613,7 +628,8 @@ fn control_width(field: &Field) -> f32 {
         | Field::SafeDrawing
         | Field::ShowFps
         | Field::FullScreen
-        | Field::CrashReports => 48.0,
+        | Field::CrashReports
+        | Field::Cooling(_) => 48.0,
         // Automatic, Vulkan, DirectX 12 (and OpenGL).
         Field::Graphics => 330.0,
         Field::Performance => 230.0,

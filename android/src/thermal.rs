@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
-use turu_frontend::cooling::{Change, CoolingLevel, Episode, Lever};
+use turu_frontend::cooling::{Change, CoolingLevel, Episode, Lever, Lightens, Switch, Switches};
 
 use crate::java::TuruService;
 
@@ -128,6 +128,11 @@ static EPISODE: Mutex<Episode> = Mutex::new(Episode::new());
 static PERFORMANCE: AtomicU8 = AtomicU8::new(0);
 /// Whether an episode is on ([`cooling`], read each frame).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Whether the episode is Battery Saver's alone (the phone isn't hot), for Options' rows.
+static BATTERY_SAVER: AtomicBool = AtomicBool::new(false);
+/// The level and Battery Saver the shell said last, as Options' switches let them through: a
+/// switch turned off here takes its part away at once ([`switch_off`]).
+static SAID: Mutex<(CoolingLevel, bool)> = Mutex::new((CoolingLevel::None, false));
 
 /// The shell's thermal message (`ToClient::Thermal`), on the engine thread: the cooling level, Battery
 /// Saver, and the headroom it polled (thousandths).
@@ -145,13 +150,37 @@ pub fn shell_said(level: CoolingLevel, battery_saver: bool, headroom_milli: Opti
             .is_some_and(crate::screen::Screen::has_surface)
     });
     if drawn {
+        // The shell filtered it by Options' switches, but a switch turned off here since then
+        // ([`switch_off`]) must not come back with this late message.
+        let root = turu_bot::paths::Paths::new().root;
+        let (level, battery_saver) = Switches::read(&root).filter(level, battery_saver);
+        *SAID.lock().unwrap_or_else(|e| e.into_inner()) = (level, battery_saver);
         set_level(level, battery_saver);
+    }
+}
+
+/// Options turned `switch` off, on the engine thread: its part of the episode ends now, not at the
+/// shell's next poll (which leaves it out from then on). Turned on, the next poll brings it back.
+pub fn switch_off(switch: Switch) {
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    match switch {
+        Switch::Hot => said.0 = CoolingLevel::None,
+        Switch::BatterySaver => said.1 = false,
+    }
+    let drawn = crate::screen::SCREEN.with_borrow(|screen| {
+        screen
+            .as_ref()
+            .is_some_and(crate::screen::Screen::has_surface)
+    });
+    if drawn {
+        set_level(said.0, said.1);
     }
 }
 
 /// The slot let go of the screen: nothing is drawn, so its episode ends (the shell says the level
 /// again when it's back on screen).
 pub fn off_screen() {
+    *SAID.lock().unwrap_or_else(|e| e.into_inner()) = (CoolingLevel::None, false);
     set_level(CoolingLevel::None, false);
 }
 
@@ -184,6 +213,10 @@ fn set_level(level: CoolingLevel, battery_saver: bool) {
     }
     PERFORMANCE.store(episode.performance(), Ordering::Relaxed);
     ACTIVE.store(episode.active(), Ordering::Relaxed);
+    BATTERY_SAVER.store(
+        episode.active() && level == CoolingLevel::None,
+        Ordering::Relaxed,
+    );
 }
 
 /// The user changed `lever`'s setting (Options, the graphics tips): theirs for the rest of the
@@ -206,6 +239,17 @@ fn release(episode: &mut Episode, lever: Lever) {
         tracing::info!("Cooling: {lever:?} is the user's again");
     }
     PERFORMANCE.store(episode.performance(), Ordering::Relaxed);
+}
+
+/// What cooling changes of the drawing now: the render scale where its Performance mode is above
+/// the user's, frame interpolation where the user's is on and cooling holds it off.
+pub fn lightens() -> Lightens {
+    let episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
+    Lightens {
+        render_scale: episode.performance() > crate::performance(),
+        interpolation: episode.holds(Lever::FrameInterpolation) && crate::user_interpolation(),
+        battery_saver: BATTERY_SAVER.load(Ordering::Relaxed),
+    }
 }
 
 /// The lowest Performance mode cooling draws at now (0 off, 1 balanced, 2 fast).

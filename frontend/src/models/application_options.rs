@@ -7,6 +7,7 @@
 //! window ([`KindView::Elsewhere`]).
 
 use super::form::{KindView, OptionValue, OptionView, SectionView};
+use crate::cooling::{Lightens, Switch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -94,6 +95,8 @@ pub enum Field {
     FpsLimit,
     /// Mugetsu 2.0.0's Performance mode (`Host::performance`).
     Performance,
+    /// Cool Down When Hot or Draw Lightly in Battery Saver (`Host::cooling_switches`).
+    Cooling(Switch),
     /// Mugetsu 2.0.0's memory limit (`Host::memory_limit_mb`).
     MemoryLimit,
     /// Free Memory Now (`Host::free_memory`).
@@ -214,6 +217,20 @@ pub fn entries() -> Vec<Entry> {
             "Performance Mode",
             "Draws the game with fewer pixels (Balanced 85%, Fast 70% of its width and height) and stretches the picture: a little softer, and faster on laptops and built-in graphics. This tab at once, the others from their next start",
             Field::Performance
+        ));
+    }
+    if platform.cooling_switches().is_some() {
+        entries.push(entry!(
+            General,
+            Switch::Hot.label(),
+            "When the phone gets hot, the tab on screen draws more lightly (a faster Performance Mode, no Frame Interpolation) until it cools, so Android doesn't slow the phone down. Your settings stay as they are",
+            Field::Cooling(Switch::Hot)
+        ));
+        entries.push(entry!(
+            General,
+            Switch::BatterySaver.label(),
+            "While the phone's Battery Saver is on, the tab on screen draws more lightly (Performance Mode at least Balanced, no Frame Interpolation). Your settings stay as they are",
+            Field::Cooling(Switch::BatterySaver)
         ));
     }
     if platform.memory_limit_mb().is_some() {
@@ -557,9 +574,12 @@ fn kind(field: &Field) -> KindView {
     let action = |label| KindView::Action { label, login: false };
     match field {
         Field::Bool(_) | Field::Unused(_) | Field::ClientUpdates(_) | Field::OptionBool(_) => KindView::Switch,
-        Field::FrameInterpolation | Field::SafeDrawing | Field::ShowFps | Field::FullScreen | Field::CrashReports => {
-            KindView::Switch
-        }
+        Field::FrameInterpolation
+        | Field::SafeDrawing
+        | Field::ShowFps
+        | Field::FullScreen
+        | Field::CrashReports
+        | Field::Cooling(_) => KindView::Switch,
         Field::Int(_, unit, min, max) => KindView::Number {
             min: *min,
             max: Some(*max),
@@ -620,6 +640,10 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
         Field::FpsLimit => OptionValue::Text(platform.frame_pacing().map_or(0, |(_, limit)| limit).to_string()),
         Field::Performance => OptionValue::Text(platform.performance().unwrap_or(0).to_string()),
         Field::MemoryLimit => OptionValue::Text(platform.memory_limit_mb().unwrap_or(0).to_string()),
+        Field::Cooling(switch) => OptionValue::Switch(platform.cooling_switches().is_some_and(|on| match switch {
+            Switch::Hot => on.hot,
+            Switch::BatterySaver => on.battery_saver,
+        })),
         _ => OptionValue::None,
     }
 }
@@ -639,18 +663,36 @@ fn usable(field: &Field) -> bool {
     }
 }
 
+/// What a row says now: its description, or why it reads otherwise ("Lighter while the phone is
+/// hot", from `Host::cooling_lightens`). The egui window and [`view`] both show this.
+pub fn description(entry: &Entry, settings: &AppSettings, lightens: Lightens) -> &'static str {
+    match &entry.field {
+        Field::Test if settings.discord_webhook_url.trim().is_empty() => "Set the Discord Webhook URL first",
+        Field::Int(..) if entry.description == TAB_LIMIT_ABOUT && settings.tab_limit > TAB_LIMIT_SAFE => {
+            TAB_LIMIT_ABOVE_SAFE
+        }
+        Field::Performance if lightens.render_scale && lightens.battery_saver => PERFORMANCE_SAVER,
+        Field::Performance if lightens.render_scale => PERFORMANCE_HOT,
+        Field::FrameInterpolation if lightens.interpolation && lightens.battery_saver => INTERPOLATION_SAVER,
+        Field::FrameInterpolation if lightens.interpolation => INTERPOLATION_HOT,
+        _ => entry.description,
+    }
+}
+
+/// Performance Mode's and Frame Interpolation's rows while cooling draws more lightly than they say
+/// (docs/THERMAL_PROPOSAL.md).
+const PERFORMANCE_HOT: &str = "Lighter while the phone is hot: a faster mode until it cools, then this one again. A change here is kept. Cool Down When Hot turns this off";
+const PERFORMANCE_SAVER: &str = "Lighter while Battery Saver is on: a faster mode until Battery Saver ends, then this one again. A change here is kept. Draw Lightly in Battery Saver turns this off";
+const INTERPOLATION_HOT: &str = "Lighter while the phone is hot: off until it cools, then on again. A change here is kept. Cool Down When Hot turns this off";
+const INTERPOLATION_SAVER: &str = "Lighter while Battery Saver is on: off until Battery Saver ends, then on again. A change here is kept. Draw Lightly in Battery Saver turns this off";
+
 /// Application Options' view now.
 pub fn view(bot: &Arc<Bot>) -> AppOptionsView {
     let settings = bot.settings.read().clone();
     let options = bot.options.read().clone();
     let note = NOTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let description = |e: &Entry| match &e.field {
-        Field::Test if settings.discord_webhook_url.trim().is_empty() => "Set the Discord Webhook URL first",
-        Field::Int(..) if e.description == TAB_LIMIT_ABOUT && settings.tab_limit > TAB_LIMIT_SAFE => {
-            TAB_LIMIT_ABOVE_SAFE
-        }
-        _ => e.description,
-    };
+    let lightens = crate::host::host().cooling_lightens();
+    let description = |e: &Entry| description(e, &settings, lightens);
     AppOptionsView {
         sections: Section::ALL
             .iter()
@@ -742,6 +784,7 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
         Field::FpsLimit => platform.set_fps_limit(key()?.parse().map_err(|_| wrong())?),
         Field::Performance => platform.set_performance(key()?.parse().map_err(|_| wrong())?),
         Field::MemoryLimit => platform.set_memory_limit_mb(key()?.parse().map_err(|_| wrong())?),
+        Field::Cooling(switch) => platform.set_cooling_switch(*switch, value.as_bool().ok_or_else(wrong)?),
         _ => return Err(format!("{label} is an action, not an option")),
     }
     if settings_changed {

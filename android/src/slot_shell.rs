@@ -317,10 +317,19 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeStillShown<'local>(
 /// polls them.
 static COOLING: Mutex<Option<turu_frontend::cooling::Cooling>> = Mutex::new(None);
 
+/// The episode as the user is told of it (M2): a tab switch doesn't tell them again.
+static NOTICES: Mutex<turu_frontend::cooling::Notices> =
+    Mutex::new(turu_frontend::cooling::Notices::new());
+
+/// In the data folder once Battery Saver's notice was shown: it's shown the first time only.
+const SAVER_TOLD_FILE: &str = "turu-battery-saver-told.txt";
+
 /// `SlotShell.nativeThermal(...)`: the phone's thermal readings, every 5 s while slot `slot` draws
 /// on screen and at each change of status or Battery Saver (`light`, `moderate`, `severe`: the
 /// phone's own headroom thresholds, `NaN` where it has none). Answers with the cooling level for
-/// that slot, as a [`ToClient::Thermal`] passed on to it.
+/// that slot, as a [`ToClient::Thermal`] passed on to it, then the level for Usage and the notice
+/// as an episode begins ([`ShellAction::Cooling`]). Options' switches that are off leave their
+/// part out (the readings are still logged).
 #[unsafe(no_mangle)]
 #[allow(
     clippy::too_many_arguments,
@@ -337,7 +346,8 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeThermal<'local>(
     moderate: jfloat,
     severe: jfloat,
 ) -> JString<'local> {
-    use turu_frontend::cooling::{Cooling, Reading, Thresholds};
+    use turu_frontend::cooling::{Cooling, CoolingNotice, Reading, Switches, Thresholds, Told};
+    use turu_frontend::native_shell::CoolingNoticeView;
     unowned_env
         .with_env(|env| -> jni::errors::Result<JString<'local>> {
             let reading = Reading::from_android(status, headroom);
@@ -361,6 +371,22 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeThermal<'local>(
             let Ok(slot) = u32::try_from(slot) else {
                 return env.new_string("[]");
             };
+            let root = SHELL
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|(_, root)| root.clone());
+            let phone = level;
+            let (level, battery_saver) = root
+                .as_deref()
+                .map_or(
+                    Switches {
+                        hot: true,
+                        battery_saver: true,
+                    },
+                    Switches::read,
+                )
+                .filter(level, battery_saver);
             let message = ToClient::Thermal {
                 level,
                 battery_saver,
@@ -368,13 +394,41 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeThermal<'local>(
                     .headroom
                     .map(|headroom| (headroom.max(0.0) * 1000.0).round() as u32),
             };
-            let actions = match serde_json::to_string(&message) {
+            let mut actions = match serde_json::to_string(&message) {
                 Ok(json) => vec![ShellAction::Send { slot, json }],
                 Err(e) => {
                     tracing::warn!("Shell: a message I can't write: {e}");
                     Vec::new()
                 }
             };
+            let told_saver = root
+                .as_deref()
+                .is_none_or(|root| root.join(SAVER_TOLD_FILE).exists());
+            let told = NOTICES.lock().unwrap_or_else(|e| e.into_inner()).update(
+                phone,
+                level,
+                battery_saver,
+                told_saver,
+            );
+            let notice = match told {
+                Told::Show(notice) => {
+                    tracing::info!("Shell: cooling notice {notice:?}");
+                    if notice == CoolingNotice::BatterySaver
+                        && let Some(root) = &root
+                        && let Err(e) = std::fs::write(root.join(SAVER_TOLD_FILE), "told\n")
+                    {
+                        tracing::warn!("Shell: couldn't note Battery Saver's notice: {e}");
+                    }
+                    Some(CoolingNoticeView::from(notice))
+                }
+                Told::Nothing | Told::Withdraw => None,
+            };
+            actions.push(ShellAction::Cooling {
+                level,
+                battery_saver,
+                notice,
+                withdraw: told == Told::Withdraw,
+            });
             env.new_string(actions_json(&actions))
         })
         .resolve::<ThrowRuntimeExAndDefault>()

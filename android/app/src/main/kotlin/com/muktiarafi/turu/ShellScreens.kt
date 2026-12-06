@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.BankAct
+import com.muktiarafi.turu.models.CoolingLevel
+import com.muktiarafi.turu.models.CoolingNoticeView
 import com.muktiarafi.turu.models.NativeTabs
 import com.muktiarafi.turu.models.SlotMessage
 import com.muktiarafi.turu.models.TabRequest
@@ -148,6 +150,25 @@ class ShellScreens(private val activity: TuruActivity) {
         updateRail()
         // A tab opened or closed: where each account plays changed.
         if (state.open) actions.accounts.reload()
+    }
+
+    /**
+     * Why the tab on screen draws more lightly (`ShellAction.cooling`: the phone's heat, Battery
+     * Saver), for Usage; its notice as cooling begins, and taken away once it no longer holds.
+     */
+    fun cooling(level: CoolingLevel, batterySaver: Boolean, notice: CoolingNoticeView?, withdraw: Boolean) {
+        usage.cooling = Cooling(level, batterySaver)
+        if (notice != null) {
+            state.coolingNotice = notice
+        } else if (withdraw) {
+            state.coolingNotice = null
+        }
+    }
+
+    /** No tab draws: nothing is lighter, and a notice still up goes. */
+    fun noCooling() {
+        usage.cooling = Cooling(CoolingLevel.NONE, false)
+        state.coolingNotice = null
     }
 
     /** A window the shell has natively, opened in a slot's egui menus (`ToShell::OpenScreen`). */

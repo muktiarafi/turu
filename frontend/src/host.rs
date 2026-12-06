@@ -227,6 +227,20 @@ pub trait Host: Send + Sync {
         1.0
     }
 
+    /// Options > Application's Cool Down When Hot and Draw Lightly in Battery Saver, as saved
+    /// (docs/THERMAL_PROPOSAL.md, M2), or None where Options doesn't offer them (Android only).
+    fn cooling_switches(&self) -> Option<crate::cooling::Switches> {
+        None
+    }
+
+    /// Turns one of the cooling switches on or off, and saves it.
+    fn set_cooling_switch(&self, _switch: crate::cooling::Switch, _on: bool) {}
+
+    /// What cooling changes of this tab's drawing now, for Options' rows ("Lighter while ...").
+    fn cooling_lightens(&self) -> crate::cooling::Lightens {
+        crate::cooling::Lightens::default()
+    }
+
     /// Mugetsu 2.0.0's memory limit in MB (0: none), or None where Options doesn't offer it.
     fn memory_limit_mb(&self) -> Option<u32> {
         None

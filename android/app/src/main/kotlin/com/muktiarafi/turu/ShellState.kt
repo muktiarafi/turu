@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.muktiarafi.turu.models.AccountsView
+import com.muktiarafi.turu.models.CoolingNoticeView
 import com.muktiarafi.turu.models.NativeTabs
 
 /** One tab, as the shell's Rust side lists it (`slots::NativeTab`). */
@@ -266,6 +267,12 @@ class ShellState {
 
     /** What Application Options opens searching for, once (Raise Tab Limit: "Tab Limit"). */
     var optionsFind by mutableStateOf("")
+
+    /**
+     * The cooling notice up (docs/THERMAL_PROPOSAL.md, M2): shown by the shell as an episode
+     * begins, so a tab switch doesn't show it again; gone when the episode ends.
+     */
+    var coolingNotice by mutableStateOf<CoolingNoticeView?>(null)
 
     /** Application Options at Tab Limit (Raise Tab Limit). */
     fun raiseTabLimit() {

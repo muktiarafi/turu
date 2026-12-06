@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import com.muktiarafi.turu.models.Api
+import com.muktiarafi.turu.models.CoolingNoticeView
 import com.muktiarafi.turu.models.PromptAnswer
 import com.muktiarafi.turu.models.PromptView
 import com.muktiarafi.turu.models.PromptsAct
@@ -108,7 +109,12 @@ fun openLink(context: Context, url: String) {
 @Composable
 fun PromptsHost(state: ShellState, panel: PromptsPanel, window: (String) -> Unit, open: (String) -> Unit, report: (String) -> Unit) {
     LaunchedEffect(state.tabs.active?.id, state.tabs.active?.api) { panel.follow(state.tabs.active) }
-    val p = panel.prompt ?: return
+    val p = panel.prompt
+    // The tab's own prompts first (a script may be waiting on one), then the cooling notice.
+    if (p == null) {
+        state.coolingNotice?.let { CoolingNotice(state, it, open) }
+        return
+    }
     val script = p.id.startsWith("box:")
     // Raise Tab Limit opens Application Options at the setting.
     val opens = { screen: String ->
@@ -146,6 +152,36 @@ fun PromptsHost(state: ShellState, panel: PromptsPanel, window: (String) -> Unit
                         Text(label, color = if (main) Turu.Accent else Turu.Text, fontWeight = if (main) FontWeight.SemiBold else null)
                     }
                 }
+            }
+        },
+        containerColor = Turu.Card,
+        titleContentColor = Turu.Text,
+    )
+}
+
+/**
+ * The cooling notice (docs/THERMAL_PROPOSAL.md, M2), drawn as the engine's dialogs are: OK, or
+ * Options, which opens Application Options at the switch that turns it off.
+ */
+@Composable
+private fun CoolingNotice(state: ShellState, notice: CoolingNoticeView, open: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { state.coolingNotice = null },
+        title = { Text(notice.title) },
+        text = { Text(notice.text, style = MaterialTheme.typography.bodyMedium, color = Turu.Text) },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    state.coolingNotice = null
+                    state.optionsFind = notice.option
+                    open("app_options")
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Options", color = Turu.Text) }
+        },
+        confirmButton = {
+            TextButton(onClick = { state.coolingNotice = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("OK", color = Turu.Accent, fontWeight = FontWeight.SemiBold)
             }
         },
         containerColor = Turu.Card,

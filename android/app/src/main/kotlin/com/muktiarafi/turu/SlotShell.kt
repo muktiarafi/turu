@@ -278,6 +278,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                     action.slot.toInt(),
                     action.minutes.map { ProcReading(it.pss?.toLong(), it.cpuMs?.toLong(), it.atMs.toLong()) },
                 )
+                // How lightly the tab on screen draws, and the notice as cooling begins.
+                is ShellAction.cooling -> activity.screens.cooling(action.level, action.batterySaver, action.notice, action.withdraw)
             }
         }
     }
@@ -666,7 +668,12 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
      */
     private fun pollThermal() {
         if (stopped) return
-        val slot = attached ?: return
+        val slot = attached ?: run {
+            // No tab draws and none is about to (the last stopped, or the one to show died): nothing
+            // is lighter. Not in a tab switch's gap, which would drop a notice still to be read.
+            if (handingToken == 0 && !messengers.containsKey(target)) activity.screens.noCooling()
+            return
+        }
         val thresholds = Thermal.thresholds()
         run(
             nativeThermal(

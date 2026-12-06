@@ -367,7 +367,17 @@ the time to the movie's next frame against the last draws' cost; drawn at least 
 game FPS with 16-18 pictures a second there. The test was "more than half a frame of game time
 waiting" until 2026-11-29, read from `time_til_next_frame`, which is clamped to the next AS3 timer:
 AQW's timers falling due soon skipped 17-21 draws a second in a light room (battleon on Alteon, 5-7
-players, a render ~4-5 ms) with nothing late; now 0.3-1 a second, 30 game FPS either way. Also, cacheAsBitmap textures freed by objects that changed size are reused
+players, a render ~4-5 ms) with nothing late; now 0.3-1 a second, 30 game FPS either way. That
+test (0.4.0-beta.5) skipped every draw dearer than a frame, which can never fit: in battleon-1 on
+Twig (2026-12-06, the emulator, 160-730 render passes) without the render thread or with Safe
+Drawing it drew 3.8 pictures a second, the game at 30, for minutes at a time (a draw costs ~48 ms
+when rare and ~20 ms when drawn every frame, so it stays there). Now
+`turu_frontend::pacing::skip_draw` decides. A draw that fits in what a tick on time leaves of a
+frame (the frame less the game's frames' recent cost) waits until it fits, as before. A dearer
+one never fits, so waiting gains nothing: it's drawn unless it would make the next frame more
+than 3/4 of a frame late, past which the next tick couldn't catch the game up (`Player::tick`
+drops what's still owed past a frame). The time since the tick started comes off the player's
+count. (RESULTS) Also, cacheAsBitmap textures freed by objects that changed size are reused
 at the same size for ~1 s (ruffle-aqw `TextureRecycler`): ~4.5 new textures a frame, ~1 ms each on
 the emulator's Vulkan, of which ~25% are now reused (`texture_create` 6-9 -> ~3 ms a render). A
 phone's balance between the CPU's command recording and the GPU's drawing (`gpu_wait`) isn't
@@ -409,7 +419,11 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   (docs/THERMAL_PROPOSAL.md, M1): the shell logs `Shell: cooling Warm -> Hot`, the slot `Cooling:
   drawing at Hot`; `cmd thermalservice override-status 2` and `3` start it, and Battery Saver with
   `dumpsys battery unplug` and `settings put global low_power 1` (undo with `low_power 0` and
-  `dumpsys battery reset`).
+  `dumpsys battery reset`). The shell says so in a dialog (`Shell: cooling notice Hot`), once until
+  the phone cools; Battery Saver's only the first time, noted by `turu-battery-saver-told.txt` in
+  the data folder (remove it to see it again). Options > Application's Cool Down When Hot and Draw
+  Lightly in Battery Saver are off while `turu-cooling-off.txt` and `turu-battery-saver-off.txt`
+  are in the data folder (M2).
 * `tabs-<pid>.log` (`turu_frontend::tabs_log`, Turu Mas too): a line each time the tabs change:
   how many are open, the most this run, and each one's state (not logged in, in game, script
   running; which is shown), with no account names. An exit report starts with "Tabs at the end"

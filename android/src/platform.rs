@@ -135,6 +135,34 @@ impl Host for AndroidHost {
         crate::render_scale()
     }
 
+    // Cooling's switches (docs/THERMAL_PROPOSAL.md, M2): read from the data folder each time, as
+    // another tab may have changed them; the shell reads them at each reading.
+    fn cooling_switches(&self) -> Option<turu_frontend::cooling::Switches> {
+        let root = turu_bot::paths::Paths::new().root;
+        Some(turu_frontend::cooling::Switches::read(&root))
+    }
+
+    fn set_cooling_switch(&self, switch: turu_frontend::cooling::Switch, on: bool) {
+        let root = turu_bot::paths::Paths::new().root;
+        if let Err(e) = turu_frontend::cooling::Switches::save(&root, switch, on) {
+            tracing::warn!("Couldn't save {}: {e}", switch.label());
+            return;
+        }
+        if !on {
+            // The screen is the engine thread's.
+            crate::run_on_engine(move |_| crate::thermal::switch_off(switch));
+        }
+        tracing::info!(
+            "{} turned {}",
+            switch.label(),
+            if on { "on" } else { "off" }
+        );
+    }
+
+    fn cooling_lightens(&self) -> turu_frontend::cooling::Lightens {
+        crate::thermal::lightens()
+    }
+
     // Mugetsu 2.0.0's other options that fit a phone (as a desktop tab's Options has them).
     // Frame Pacing and the FPS limit don't: Android's compositor shows every picture at the
     // display's rate, so uncapped (for G-Sync and FreeSync monitors) has nothing to do here.
