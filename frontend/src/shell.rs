@@ -172,6 +172,14 @@ pub enum ToClient {
     /// to a client when it says hello, and to every client when it changes (Android: the display's
     /// mode; desktop: the monitor the shell's window is on).
     RefreshRate { millihertz: u32 },
+    /// Android: how much lighter the tab on screen draws (`crate::cooling`), from the shell's
+    /// readings, every 5 s while it's on screen: the phone's cooling level, Battery Saver, and the
+    /// headroom forecast in thousandths (none when the phone gave none), for the tab's memory log.
+    Thermal {
+        level: crate::cooling::CoolingLevel,
+        battery_saver: bool,
+        headroom_milli: Option<u32>,
+    },
     /// Desktop: the shell presented a picture of this tab on a refresh of the display, while the
     /// tab asks for [`Pace::Refresh`]. A new in-between picture is drawn on these, so its pictures
     /// keep in step with the display (a client's own timer drifts against it).
@@ -1575,6 +1583,16 @@ mod tests {
                 ToClient::Usage,
                 ToClient::UsageHour,
                 ToClient::Covered { covered: true },
+                ToClient::Thermal {
+                    level: crate::cooling::CoolingLevel::Warm,
+                    battery_saver: true,
+                    headroom_milli: Some(870),
+                },
+                ToClient::Thermal {
+                    level: crate::cooling::CoolingLevel::None,
+                    battery_saver: false,
+                    headroom_milli: None,
+                },
                 ToClient::FullScreen { on: true },
                 ToClient::ArmyClients {
                     clients: vec![ArmyClientInfo {

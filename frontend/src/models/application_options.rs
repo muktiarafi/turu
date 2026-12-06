@@ -598,10 +598,7 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
         Field::Int(access, ..) => OptionValue::Number(i64::from(*access(&mut settings))),
         Field::OptionInt(access, _) => OptionValue::Number(i64::from(*access(&mut options))),
         Field::Text(access) | Field::Secret(access) => OptionValue::Text(access(&mut settings).clone()),
-        #[cfg(feature = "ruffle")]
-        Field::FrameInterpolation => OptionValue::Switch(ruffle_core::frame_interpolation::enabled()),
-        #[cfg(not(feature = "ruffle"))]
-        Field::FrameInterpolation => OptionValue::Switch(false),
+        Field::FrameInterpolation => OptionValue::Switch(platform.frame_interpolation()),
         Field::SafeDrawing => OptionValue::Switch(platform.safe_drawing() == Some(true)),
         Field::ShowFps => OptionValue::Switch(platform.show_fps() == Some(true)),
         Field::FullScreen => OptionValue::Switch(platform.full_screen() == Some(true)),

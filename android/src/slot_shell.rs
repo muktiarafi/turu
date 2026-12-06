@@ -10,7 +10,7 @@
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JString};
-use jni::sys::jint;
+use jni::sys::{jboolean, jfloat, jint};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use turu_bot::accounts::SecretStore;
@@ -309,6 +309,73 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeStillShown<'local>(
         .with_env(|env| -> jni::errors::Result<JString<'local>> {
             let answer = with_shell(|shell| shell.still_shown(slot as u32));
             env.new_string(actions_json(&answer))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The cooling level from the phone's readings (docs/THERMAL_PROPOSAL.md, M1), while the activity
+/// polls them.
+static COOLING: Mutex<Option<turu_frontend::cooling::Cooling>> = Mutex::new(None);
+
+/// `SlotShell.nativeThermal(...)`: the phone's thermal readings, every 5 s while slot `slot` draws
+/// on screen and at each change of status or Battery Saver (`light`, `moderate`, `severe`: the
+/// phone's own headroom thresholds, `NaN` where it has none). Answers with the cooling level for
+/// that slot, as a [`ToClient::Thermal`] passed on to it.
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the JNI call's arguments, as Kotlin passes them"
+)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeThermal<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    slot: jint,
+    status: jint,
+    headroom: jfloat,
+    battery_saver: jboolean,
+    light: jfloat,
+    moderate: jfloat,
+    severe: jfloat,
+) -> JString<'local> {
+    use turu_frontend::cooling::{Cooling, Reading, Thresholds};
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<JString<'local>> {
+            let reading = Reading::from_android(status, headroom);
+            let thresholds = Thresholds::from_phone(Some(light), Some(moderate), Some(severe));
+            let mut cooling = COOLING.lock().unwrap_or_else(|e| e.into_inner());
+            let first = cooling.is_none();
+            let cooling = cooling.get_or_insert_with(|| Cooling::new(thresholds));
+            if first || cooling.thresholds != thresholds {
+                tracing::info!("Shell: cooling thresholds {thresholds:?}");
+                cooling.thresholds = thresholds;
+            }
+            let before = cooling.level();
+            let level = cooling.update(std::time::Instant::now(), reading);
+            if level != before {
+                tracing::info!(
+                    "Shell: cooling {before:?} -> {level:?} (status {:?}, headroom {:?})",
+                    reading.status,
+                    reading.headroom
+                );
+            }
+            let Ok(slot) = u32::try_from(slot) else {
+                return env.new_string("[]");
+            };
+            let message = ToClient::Thermal {
+                level,
+                battery_saver,
+                headroom_milli: reading
+                    .headroom
+                    .map(|headroom| (headroom.max(0.0) * 1000.0).round() as u32),
+            };
+            let actions = match serde_json::to_string(&message) {
+                Ok(json) => vec![ShellAction::Send { slot, json }],
+                Err(e) => {
+                    tracing::warn!("Shell: a message I can't write: {e}");
+                    Vec::new()
+                }
+            };
+            env.new_string(actions_json(&actions))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }

@@ -1,7 +1,7 @@
 # Proposal: cooling down on a hot phone, and Battery Saver (Android)
 
-Status: M0 built (2026-12-06; "M0 as built"), M1 to M3 proposed. Revised after review the same
-day ("Review log").
+Status: M0 and M1 built (2026-12-06; "M0 as built", "M1 as built"), M2 and M3 proposed. Revised
+after review the same day ("Review log").
 
 When the phone gets hot, the tab whose game is on screen draws more lightly (fewer pixels, no
 in-between pictures) until the phone cools. Battery Saver can do the same, under a switch of its
@@ -64,7 +64,7 @@ the whole device, and the headroom forecast says what is coming before it happen
 |---|---|---|---|
 | Thermal status: `NONE`, `LIGHT`, `MODERATE`, `SEVERE`, `CRITICAL`, `EMERGENCY`, `SHUTDOWN` | `PowerManager.addThermalStatusListener`, `getCurrentThermalStatus` | 10+ (API 29) | the shell: a listener, plus one explicit read when it registers. Each slot: `getCurrentThermalStatus` at each memory reading (M0). |
 | Thermal headroom, forecast 30 s ahead | `PowerManager.getThermalHeadroom(30)` | 11+ (API 30) | the shell, every 5 s while a slot is on screen |
-| The device's headroom for each status | `PowerManager.getThermalHeadroomThresholds()` | 15+ (API 35) | the shell, once; replaces the guessed headroom thresholds below |
+| The device's headroom for each status | `PowerManager.getThermalHeadroomThresholds()` | 15+ (API 35) | the shell, until the phone answers, then kept; replaces the guessed headroom thresholds below |
 | Battery Saver | `PowerManager.isPowerSaveMode`, `ACTION_POWER_SAVE_MODE_CHANGED` | all (minSdk 26) | the shell: read once, then a receiver registered in code (the broadcast reaches no manifest receiver) with `ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)` |
 
 About headroom: 1.0 is where the device reaches `SEVERE`; it is normalized but not linear, can go
@@ -85,9 +85,10 @@ nothing is drawn, so there is nothing to apply; they only log (M0).
 
 ## Levels
 
-`cooling.rs` keeps the level from the latest readings, checked on a clock (each poll, and every
-5 s without one), not only when a signal arrives: the status listener fires only on a change, so a
-phone that stays at `LIGHT` sends nothing more.
+`cooling.rs` keeps the level from the latest readings, checked on the shell's 5 s poll (while the
+app is on screen and a tab draws), not only when a signal arrives: the status listener fires only
+on a change, so a phone that stays at `LIGHT` sends nothing more. Readings more than 15 s apart
+(nothing on screen meanwhile) start the hold again: it must hold while watched.
 
 | Level | Up to it at once when | Down one step when this has held for 60 s |
 |---|---|---|
@@ -96,8 +97,9 @@ phone that stays at `LIGHT` sends nothing more.
 
 One rule: going up is immediate; going down is one step at a time, once the step's exit condition
 has held without a break for 60 s (any reading that breaks it starts the 60 s again). `Hot` to
-`None` takes at least 120 s. On API 35+ the device's own thresholds replace the guesses; below
-that, M0's readings set them.
+`None` takes at least 120 s. On API 35+ the device's own thresholds replace the guesses (`Warm`
+from its `MODERATE` headroom, ending below its `LIGHT`; `Hot` from its `SEVERE`); below that, M0's
+readings set them.
 
 Battery Saver isn't a thermal level: while it's on and its switch is on, the slot gets at least
 `Warm`'s levers, without the heat notice.
@@ -195,6 +197,44 @@ and the Sentry event itself not sent yet.
 a lever, the end restoring everything), the shell's listener, poll and receiver, the
 `SlotMessage` with the level, the slot's overrides in `platform.rs` and `render_scale()`, and the
 graphics tips' `not_shown`. Logged only, no notice yet.
+
+**M1 as built** (2026-12-06): `turu_frontend::cooling` (`Cooling`, `Thresholds`, `Episode`, eight
+unit tests); the shell's side in `SlotShell.kt` (a 5 s poll while the activity is on screen and a
+slot draws, the status listener and the Battery Saver receiver from `Thermal.listen`, a poll as a
+tab takes the surface) and `slot_shell.rs` (`nativeThermal`: the state machine, answering with a
+`ToClient::Thermal` for that slot); the slot's in `thermal.rs` (`shell_said`, `user_changed`, the
+lowest Performance mode `render_scale()` uses), `platform.rs` (the user's changes release a lever;
+`Host::frame_interpolation` is the user's setting, which both Options read) and `screen.rs` (the
+graphics tips don't count during an episode). Differences from the plan:
+
+* **The shell's message is `ToClient::Thermal`, written by the shell's Rust and passed on**
+  (`ShellAction::Send`), not a `SlotMessage` built in Kotlin: the level is worked out in Rust. It
+  carries the headroom too, so the slots' readings keep logging the polls (moved from the slot to
+  the shell, as planned); the slot still reads the status itself for the day's warning.
+* **The headroom is reused for 2 s** (`Thermal.headroom`): a tab taking the surface just after a
+  poll would otherwise ask within a second and get `NaN`.
+* **With the phone's thresholds, `Hot` starts at its `SEVERE` headroom**, not 95 % of it: the
+  emulator's are 0.93, 0.97 and 1.0, where 95 % of `SEVERE` fell below `MODERATE`.
+* **A tab that leaves the screen ends its episode** (`thermal::off_screen`, as it lets go of the
+  surface): it draws nothing, and the shell says the level again when it's back, which starts a
+  new episode (a lever the user took back in the old one is cooling's again). A late poll reaching
+  a slot that has let go is ignored.
+* **The shell's state is its process's**: a shell that starts again (Android stopped the activity's
+  process) starts at `None`, so an episode can end early once; the next hot reading starts it again.
+* **M0's gate was skipped**: M1 was built the same day as M0, on the owner's word, before Sentry
+  had any readings, so it runs on the guessed thresholds below Android 15. On a phone whose idle
+  headroom sits near 0.85 (the emulator's is 0.90) that could keep a tab at `Warm`; M0's readings
+  are to settle it before a release.
+* **No switch yet**: cooling is always on until M2's Cool Down When Hot and Draw Lightly in
+  Battery Saver. The episode's start and end are logged (`Cooling: drawing at Warm`), and memory
+  readings say `cooling warm` or `cooling hot` while one is on.
+
+Checked on the emulator (host GPU; launch only): the phone's thresholds read; `override-status 2`
+gave `Warm` and `3` gave `Hot` within the listener's call, in the shell and the slot; with the
+status back to 0, `Hot` went to `Warm` after 63 s and `Warm` to none after 65 s (the 5 s poll), the
+slot logging the end; Battery Saver on (`settings put global low_power 1`, unplugged) gave `Warm`
+at once and off ended it. The render scale and interpolation switching aren't seen in a log;
+they follow `Episode`, which the unit tests cover. Not run on a phone.
 
 **M2: the user's side.** The notices, the notification line, the two Options switches and the
 rows' hints, the Usage column. STATUS.md's Android section and docs/ANDROID.md describe it.

@@ -10,6 +10,7 @@ pub mod blit;
 pub mod capture;
 pub mod client;
 pub mod client_link;
+pub mod cooling;
 pub mod crash_reports;
 pub mod documents;
 #[cfg(feature = "ruffle")]

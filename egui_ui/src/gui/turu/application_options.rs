@@ -243,10 +243,7 @@ impl ApplicationOptionsWindow {
                                         }
                                     }
                                     Field::FrameInterpolation => {
-                                        #[cfg(feature = "ruffle")]
-                                        let mut on = ruffle_core::frame_interpolation::enabled();
-                                        #[cfg(not(feature = "ruffle"))]
-                                        let mut on = false;
+                                        let mut on = crate::host::host().frame_interpolation();
                                         if widgets::switch(ui, &mut on).changed() {
                                             crate::host::host().set_frame_interpolation(on);
                                         }

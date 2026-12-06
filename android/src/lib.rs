@@ -205,6 +205,8 @@ pub(crate) fn detach_surface(limit: Duration) -> bool {
     let (done, wait) = sync_channel(1);
     run_on_engine(move |player| {
         with_screen(Screen::detach);
+        // Not drawn: nothing to draw more lightly, until the shell says so again on screen.
+        thermal::off_screen();
         // The game slows down like a hidden tab's (`api::options`).
         turu::bot().state.lock().hidden_tab = true;
         // Turu: no longer the tab on screen (a window it hands the shell's pages waits here).
@@ -662,7 +664,9 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // 32 px at least, as on built-in graphics: `set_shape_min_px`.)
     ruffle_core::set_forgiving_removal(true);
     ruffle_render::tessellator::set_flash_aa(true);
-    ruffle_core::frame_interpolation::set_enabled(root.join(INTERPOLATION_FILE).exists());
+    let interpolation = root.join(INTERPOLATION_FILE).exists();
+    USER_INTERPOLATION.store(interpolation, std::sync::atomic::Ordering::Relaxed);
+    ruffle_core::frame_interpolation::set_enabled(interpolation);
     load_performance(root);
     load_show_fps_and_memory_limit(root);
     turu::configure_startup();
@@ -813,8 +817,19 @@ fn tip_quality(player: &mut Player) -> turu_frontend::graphics_tips::Quality {
 /// data folder, as Mugetsu's on a desktop.
 const INTERPOLATION_FILE: &str = "mugetsu-interpolation.txt";
 
+/// Frame interpolation as the user set it: what cooling (`thermal.rs`) puts back when it's over,
+/// and what Options shows while cooling holds it off.
+static USER_INTERPOLATION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Frame interpolation as the user set it.
+pub(crate) fn user_interpolation() -> bool {
+    USER_INTERPOLATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Saves frame interpolation's switch (`platform.rs`).
 pub(crate) fn save_interpolation(on: bool) {
+    USER_INTERPOLATION.store(on, std::sync::atomic::Ordering::Relaxed);
     save_switch(INTERPOLATION_FILE, on);
 }
 
@@ -979,7 +994,8 @@ pub(crate) fn set_memory_limit_mb(mb: u32) {
 
 /// The share of the game's area's width and height it is drawn at (Performance mode).
 pub(crate) fn render_scale() -> f64 {
-    match performance() {
+    // While the phone is hot (`thermal.rs`), at least cooling's level; the user's own is unchanged.
+    match performance().max(thermal::performance()) {
         0 => 1.0,
         1 => 0.85,
         _ => 0.7,

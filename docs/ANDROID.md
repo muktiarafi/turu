@@ -404,7 +404,12 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   makes the day's marker in the data folder, `thermal-reported-<YYYY-MM-DD>` (the phone's local
   date), sends it. `adb shell cmd thermalservice override-status 3` fakes the status (undo with
   `cmd thermalservice reset`); make today's marker first (an empty file of that name) to keep a
-  test out of Sentry, and remove it after. The emulator's headroom is a constant 0.90.
+  test out of Sentry, and remove it after. The emulator's headroom is a constant 0.90. The same
+  readings make the tab on screen draw more lightly while the phone is hot or in Battery Saver
+  (docs/THERMAL_PROPOSAL.md, M1): the shell logs `Shell: cooling Warm -> Hot`, the slot `Cooling:
+  drawing at Hot`; `cmd thermalservice override-status 2` and `3` start it, and Battery Saver with
+  `dumpsys battery unplug` and `settings put global low_power 1` (undo with `low_power 0` and
+  `dumpsys battery reset`).
 * `tabs-<pid>.log` (`turu_frontend::tabs_log`, Turu Mas too): a line each time the tabs change:
   how many are open, the most this run, and each one's state (not logged in, in game, script
   running; which is shown), with no account names. An exit report starts with "Tabs at the end"

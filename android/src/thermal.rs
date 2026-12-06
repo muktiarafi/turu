@@ -1,11 +1,19 @@
-//! How hot the phone is, measured (docs/THERMAL_PROPOSAL.md, M0): nothing reacts to it yet.
+//! How hot the phone is, measured (docs/THERMAL_PROPOSAL.md, M0), and the slot on screen drawing
+//! more lightly while it's hot (M1).
 //!
 //! Each memory reading (`memory.rs`, a minute apart, in every slot) adds Android's thermal status,
-//! Battery Saver and charging, so a slot's exit report shows how hot the phone was on the way to
-//! the exit. The slot whose game is on screen also polls the thermal headroom forecast (30 s ahead;
-//! 1.0 is where the phone reaches `SEVERE`) every [`POLL_EVERY`], and the reading sums up the polls
-//! since the one before: whether the polls answer at that rate, or give `NaN` (unsupported, asked
-//! too often, or a sampler gone idle between calls: unverified, which is why it's measured).
+//! Battery Saver, charging and the cooling level, so a slot's exit report shows how hot the phone
+//! was on the way to the exit. While a slot is on screen the shell polls the thermal headroom
+//! forecast (30 s ahead; 1.0 is where the phone reaches `SEVERE`) every 5 s and sends it with the
+//! cooling level ([`shell_said`]); the reading sums up those polls since the one before: whether
+//! they answer at that rate, or give `NaN` (unsupported, asked too often, or a sampler gone idle
+//! between calls: unverified, which is why it's measured).
+//!
+//! The cooling level (`turu_frontend::cooling`, worked out by the shell) starts an episode: the
+//! render scale at least the level's Performance mode ([`performance`]) and frame interpolation
+//! off, neither saved, until the level is back to none; a setting the user changes meanwhile is
+//! theirs until then ([`user_changed`]). While an episode is on the graphics tips don't count
+//! (`screen.rs`), so a phone drawn lightly for heat isn't offered Performance mode for good.
 //!
 //! A process that sees `SEVERE` or worse sends one warning to Sentry ("The phone got hot"), at
 //! most once a day per install (the day's marker in the data folder, `thermal-reported-<date>`,
@@ -13,13 +21,17 @@
 //! crashes.
 //!
 //! The readings come from Kotlin's `Thermal` through `TuruService`'s statics; on the engine thread.
+//! The episode is read and changed from any thread (the user's settings come from Options).
 
 use std::cell::RefCell;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
+use turu_frontend::cooling::{Change, CoolingLevel, Episode, Lever};
 
 use crate::java::TuruService;
 
-/// How often the headroom is polled while the game is on screen.
+/// How often the status is read while the game is on screen.
 const POLL_EVERY: Duration = Duration::from_secs(5);
 /// Android's `THERMAL_STATUS_SEVERE`: from here on, the phone throttles hard.
 const SEVERE: i32 = 3;
@@ -27,7 +39,7 @@ const SEVERE: i32 = 3;
 /// slot that makes it sends the day's warning.
 const REPORTED_PREFIX: &str = "thermal-reported-";
 
-/// The headroom polls since the last reading.
+/// The shell's headroom polls since the last reading.
 #[derive(Default)]
 struct Polls {
     last: Option<Instant>,
@@ -90,8 +102,9 @@ thread_local! {
     });
 }
 
-/// Each turn of the engine loop: polls the headroom every [`POLL_EVERY`] while the game is drawn
-/// (`drawn`: the slot has a surface and isn't in Headless Mode).
+/// Each turn of the engine loop: reads the status every [`POLL_EVERY`] while the game is drawn
+/// (`drawn`: the slot has a surface and isn't in Headless Mode), as a minute apart could miss a
+/// short `SEVERE`.
 pub fn tick(drawn: bool) {
     STATE.with_borrow_mut(|state| {
         let now = Instant::now();
@@ -104,16 +117,106 @@ pub fn tick(drawn: bool) {
             return;
         }
         state.polls.last = Some(now);
-        if let Some(headroom) =
-            crate::notify::with_service(|env| TuruService::thermal_headroom(env))
-        {
-            state.polls.add(headroom);
-        }
-        // The status too, while drawn: a minute apart could miss a short `SEVERE`.
         if let Some(status) = status() {
             check_severe(state, status);
         }
     });
+}
+
+/// The slot's cooling episode, and the lowest Performance mode it draws at ([`performance`]).
+static EPISODE: Mutex<Episode> = Mutex::new(Episode::new());
+static PERFORMANCE: AtomicU8 = AtomicU8::new(0);
+/// Whether an episode is on ([`cooling`], read each frame).
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The shell's thermal message (`ToClient::Thermal`), on the engine thread: the cooling level, Battery
+/// Saver, and the headroom it polled (thousandths).
+pub fn shell_said(level: CoolingLevel, battery_saver: bool, headroom_milli: Option<u32>) {
+    STATE.with_borrow_mut(|state| {
+        state
+            .polls
+            .add(headroom_milli.map_or(f32::NAN, |milli| milli as f32 / 1000.0));
+    });
+    // A poll the shell sent as the slot was letting go of the screen: not drawn, nothing to lighten
+    // ([`off_screen`] ended the episode).
+    let drawn = crate::screen::SCREEN.with_borrow(|screen| {
+        screen
+            .as_ref()
+            .is_some_and(crate::screen::Screen::has_surface)
+    });
+    if drawn {
+        set_level(level, battery_saver);
+    }
+}
+
+/// The slot let go of the screen: nothing is drawn, so its episode ends (the shell says the level
+/// again when it's back on screen).
+pub fn off_screen() {
+    set_level(CoolingLevel::None, false);
+}
+
+fn set_level(level: CoolingLevel, battery_saver: bool) {
+    let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
+    match episode.set(level, battery_saver) {
+        Change::None => {}
+        Change::Level => {
+            tracing::info!(
+                "Cooling: drawing at {:?} ({})",
+                episode.level(),
+                if battery_saver && level < CoolingLevel::Warm {
+                    "Battery Saver is on"
+                } else {
+                    "the phone is hot"
+                }
+            );
+            if episode.holds(Lever::FrameInterpolation) {
+                ruffle_core::frame_interpolation::set_enabled(false);
+            }
+        }
+        Change::Ended {
+            restore_interpolation,
+        } => {
+            tracing::info!("Cooling: over, the settings as they were");
+            if restore_interpolation {
+                ruffle_core::frame_interpolation::set_enabled(crate::user_interpolation());
+            }
+        }
+    }
+    PERFORMANCE.store(episode.performance(), Ordering::Relaxed);
+    ACTIVE.store(episode.active(), Ordering::Relaxed);
+}
+
+/// The user changed `lever`'s setting (Options, the graphics tips): theirs for the rest of the
+/// episode.
+pub fn user_changed(lever: Lever) {
+    let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
+    release(&mut episode, lever);
+}
+
+/// The user turned frame interpolation on or off: released and set under the episode's lock, so an
+/// episode starting meanwhile can't undo it, nor it the episode's.
+pub fn user_set_interpolation(on: bool) {
+    let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
+    release(&mut episode, Lever::FrameInterpolation);
+    ruffle_core::frame_interpolation::set_enabled(on);
+}
+
+fn release(episode: &mut Episode, lever: Lever) {
+    if episode.release(lever) {
+        tracing::info!("Cooling: {lever:?} is the user's again");
+    }
+    PERFORMANCE.store(episode.performance(), Ordering::Relaxed);
+}
+
+/// The lowest Performance mode cooling draws at now (0 off, 1 balanced, 2 fast).
+pub fn performance() -> u8 {
+    PERFORMANCE.load(Ordering::Relaxed)
+}
+
+/// Whether an episode is on (the slot draws more lightly, or would if the user hadn't taken back
+/// the settings).
+pub fn cooling() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
 }
 
 /// For a memory reading: the thermal status, the headroom polls since the last reading, charging
@@ -131,8 +234,13 @@ pub fn reading() -> String {
         };
         let charging = crate::notify::with_service(|env| TuruService::charging(env));
         let saver = crate::notify::with_service(|env| TuruService::power_save(env));
+        let cooling = match EPISODE.lock().unwrap_or_else(|e| e.into_inner()).level() {
+            CoolingLevel::None => "",
+            CoolingLevel::Warm => ", cooling warm",
+            CoolingLevel::Hot => ", cooling hot",
+        };
         format!(
-            "thermal {}, {headroom}{}{}",
+            "thermal {}, {headroom}{cooling}{}{}",
             status_name(status),
             match charging {
                 Some(true) => ", charging",

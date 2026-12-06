@@ -103,8 +103,12 @@ impl Host for AndroidHost {
         );
     }
 
+    fn frame_interpolation(&self) -> bool {
+        crate::user_interpolation()
+    }
+
     fn set_frame_interpolation(&self, on: bool) {
-        ruffle_core::frame_interpolation::set_enabled(on);
+        crate::thermal::user_set_interpolation(on);
         crate::save_interpolation(on);
         tracing::info!(
             "Frame interpolation turned {}",
@@ -119,6 +123,7 @@ impl Host for AndroidHost {
     }
 
     fn set_performance(&self, level: u8) {
+        crate::thermal::user_changed(turu_frontend::cooling::Lever::RenderScale);
         crate::set_performance(level);
         tracing::info!(
             "Performance mode: {level} (the game is drawn at {:.0} % of its width and height)",

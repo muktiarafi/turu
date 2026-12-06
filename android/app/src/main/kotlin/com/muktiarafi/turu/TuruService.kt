@@ -59,10 +59,6 @@ class TuruService private constructor() {
         @JvmStatic
         fun thermalStatus(): Int = Thermal.status()
 
-        /** Called by the Rust side (any thread): [Thermal.headroom], 30 s ahead. */
-        @JvmStatic
-        fun thermalHeadroom(): Float = Thermal.headroom(30)
-
         /** Called by the Rust side (any thread): [Thermal.powerSave]. */
         @JvmStatic
         fun powerSave(): Boolean = Thermal.powerSave()

@@ -178,6 +178,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     }
 
     fun start(filesDir: String) {
+        Thermal.start(context)
         (view.parent as? ViewGroup)?.addView(
             overlay,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
@@ -203,6 +204,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     fun stop() {
         stopped = true
+        stopThermal()
         for (slot in bound.toList()) {
             runCatching { context.unbindService(connections.getValue(slot)) }
         }
@@ -574,6 +576,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         val answer = request(slot, SlotService.MSG_ATTACH, data = data)
         if (answer == 1) attached = slot
         Log.i(SlotService.TAG, "Shell: surface to slot $slot: ${if (answer == 1) "taken" else "not taken ($answer)"}")
+        // The tab coming on screen draws at the cooling level at once, not at the next poll.
+        if (answer == 1) pollThermal()
     }
 
     /**
@@ -629,6 +633,52 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     fun onScreen(on: Boolean) {
         onScreen = on
         for (slot in messengers.keys) sendOnScreen(slot)
+        if (on && !stopped) startThermal() else stopThermal()
+    }
+
+    /** Stops the thermal listener ([Thermal.listen]) while the poll runs; null when it doesn't. */
+    private var unlistenThermal: (() -> Unit)? = null
+
+    /** Polls the phone's thermal readings every [THERMAL_POLL_MS] while the activity is on screen. */
+    private val thermalPoll = object : Runnable {
+        override fun run() {
+            pollThermal()
+            main.postDelayed(this, THERMAL_POLL_MS)
+        }
+    }
+
+    private fun startThermal() {
+        if (unlistenThermal != null) return
+        unlistenThermal = Thermal.listen(context) { pollThermal() }
+        main.post(thermalPoll)
+    }
+
+    private fun stopThermal() {
+        main.removeCallbacks(thermalPoll)
+        unlistenThermal?.invoke()
+        unlistenThermal = null
+    }
+
+    /**
+     * The phone's thermal readings to the Rust side, which works out the cooling level
+     * (`turu_frontend::cooling`) and sends it to the slot drawing on screen
+     * (docs/THERMAL_PROPOSAL.md, M1). Nothing while no slot draws: nothing would be lighter.
+     */
+    private fun pollThermal() {
+        if (stopped) return
+        val slot = attached ?: return
+        val thresholds = Thermal.thresholds()
+        run(
+            nativeThermal(
+                slot,
+                Thermal.status(),
+                Thermal.headroom(30),
+                Thermal.powerSave(),
+                thresholds[0],
+                thresholds[1],
+                thresholds[2],
+            ),
+        )
     }
 
     private fun sendOnScreen(slot: Int) {
@@ -649,6 +699,9 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     companion object {
         /** The slots in the manifest (`slots::POOL`). */
         const val SLOTS = 9
+
+        /** How often the shell reads the phone's thermal readings while it's on screen. */
+        const val THERMAL_POLL_MS = 5000L
 
         /** The text fields above the keyboard. */
         val GAME = FieldId.GAME
@@ -691,5 +744,16 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
         @JvmStatic
         private external fun nativeAskUsageHour(): String
+
+        @JvmStatic
+        private external fun nativeThermal(
+            slot: Int,
+            status: Int,
+            headroom: Float,
+            powerSave: Boolean,
+            light: Float,
+            moderate: Float,
+            severe: Float,
+        ): String
     }
 }

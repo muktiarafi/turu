@@ -780,6 +780,7 @@ impl ClientScreen {
             | ToClient::FieldEnter { .. }
             | ToClient::FieldClosed { .. }
             | ToClient::Insets { .. }
+            | ToClient::Thermal { .. }
             | ToClient::AndroidKey { .. }
             | ToClient::HeadlessMode { .. }
             | ToClient::Updates { .. }

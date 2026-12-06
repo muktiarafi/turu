@@ -88,7 +88,6 @@ jni::bind_java_type! {
         static fn alert(kind: jint, title: JString, text: JString),
         static fn gpu_lost(why: JString),
         static fn thermal_status() -> jint,
-        static fn thermal_headroom() -> jfloat,
         static fn power_save() -> jboolean,
         static fn charging() -> jboolean,
         static fn phone_hot(summary: JString),
@@ -190,6 +189,18 @@ jni::bind_java_type! {
         static raw fn native_ask_usage_hour {
             sig = () -> JString,
             fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeAskUsageHour,
+        },
+        static raw fn native_thermal {
+            sig = (
+                slot: jint,
+                status: jint,
+                headroom: jfloat,
+                battery_saver: jboolean,
+                light: jfloat,
+                moderate: jfloat,
+                severe: jfloat,
+            ) -> JString,
+            fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeThermal,
         },
     },
 }

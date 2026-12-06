@@ -615,11 +615,14 @@ impl Screen {
             self.pacing.record_frame(frame_ms);
         }
         // The graphics tips count only windows in which the game's pictures were drawn all along,
-        // one per game frame: not without a window (another slot on screen), in Headless Mode, or
-        // with frame interpolation (its in-between pictures).
+        // one per game frame: not without a window (another slot on screen), in Headless Mode,
+        // with frame interpolation (its in-between pictures), or while the phone cools (drawn
+        // lightly for heat: `thermal.rs`, which would otherwise be offered Performance mode for
+        // good).
         if self.surface.is_none()
             || turu::headless_mode()
             || ruffle_core::frame_interpolation::enabled()
+            || crate::thermal::cooling()
         {
             self.pictures.not_shown();
         }

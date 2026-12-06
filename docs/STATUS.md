@@ -1079,8 +1079,10 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   the rail's popups, with no window). Checked on the emulator. The Tabs page's foot shows Turu's
   memory and CPU, and opens Usage, by tab (2026-12-05, Android only; docs/UI.md, "Usage").
   How hot the phone is goes into each memory reading, and `SEVERE` into one Sentry warning a day
-  (2026-12-06, docs/THERMAL_PROPOSAL.md, M0: measured only, nothing reacts yet; docs/ANDROID.md,
-  "Crash reports").
+  (2026-12-06, docs/THERMAL_PROPOSAL.md, M0; docs/ANDROID.md, "Crash reports"). Since M1 (the same
+  day) the tab on screen draws more lightly while the phone is hot or in Battery Saver (the render
+  scale at least Balanced or Fast, no frame interpolation; nothing saved, the user's changes win
+  until it's over), with no switch or notice yet (M2).
   Vulkan misdrew on an Infinix Hot 30i (PowerVR): the debug log now names the
   GPU and driver (docs/ANDROID.md, "Misdrawing"; Safe Drawing, untried there, turns Mugetsu's
   speed-ups off: removed on 2026-11-17, back on 2026-11-19).

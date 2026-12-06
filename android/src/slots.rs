@@ -389,6 +389,14 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeFromShell<'local>(
                 Ok(ToClient::RefreshRate { millihertz }) => {
                     crate::ui::set_refresh_millihertz(millihertz)
                 }
+                // How much lighter to draw while the phone is hot (`thermal.rs`), from the shell.
+                Ok(ToClient::Thermal {
+                    level,
+                    battery_saver,
+                    headroom_milli,
+                }) => crate::run_on_engine(move |_| {
+                    crate::thermal::shell_said(level, battery_saver, headroom_milli)
+                }),
                 // Another tab turned Headless Mode on or off.
                 Ok(ToClient::HeadlessMode { on }) => {
                     turu_frontend::client_link::set_headless_mode(on);

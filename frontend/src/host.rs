@@ -172,6 +172,16 @@ pub trait Host: Send + Sync {
     /// without a sound device or a window.
     fn beep(&self) {}
 
+    /// Whether frame interpolation is on, as the user set it (Options > Application's switch): on
+    /// Android it can be off for a while as the phone cools (docs/THERMAL_PROPOSAL.md).
+    fn frame_interpolation(&self) -> bool {
+        #[cfg(feature = "ruffle")]
+        let on = ruffle_core::frame_interpolation::enabled();
+        #[cfg(not(feature = "ruffle"))]
+        let on = false;
+        on
+    }
+
     /// Turns Mugetsu's frame interpolation (`ruffle_core::frame_interpolation`) on or off from
     /// Options > Application, and saves the choice where the frontend reads it at start (the
     /// desktop: Mugetsu's `mugetsu-interpolation.txt`, also set by the game's right-click menu).
