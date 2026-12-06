@@ -1,6 +1,7 @@
 //! Game JSON models. Field names follow the game's objects (VibeSkua: Skua.Core.Models);
 //! they serialize to camelCase for scripts (see scripts/types/turu.d.ts).
 
+use crate::flash_order::{self, KeyOrder};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
 
@@ -465,9 +466,9 @@ fn values_of(value: &serde_json::Value) -> Box<dyn Iterator<Item = &serde_json::
     }
 }
 
-/// Items of a `{ "<ItemID>": item }` object or an array, with the ID taken from the key
-/// when the item lacks `ItemID`.
-fn items_of(value: &serde_json::Value) -> Vec<ItemBase> {
+/// Items of a `{ "<ItemID>": item }` object (its entries in `order`) or an array, with the ID
+/// taken from the key when the item lacks `ItemID`.
+fn items_of(value: &serde_json::Value, order: KeyOrder) -> Vec<ItemBase> {
     let parse = |key: Option<&str>, v: &serde_json::Value| {
         let mut item = serde_json::from_value::<ItemBase>(v.clone()).ok()?;
         if item.id == 0 {
@@ -476,8 +477,8 @@ fn items_of(value: &serde_json::Value) -> Vec<ItemBase> {
         Some(item)
     };
     match value {
-        serde_json::Value::Object(map) => map
-            .iter()
+        serde_json::Value::Object(map) => flash_order::entries(map, order)
+            .into_iter()
             .filter(|(_, v)| v.is_object())
             .filter_map(|(k, v)| parse(Some(k), v))
             .collect(),
@@ -493,8 +494,9 @@ fn items_of(value: &serde_json::Value) -> Vec<ItemBase> {
 impl From<RawQuest> for Quest {
     fn from(raw: RawQuest) -> Self {
         // VibeSkua `Requirements`: `oItems` with the quantities of `turnin`.
-        let turnin = items_of(&raw.turnin);
-        let requirements = items_of(&raw.items)
+        let turnin = items_of(&raw.turnin, KeyOrder::AsRead);
+        // Turu: in Flash Player's order, as VibeSkua lists them (`flash_order`).
+        let requirements = items_of(&raw.items, KeyOrder::Flash)
             .iter()
             .map(|item| {
                 let mut req = QuestItem::from(item);
@@ -508,9 +510,12 @@ impl From<RawQuest> for Quest {
         let rewards = values_of(&raw.rewards)
             .flat_map(|group| {
                 if group.get("ItemID").is_some() {
-                    items_of(&serde_json::Value::Array(vec![group.clone()]))
+                    items_of(
+                        &serde_json::Value::Array(vec![group.clone()]),
+                        KeyOrder::AsRead,
+                    )
                 } else {
-                    items_of(group)
+                    items_of(group, KeyOrder::AsRead)
                 }
             })
             .map(|item| QuestItem::from(&item))
@@ -528,12 +533,15 @@ impl From<RawQuest> for Quest {
             upgrade: raw.upgrade,
             level: raw.level,
             requirements,
-            accept_requirements: items_of(&raw.accept_requirements)
+            accept_requirements: items_of(&raw.accept_requirements, KeyOrder::Flash)
                 .iter()
                 .map(QuestItem::from)
                 .collect(),
             rewards,
-            simple_rewards: items_of(&raw.reward).iter().map(QuestItem::from).collect(),
+            simple_rewards: items_of(&raw.reward, KeyOrder::AsRead)
+                .iter()
+                .map(QuestItem::from)
+                .collect(),
             slot: raw.slot,
             value: raw.value,
             field: raw.field,
@@ -657,7 +665,7 @@ struct RawShopItem {
 
 impl From<RawShopItem> for ShopItem {
     fn from(raw: RawShopItem) -> Self {
-        let turnin = items_of(&raw.turnin);
+        let turnin = items_of(&raw.turnin, KeyOrder::AsRead);
         let mut parts: Vec<String> = turnin
             .iter()
             .map(|t| format!("{} x{}", t.name.trim(), t.quantity))

@@ -1010,28 +1010,29 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   and retries a refused read (2, 4, 8 s), using the last list if all fail. To do: the same cache
   and retry in `web_badges` (honour `Retry-After`), so every script and the control API share it,
   then remove the scripts' copy.
-- **`Story.killQuest` with a monster list can hunt an item on the wrong monster** (2026-12-06, open;
-  `scripts/core/CoreStory.ts`, `killQuestMany`). The list is paired with the quest's items by
-  position, so it only works if the list is in the order Turu reads the quest's items. That order
-  is the game's own `oItems` order (`items_of` in `bot/src/quest_cache.rs`; the app build turns on
-  serde_json's `preserve_order`), and it is **not** the order of `QuestData.json`, nor sorted by
-  item ID. Seen in a real log (account run of AllBadges, Frostvale story): Heart of Ice (2527)
-  reads Frozen Snowball (15213) first and Glacier Core (15212) second, so the script's
-  `["Polar Elemental", "Polar Golem"]` hunted the snowball on Polar Elemental
-  (`[2527] Requirement Frozen Snowball mapped to monster Polar Elemental (index=0)`). The C# port
-  inherits the same lists, written against Skua's order, so any list may be reversed or shifted
-  for the game's order (about 100 calls pass a list; `killQuest(..., [...])` in `scripts/`).
-  Two earlier fixes did not touch the cause: `byQuestOrder` in `killQuestMany` (pairs by the
-  quest's full list when the list is as long as the items; harmless, but it assumes the order is
-  known) and a note that counting only missing items shifts positions (true, but a smaller bug).
-  Worked around for Heart of Ice by hunting each item by name (`CoreFrostvale.ts`). To do: a
-  `killQuest` form that names the item with its monster (`{ "Glacier Core": "Polar Elemental" }`
-  or `[item, monster]` pairs), migrate the list calls (the log's `mapped to monster` lines show a
-  quest's real order; `QuestData.json` does not), and drop the by-position form, or at least make
-  it log the pairs as `item -> monster` so a wrong list is visible. Check the other lists in
-  `CoreFrostvale.ts` first (2528 and 2532 mix the same monsters), `CaptainLoresQuests.ts` (cores
-  and chaotic cores look swapped), `CoreToD.ts`, `SkyGuardSaga.ts`. Untested: whether Skua's order
-  differs from the game's here or the list was never right.
+- **A quest's items are in Flash Player's order, except on a hash collision** (2026-12-06;
+  `bot/src/flash_order.rs`). `Story.killQuest` with a monster list pairs the list with the quest's
+  items by position (`killQuestMany` in `scripts/core/CoreStory.ts`, about 100 calls), and so do
+  scripts reading `requirements[0]`; the C# lists were written against the order VibeSkua reads,
+  which is Flash Player's enumeration of `oItems`. Turu read the items through Ruffle, which
+  enumerates an object in its own hash table's order (FNV over hashbrown), so lists came out
+  shifted or reversed: Heart of Ice (2527) hunted Frozen Snowball on Polar Elemental. The engine
+  now lists `oItems` and `oReqd` (in `bot.quests` and the quest cache) in the order avmplus's
+  `InlineHashtable` gives (int-atom hash, quadratic probe, growth at 80%), rewards as read.
+  Checked against Skua's `QuestData.json` (written on Flash Player; Turu downloads it): 3538 of
+  its 3586 lists of two or more items come out in its order, and 1337 of the 1378 that are not in
+  ascending ID order. The 48 others are collisions: two IDs on one home slot, whose order is the
+  game's insertion order, which Ruffle's map has lost; Turu assumes ascending ID (135: `[669,
+  661]`, Turu lists 661 first). Not yet run in game. To do if a collision quest misplaces an item:
+  take the order from the downloaded `QuestData.json` for the quests it has, or (untested) from
+  the quest's `turnin` array, which Ruffle keeps in the game's order and may be its insertion
+  order. None of the 100 monster-list calls in `scripts/` is on one of the 48 collision quests.
+  A few lists look wrong in Skua's own order too, so they were never right in the C# (the C#
+  hunts an item only on its paired monster): 6644 (each "Echo of X Defeated" paired with another
+  echo), 2534 (Maggot Spit on Temple Spider), 2542, and CaptainLoresQuests' 618 and 620 (each
+  chaotic core on the elemental, the plain core on the boss; 619 and 621 the other way). Not
+  checked in game; fix them by name, as `CoreFrostvale.ts` does for Heart of Ice (which it still
+  hunts item by item, correct either way).
 - **Tabs are processes since M6** (2026-11-17): a crash or a lost GPU device ends one tab, which
   the shell starts again logged in. Since 2026-11-18 a tab's client has the window's input
   methods, gamepads, dropped files and Flash's right-click menu too ("What works", "Tabs' input").
@@ -1267,6 +1268,12 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **A quest's items can be listed in another order on a hash collision** (2026-12-06,
+  `bot/src/flash_order.rs`): Turu lists `oItems` and `oReqd` in Flash Player's order, as VibeSkua
+  does, but when two item IDs share a home slot of Flash's hash table their order depends on the
+  order the game inserted them, which Ruffle's map has lost; Turu assumes ascending ID. In Skua's
+  `QuestData.json` that is 48 of 3586 lists (Known gaps); a script that pairs a monster list with
+  such a quest's items, or reads `requirements[0]`, can get another item than in VibeSkua.
 - **`bot.send.whisper` escapes and splits its text** (2026-12-01, turu-guild's G0). VibeSkua puts
   the text in the packet as it is, so a `%` added packet fields and a long whisper was dropped by
   the server. Turu escapes `%`, `<`, `>` and `&` as the game client does (`#037:`...), drops

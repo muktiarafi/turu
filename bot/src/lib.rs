@@ -18,6 +18,7 @@ pub mod cosmetics;
 pub mod error;
 pub mod events;
 pub mod flash;
+pub mod flash_order;
 pub mod gear;
 pub mod grabber;
 pub mod guild;

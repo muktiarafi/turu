@@ -6,6 +6,7 @@
 use crate::Bot;
 use crate::api::{player, quests};
 use crate::error::{BotError, BotResult};
+use crate::flash_order::{self, KeyOrder};
 use crate::models::{lenient_bool, lenient_f64, lenient_i64, lenient_string};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
@@ -256,9 +257,9 @@ impl From<&QuestData> for QuestSummary {
     }
 }
 
-/// The items of a `{ "<ItemID>": item }` object or an array, with the ID taken from the key
-/// when the item lacks `ItemID`.
-fn items_of(value: Option<&Value>) -> Vec<QuestDataItem> {
+/// The items of a `{ "<ItemID>": item }` object (its entries in `order`) or an array, with the
+/// ID taken from the key when the item lacks `ItemID`.
+fn items_of(value: Option<&Value>, order: KeyOrder) -> Vec<QuestDataItem> {
     let parse = |key: Option<&str>, v: &Value| {
         let mut item = serde_json::from_value::<QuestDataItem>(v.clone()).ok()?;
         if item.id == 0 {
@@ -271,8 +272,8 @@ fn items_of(value: Option<&Value>) -> Vec<QuestDataItem> {
         Some(item)
     };
     match value {
-        Some(Value::Object(map)) => map
-            .iter()
+        Some(Value::Object(map)) => flash_order::entries(map, order)
+            .into_iter()
             .filter(|(_, v)| v.is_object())
             .filter_map(|(k, v)| parse(Some(k), v))
             .collect(),
@@ -309,8 +310,9 @@ impl QuestData {
             return None;
         }
         // `Requirements`: `oItems` with the quantities of `turnin`.
-        let turnin = items_of(raw.get("turnin"));
-        let requirements = items_of(raw.get("oItems"))
+        let turnin = items_of(raw.get("turnin"), KeyOrder::AsRead);
+        // Turu: in Flash Player's order, as VibeSkua's cache lists them (`flash_order`).
+        let requirements = items_of(raw.get("oItems"), KeyOrder::Flash)
             .into_iter()
             .map(|mut item| {
                 if let Some(t) = turnin.iter().find(|t| t.id == item.id) {
@@ -323,11 +325,11 @@ impl QuestData {
         let rewards = match raw.get("oRewards") {
             Some(Value::Object(groups)) => groups
                 .values()
-                .flat_map(|group| items_of(Some(group)))
+                .flat_map(|group| items_of(Some(group), KeyOrder::AsRead))
                 .collect(),
             Some(Value::Array(groups)) => groups
                 .iter()
-                .flat_map(|group| items_of(Some(group)))
+                .flat_map(|group| items_of(Some(group), KeyOrder::AsRead))
                 .collect(),
             _ => Vec::new(),
         };
@@ -336,7 +338,8 @@ impl QuestData {
                 .iter()
                 .filter(|v| v.is_object())
                 .filter_map(|v| {
-                    let mut item = items_of(Some(&Value::Array(vec![v.clone()]))).pop()?;
+                    let mut item =
+                        items_of(Some(&Value::Array(vec![v.clone()])), KeyOrder::AsRead).pop()?;
                     item.rate = Some(
                         v.get("iRate")
                             .cloned()
@@ -377,7 +380,7 @@ impl QuestData {
             required_faction_rep: int("iReqRep"),
             gold: int("iGold"),
             xp: int("iExp"),
-            accept_requirements: items_of(raw.get("oReqd")),
+            accept_requirements: items_of(raw.get("oReqd"), KeyOrder::Flash),
             requirements,
             rewards,
             simple_rewards,
