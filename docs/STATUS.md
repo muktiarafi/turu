@@ -1010,6 +1010,28 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   and retries a refused read (2, 4, 8 s), using the last list if all fail. To do: the same cache
   and retry in `web_badges` (honour `Retry-After`), so every script and the control API share it,
   then remove the scripts' copy.
+- **`Story.killQuest` with a monster list can hunt an item on the wrong monster** (2026-12-06, open;
+  `scripts/core/CoreStory.ts`, `killQuestMany`). The list is paired with the quest's items by
+  position, so it only works if the list is in the order Turu reads the quest's items. That order
+  is the game's own `oItems` order (`items_of` in `bot/src/quest_cache.rs`; the app build turns on
+  serde_json's `preserve_order`), and it is **not** the order of `QuestData.json`, nor sorted by
+  item ID. Seen in a real log (account run of AllBadges, Frostvale story): Heart of Ice (2527)
+  reads Frozen Snowball (15213) first and Glacier Core (15212) second, so the script's
+  `["Polar Elemental", "Polar Golem"]` hunted the snowball on Polar Elemental
+  (`[2527] Requirement Frozen Snowball mapped to monster Polar Elemental (index=0)`). The C# port
+  inherits the same lists, written against Skua's order, so any list may be reversed or shifted
+  for the game's order (about 100 calls pass a list; `killQuest(..., [...])` in `scripts/`).
+  Two earlier fixes did not touch the cause: `byQuestOrder` in `killQuestMany` (pairs by the
+  quest's full list when the list is as long as the items; harmless, but it assumes the order is
+  known) and a note that counting only missing items shifts positions (true, but a smaller bug).
+  Worked around for Heart of Ice by hunting each item by name (`CoreFrostvale.ts`). To do: a
+  `killQuest` form that names the item with its monster (`{ "Glacier Core": "Polar Elemental" }`
+  or `[item, monster]` pairs), migrate the list calls (the log's `mapped to monster` lines show a
+  quest's real order; `QuestData.json` does not), and drop the by-position form, or at least make
+  it log the pairs as `item -> monster` so a wrong list is visible. Check the other lists in
+  `CoreFrostvale.ts` first (2528 and 2532 mix the same monsters), `CaptainLoresQuests.ts` (cores
+  and chaotic cores look swapped), `CoreToD.ts`, `SkyGuardSaga.ts`. Untested: whether Skua's order
+  differs from the game's here or the list was never right.
 - **Tabs are processes since M6** (2026-11-17): a crash or a lost GPU device ends one tab, which
   the shell starts again logged in. Since 2026-11-18 a tab's client has the window's input
   methods, gamepads, dropped files and Flash's right-click menu too ("What works", "Tabs' input").
