@@ -439,6 +439,7 @@ struct FakeShell {
     closed: Mutex<Vec<u32>>,
     /// Asked-for tabs the shell never lists (the Tab Limit).
     refused: Vec<String>,
+    polls: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeShell {
@@ -481,6 +482,8 @@ impl FakeShell {
 
 impl QueueTabs for FakeShell {
     fn tabs(&self) -> Vec<QueueTab> {
+        self.polls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.tabs.lock().clone()
     }
 
@@ -610,7 +613,10 @@ fn a_queue_in_tabs_marks_who_never_started() {
     wait_for("squad 1 to open", || shell.opened.lock().len() == 2);
     assert_eq!(runner.status().member(0, 0), MemberStatus::AlreadyOpen);
     shell.finish("Ran");
-    std::thread::sleep(Duration::from_millis(30));
+    let polls = shell.polls.load(std::sync::atomic::Ordering::Relaxed);
+    wait_for("Ran observed", || {
+        shell.polls.load(std::sync::atomic::Ordering::Relaxed) >= polls + 2
+    });
     shell.close_tab("Ran");
     wait_for("Ran finished", || {
         runner.status().member(0, 1) == MemberStatus::Finished
@@ -620,6 +626,10 @@ fn a_queue_in_tabs_marks_who_never_started() {
     assert_eq!(status.member(0, 2), MemberStatus::NeverStarted);
     assert_eq!(status.steps[0], StepStatus::Completed);
     shell.finish("B1");
+    let polls = shell.polls.load(std::sync::atomic::Ordering::Relaxed);
+    wait_for("B1 observed", || {
+        shell.polls.load(std::sync::atomic::Ordering::Relaxed) >= polls + 2
+    });
     shell.close_tab("B1");
     wait_for("the end", || !runner.is_running());
     assert_eq!(runner.status().member(1, 0), MemberStatus::Finished);
