@@ -1,9 +1,10 @@
 # Proposal: Renderer memory and CPU optimizations across `ruffle/`
 
-Status (2026-12-07): R1 and R2 implemented and measured in `ruffle/` (R1: macOS Metal + Android
-GLES; R2: Android GLES). R3–R6 remain ready for implementation. Each milestone below is independent
-and lands in the `ruffle/` submodule (`muktiarafi/ruffle-aqw`, branch `aqw`), then bumps the
-submodule here.
+Status (2026-12-07): R1, R2, and R3 implemented in `ruffle/` (R1 measured on macOS Metal +
+Android GLES; R2 measured on Android GLES; R3 verified with unit tests and `ruffle_render_wgpu`,
+D3D12/Vulkan crowded-room measurement pending). R4–R6 remain ready for implementation. Each
+milestone below is independent and lands in the `ruffle/` submodule (`muktiarafi/ruffle-aqw`,
+branch `aqw`), then bumps the submodule here.
 
 ## Context and scope
 
@@ -38,7 +39,7 @@ From `docs/GL_RENDERER_PROPOSAL.md` (measured on Galaxy S24 FE / ANGLE over Vulk
 |---|---|---|---|---|
 | **R1** | `wgpu-core` + `metal` / `gles` | Skip empty Pre-Pass command buffers (and share 1 buffer per segment on Metal/Noop) | macOS (Metal), Android / Linux (GLES) | Implemented & measured (Metal + GLES) |
 | **R2** | `wgpu-hal/gles` | Inline `Shadow` arrays + targeted invalidation on copies + index-buffer tracking | Android / Linux (GLES) | Implemented & measured (GLES) |
-| **R3** | `wgpu-core` | Cap / trim `CommandAllocator::free_encoders` | Windows (D3D12), Vulkan (all OSes) | Ready |
+| **R3** | `wgpu-core` | Cap / trim `CommandAllocator::free_encoders` | Windows (D3D12), Vulkan (all OSes) | Implemented |
 | **R4** | `wgpu-hal/dx12` | Shrink `record::Op` (~5× smaller), remove per-op `Vec` allocs, expand `ReplayState` | Windows (D3D12) | Ready |
 | **R5** | `wgpu-hal/vulkan` + `render/wgpu` | Reconcile Vulkan pool trimming + enable `VK_EXT_memory_budget` on Android | Android / Linux / Windows (Vulkan) | Ready |
 | **R6** | `render/wgpu` | Remove padded-upload copies & per-frame container / syscall churn | All backends | Ready |
@@ -322,6 +323,23 @@ Because `segments.rs` cuts crowded frames into dozens of encoders across 3–5 f
 - Perf log check (`command_encoders` in `aqw_memory_report()`, `render/wgpu/src/backend.rs:254`)
   before and after entering/leaving a crowded room, verifying `command_encoders` drops back to the
   cap instead of staying at 200+.
+
+### Implementation status (2026-12-07)
+- **Verified:** `InnerCommandEncoder::drop` (`wgpu-core/src/command/mod.rs:822-834`) always calls
+  `discard_encoding()` (if open) and `reset_all(...)` before `release_encoder(raw)`. Every HAL
+  backend's `Drop for CommandEncoder` (`vulkan`, `dx12`, `metal`, `gles`) cleans up its native
+  pool/allocator and decrements `counters.command_encoders` (and `AQW_COMMAND_BUFFERS` on Vulkan).
+- **Implemented:**
+  - `ruffle/patches/wgpu-core/src/command/allocator.rs`: Capped `release_encoder` at
+    `DEFAULT_MAX_FREE_ENCODERS = 64` (overrideable with `WGPU_MAX_FREE_ENCODERS`; `0` drops every
+    returned encoder), dropping overflow encoders outside the `free_encoders` mutex. Added
+    `trim_all(keep)` (dropping excess encoders outside the pool locks) and unit tests for
+    `push_capped` and `drain_excess`.
+  - `ruffle/patches/wgpu-core/src/lib.rs`: Exposed `pub fn aqw_trim_command_encoders(keep: usize)`.
+  - `ruffle/render/wgpu/src/lib.rs`: Called `wgpu_core::aqw_trim_command_encoders(16)` from
+    `release_gpu_memory(...)` (used by `aqw_trim_memory` / Free Memory Now and OOM retry).
+- **Checks:** `cargo test -p ruffle_render_wgpu --lib` (20 passed) and workspace clippy (`-D warnings`)
+  pass with 0 warnings. Crowded-room D3D12 / Vulkan commit measurement pending.
 
 ---
 
