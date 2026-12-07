@@ -1,10 +1,10 @@
 # Proposal: Renderer memory and CPU optimizations across `ruffle/`
 
-Status (2026-12-07): R1–R4 implemented in `ruffle/` (R1 measured on macOS Metal + Android GLES;
+Status (2026-12-07): R1–R5 implemented in `ruffle/` (R1 measured on macOS Metal + Android GLES;
 R2 measured on Android GLES; R3 verified with unit tests and `ruffle_render_wgpu`; R4 cross-checked
-for `x86_64-pc-windows-msvc` with `size_of::<Op>() <= 32`). R5–R6 remain ready for implementation.
-Each milestone below is independent and lands in the `ruffle/` submodule (`muktiarafi/ruffle-aqw`,
-branch `aqw`), then bumps the submodule here.
+for `x86_64-pc-windows-msvc`; R5 cross-checked for Windows Vulkan and `aarch64-linux-android`).
+R6 remains ready for implementation. Each milestone below is independent and lands in the `ruffle/`
+submodule (`muktiarafi/ruffle-aqw`, branch `aqw`), then bumps the submodule here.
 
 ## Context and scope
 
@@ -41,7 +41,7 @@ From `docs/GL_RENDERER_PROPOSAL.md` (measured on Galaxy S24 FE / ANGLE over Vulk
 | **R2** | `wgpu-hal/gles` | Inline `Shadow` arrays + targeted invalidation on copies + index-buffer tracking | Android / Linux (GLES) | Implemented & measured (GLES) |
 | **R3** | `wgpu-core` | Cap / trim `CommandAllocator::free_encoders` | Windows (D3D12), Vulkan (all OSes) | Implemented |
 | **R4** | `wgpu-hal/dx12` | Shrink `record::Op` (~5× smaller), remove per-op `Vec` allocs, expand `ReplayState` | Windows (D3D12) | Implemented (Windows cross-checked) |
-| **R5** | `wgpu-hal/vulkan` + `render/wgpu` | Reconcile Vulkan pool trimming + enable `VK_EXT_memory_budget` on Android | Android / Linux / Windows (Vulkan) | Ready |
+| **R5** | `wgpu-hal/vulkan` + `render/wgpu` | Reconcile Vulkan pool trimming + enable `VK_EXT_memory_budget` on Android | Android / Linux / Windows (Vulkan) | Implemented (cross-checked) |
 | **R6** | `render/wgpu` | Remove padded-upload copies & per-frame container / syscall churn | All backends | Ready |
 
 ---
@@ -479,6 +479,18 @@ In `ruffle/patches/wgpu-hal/src/dx12/record.rs`:
    - Gate `vkFreeCommandBuffers` + `RELEASE_RESOURCES` or enable safe pool replacement
      (`aqw_pool_limit`, checking `done >= submitted`) for pools that spike above a higher watermark
      (e.g. `128`), and measure commit + frame time on both Android Vulkan and desktop Vulkan.
+
+### Implementation status (2026-12-07)
+- **Implemented:**
+  - `ruffle/render/wgpu/src/backend.rs`: Unified the Linux and Android branches in `adapter_memory()`
+    to query `Vulkan::memory_budget()` (`VK_EXT_memory_budget`) first, falling back to `Gles`.
+  - `ruffle/patches/wgpu-hal/src/vulkan/command.rs`: Replaced `self.free.split_off(...)` with
+    zero-allocation `&self.free[keep..]` + `self.free.truncate(keep)` in `reset_all` (both the
+    default trim and `test.keep`), and raised `MAX_FREE_COMMAND_BUFFERS` from `16` to `64` now
+    that R3 caps `CommandAllocator::free_encoders`.
+- **Checks:** `cargo check -p ruffle_render_wgpu --target x86_64-pc-windows-msvc`,
+  `cargo check -p ruffle_render_wgpu --target aarch64-linux-android`, and workspace clippy
+  (`-D warnings`) passed with 0 warnings.
 
 ---
 
