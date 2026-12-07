@@ -4,7 +4,6 @@
 //! off; the Console's snippets keep what they start; an enhance run holds the lease, then loads
 //! the script that was loaded before again and deletes its enhancer.
 
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,16 +68,17 @@ fn start() -> Turu {
 
 impl Turu {
     fn request(&self, token: &str, method: &str, route: &str) -> (u16, Value) {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()
-            .unwrap();
+        let client = crate::common::http();
         let url = format!("{}{route}", self.base);
         let request = match method {
             "GET" => client.get(url),
             _ => client.post(url),
         };
-        let response = request.bearer_auth(token).send().unwrap();
+        let response = request
+            .timeout(Duration::from_secs(60))
+            .bearer_auth(token)
+            .send()
+            .unwrap();
         let code = response.status().as_u16();
         let text = response.text().unwrap();
         (

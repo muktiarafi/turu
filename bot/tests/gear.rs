@@ -108,6 +108,7 @@ fn start(game: FakeGame) -> (Arc<Bot>, Arc<FakeGame>) {
     crate::common::data_dir();
     let game = Arc::new(game);
     let bot = Bot::new();
+    bot.options.write().action_delay = 0;
     game.bot.set(Arc::downgrade(&bot)).ok();
     bot.set_host(Some(game.clone()));
     (bot, game)

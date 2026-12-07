@@ -4,7 +4,6 @@
 //! carry their number and holder; a relogin keeps a run; a shell forwards the agent as the agent.
 //! The full token keeps today's rules throughout.
 
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,7 +41,7 @@ fn start() -> (Arc<Bot>, String) {
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn call(method: &str, url: &str, token: &str, body: Option<Value>) -> (u16, Value) {
-    let client = Client::new();
+    let client = crate::common::http();
     let request = match method {
         "GET" => client.get(url),
         _ => client

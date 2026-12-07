@@ -175,13 +175,13 @@ fn since_log_replays_the_script_log_and_needs_one_log() {
         ("log", &json!("written before the stream"))
     );
 
-    let refused = Client::new()
+    let refused = crate::common::http()
         .get(format!("{base}/events?logs=script,debug&since_log=0"))
         .bearer_auth(TOKEN)
         .send()
         .unwrap();
     assert_eq!(refused.status().as_u16(), 400);
-    let bad = Client::new()
+    let bad = crate::common::http()
         .get(format!("{base}/events?since_news=soon"))
         .bearer_auth(TOKEN)
         .send()
@@ -245,7 +245,7 @@ fn write_script(name: &str, body: &str) -> std::path::PathBuf {
 }
 
 fn http(method: &str, url: &str) -> (u16, Value) {
-    let client = Client::new();
+    let client = crate::common::http();
     let request = if method == "GET" {
         client.get(url)
     } else {

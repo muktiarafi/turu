@@ -361,7 +361,7 @@ fn parses_map_ids() {
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 fn post(url: &str, token: Option<&str>) -> (u16, serde_json::Value) {
-    let mut request = reqwest::blocking::Client::new().post(url);
+    let mut request = crate::common::http().post(url);
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
@@ -414,7 +414,7 @@ fn control_api_starts_and_stops_auto_attack() {
     assert!(game.alive(1), "only the manual map ID was fought");
     let (_, status_body) = turu_bot::control_api::local(&bot, false, "/status", &[]);
     assert_eq!(status_body["auto"], serde_json::Value::Null);
-    let wrong = reqwest::blocking::Client::new()
+    let wrong = crate::common::http()
         .get(format!("{base}/auto/stop"))
         .bearer_auth(TOKEN)
         .send()

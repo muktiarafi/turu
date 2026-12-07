@@ -16,7 +16,7 @@ fn start() -> (Arc<Bot>, String) {
 }
 
 fn call(method: &str, url: &str, token: Option<&str>, body: Option<Value>) -> (u16, Value) {
-    let client = Client::new();
+    let client = crate::common::http();
     let mut request = match method {
         "GET" => client.get(url),
         _ => client
@@ -54,7 +54,7 @@ fn refuses_requests_without_the_token() {
     assert_eq!(body["script"]["running"], false);
     // The scheme in any case; no other header.
     let with = |name: &str, value: String| {
-        Client::new()
+        crate::common::http()
             .get(format!("{base}/status"))
             .header(name, value)
             .send()
@@ -386,7 +386,7 @@ export default function main(): void {{ bot.log(`buy=${{bot.config.get("Buy")}}`
 #[test]
 fn wrong_methods_say_which_one_to_use() {
     let (_bot, base) = start();
-    let client = Client::new();
+    let client = crate::common::http();
     for (wrong, path, allowed) in [
         ("GET", "/update", "POST"),
         ("POST", "/debug/perf", "GET"),

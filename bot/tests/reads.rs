@@ -5,7 +5,6 @@
 //! token reaches them, and `POST /cbo` is under the agent's lease.
 
 use parking_lot::Mutex;
-use reqwest::blocking::Client;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -223,17 +222,18 @@ fn start() -> (Arc<Bot>, Arc<Game>, String) {
 }
 
 fn call(method: &str, url: &str, token: &str, body: Option<Value>) -> (u16, Value) {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap();
+    let client = crate::common::http();
     let request = match method {
         "GET" => client.get(url),
         _ => client
             .post(url)
             .body(body.map_or_else(String::new, |b| b.to_string())),
     };
-    let response = request.bearer_auth(token).send().unwrap();
+    let response = request
+        .timeout(Duration::from_secs(30))
+        .bearer_auth(token)
+        .send()
+        .unwrap();
     let code = response.status().as_u16();
     let text = response.text().unwrap();
     (

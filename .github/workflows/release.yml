@@ -117,8 +117,12 @@ jobs:
         with:
           shared-key: test
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - name: Test the bot engine
-        run: cargo test --locked -p turu_bot
+        run: cargo nextest run --locked --profile ci -p turu_bot
 
       - uses: actions/setup-node@v5
         with:
@@ -139,6 +143,7 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            rustflags: -C link-arg=-fuse-ld=lld
           - name: windows-x86_64
             os: windows-2025
             target: x86_64-pc-windows-msvc
@@ -188,8 +193,8 @@ jobs:
           cargo build --locked --package turu --profile dist --target ${{ matrix.target }} \
             --no-default-features --features "$FEATURES"
           # The MCP server (docs/MCP.md), shipped beside Turu: a crate of its own, without Turu's
-          # features.
-          cargo build --locked --package turu_mcp --profile dist --target ${{ matrix.target }}
+          # features. Built with `release` rather than `dist` to skip a second LTO pass.
+          cargo build --locked --package turu_mcp --profile release --target ${{ matrix.target }}
         env:
           TURU_VERSION: ${{ needs.version.outputs.version }}
           CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
@@ -220,7 +225,7 @@ jobs:
             npx -y @sentry/cli@3.8.1 debug-files upload "${files[@]}"
           fi
           if [[ "$RUNNER_OS" == Linux ]]; then
-            strip --strip-debug "$bin/turu" "$bin/turu-mcp"
+            strip --strip-debug "$bin/turu" "target/${{ matrix.target }}/release/turu-mcp"
           fi
 
       - name: Package
@@ -228,12 +233,13 @@ jobs:
         shell: bash
         run: |
           bin=target/${{ matrix.target }}/dist
+          mcp_bin=target/${{ matrix.target }}/release
           .github/scripts/turu-package-common.sh package
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$bin/turu.exe" "$bin/turu-mcp.exe" package/
+            cp "$bin/turu.exe" "$mcp_bin/turu-mcp.exe" package/
             (cd package && 7z a "../turu-$VERSION-${{ matrix.name }}.zip" .)
           else
-            cp "$bin/turu" "$bin/turu-mcp" package/
+            cp "$bin/turu" "$mcp_bin/turu-mcp" package/
             chmod +x package/turu package/turu-mcp
             # The launcher entry and its icon: ./install-desktop.sh adds Turu to the app menu.
             cp .github/linux/turu.desktop .github/linux/turu.png .github/linux/turu-512.png \
@@ -254,7 +260,7 @@ jobs:
           name: bin-${{ matrix.name }}
           path: |
             target/${{ matrix.target }}/dist/turu
-            target/${{ matrix.target }}/dist/turu-mcp
+            target/${{ matrix.target }}/release/turu-mcp
           if-no-files-found: error
 
   macos-app:
@@ -375,13 +381,16 @@ jobs:
         with:
           shared-key: android-arm64
 
-      - name: Install the Android SDK parts, cargo-ndk and libclang
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - name: Install the Android SDK parts and libclang
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           # 37.1 for the app (Compose 1.13), 36 for the modules it includes.
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.1" "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
-          cargo install cargo-ndk --version 4.1.2 --locked
           # rquickjs makes its QuickJS bindings with bindgen, which loads libclang.
           sudo apt-get update
           sudo apt-get install -y libclang-dev
@@ -503,12 +512,15 @@ jobs:
         with:
           shared-key: turu-mas-android-arm64
 
-      - name: Install the Android SDK parts, cargo-ndk and libclang
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - name: Install the Android SDK parts and libclang
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
-          cargo install cargo-ndk --version 4.1.2 --locked
           sudo apt-get update
           sudo apt-get install -y libclang-dev libc++1
           libclang=$(find /usr/lib/llvm-* -name 'libclang.so*' | sort -V | tail -1)

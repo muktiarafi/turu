@@ -4,7 +4,6 @@
 //! plain `/events` carries none, and a stream it opened ends once the switch is off. The full
 //! token reads them always.
 
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Lines};
 use std::sync::Arc;
@@ -76,7 +75,7 @@ fn said(bot: &Arc<Bot>, packet: &str) {
 }
 
 fn get(base: &str, token: &str, route: &str) -> (u16, Value) {
-    let response = Client::new()
+    let response = crate::common::http()
         .get(format!("{base}{route}"))
         .bearer_auth(token)
         .send()
@@ -91,11 +90,9 @@ fn get(base: &str, token: &str, route: &str) -> (u16, Value) {
 type Stream = Lines<BufReader<reqwest::blocking::Response>>;
 
 fn open(base: &str, token: &str, query: &str) -> Stream {
-    let response = Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap()
+    let response = crate::common::http()
         .get(format!("{base}/events?{query}"))
+        .timeout(Duration::from_secs(5))
         .bearer_auth(token)
         .send()
         .unwrap();

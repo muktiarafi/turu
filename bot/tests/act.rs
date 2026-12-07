@@ -6,7 +6,6 @@
 //! scripted agent's short loop: move, accept, a map item, turn in, buy, bank.
 
 use parking_lot::Mutex;
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -119,7 +118,7 @@ impl Turu {
         route: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
-        let client = Client::new();
+        let client = crate::common::http();
         let url = format!("{}{route}", self.base);
         let request = match method {
             "GET" => client.get(url),

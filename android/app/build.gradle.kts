@@ -178,7 +178,9 @@ val cargoNdk = tasks.register<Exec>("cargoNdk") {
     }
 }
 
-tasks.named("preBuild") {
+// Attach cargoNdk only to JNI packaging tasks (not `preBuild`), so JVM unit tests
+// (`:app:testDebugUnitTest`) don't trigger a full Rust NDK release build.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
     dependsOn(cargoNdk)
 }
 

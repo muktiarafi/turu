@@ -4,7 +4,6 @@
 //! refused, bad names refused before the agent's budget, and its start spaced as a join.
 
 use parking_lot::Mutex;
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -133,7 +132,7 @@ fn quick() -> Value {
 
 impl Turu {
     fn post(&self, token: &str, route: &str) -> (u16, Value) {
-        let response = Client::new()
+        let response = crate::common::http()
             .post(format!("{}{route}", self.base))
             .bearer_auth(token)
             .send()
@@ -146,7 +145,7 @@ impl Turu {
     }
 
     fn get(&self, route: &str) -> Value {
-        let response = Client::new()
+        let response = crate::common::http()
             .get(format!("{}{route}", self.base))
             .bearer_auth(FULL)
             .send()

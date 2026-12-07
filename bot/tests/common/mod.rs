@@ -3,7 +3,20 @@
 
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
+
+/// Shared blocking HTTP client for tests. Calling `reqwest::blocking::Client::new()` on every
+/// request spawns a Tokio runtime, thread, and kqueue/epoll fd each time, exhausting macOS's
+/// default file-descriptor limit when `cargo test` runs all tests in one process.
+pub fn http() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap()
+    })
+}
 
 /// The data folder (`TURU_DATA_DIR`) of every bot in this process, emptied the first time:
 /// one per process, since `cargo test` runs every module's tests in one (cargo-nextest, each

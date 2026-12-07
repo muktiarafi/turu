@@ -20,9 +20,6 @@ use turu_bot::butler::{
 };
 use turu_bot::{Bot, FlashArg, FlashHost, HostError, script};
 
-/// Held by the tests that follow: they share `butler.json`, and some change it.
-static FOLLOWS: Mutex<()> = Mutex::new(());
-
 #[test]
 fn sync_data_round_trips_and_goes_stale() {
     let data = SyncData {
@@ -347,14 +344,28 @@ fn client(game: &Arc<FakeGame>) -> Arc<Bot> {
     bot
 }
 
+fn client_in(root: &std::path::Path, game: &Arc<FakeGame>) -> Arc<Bot> {
+    let bot = Bot::with_paths(turu_bot::paths::Paths {
+        root: root.to_path_buf(),
+    });
+    bot.set_host(Some(game.clone()));
+    bot.on_flash_call("loaded", vec![]);
+    bot
+}
+
+fn pair(a: &Arc<FakeGame>, b: &Arc<FakeGame>) -> (tempfile::TempDir, Arc<Bot>, Arc<Bot>) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = client_in(dir.path(), a);
+    let second = client_in(dir.path(), b);
+    (dir, first, second)
+}
+
 #[test]
 fn a_summoned_butler_goes_to_its_master_fights_and_parks_on_release() {
-    let _follows = FOLLOWS.lock();
     let master_game = FakeGame::new("Master", "battleon", "5", "r2");
     let alt_game = FakeGame::new("Alt", "yulgar", "1", "Enter");
     *alt_game.other.lock() = Some(("Master".into(), master_game.clone()));
-    let master = client(&master_game);
-    let alt = client(&alt_game);
+    let (_dir, master, alt) = pair(&master_game, &alt_game);
 
     until("both files", Duration::from_secs(5), || {
         master.butler.username() == "Master"
@@ -614,7 +625,6 @@ fn until_follow_ended(bot: &Bot) {
 
 #[test]
 fn a_butler_fakes_quests_and_its_level_and_unlock_all_wins() {
-    let _follows = FOLLOWS.lock();
     let chief_game = FakeGame::new("Chief", "doomvaultb", "9", "r1");
     let page_game = FakeGame::new("Page", "battleon", "4", "Enter");
     *page_game.other.lock() = Some(("Chief".into(), chief_game.clone()));
@@ -624,8 +634,7 @@ fn a_butler_fakes_quests_and_its_level_and_unlock_all_wins() {
     );
     page_game.set("world.myAvatar.dataLeaf.intLevel", "10");
     page_game.set("litePreference.data.bDisMonAnim", "true");
-    let chief = client(&chief_game);
-    let page = client(&page_game);
+    let (_dir, chief, page) = pair(&chief_game, &page_game);
     until("both files", Duration::from_secs(5), || {
         chief.butler.username() == "Chief"
             && page.butler.roster().iter().any(|d| d.username == "Chief")
@@ -703,12 +712,10 @@ fn a_butler_fakes_quests_and_its_level_and_unlock_all_wins() {
 
 #[test]
 fn a_script_starting_while_following_asks_whether_to_keep_following() {
-    let _follows = FOLLOWS.lock();
     let lead_game = FakeGame::new("Lead", "battleon", "6", "Enter");
     let tail_game = FakeGame::new("Tail", "battleon", "6", "Enter");
     *tail_game.other.lock() = Some(("Lead".into(), lead_game.clone()));
-    let lead = client(&lead_game);
-    let tail = client(&tail_game);
+    let (_dir, lead, tail) = pair(&lead_game, &tail_game);
     until("both files", Duration::from_secs(5), || {
         lead.butler.username() == "Lead"
             && tail.butler.roster().iter().any(|d| d.username == "Lead")
@@ -785,12 +792,10 @@ fn closing_marks_the_account_offline_at_once() {
 /// A master without a window: the control API summons and releases, a butler follows by hand.
 #[test]
 fn the_control_api_summons_releases_and_follows() {
-    let _follows = FOLLOWS.lock();
     let master_game = FakeGame::new("ApiMaster", "battleon", "5", "r2");
     let alt_game = FakeGame::new("ApiAlt", "yulgar", "1", "Enter");
     *alt_game.other.lock() = Some(("ApiMaster".into(), master_game.clone()));
-    let master = client(&master_game);
-    let alt = client(&alt_game);
+    let (_dir, master, alt) = pair(&master_game, &alt_game);
     let call =
         |bot: &Arc<Bot>, post: bool, path: &str| turu_bot::control_api::local(bot, post, path, b"");
 
@@ -1108,11 +1113,9 @@ fn a_butler_mirrors_the_masters_quests_and_only_removes_its_own() {
 
 #[test]
 fn send_to_player_sends_this_account_and_the_available_butlers() {
-    let _follows = FOLLOWS.lock();
     let sender_game = FakeGame::new("Sender", "battleon", "6", "Enter");
     let alt_game = FakeGame::new("SendAlt", "yulgar", "2", "Enter");
-    let sender = client(&sender_game);
-    let alt = client(&alt_game);
+    let (_dir, sender, alt) = pair(&sender_game, &alt_game);
     until("both files", Duration::from_secs(5), || {
         sender.butler.username() == "Sender"
             && alt.butler.username() == "SendAlt"
@@ -1166,7 +1169,6 @@ fn send_to_player_sends_this_account_and_the_available_butlers() {
 
 #[test]
 fn a_butler_registers_its_masters_quests_while_following() {
-    let _follows = FOLLOWS.lock();
     let lead_game = FakeGame::new("QuestLead", "battleon", "8", "Enter");
     let tag_game = FakeGame::new("QuestTag", "battleon", "8", "Enter");
     *tag_game.other.lock() = Some(("QuestLead".into(), lead_game.clone()));
@@ -1174,8 +1176,7 @@ fn a_butler_registers_its_masters_quests_while_following() {
         "world.questTree",
         r#"{"5001":{"QuestID":5001,"sName":"Active","status":"p"},"5002":{"QuestID":5002,"sName":"Idle"}}"#,
     );
-    let lead = client(&lead_game);
-    let tag = client(&tag_game);
+    let (_dir, lead, tag) = pair(&lead_game, &tag_game);
     until("both files", Duration::from_secs(5), || {
         tag.butler
             .roster()

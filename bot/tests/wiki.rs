@@ -395,7 +395,7 @@ fn search_answers_a_names_pages_and_the_routes_serve_the_agent() {
     };
     let addr = turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), tokens).unwrap();
     let get = |route: &str| {
-        let response = reqwest::blocking::Client::new()
+        let response = crate::common::http()
             .get(format!("http://{addr}{route}"))
             .bearer_auth("agent-token-agent-token-agent-tok")
             .send()
@@ -599,7 +599,7 @@ fn a_forbidden_wiki_backs_off_longer_each_time_for_every_process() {
         agent: Some("agent-token-agent-token-agent-tok".into()),
     };
     let addr = turu_bot::control_api::start(&bot, "127.0.0.1:0".parse().unwrap(), tokens).unwrap();
-    let response = reqwest::blocking::Client::new()
+    let response = crate::common::http()
         .get(format!("http://{addr}/wiki/page?name=Battleon"))
         .bearer_auth("agent-token-agent-token-agent-tok")
         .send()

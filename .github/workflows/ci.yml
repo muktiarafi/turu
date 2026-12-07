@@ -250,12 +250,15 @@ jobs:
           shared-key: ci-clippy-android
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # As release.yml's Android build: the NDK, cargo-ndk, and libclang for rquickjs's bindgen.
-      - name: Install the NDK, cargo-ndk and libclang
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      # As release.yml's Android build: the NDK and libclang for rquickjs's bindgen.
+      - name: Install the NDK and libclang
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
-          cargo install cargo-ndk --version 4.1.2 --locked
           sudo apt-get update
           sudo apt-get install -y libclang-dev
           libclang=$(find /usr/lib/llvm-* -name 'libclang.so*' | sort -V | tail -1)
@@ -312,6 +315,8 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       # scripts/ (turu-scripts): the engine tests load its scripts, and they are type-checked
       # against this commit's bot/js/turu.ts.

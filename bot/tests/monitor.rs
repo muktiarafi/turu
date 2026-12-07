@@ -46,7 +46,7 @@ fn start_with(allow_control: bool) -> (Arc<Bot>, Server, String) {
 }
 
 fn post(url: &str, origin: Option<&str>, key: Option<&str>) -> (u16, Value) {
-    let mut request = Client::new().post(url);
+    let mut request = crate::common::http().post(url);
     if let Some(origin) = origin {
         request = request.header(reqwest::header::ORIGIN, origin);
     }
@@ -62,7 +62,7 @@ fn post(url: &str, origin: Option<&str>, key: Option<&str>) -> (u16, Value) {
 }
 
 fn get(url: &str, host: Option<&str>, key: Option<&str>) -> (u16, String) {
-    let mut request = Client::new().get(url);
+    let mut request = crate::common::http().get(url);
     if let Some(host) = host {
         request = request.header(reqwest::header::HOST, host);
     }
@@ -102,7 +102,7 @@ fn serves_the_page_to_anyone_and_the_state_with_the_key() {
     );
     assert_eq!(get(&format!("{base}/api/state"), other, Some(KEY)).0, 200);
 
-    let deleted = Client::new()
+    let deleted = crate::common::http()
         .delete(format!("{base}/api/state"))
         .send()
         .unwrap();

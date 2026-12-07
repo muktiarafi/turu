@@ -322,15 +322,27 @@ pub fn start(
     addr: SocketAddr,
     token: impl Into<Tokens>,
 ) -> Result<SocketAddr, String> {
-    let bot = bot.clone();
+    // Hold a weak reference so the API thread and its listener stop once the Bot is dropped
+    // (keeps tests in one process from leaking threads and file descriptors).
+    let weak = Arc::downgrade(bot);
+    let alive = weak.clone();
     let tabs: Sources = Arc::new(move || {
-        vec![Source {
-            id: "tab:0".into(),
-            label: "Tab 1".into(),
-            bot: bot.clone(),
-        }]
+        weak.upgrade()
+            .map(|bot| {
+                vec![Source {
+                    id: "tab:0".into(),
+                    label: "Tab 1".into(),
+                    bot,
+                }]
+            })
+            .unwrap_or_default()
     });
-    start_tabs(tabs, addr, token)
+    listen(
+        addr,
+        token.into(),
+        move || alive.strong_count() > 0,
+        move |tokens, request| handle(tabs.clone(), tokens, request),
+    )
 }
 
 /// Listens on `addr` on its own thread, for the tabs `tabs` gives (the first is the default);
@@ -340,9 +352,12 @@ pub fn start_tabs(
     addr: SocketAddr,
     token: impl Into<Tokens>,
 ) -> Result<SocketAddr, String> {
-    listen(addr, token.into(), move |tokens, request| {
-        handle(tabs.clone(), tokens, request)
-    })
+    listen(
+        addr,
+        token.into(),
+        || true,
+        move |tokens, request| handle(tabs.clone(), tokens, request),
+    )
 }
 
 /// A process tabs' shell's control API: listens on `addr` on its own thread and passes each
@@ -355,15 +370,24 @@ pub fn start_forwarding(
     addr: SocketAddr,
     token: impl Into<Tokens>,
 ) -> Result<SocketAddr, String> {
-    listen(addr, token.into(), move |tokens, request| {
-        forward(peers.clone(), tokens, request)
-    })
+    listen(
+        addr,
+        token.into(),
+        || true,
+        move |tokens, request| forward(peers.clone(), tokens, request),
+    )
 }
 
 /// Binds `addr` (so that a port in use is an error for the caller) and serves each request with
 /// `handler` on a thread of its own, after checking the token's length.
-fn listen<F, Fut>(addr: SocketAddr, tokens: Tokens, handler: F) -> Result<SocketAddr, String>
+fn listen<A, F, Fut>(
+    addr: SocketAddr,
+    tokens: Tokens,
+    alive: A,
+    handler: F,
+) -> Result<SocketAddr, String>
 where
+    A: Fn() -> bool + Send + 'static,
     F: Fn(Arc<Tokens>, Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<Response<Body>, Infallible>> + Send + 'static,
 {
@@ -392,13 +416,18 @@ where
         .map_err(|e| e.to_string())?;
     std::thread::Builder::new()
         .name("Turu API".into())
-        .spawn(move || runtime.block_on(serve(listener, Arc::new(tokens), handler)))
+        .spawn(move || runtime.block_on(serve(listener, Arc::new(tokens), alive, handler)))
         .map_err(|e| e.to_string())?;
     Ok(local)
 }
 
-async fn serve<F, Fut>(listener: std::net::TcpListener, tokens: Arc<Tokens>, handler: F)
-where
+async fn serve<A, F, Fut>(
+    listener: std::net::TcpListener,
+    tokens: Arc<Tokens>,
+    alive: A,
+    handler: F,
+) where
+    A: Fn() -> bool + Send + 'static,
     F: Fn(Arc<Tokens>, Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<Response<Body>, Infallible>> + Send + 'static,
 {
@@ -410,12 +439,19 @@ where
         }
     };
     loop {
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
-            Err(e) => {
+        let stream = match tokio::time::timeout(Duration::from_millis(50), listener.accept()).await
+        {
+            Ok(Ok((stream, _))) => stream,
+            Ok(Err(e)) => {
                 // Out of file descriptors and the like: don't spin.
                 tracing::debug!("Control API accept: {e}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            Err(_) => {
+                if !alive() {
+                    return;
+                }
                 continue;
             }
         };

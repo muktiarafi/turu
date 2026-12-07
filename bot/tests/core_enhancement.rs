@@ -189,6 +189,7 @@ export default function main(): void {{
 
     let game = Arc::new(game);
     let bot = Bot::new();
+    bot.options.write().action_delay = 0;
     bot.set_host(Some(game.clone()));
     bot.scripts.load(&dir.join("main.ts"));
     script::start(&bot).unwrap();

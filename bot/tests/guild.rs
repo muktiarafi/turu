@@ -133,7 +133,7 @@ fn request(
     route: &str,
     body: Option<Value>,
 ) -> (u16, Value) {
-    let client = Client::new();
+    let client = crate::common::http();
     let request = match method {
         "GET" => client.get(format!("{base}{route}")),
         _ => client.post(format!("{base}{route}")),
