@@ -139,7 +139,7 @@ fun UsagePage(state: ShellState, monitor: UsageMonitor, select: (Int) -> Unit) {
     val history = monitor.history
     val order = remember { RowOrder() }
     Column(Modifier.fillMaxSize()) {
-        PageBar("Usage", onBack = { state.back() }, subtitle = "Updated every 2 seconds")
+        PageBar("Usage", onBack = { state.back() }, subtitle = "Updates every 2 seconds")
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             item(key = "totals") { Totals(now) }
             item(key = "heat") { Heat(now, monitor.cooling) }
@@ -162,8 +162,8 @@ fun UsagePage(state: ShellState, monitor: UsageMonitor, select: (Int) -> Unit) {
             item(key = "shell") { ShellUsage(readings[UsageMonitor.SHELL]) }
             item(key = "about") {
                 Text(
-                    "Memory is each process's share of what it uses (PSS), so the tabs add up. CPU is the share of all " +
-                        "${now?.cores ?: "the"} cores. Android doesn't let apps see other apps' CPU.",
+                    "Memory counts each tab's own share so the totals add up accurately. CPU is out of the " +
+                        "phone's total capacity. Android doesn't let Turu see other apps' CPU.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Turu.Muted,
                     modifier = Modifier.padding(top = 16.dp),
@@ -209,7 +209,7 @@ private fun Totals(now: UsageNow?) {
                 now?.takeIf { it.rows.isNotEmpty() }?.turuMemory?.let(::formatBytes) ?: UNKNOWN,
                 when {
                     now == null || now.phoneTotal <= 0 -> "Measuring…"
-                    now.partial -> "Some tabs not counted yet · of ${formatBytes(now.phoneTotal)}"
+                    now.partial -> "Still measuring some tabs · of ${formatBytes(now.phoneTotal)}"
                     else -> "of ${formatBytes(now.phoneTotal)}"
                 },
                 Modifier.weight(1f),
@@ -217,7 +217,7 @@ private fun Totals(now: UsageNow?) {
             Figure(
                 "CPU",
                 now?.turuCpu?.let(::formatCpu) ?: UNKNOWN,
-                if (now?.turuCpu == null) "Measuring…" else "of all ${now.cores} cores",
+                if (now?.turuCpu == null) "Measuring…" else "of total phone CPU",
                 Modifier.weight(1f),
             )
         }
@@ -241,7 +241,7 @@ private fun Totals(now: UsageNow?) {
 }
 
 /** Android's thermal statuses by number (`PowerManager.THERMAL_STATUS_*`). */
-private val HeatNames = listOf("Normal", "Light", "Moderate", "Severe", "Critical", "Emergency", "Shutdown")
+private val HeatNames = listOf("Normal", "Slightly warm", "Warm", "Hot", "Very hot", "Critical", "Shutting down")
 
 /**
  * How hot the phone is (Android's thermal status) and what Turu does about it: drawing the tab on
@@ -253,16 +253,16 @@ private fun Heat(now: UsageNow?, cooling: Cooling) {
     val name = HeatNames.getOrNull(status) ?: UNKNOWN
     val saver = now?.batterySaver == true
     val under = when {
-        cooling.level != CoolingLevel.NONE -> "Turu draws the tab on screen more lightly until the phone cools"
-        cooling.batterySaver -> "Battery Saver is on: Turu draws the tab on screen more lightly"
+        cooling.level != CoolingLevel.NONE -> "Lowering graphics quality until the phone cools"
+        cooling.batterySaver -> "Battery Saver is on: lowering graphics quality"
         now == null -> "Measuring…"
-        status < 0 -> "This phone doesn't report it (Android 10 and later do)"
+        status < 0 -> "Not available on this device (requires Android 10+)"
         saver -> "Battery Saver is on"
         else -> null
     }
     Column(Modifier.padding(top = 16.dp).semantics(mergeDescendants = true) {}) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Phone heat", style = MaterialTheme.typography.labelMedium, color = Turu.Muted, modifier = Modifier.weight(1f))
+            Text("Phone temperature", style = MaterialTheme.typography.labelMedium, color = Turu.Muted, modifier = Modifier.weight(1f))
             Text(name, style = MaterialTheme.typography.labelMedium, color = if (status >= 2) Turu.Warning else Turu.Text, maxLines = 1)
         }
         if (under != null) {
@@ -298,7 +298,7 @@ private fun LastHour(points: List<UsagePoint>) {
         Text("Last hour", style = MaterialTheme.typography.titleSmall)
         if (points.size < 2) {
             Text(
-                "The last hour fills in as Turu runs, a point a minute.",
+                "Records 1 point per minute while Turu is running.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(top = 6.dp),
@@ -342,7 +342,7 @@ private fun Trace(label: String, peak: String, values: List<Float?>, color: Colo
 @Composable
 private fun TabUsage(tab: ShellTab, row: UsageRow?, shown: Boolean, turu: Long, onClick: () -> Unit) {
     val state = when {
-        tab.held != null -> "Closed for memory"
+        tab.held != null -> "Closed (low memory)"
         tab.down != null -> "Starting…"
         row == null -> "Measuring…"
         shown -> "On screen"
@@ -393,7 +393,7 @@ private fun ShellUsage(row: UsageRow?) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text("Turu app", style = MaterialTheme.typography.bodyMedium, color = Turu.Muted)
-                Text("The side bar and these screens", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                Text("Side bar and app menus", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
             }
             Text(row?.memory?.let(::formatBytes) ?: UNKNOWN, style = MaterialTheme.typography.bodyMedium.tabular(), color = Turu.Muted, textAlign = TextAlign.End, modifier = Modifier.width(MemoryColumn))
             Text(row?.cpu?.let(::formatCpu) ?: UNKNOWN, style = MaterialTheme.typography.bodyMedium.tabular(), color = Turu.Muted, textAlign = TextAlign.End, modifier = Modifier.width(CpuColumn))
