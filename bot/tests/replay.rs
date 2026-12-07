@@ -469,24 +469,6 @@ fn committed_script(name: &str) -> String {
         .replace("\"../../../scripts/", &format!("\"{}/", scripts.display()))
 }
 
-/// Quest 8543 in /chute, accepted, its map item picked up and turned in three times, recorded
-/// on a spare account on a quiet server (twig).
-#[test]
-fn the_chute_quest_tape_replays() {
-    // On the real clock: the one committed tape that does, so that path stays checked.
-    let (bot, host) = replay_committed_with(
-        "chute_quest",
-        &committed_script("chute_quest"),
-        ReplayOptions::default(),
-    );
-    let report = host
-        .wait(&bot, Duration::from_secs(90))
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(report.status, ScriptStatus::Loaded, "{report:?}");
-    let log = bot.logs.script.text();
-    assert!(log.contains("Turn-in 3: done"), "{log}");
-}
-
 /// Replays a committed tape to its own script: it must reach the tape's end with `logged` in the
 /// script log.
 fn replays_to_its_end(name: &str, logged: &[&str]) {

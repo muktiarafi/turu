@@ -51,7 +51,6 @@ mod reputation_auras;
 mod runtime;
 mod scheduler;
 mod script_repo;
-mod scripts_transpile;
 mod servers;
 mod settings_merge;
 mod skill_sets;

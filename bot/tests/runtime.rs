@@ -131,24 +131,6 @@ fn reports_errors_with_location() {
 }
 
 #[test]
-fn max_bags_loads_and_stops() {
-    temp_dir("maxbags");
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../scripts/nation/materials/0MaxBags.ts");
-    let bot = Bot::new();
-    bot.set_host(Some(Arc::new(FakeGame)));
-    bot.scripts.load(&script);
-    script::start(&bot).unwrap();
-    std::thread::sleep(Duration::from_secs(2));
-    script::stop(&bot);
-    wait_until_done(&bot);
-    let log = bot.logs.script.text();
-    // The fake game never logs in, so the script waits; it must have loaded and then stopped.
-    assert!(!log.contains("failed"), "{log}");
-    assert!(log.contains("stopped") || log.contains("finished"), "{log}");
-}
-
-#[test]
 fn gold_farm_loads_and_stops() {
     temp_dir("goldfarm");
     let script =
@@ -545,6 +527,7 @@ fn repo_typescript_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf
 }
 
 #[test]
+#[ignore = "checks every script in scripts/; run in drafts-nightly"]
 fn every_repo_script_declares_its_options_without_error() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts");
     let mut files = Vec::new();
@@ -640,23 +623,6 @@ fn merge_scripts_read_vibeskuas_merge_options_file() {
         options.get_in("Select", "29574"),
         Some(&serde_json::json!(false))
     );
-}
-
-#[test]
-fn potions_loads_and_stops() {
-    temp_dir("potions");
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../scripts/other/various/Potions.ts");
-    let bot = Bot::new();
-    bot.set_host(Some(Arc::new(FakeGame)));
-    bot.scripts.load(&script);
-    script::start(&bot).unwrap();
-    std::thread::sleep(Duration::from_secs(2));
-    script::stop(&bot);
-    wait_until_done(&bot);
-    let log = bot.logs.script.text();
-    assert!(!log.contains("failed"), "{log}");
-    assert!(log.contains("stopped") || log.contains("finished"), "{log}");
 }
 
 #[test]

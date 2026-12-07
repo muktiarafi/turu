@@ -46,6 +46,9 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Check every repo script's options declaration
+        run: cargo nextest run --locked -p turu_bot every_repo_script_declares_its_options_without_error --run-ignored only
+
       - name: Run the drafts
         env:
           DRAFT_EVERY: "1"
