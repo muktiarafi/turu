@@ -67,11 +67,11 @@ the release (CONTRIBUTING.md, "Updating"), bump `ruffle/`, then port what change
 ```bash
 cargo build -p turu --no-default-features --features software_video,external_video,lzma,jpegxr,fontconfig-dlopen
 ./target/debug/turu                      # starts turu.swf -> AQW; log in with the game's own screen
-cargo nextest run -p turu_bot            # engine + script runtime tests (fake Flash host): ~25 s, `cargo test` ~30 s (see below)
-cargo nextest run -p turu_shell          # the desktop shell's logic with fake clients, no window: a few seconds
-cargo nextest run -p turu_api_types -p turu_mcp   # the MCP server: the binary over stdio against a fake control API
+cargo test -p turu_bot                   # engine + script runtime tests (fake Flash host): ~30 s on macOS (~16 s with `ulimit -n 4096` and `-- --test-threads=32`); on Linux/CI use `cargo nextest run -p turu_bot`
+cargo test -p turu_shell                 # the desktop shell's logic with fake clients, no window: a few seconds
+cargo test -p turu_api_types -p turu_mcp # the MCP server: the binary over stdio against a fake control API
 cargo run -p turu_host                   # rebuild bot/assets/turu.swf from host/as3 (Java); `-- --check` as CI
-cargo test -p turu -p turu_frontend -p turu_egui --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen   # app + bot windows (see STATUS.md); cargo test here, not nextest (see below)
+cargo test -p turu -p turu_frontend -p turu_egui --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen   # app + bot windows (see STATUS.md); when testing multiple crates together, include `-p turu_bot -p turu_shell -p turu_api_types -p turu_mcp` here to avoid feature-flip recompiles
 cargo clippy -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu -p turu_api_types -p turu_mcp --all-targets --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen -- -D warnings -A clippy::redundant_clone   # see STATUS.md
 cd android && ./gradlew assembleDebug   # Android APK (SDK, NDK 27, cargo-ndk: docs/ANDROID.md)
 cd android && ./gradlew :app:testDebugUnitTest :shared:testDebugUnitTest   # the generated Kotlin types decode every model's view as Rust writes it; exit reports
@@ -81,14 +81,16 @@ cd scripts && npx -y -p typescript@5.9.3 tsc --noEmit -p .    # type-check scrip
 cd scripts && npx -y prettier@3.6.2 --write "**/*.{ts,mjs}"   # format scripts (their CI checks it)
 ```
 
-Run the engine's tests with cargo-nextest (`.config/nextest.toml`): each test in its own process,
-every test binary at once. `cargo nextest run -p turu_bot <name>` runs the tests whose names
-contain `<name>` (`<file>::` for one `bot/tests/` file: they are modules of one test binary,
-`bot/tests/main.rs`, where a new file needs its `mod` line), `--run-ignored only` the ignored ones.
-Install it with `brew install cargo-nextest` or `cargo install cargo-nextest --locked`; without
-it, use `cargo test`. Keep `cargo test` for the app and frontend on macOS: the system checks each
-newly built test program at launch, and nextest launches one per test (over 100 s against
-seconds).
+On **macOS**, prefer `cargo test` for all crates (including `turu_bot`): macOS verifies each newly
+built test binary at process launch, so `cargo-nextest`'s one-process-per-test model adds heavy
+overhead (~100 s for `turu_bot` against ~30 s in `cargo test`, or ~16 s with
+`ulimit -n 4096 && cargo test -p turu_bot -- --test-threads=32`). On **Linux** and in **CI**,
+`cargo nextest run` (`.config/nextest.toml`) is faster: each test in its own process, every test
+binary at once (`cargo nextest run -p turu_bot <name>`, `--run-ignored only` for ignored tests).
+In either runner, `<file>::` filters one `bot/tests/` file (they are modules of one test binary,
+`bot/tests/main.rs`, where a new file needs its `mod` line). When verifying several crates at once,
+pass them in one `cargo test` command with the app's `--features` (as CI does) so `turu_bot`,
+`wgpu` and `tokio` don't recompile between feature sets.
 CI runs all seven crates (`turu_bot`, `turu`, `turu_frontend`, `turu_egui`, `turu_shell`, `turu_api_types`, `turu_mcp`) in one `cargo nextest run --profile ci` (ci.yml).
 
 Release builds: Mugetsu's `../mugetsu/source/build-*.sh` flow (dist profile, PGO) applies;
