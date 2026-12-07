@@ -1,10 +1,9 @@
 # Proposal: Renderer memory and CPU optimizations across `ruffle/`
 
-Status (2026-12-07): R1–R5 implemented in `ruffle/` (R1 measured on macOS Metal + Android GLES;
-R2 measured on Android GLES; R3 verified with unit tests and `ruffle_render_wgpu`; R4 cross-checked
-for `x86_64-pc-windows-msvc`; R5 cross-checked for Windows Vulkan and `aarch64-linux-android`).
-R6 remains ready for implementation. Each milestone below is independent and lands in the `ruffle/`
-submodule (`muktiarafi/ruffle-aqw`, branch `aqw`), then bumps the submodule here.
+Status (2026-12-07): All milestones R1–R6 implemented in `ruffle/` (R1 measured on macOS Metal +
+Android GLES; R2 measured on Android GLES; R3–R6 verified with unit tests, cross-checks, and
+clippy). Each milestone lands in the `ruffle/` submodule (`muktiarafi/ruffle-aqw`, branch `aqw`),
+then bumps the submodule here.
 
 ## Context and scope
 
@@ -42,7 +41,7 @@ From `docs/GL_RENDERER_PROPOSAL.md` (measured on Galaxy S24 FE / ANGLE over Vulk
 | **R3** | `wgpu-core` | Cap / trim `CommandAllocator::free_encoders` | Windows (D3D12), Vulkan (all OSes) | Implemented |
 | **R4** | `wgpu-hal/dx12` | Shrink `record::Op` (~5× smaller), remove per-op `Vec` allocs, expand `ReplayState` | Windows (D3D12) | Implemented (Windows cross-checked) |
 | **R5** | `wgpu-hal/vulkan` + `render/wgpu` | Reconcile Vulkan pool trimming + enable `VK_EXT_memory_budget` on Android | Android / Linux / Windows (Vulkan) | Implemented (cross-checked) |
-| **R6** | `render/wgpu` | Remove padded-upload copies & per-frame container / syscall churn | All backends | Ready |
+| **R6** | `render/wgpu` | Remove padded-upload copies & per-frame container / syscall churn | All backends | Implemented |
 
 ---
 
@@ -548,6 +547,24 @@ Low-risk wins that apply to **all** backends (Metal, Vulkan, D3D12, GLES):
    `BufferBuilder::inner` and drop them. Add `BufferBuilder::add_strided_iter<T: NoUninit>(iter: impl ExactSizeIterator<Item = T>)`
    that aligns `self.inner`, reserves `iter.len() * size_of::<T>()`, and writes each item's bytes
    directly into `self.inner` with zero intermediate `Vec` allocations.
+
+### Implementation status (2026-12-07)
+- **Implemented across `ruffle/render/wgpu/src/`:**
+  - `arena.rs`: Direct staging writes via `view.slice(..lead).fill(0)`, `view.slice(lead..end).copy_from_slice(data)`,
+    `view.slice(end..).fill(0)` (zero temporary padded `Vec`); switched `ArenaInner::pending` to
+    `VecDeque` with O(ready) front-popping in `end_frame()`.
+  - `layer_cache.rs` & `surface/commands.rs`: Passed a single `Instant` captured per lookup/insert
+    batch (and locked `layer_cache()` once per atlas page instead of per layer); swapped + cleared
+    `seen_last`/`seen_now` instead of reallocating; switched `entries`, `seen_last`, `seen_now`,
+    `page_made`, `reported`, `stats`, and `end_picture`'s `pages`/`sparse` to `FnvHashMap`/`FnvHashSet`
+    with a reused `scratch_pages` map; kept `DefaultHasher` in `layer_key()` (`of which layer_keys`
+    was already ~0.06 ms/pic).
+  - `buffer_pool.rs`: Summed idle bytes in a plain iterator pass in `TexturePool::limit_idle_bytes`,
+    only collecting + sorting `sizes` when `budget != 0 && total > allowed`.
+  - `buffer_builder.rs` & `mesh.rs`: Added `BufferBuilder::add_strided_iter` and used it in
+    `PendingDraw::new_with` for `Color`, `Gradient`, `Bitmap` vertices and `Uint16` indices.
+- **Checks:** `cargo test -p ruffle_render_wgpu --lib` (20 passed) and workspace clippy (`-D warnings`)
+  passed with 0 warnings.
 
 ---
 
