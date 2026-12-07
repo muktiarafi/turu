@@ -287,9 +287,9 @@ jobs:
           app=package/Turu.app
           .github/scripts/turu-package-common.sh package
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          lipo -create -output "$app/Contents/MacOS/turu" bin/aarch64/turu bin/x86_64/turu
+          lipo -create -output "$app/Contents/MacOS/turu" bin/aarch64/dist/turu bin/x86_64/dist/turu
           # The MCP server (docs/MCP.md), beside Turu in the bundle: replaced with it by updates.
-          lipo -create -output "$app/Contents/MacOS/turu-mcp" bin/aarch64/turu-mcp bin/x86_64/turu-mcp
+          lipo -create -output "$app/Contents/MacOS/turu-mcp" bin/aarch64/release/turu-mcp bin/x86_64/release/turu-mcp
           chmod +x "$app/Contents/MacOS/turu" "$app/Contents/MacOS/turu-mcp"
 
           # iconutil wants a folder named *.iconset.
