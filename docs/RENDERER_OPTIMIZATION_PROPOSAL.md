@@ -1,9 +1,9 @@
 # Proposal: Renderer memory and CPU optimizations across `ruffle/`
 
-Status (2026-12-07): R1, R2, and R3 implemented in `ruffle/` (R1 measured on macOS Metal +
-Android GLES; R2 measured on Android GLES; R3 verified with unit tests and `ruffle_render_wgpu`,
-D3D12/Vulkan crowded-room measurement pending). R4–R6 remain ready for implementation. Each
-milestone below is independent and lands in the `ruffle/` submodule (`muktiarafi/ruffle-aqw`,
+Status (2026-12-07): R1–R4 implemented in `ruffle/` (R1 measured on macOS Metal + Android GLES;
+R2 measured on Android GLES; R3 verified with unit tests and `ruffle_render_wgpu`; R4 cross-checked
+for `x86_64-pc-windows-msvc` with `size_of::<Op>() <= 32`). R5–R6 remain ready for implementation.
+Each milestone below is independent and lands in the `ruffle/` submodule (`muktiarafi/ruffle-aqw`,
 branch `aqw`), then bumps the submodule here.
 
 ## Context and scope
@@ -40,7 +40,7 @@ From `docs/GL_RENDERER_PROPOSAL.md` (measured on Galaxy S24 FE / ANGLE over Vulk
 | **R1** | `wgpu-core` + `metal` / `gles` | Skip empty Pre-Pass command buffers (and share 1 buffer per segment on Metal/Noop) | macOS (Metal), Android / Linux (GLES) | Implemented & measured (Metal + GLES) |
 | **R2** | `wgpu-hal/gles` | Inline `Shadow` arrays + targeted invalidation on copies + index-buffer tracking | Android / Linux (GLES) | Implemented & measured (GLES) |
 | **R3** | `wgpu-core` | Cap / trim `CommandAllocator::free_encoders` | Windows (D3D12), Vulkan (all OSes) | Implemented |
-| **R4** | `wgpu-hal/dx12` | Shrink `record::Op` (~5× smaller), remove per-op `Vec` allocs, expand `ReplayState` | Windows (D3D12) | Ready |
+| **R4** | `wgpu-hal/dx12` | Shrink `record::Op` (~5× smaller), remove per-op `Vec` allocs, expand `ReplayState` | Windows (D3D12) | Implemented (Windows cross-checked) |
 | **R5** | `wgpu-hal/vulkan` + `render/wgpu` | Reconcile Vulkan pool trimming + enable `VK_EXT_memory_budget` on Android | Android / Linux / Windows (Vulkan) | Ready |
 | **R6** | `render/wgpu` | Remove padded-upload copies & per-frame container / syscall churn | All backends | Ready |
 
@@ -414,6 +414,24 @@ In `ruffle/patches/wgpu-hal/src/dx12/record.rs`:
      changes (D3D12 invalidates root arguments on root-signature change). Same for `Compute*`.
 4. **Type-check for Windows from macOS** as documented in `docs/STATUS.md` ("Things to know") since
    D3D12 code is `#[cfg(windows)]`.
+
+### Implementation status (2026-12-07)
+- **Implemented in `ruffle/patches/wgpu-hal/src/dx12/{record,command,mod}.rs`:**
+  - Boxed rare large variants (`CopyBufferRegion`, `CopyTextureRegion`, `ResolveQueryData`,
+    `RenderTargets`, `ClearRtvRects`, `ClearDsvRects`, `ResolveSubresource`, `ExecuteIndirect`)
+    and pinned `const _: () = assert!(size_of::<Op>() <= 32);` (5× smaller than the previous ~160 B).
+  - Inlined hot single-element calls with zero heap allocation: `SetDescriptorHeaps([Option<_>; 2])`
+    (skipping empty `&[]`), `VertexBuffer`, `RenderTarget`, `ClearRtv`, `ClearDsv`, `Viewport`,
+    and `Scissor`, with boxed-slice fallbacks for multi-element slices.
+  - Added `RecordedOps` pairing `ops` with a recycled `barriers` side buffer (`Op::Barriers(start, len)`),
+    removing per-barrier `Vec` allocations.
+  - Expanded `ReplayState` with zero-alloc `[usize; 2]` heap tracking plus `graphics_root_sig`,
+    `compute_root_sig`, `pipeline`, `topology`, `stencil_ref`, single `viewport` (bit-exact), and
+    single `scissor` deduplication across merged passes.
+  - Updated `merge_command_buffers` to collect merged native lists in `SmallVec<[_; 4]>` and
+    `command_buffers.extend(merged)` so `command_buffers` keeps its existing capacity.
+- **Checks:** `cargo check -p ruffle_render_wgpu --target x86_64-pc-windows-msvc` passed with
+  0 warnings and confirmed `size_of::<Op>() <= 32`. Runtime benchmark pending on Windows D3D12.
 
 ---
 
