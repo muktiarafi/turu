@@ -132,6 +132,57 @@ pub async fn login(
     })
 }
 
+/// Fetches the character's bank items via AQW 5.0's HTTPS endpoint
+/// `POST <base_url>/game/api/char/bank?v=<rand>`.
+pub async fn fetch_bank(
+    client: &reqwest::Client,
+    base_url: &str,
+    char_id: i64,
+    token: &str,
+) -> Result<Vec<Value>, ProtocolError> {
+    if char_id <= 0 || token.is_empty() {
+        return Err(ProtocolError::Invalid(
+            "missing CharID or sToken for api/char/bank".into(),
+        ));
+    }
+    let base = base_url.trim_end_matches('/');
+    let ran: f64 = rand::random();
+    let url = format!("{base}/game/api/char/bank?v={ran}");
+    let resp = client
+        .post(&url)
+        .header("Referer", REFERER)
+        .header("X-Requested-With", REQUESTED_WITH)
+        .header("ccid", char_id.to_string())
+        .header("token", token)
+        .form(&[("layout", r#"{"cat":"all"}"#)])
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(ProtocolError::Invalid(format!(
+            "HTTP {status} fetching bank: {}",
+            snippet(&body)
+        )));
+    }
+    let parsed: Value = serde_json::from_str(&body).map_err(|e| {
+        ProtocolError::Invalid(format!(
+            "invalid JSON from api/char/bank: {e} ({})",
+            snippet(&body)
+        ))
+    })?;
+    if let Some(arr) = parsed.as_array() {
+        Ok(arr.clone())
+    } else if let Some(arr) = parsed.get("items").and_then(Value::as_array) {
+        Ok(arr.clone())
+    } else {
+        Err(ProtocolError::Invalid(format!(
+            "unexpected api/char/bank shape: {}",
+            snippet(&body)
+        )))
+    }
+}
+
 /// Fetches the public server list from `GET <base_url>/game/api/data/servers`.
 pub async fn fetch_servers(
     client: &reqwest::Client,

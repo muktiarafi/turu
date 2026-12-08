@@ -1152,3 +1152,138 @@ fn live_protocol_fixes_parity() {
     .unwrap();
     assert_eq!(qs3["3992"]["quest"]["status"], "p");
 }
+
+#[test]
+fn add_items_map_key_itemid_and_bank_toggle_parity() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink.clone());
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "items": [
+                        {"ItemID": 11683, "CharItemID": 9001, "sName": "Fate Tonic", "sType": "Item", "sES": "None", "iQty": 67, "iStk": 300}
+                    ],
+                    "hitems": [],
+                    "factions": []
+                }
+            }
+        })
+        .to_string(),
+    ));
+
+    // Follow-up addItems grant where ItemID is only in the map key (e.g. Alchemy alchDone reward).
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "11683": {"CharItemID": 9001, "bBank": 0, "iQty": 8, "iQtyNow": 75}
+                    },
+                    "msg": ""
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let inv: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv[0]["ItemID"], 11683);
+    assert_eq!(inv[0]["iQty"], 75);
+
+    // dropItem where ItemID is only in the map key, followed by getDrop.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "dropItem",
+                    "items": {
+                        "11684": {"sName": "Unstable Fate Tonic", "sType": "Item", "sES": "None", "iQty": 2, "iStk": 300}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "getDrop",
+                    "ItemID": 11684,
+                    "CharItemID": 9002,
+                    "bSuccess": 1,
+                    "iQty": 2,
+                    "iQtyNow": 2
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let inv2: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv2.as_array().unwrap().len(), 2);
+    assert_eq!(inv2[1]["sName"], "Unstable Fate Tonic");
+    assert_eq!(inv2[1]["iQty"], 2);
+
+    // world.toggleBank before bank is loaded sets popup_label = "Init" (not "Bank") and does not
+    // send a duplicate loadBank packet.
+    sink.sent.lock().clear();
+    host.call("callGameFunction0", vec!["world.toggleBank".into()])
+        .unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["ui.mcPopup.currentLabel".into()])
+            .unwrap(),
+        "\"Init\""
+    );
+    assert!(sink.sent.lock().is_empty());
+
+    // Receiving loadBank populates bank items and flips popup_label to "Bank".
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadBank",
+                    "items": [
+                        {"ItemID": 7132, "CharItemID": 8001, "sName": "Dragon Runestone", "iQty": 5}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["ui.mcPopup.currentLabel".into()])
+            .unwrap(),
+        "\"Bank\""
+    );
+    let bank: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.bankinfo.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bank.as_array().unwrap().len(), 1);
+    assert_eq!(bank[0]["sName"], "Dragon Runestone");
+}

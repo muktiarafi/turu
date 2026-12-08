@@ -448,7 +448,11 @@ impl WorldState {
             Packet::Json {
                 cmd, room, data, ..
             } => self.on_json(cmd.as_deref(), *room, data, now_ms),
-            Packet::Bad { .. } => Vec::new(),
+            Packet::Bad { raw } => {
+                let preview: String = raw.chars().take(120).collect();
+                tracing::debug!("protocol: bad packet ({} bytes): {preview}", raw.len());
+                Vec::new()
+            }
         }
     }
 
@@ -1016,11 +1020,21 @@ impl WorldState {
                 }
             }
             Some("loadBank") => {
-                if let Some(items) = data.get("items").and_then(Value::as_array) {
+                if let Some(items) = data
+                    .get("items")
+                    .or_else(|| data.get("bank"))
+                    .and_then(Value::as_array)
+                {
+                    tracing::debug!("protocol: loadBank loaded {} items", items.len());
                     self.bank_items = items.clone();
                     self.bank_loaded = true;
                     self.popup_label = "Bank".into();
                     self.rev_bank += 1;
+                } else {
+                    tracing::debug!(
+                        "protocol: loadBank unexpected shape: keys={:?}",
+                        data.as_object().map(|o| o.keys().collect::<Vec<_>>())
+                    );
                 }
             }
             Some("loadShop") => {
@@ -1107,8 +1121,13 @@ impl WorldState {
             }
             Some("dropItem") => {
                 if let Some(items) = data.get("items").and_then(Value::as_object) {
-                    for item in items.values() {
+                    for (key, item) in items {
                         let id = val_i64(item.get("ItemID"));
+                        let id = if id > 0 {
+                            id
+                        } else {
+                            key.parse::<i64>().unwrap_or(0)
+                        };
                         if id > 0 {
                             self.pending_drops.insert(id, item.clone());
                         }
@@ -1813,8 +1832,17 @@ impl WorldState {
         let Some(items) = data.get("items").and_then(Value::as_object) else {
             return;
         };
-        for item in items.values() {
-            self.apply_single_item_grant(item);
+        for (key, item) in items {
+            if val_i64(item.get("ItemID")) > 0 {
+                self.apply_single_item_grant(item);
+            } else if let Ok(key_id) = key.parse::<i64>()
+                && key_id > 0
+                && let Some(obj) = item.as_object()
+            {
+                let mut patched = obj.clone();
+                patched.insert("ItemID".into(), json!(key_id));
+                self.apply_single_item_grant(&Value::Object(patched));
+            }
         }
     }
 

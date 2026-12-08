@@ -519,21 +519,28 @@ impl ProtocolHost {
                 self.sink.send_packet(pkt);
                 return "null".into();
             }
-            "world.sendLoadBankRequest" | "world.toggleBank" => {
-                let (room, already_loaded) = {
+            "world.sendLoadBankRequest" => {
+                let room = {
                     let mut w = self.world.write();
-                    w.popup_label = if w.popup_label == "Bank" && fn_path == "world.toggleBank" {
-                        String::new()
-                    } else {
-                        "Bank".into()
-                    };
-                    (w.cur_room, w.bank_loaded)
+                    if w.popup_label.is_empty() {
+                        w.popup_label = "Init".into();
+                    }
+                    w.cur_room
                 };
-                if fn_path == "world.sendLoadBankRequest" || !already_loaded {
-                    let pkt = wire::xt("loadBank", &["All"], room);
-                    self.world.write().on_outgoing(&pkt, now);
-                    self.sink.send_packet(pkt);
-                }
+                let pkt = wire::xt("loadBank", &["All"], room);
+                self.world.write().on_outgoing(&pkt, now);
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.toggleBank" => {
+                let mut w = self.world.write();
+                w.popup_label = if w.popup_label == "Bank" {
+                    String::new()
+                } else if w.bank_loaded {
+                    "Bank".into()
+                } else {
+                    "Init".into()
+                };
                 return "null".into();
             }
             "world.equipUseableItem" => {

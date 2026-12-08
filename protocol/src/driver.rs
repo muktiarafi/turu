@@ -16,7 +16,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use turu_bot::Bot;
@@ -86,6 +86,7 @@ struct LiveDriverInner {
     login_gen: AtomicU64,
     area_join_gen: AtomicU64,
     respawn_gen: AtomicU64,
+    bank_fetch_in_flight: AtomicBool,
 }
 
 impl LiveDriver {
@@ -124,6 +125,7 @@ impl LiveDriver {
             login_gen: AtomicU64::new(0),
             area_join_gen: AtomicU64::new(0),
             respawn_gen: AtomicU64::new(0),
+            bank_fetch_in_flight: AtomicBool::new(false),
         });
         Ok(Arc::new(Self {
             rt: Some(rt),
@@ -211,6 +213,11 @@ impl LiveDriverInner {
             self.schedule_respawn(room, uid);
         }
 
+        // AQW 5.0 loads bank items via HTTPS `POST /game/api/char/bank` after `loadInventoryBig`.
+        if side_effects.load_bank {
+            self.fetch_bank_async(false);
+        }
+
         // Execute mtcid (`moveToCellByIDb`) if server sent one.
         if let Some((map_name, map_file, tid, room)) = side_effects.mtcid {
             if let Some((cell, pad)) = self.map_meta.try_resolve_mtcid(&map_name, tid) {
@@ -272,19 +279,18 @@ impl LiveDriverInner {
             };
 
             if join.inv_loaded {
+                let (frame, pad) = {
+                    let w = inner.world.read();
+                    (w.str_frame.clone(), w.str_pad.clone())
+                };
+                if still_here(&inner) {
+                    let pkt = wire::xt("moveToCell", &[frame.as_str(), pad.as_str()], join.room);
+                    inner.send_raw(&pkt);
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 if still_here(&inner) && join.uid > 0 {
                     let uid_s = join.uid.to_string();
                     inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
-                }
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                if still_here(&inner) {
-                    let (frame, pad) = {
-                        let w = inner.world.read();
-                        (w.str_frame.clone(), w.str_pad.clone())
-                    };
-                    let pkt = wire::xt("moveToCell", &[frame.as_str(), pad.as_str()], join.room);
-                    inner.send_raw(&pkt);
                 }
             } else {
                 tokio::time::sleep(Duration::from_millis(400)).await;
@@ -328,6 +334,61 @@ impl LiveDriverInner {
                 if join.uid > 0 && !inner.world.read().inv_loaded {
                     let uid_s = join.uid.to_string();
                     inner.send_raw(&wire::xt("retrieveInventory", &[uid_s.as_str()], join.room));
+                }
+            }
+        });
+    }
+
+    fn fetch_bank_async(self: &Arc<Self>, force: bool) {
+        let (char_id, token, already_loaded) = {
+            let w = self.world.read();
+            let char_id = inv_cat::val_i64(w.my_obj_data.get("CharID"));
+            let token = inv_cat::val_str(w.obj_login.get("sToken")).to_owned();
+            (char_id, token, w.bank_loaded)
+        };
+        if (!force && already_loaded) || char_id <= 0 || token.is_empty() {
+            return;
+        }
+        if self
+            .bank_fetch_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        let inner = Arc::clone(self);
+        self.rt_handle.spawn(async move {
+            let res = auth::fetch_bank(&inner.http, &inner.auth_base_url, char_id, &token).await;
+            inner.bank_fetch_in_flight.store(false, Ordering::SeqCst);
+            if inner.session_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            match res {
+                Ok(items) => {
+                    tracing::debug!(
+                        "protocol: fetched {} bank item(s) via api/char/bank",
+                        items.len()
+                    );
+                    let pkt = serde_json::json!({
+                        "t": "xt",
+                        "b": {
+                            "r": -1,
+                            "o": {
+                                "cmd": "loadBank",
+                                "items": items,
+                            }
+                        }
+                    })
+                    .to_string();
+                    if let Some(session) = inner.session.lock().as_ref()
+                        && let Err(e) = session.inject_client_packet(&pkt)
+                    {
+                        tracing::debug!("protocol: failed to inject loadBank packet: {e}");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("protocol: api/char/bank failed: {err}");
                 }
             }
         });
@@ -474,6 +535,7 @@ struct PacketSideEffects {
     load_map: Option<(String, String)>,
     area_join: Option<AreaJoinBootstrap>,
     player_died: Option<(i64, i64)>,
+    load_bank: bool,
     mtcid: Option<(String, String, i64, i64)>,
     hook_triggers: Vec<(String, HookTrigger, i64)>,
     unhandled_map_events: Vec<(String, String, String)>,
@@ -532,6 +594,11 @@ fn collect_packet_side_effects(
                         },
                         room,
                     ));
+                }
+            }
+            "loadInventoryBig" => {
+                if !w.bank_loaded {
+                    out.load_bank = true;
                 }
             }
             "mtcid" => {
@@ -649,6 +716,9 @@ fn collect_packet_side_effects(
 
 impl PacketSink for Arc<LiveDriver> {
     fn send_packet(&self, packet: String) {
+        if wire::outbound_cmd(&packet) == Some("loadBank") {
+            self.inner.fetch_bank_async(true);
+        }
         self.inner.send_raw(&packet);
     }
 
