@@ -58,7 +58,7 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 rayon = { workspace = true }
 # rquickjs ships no QuickJS bindings for Android: generate them (libclang, and the NDK's
 # sysroot in BINDGEN_EXTRA_CLANG_ARGS; the app's `cargoNdk` task sets both).
-rquickjs = { version = "0.14", features = ["bindgen"] }
+rquickjs = { version = "0.15", features = ["bindgen"] }
 url = { workspace = true }
 # The tabs reopened after a kill (`tabs.rs`, `android-tabs.json`).
 serde = { workspace = true, features = ["derive"] }

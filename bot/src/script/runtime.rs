@@ -141,9 +141,9 @@ fn install_natives(
 }
 
 fn run_inner(bot: &Arc<Bot>, path: &Path, queue: EventQueue) -> Result<(), RunError> {
-    let (_runtime, context) = new_runtime(bot)?;
+    let (runtime, context) = new_runtime(bot)?;
     let entry = normalize(path).to_string_lossy().into_owned();
-    context.with(|ctx| {
+    let result = context.with(|ctx| {
         install_natives(&ctx, bot, queue, None)?;
         let outcome = (|| {
             let namespace: Object = Module::import(&ctx, entry.as_str())?.finish()?;
@@ -165,7 +165,12 @@ fn run_inner(bot: &Arc<Bot>, path: &Path, queue: EventQueue) -> Result<(), RunEr
             script_stopping(bot, &ctx, e);
         }
         result
-    })
+    });
+    // Collect cyclic JS garbage while the context is still alive before JS_FreeContext /
+    // JS_FreeRuntime teardown (Sentry TURU-ANDROID-11).
+    runtime.run_gc();
+    drop(context);
+    result
 }
 
 /// Turns a snippet's value into the Console's text: JSON, or what `String()` gives where JSON
@@ -189,8 +194,8 @@ fn run_snippet_inner(
     queue: EventQueue,
     on_log: LogSink,
 ) -> Result<SnippetValue, RunError> {
-    let (_runtime, context) = new_runtime(bot)?;
-    context.with(|ctx| {
+    let (runtime, context) = new_runtime(bot)?;
+    let result = context.with(|ctx| {
         install_natives(&ctx, bot, queue, Some(on_log))?;
         let outcome = (|| {
             let namespace: Object = Module::import(&ctx, TURU_MODULE)?.finish()?;
@@ -207,7 +212,10 @@ fn run_snippet_inner(
         })()
         .catch(&ctx);
         outcome.map_err(|e| run_error(bot, e))
-    })
+    });
+    runtime.run_gc();
+    drop(context);
+    result
 }
 
 /// What a script's or snippet's uncaught error means: Stop, or a failure with its stack.

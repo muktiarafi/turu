@@ -47,7 +47,7 @@ futures = "0.3.32"
 ndk = "0.9"
 # rquickjs ships no QuickJS bindings for Android: generate them (air/ane/build.sh sets up
 # bindgen, as the Ruffle build's `cargoNdk` task does).
-rquickjs = { version = "0.14", features = ["bindgen"] }
+rquickjs = { version = "0.15", features = ["bindgen"] }
 
 # Turu's own fix to egui-wgpu (ruffle-aqw, MIT / Apache-2.0), as in the root workspace. Not
 # Mugetsu's wgpu-core and wgpu-hal.
