@@ -1,0 +1,959 @@
+//! Dedicated Tokio SmartFoxServer session actor for AQW.
+//!
+//! Owns the TCP stream, `\0`-delimited framing, `CaptureProxy` + `Bot::on_socket` /
+//! `Bot::on_socket_closed` dispatch, adaptive outbound pacing, priority lanes, AFK postpone,
+//! active `AggroMonsters` timers, and liveness probing.
+
+use crate::wire::{self, Packet};
+use crate::{Clock, ProtocolError, SystemClock};
+use socket2::{SockRef, TcpKeepalive};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use turu_bot::Bot;
+use turu_bot::player_packets::Direction;
+
+/// Hard cap on a single `\0`-delimited SmartFoxServer frame (16 MiB).
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const READ_BUF_INIT_CAP: usize = 8 * 1024;
+const READ_BUF_SHRINK_THRESHOLD: usize = 64 * 1024;
+const CMD_CHANNEL_CAP: usize = 512;
+const MAX_OUTBOX_LEN: usize = 60;
+const AGGRO_REPEAT_MS: i64 = 2_000;
+const AFK_THROTTLE_MS: i64 = 500;
+const DROP_LOG_INTERVAL_MS: i64 = 60_000;
+const DEFAULT_SLOW_GAP_MS: i64 = 350;
+const DEFAULT_SLOW_HOLD_MS: i64 = 30_000;
+const DEFAULT_LIVENESS_AWAIT_MS: i64 = 25_000;
+const DEFAULT_LIVENESS_PROBE_MS: i64 = 10_000;
+const DEFAULT_FIRST_JOIN_DELAY_MS: u64 = 700;
+const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 30_000;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(30);
+const AGGRO_TICK_MS: u64 = 250;
+const LIVENESS_TICK_MS: u64 = 1_000;
+
+static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Configuration for a [`Session`] connection.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub token: String,
+    pub client_version: String,
+    /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%%` (default 700 ms).
+    pub first_join_delay: Duration,
+    /// Total timeout for TCP connect + `verChk` + SmartFox handshake up to `loginResponse`.
+    pub connect_timeout: Duration,
+    /// Normal minimum gap between outbound `%xt%` packets (default 0 ms: adaptive only).
+    pub normal_send_gap_ms: i64,
+    /// Widened gap after a `"Please slow down"` warning (default 350 ms).
+    pub slow_send_gap_ms: i64,
+    /// How long the widened gap holds after a slow-down warning (default 30 s).
+    pub slow_hold_ms: i64,
+    /// Silence after a reply-expecting request before sending a liveness probe (default 25 s).
+    pub liveness_await_ms: i64,
+    /// How long to wait for any inbound packet after a liveness probe (default 10 s).
+    pub liveness_probe_ms: i64,
+}
+
+impl SessionConfig {
+    pub fn new(
+        host: impl Into<String>,
+        port: u16,
+        username: impl Into<String>,
+        token: impl Into<String>,
+        client_version: impl Into<String>,
+    ) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            username: username.into(),
+            token: token.into(),
+            client_version: client_version.into(),
+            first_join_delay: Duration::from_millis(DEFAULT_FIRST_JOIN_DELAY_MS),
+            connect_timeout: Duration::from_millis(DEFAULT_CONNECT_TIMEOUT_MS),
+            normal_send_gap_ms: 0,
+            slow_send_gap_ms: DEFAULT_SLOW_GAP_MS,
+            slow_hold_ms: DEFAULT_SLOW_HOLD_MS,
+            liveness_await_ms: DEFAULT_LIVENESS_AWAIT_MS,
+            liveness_probe_ms: DEFAULT_LIVENESS_PROBE_MS,
+        }
+    }
+}
+
+/// Lifecycle and packet events emitted by the session actor (for M2's `WorldState` and tests).
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    LoggedIn { uid: i64 },
+    Packet(Packet),
+    SlowedDown(String),
+    Disconnected(String),
+}
+
+/// Priority-laned, adaptive outbound `%xt%` queue.
+///
+/// Dequeue order: `afk` -> `scrolls` (FIFO) -> `walk` (latest) -> `normal` (FIFO) -> `aggro`
+/// (latest). Overflow eviction drops in reverse importance: `aggro` -> `walk` -> oldest `normal`
+/// -> oldest `scrolls`.
+#[derive(Debug)]
+pub struct Outbox {
+    afk: Option<String>,
+    scrolls: VecDeque<String>,
+    walk: Option<String>,
+    normal: VecDeque<String>,
+    aggro: Option<String>,
+    normal_gap_ms: i64,
+    slow_gap_ms: i64,
+    slow_hold_ms: i64,
+    max_len: usize,
+    last_write_ms: Option<i64>,
+    slow_until_ms: i64,
+    last_aggro: Option<(String, i64)>,
+    dropped: u64,
+    last_drop_log_ms: i64,
+}
+
+impl Outbox {
+    pub fn new(normal_gap_ms: i64, slow_gap_ms: i64, slow_hold_ms: i64) -> Self {
+        Self {
+            afk: None,
+            scrolls: VecDeque::new(),
+            walk: None,
+            normal: VecDeque::new(),
+            aggro: None,
+            normal_gap_ms: normal_gap_ms.max(0),
+            slow_gap_ms: slow_gap_ms.max(0),
+            slow_hold_ms: slow_hold_ms.max(0),
+            max_len: MAX_OUTBOX_LEN,
+            last_write_ms: None,
+            slow_until_ms: 0,
+            last_aggro: None,
+            dropped: 0,
+            last_drop_log_ms: 0,
+        }
+    }
+
+    /// Current minimum gap between outbound `%xt%` packets at `now_ms`.
+    pub fn send_gap_ms(&self, now_ms: i64) -> i64 {
+        if now_ms < self.slow_until_ms {
+            self.slow_gap_ms
+        } else {
+            self.normal_gap_ms
+        }
+    }
+
+    /// Widens the send gap after a `"Please slow down"` warning.
+    pub fn note_slow_down(&mut self, now_ms: i64) {
+        self.slow_until_ms = now_ms.saturating_add(self.slow_hold_ms);
+    }
+
+    /// Enqueues an AFK-clear packet in the highest-priority lane so it leaves ahead of actions.
+    pub fn enqueue_afk_clear(&mut self, msg: String, now_ms: i64) {
+        self.afk = Some(msg);
+        self.enforce_cap(now_ms);
+    }
+
+    /// Enqueues an outbound `%xt%` packet into its priority lane.
+    pub fn enqueue(&mut self, msg: String, now_ms: i64) {
+        if wire::is_aggro(&msg) {
+            if let Some((ref prev, at)) = self.last_aggro
+                && prev == &msg
+                && now_ms - at < AGGRO_REPEAT_MS
+            {
+                return;
+            }
+            self.last_aggro = Some((msg.clone(), now_ms));
+            self.aggro = Some(msg);
+        } else if wire::is_priority_scroll(&msg) {
+            self.scrolls.push_back(msg);
+        } else if wire::is_walk(&msg) {
+            self.walk = Some(msg);
+        } else {
+            self.normal.push_back(msg);
+        }
+        self.enforce_cap(now_ms);
+    }
+
+    fn enforce_cap(&mut self, now_ms: i64) {
+        let mut dropped_now = 0u64;
+        while self.len() > self.max_len {
+            if self.aggro.take().is_some()
+                || self.walk.take().is_some()
+                || self.normal.pop_front().is_some()
+                || self.scrolls.pop_front().is_some()
+            {
+                dropped_now += 1;
+            } else {
+                break;
+            }
+        }
+        if dropped_now > 0 {
+            self.dropped += dropped_now;
+            if now_ms - self.last_drop_log_ms >= DROP_LOG_INTERVAL_MS {
+                self.last_drop_log_ms = now_ms;
+                tracing::warn!(
+                    "protocol: outbound queue over {}: dropped {} packet(s) ({} total)",
+                    self.max_len,
+                    dropped_now,
+                    self.dropped
+                );
+            }
+        }
+    }
+
+    /// Returns how many milliseconds to wait before the next packet may be sent (`None` if empty).
+    pub fn wait_ms(&self, now_ms: i64) -> Option<u64> {
+        if self.is_empty() {
+            return None;
+        }
+        let gap = self.send_gap_ms(now_ms);
+        let wait = match self.last_write_ms {
+            Some(last) => (last.saturating_add(gap) - now_ms).max(0),
+            None => 0,
+        };
+        Some(u64::try_from(wait).unwrap_or(0))
+    }
+
+    /// Pops the highest-priority packet if its send gap has elapsed.
+    pub fn pop_ready(&mut self, now_ms: i64) -> Option<String> {
+        if self.wait_ms(now_ms) != Some(0) {
+            return None;
+        }
+        let msg = self
+            .afk
+            .take()
+            .or_else(|| self.scrolls.pop_front())
+            .or_else(|| self.walk.take())
+            .or_else(|| self.normal.pop_front())
+            .or_else(|| self.aggro.take())?;
+        self.last_write_ms = Some(now_ms);
+        Some(msg)
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    pub fn len(&self) -> usize {
+        usize::from(self.afk.is_some())
+            + self.scrolls.len()
+            + usize::from(self.walk.is_some())
+            + self.normal.len()
+            + usize::from(self.aggro.is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+enum Command {
+    Send(String),
+    InjectClient(String),
+    SetAggroTargets(Vec<i64>),
+}
+
+/// Handle to a running SmartFoxServer session actor on its own dedicated Tokio thread.
+pub struct Session {
+    socket_id: u64,
+    tx: Option<mpsc::Sender<Command>>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Session {
+    /// Connects to the SmartFoxServer, completes the handshake through `loginResponse`, and
+    /// returns a live [`Session`] handle.
+    pub fn connect(
+        bot: Arc<Bot>,
+        config: SessionConfig,
+        events: Option<mpsc::UnboundedSender<SessionEvent>>,
+    ) -> Result<Self, ProtocolError> {
+        Self::connect_with_clock(bot, config, Arc::new(SystemClock), events)
+    }
+
+    /// Connects with an injectable [`Clock`] (used by deterministic tests).
+    pub fn connect_with_clock(
+        bot: Arc<Bot>,
+        config: SessionConfig,
+        clock: Arc<dyn Clock>,
+        events: Option<mpsc::UnboundedSender<SessionEvent>>,
+    ) -> Result<Self, ProtocolError> {
+        let login_xml = wire::login_msg(&config.username, &config.token, &config.client_version)?;
+        let socket_id = NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed);
+        let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), ProtocolError>>();
+
+        let thread = std::thread::Builder::new()
+            .name(format!("Turu Protocol #{socket_id}"))
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(ProtocolError::Io(e)));
+                        return;
+                    }
+                };
+                rt.block_on(run_actor(
+                    socket_id,
+                    bot,
+                    config,
+                    login_xml,
+                    clock,
+                    cmd_rx,
+                    shutdown_rx,
+                    ready_tx,
+                    events,
+                ));
+            })?;
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                socket_id,
+                tx: Some(cmd_tx),
+                shutdown_tx: Some(shutdown_tx),
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(ProtocolError::Disconnected(
+                    "protocol thread exited before handshake completed".into(),
+                ))
+            }
+        }
+    }
+
+    pub fn socket_id(&self) -> u64 {
+        self.socket_id
+    }
+
+    fn send_cmd(&self, cmd: Command) -> Result<(), ProtocolError> {
+        let Some(tx) = &self.tx else {
+            return Err(ProtocolError::Disconnected("session closed".into()));
+        };
+        tx.try_send(cmd).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => ProtocolError::QueueFull,
+            mpsc::error::TrySendError::Closed(_) => {
+                ProtocolError::Disconnected("session actor closed".into())
+            }
+        })
+    }
+
+    /// Enqueues a raw packet (without trailing `\0`) to send to the server. Safe to call from
+    /// both synchronous threads and inside a Tokio runtime.
+    pub fn send(&self, packet: impl Into<String>) -> Result<(), ProtocolError> {
+        let packet = packet.into();
+        if packet.as_bytes().contains(&0) {
+            return Err(ProtocolError::Invalid(
+                "outbound packet must not contain NUL bytes".into(),
+            ));
+        }
+        self.send_cmd(Command::Send(packet))
+    }
+
+    /// Injects a packet locally into the inbound pipeline (without touching TCP).
+    pub fn inject_client_packet(&self, packet: impl Into<String>) -> Result<(), ProtocolError> {
+        let packet = packet.into();
+        if packet.as_bytes().contains(&0) {
+            return Err(ProtocolError::Invalid(
+                "injected packet must not contain NUL bytes".into(),
+            ));
+        }
+        self.send_cmd(Command::InjectClient(packet))
+    }
+
+    /// Enables or disables the 250 ms `aggroMon` timer (`modEnable("AggroMonsters")` /
+    /// `"AggroAllMonsters"`). Pass an empty `Vec` to stop aggroing.
+    pub fn set_aggro_targets(&self, mon_map_ids: Vec<i64>) -> Result<(), ProtocolError> {
+        self.send_cmd(Command::SetAggroTargets(mon_map_ids))
+    }
+
+    fn stop_actor(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        self.tx.take();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Cleanly sends logout, closes the TCP stream, and waits for the actor thread to exit.
+    pub fn disconnect(mut self) {
+        self.stop_actor();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop_actor();
+    }
+}
+
+struct ActorState {
+    socket_id: u64,
+    bot: Arc<Bot>,
+    config: SessionConfig,
+    login_xml: String,
+    clock: Arc<dyn Clock>,
+    events: Option<mpsc::UnboundedSender<SessionEvent>>,
+    outbox: Outbox,
+    cur_room: i64,
+    uid: i64,
+    logged_in: bool,
+    is_afk: bool,
+    last_afk_clear_ms: i64,
+    last_inbound_ms: i64,
+    await_since_ms: Option<i64>,
+    probe_at_ms: Option<i64>,
+    aggro_targets: Vec<i64>,
+}
+
+impl ActorState {
+    fn emit(&self, ev: SessionEvent) {
+        if let Some(tx) = &self.events {
+            let _ = tx.send(ev);
+        }
+    }
+
+    async fn write_wire(
+        &self,
+        stream: &mut TcpStream,
+        raw: &str,
+        timeout: Duration,
+    ) -> Result<(), ProtocolError> {
+        let Some(kept) = self.bot.capture.process(raw.as_bytes(), true) else {
+            return Ok(());
+        };
+        if kept.contains(&0) {
+            return Err(ProtocolError::Invalid(
+                "outbound packet contains embedded NUL after capture".into(),
+            ));
+        }
+        let mut framed = Vec::with_capacity(kept.len() + 1);
+        framed.extend_from_slice(&kept);
+        framed.push(0);
+        tokio::time::timeout(timeout, async {
+            stream.write_all(&framed).await?;
+            stream.flush().await
+        })
+        .await
+        .map_err(|_| ProtocolError::Timeout("TCP write"))??;
+        self.bot.on_socket(self.socket_id, Direction::Sent, &framed);
+        Ok(())
+    }
+
+    fn maybe_postpone_afk(&mut self, now_ms: i64) {
+        if !self.is_afk || now_ms - self.last_afk_clear_ms < AFK_THROTTLE_MS {
+            return;
+        }
+        self.last_afk_clear_ms = now_ms;
+        self.is_afk = false;
+        self.outbox
+            .enqueue_afk_clear(wire::xt("afk", &["false"], 1), now_ms);
+    }
+
+    fn enqueue_outbound(&mut self, msg: String, now_ms: i64) {
+        if wire::is_afk_action(&msg) {
+            self.maybe_postpone_afk(now_ms);
+        }
+        if self.await_since_ms.is_none() && wire::expects_reply(&msg) {
+            self.await_since_ms = Some(now_ms);
+        }
+        self.outbox.enqueue(msg, now_ms);
+    }
+}
+
+enum FrameAction {
+    Continue,
+    SendXml(String),
+    ScheduleFirstJoin,
+    Fail(ProtocolError),
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "actor entry point receives its owned channels and state"
+)]
+async fn run_actor(
+    socket_id: u64,
+    bot: Arc<Bot>,
+    config: SessionConfig,
+    login_xml: String,
+    clock: Arc<dyn Clock>,
+    mut cmd_rx: mpsc::Receiver<Command>,
+    mut shutdown_rx: oneshot::Receiver<()>,
+    ready_tx: std::sync::mpsc::Sender<Result<(), ProtocolError>>,
+    events: Option<mpsc::UnboundedSender<SessionEvent>>,
+) {
+    let connect_deadline = tokio::time::Instant::now() + config.connect_timeout;
+    let addr = format!("{}:{}", config.host, config.port);
+    let stream = match tokio::time::timeout_at(connect_deadline, TcpStream::connect(&addr)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => {
+            let _ = ready_tx.send(Err(ProtocolError::Io(e)));
+            return;
+        }
+        Err(_) => {
+            let _ = ready_tx.send(Err(ProtocolError::Timeout("TCP connect")));
+            return;
+        }
+    };
+    configure_socket(&stream);
+    let mut stream = stream;
+
+    let now = clock.now_ms();
+    let outbox = Outbox::new(
+        config.normal_send_gap_ms,
+        config.slow_send_gap_ms,
+        config.slow_hold_ms,
+    );
+    let mut state = ActorState {
+        socket_id,
+        bot,
+        config,
+        login_xml,
+        clock,
+        events,
+        outbox,
+        cur_room: 1,
+        uid: 0,
+        logged_in: false,
+        is_afk: false,
+        last_afk_clear_ms: 0,
+        last_inbound_ms: now,
+        await_since_ms: None,
+        probe_at_ms: None,
+        aggro_targets: Vec::new(),
+    };
+
+    let mut ready_tx = Some(ready_tx);
+    let mut finish_ready = |res: Result<(), ProtocolError>| {
+        if let Some(tx) = ready_tx.take() {
+            let _ = tx.send(res);
+        }
+    };
+
+    let remaining = connect_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if let Err(e) = state
+        .write_wire(&mut stream, &wire::ver_chk(), remaining.min(WRITE_TIMEOUT))
+        .await
+    {
+        state.bot.on_socket_closed(socket_id);
+        finish_ready(Err(e));
+        return;
+    }
+
+    let mut read_buf = Vec::<u8>::with_capacity(READ_BUF_INIT_CAP);
+    let mut scan_offset: usize = 0;
+    let mut chunk = [0u8; 8192];
+    let mut first_join_rx: Option<oneshot::Receiver<()>> = None;
+    let handshake_deadline = tokio::time::sleep_until(connect_deadline);
+    tokio::pin!(handshake_deadline);
+
+    let mut liveness_tick = tokio::time::interval(Duration::from_millis(LIVENESS_TICK_MS));
+    liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut aggro_tick = tokio::time::interval(Duration::from_millis(AGGRO_TICK_MS));
+    aggro_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let disconnect_reason: String;
+
+    loop {
+        while let Some(msg) = state.outbox.pop_ready(state.clock.now_ms()) {
+            if let Err(e) = state.write_wire(&mut stream, &msg, WRITE_TIMEOUT).await {
+                disconnect_reason = format!("write failed: {e}");
+                finish_ready(Err(e));
+                let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, stream.shutdown()).await;
+                state.bot.on_socket_closed(socket_id);
+                state.emit(SessionEvent::Disconnected(disconnect_reason));
+                return;
+            }
+        }
+
+        let flush_wait = state.outbox.wait_ms(state.clock.now_ms());
+        let flush_sleep = async {
+            match flush_wait {
+                Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let first_join_wait = async {
+            match &mut first_join_rx {
+                Some(rx) => {
+                    let _ = rx.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = &mut shutdown_rx => {
+                if state.logged_in {
+                    let _ = state
+                        .write_wire(&mut stream, &wire::xt("cmd", &["logout"], 1), SHUTDOWN_TIMEOUT)
+                        .await;
+                }
+                disconnect_reason = "disconnected by client".into();
+                finish_ready(Err(ProtocolError::Disconnected(disconnect_reason.clone())));
+                break;
+            }
+            () = &mut handshake_deadline, if !state.logged_in => {
+                disconnect_reason = "handshake timed out".into();
+                finish_ready(Err(ProtocolError::Timeout("SmartFox handshake")));
+                break;
+            }
+            res = stream.read(&mut chunk) => {
+                match res {
+                    Ok(0) => {
+                        disconnect_reason = "server closed connection".into();
+                        finish_ready(Err(ProtocolError::Disconnected(disconnect_reason.clone())));
+                        break;
+                    }
+                    Ok(n) => {
+                        read_buf.extend_from_slice(&chunk[..n]);
+                        let mut failed: Option<ProtocolError> = None;
+                        while let Some(rel_nul) = read_buf[scan_offset..].iter().position(|&b| b == 0) {
+                            let nul = scan_offset + rel_nul;
+                            if nul > MAX_FRAME_BYTES {
+                                failed = Some(ProtocolError::Disconnected("frame exceeded 16 MiB limit".into()));
+                                break;
+                            }
+                            let frame: Vec<u8> = read_buf.drain(..=nul).collect();
+                            scan_offset = 0;
+                            let raw = &frame[..frame.len() - 1];
+                            if raw.is_empty() {
+                                continue;
+                            }
+                            match handle_inbound_frame(&mut state, raw, true) {
+                                FrameAction::Continue => {}
+                                FrameAction::SendXml(xml) => {
+                                    if let Err(e) = state.write_wire(&mut stream, &xml, WRITE_TIMEOUT).await {
+                                        failed = Some(e);
+                                        break;
+                                    }
+                                }
+                                FrameAction::ScheduleFirstJoin => {
+                                    finish_ready(Ok(()));
+                                    let delay = state.config.first_join_delay;
+                                    let (tx, rx) = oneshot::channel();
+                                    first_join_rx = Some(rx);
+                                    tokio::spawn(async move {
+                                        if !delay.is_zero() {
+                                            tokio::time::sleep(delay).await;
+                                        }
+                                        let _ = tx.send(());
+                                    });
+                                }
+                                FrameAction::Fail(err) => {
+                                    failed = Some(err);
+                                    break;
+                                }
+                            }
+                        }
+                        if failed.is_none() {
+                            if read_buf.len() > MAX_FRAME_BYTES {
+                                failed = Some(ProtocolError::Disconnected("frame exceeded 16 MiB limit".into()));
+                            } else {
+                                scan_offset = read_buf.len();
+                                if read_buf.is_empty() && read_buf.capacity() > READ_BUF_SHRINK_THRESHOLD {
+                                    read_buf.shrink_to(READ_BUF_INIT_CAP);
+                                }
+                            }
+                        }
+                        if let Some(err) = failed {
+                            disconnect_reason = err.to_string();
+                            finish_ready(Err(err));
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        disconnect_reason = format!("read error: {e}");
+                        finish_ready(Err(ProtocolError::Io(e)));
+                        break;
+                    }
+                }
+            }
+            () = first_join_wait => {
+                first_join_rx = None;
+                let now = state.clock.now_ms();
+                state.enqueue_outbound(wire::xt("firstJoin", &[], 1), now);
+            }
+            () = flush_sleep => {}
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(Command::Send(msg)) => {
+                        if msg.starts_with("%xt%") {
+                            let now = state.clock.now_ms();
+                            state.enqueue_outbound(msg, now);
+                        } else if let Err(e) = state.write_wire(&mut stream, &msg, WRITE_TIMEOUT).await {
+                            disconnect_reason = format!("write failed: {e}");
+                            finish_ready(Err(e));
+                            break;
+                        }
+                    }
+                    Some(Command::InjectClient(pkt)) => {
+                        let _ = handle_inbound_frame(&mut state, pkt.as_bytes(), false);
+                    }
+                    Some(Command::SetAggroTargets(ids)) => {
+                        state.aggro_targets = ids;
+                    }
+                    None => {
+                        if state.logged_in {
+                            let _ = state
+                                .write_wire(&mut stream, &wire::xt("cmd", &["logout"], 1), SHUTDOWN_TIMEOUT)
+                                .await;
+                        }
+                        disconnect_reason = "disconnected by client".into();
+                        finish_ready(Err(ProtocolError::Disconnected(disconnect_reason.clone())));
+                        break;
+                    }
+                }
+            }
+            _ = aggro_tick.tick(), if state.logged_in && !state.aggro_targets.is_empty() => {
+                let ids: Vec<String> = state.aggro_targets.iter().map(i64::to_string).collect();
+                let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let pkt = wire::xt("aggroMon", &refs, state.cur_room);
+                let now = state.clock.now_ms();
+                state.enqueue_outbound(pkt, now);
+            }
+            _ = liveness_tick.tick(), if state.logged_in => {
+                let now = state.clock.now_ms();
+                if let Some(probe_at) = state.probe_at_ms {
+                    if now - probe_at >= state.config.liveness_probe_ms {
+                        disconnect_reason = "liveness probe timed out".into();
+                        break;
+                    }
+                } else if let Some(await_since) = state.await_since_ms
+                    && now - await_since >= state.config.liveness_await_ms
+                    && now - state.last_inbound_ms >= state.config.liveness_await_ms
+                {
+                    state.probe_at_ms = Some(now);
+                    let uid = state.uid.to_string();
+                    let probe = wire::xt("retrieveUserData", &[uid.as_str()], state.cur_room);
+                    if let Err(e) = state.write_wire(&mut stream, &probe, WRITE_TIMEOUT).await {
+                        disconnect_reason = format!("liveness probe write failed: {e}");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, stream.shutdown()).await;
+    state.bot.on_socket_closed(socket_id);
+    state.emit(SessionEvent::Disconnected(disconnect_reason));
+}
+
+fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], from_network: bool) -> FrameAction {
+    let now = state.clock.now_ms();
+    if from_network {
+        state.last_inbound_ms = now;
+        state.await_since_ms = None;
+        state.probe_at_ms = None;
+    }
+
+    let kept = if from_network {
+        match state.bot.capture.process(raw, false) {
+            Some(kept) => kept,
+            None => return FrameAction::Continue,
+        }
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+
+    let wire_text = String::from_utf8_lossy(&kept);
+    let packet = wire::parse(&wire_text);
+
+    let action = match &packet {
+        Packet::Sys {
+            action: Some(act),
+            room,
+            ..
+        } => match act.as_str() {
+            "apiOK" if from_network && !state.logged_in => {
+                FrameAction::SendXml(state.login_xml.clone())
+            }
+            "apiKO" if from_network && !state.logged_in => {
+                FrameAction::Fail(ProtocolError::VersionRejected)
+            }
+            "logKO" if from_network && !state.logged_in => {
+                FrameAction::Fail(ProtocolError::LoginFailed("logKO".into()))
+            }
+            "joinOK" => {
+                if let Some(r) = room {
+                    state.cur_room = *r;
+                }
+                FrameAction::Continue
+            }
+            _ => FrameAction::Continue,
+        },
+        Packet::Xt { cmd, args, .. } => match cmd.as_str() {
+            "loginResponse" if from_network && !state.logged_in => {
+                if args.first().map(String::as_str) == Some("true") {
+                    state.uid = args.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                    state.logged_in = true;
+                    state.emit(SessionEvent::LoggedIn { uid: state.uid });
+                    FrameAction::ScheduleFirstJoin
+                } else {
+                    let reason = args.get(3..).map(|s| s.join(" ")).unwrap_or_default();
+                    if reason.to_ascii_lowercase().contains("full") {
+                        FrameAction::Fail(ProtocolError::ServerFull(reason))
+                    } else {
+                        FrameAction::Fail(ProtocolError::LoginFailed(if reason.is_empty() {
+                            args.join("%")
+                        } else {
+                            reason
+                        }))
+                    }
+                }
+            }
+            "server" | "warning" if from_network => {
+                let text = args.join(" ");
+                if wire::is_slow_down(&text) {
+                    state.outbox.note_slow_down(now);
+                    state.emit(SessionEvent::SlowedDown(text));
+                }
+                FrameAction::Continue
+            }
+            "uotls" => {
+                if let (Some(user), Some(csv)) = (args.first(), args.get(1))
+                    && user.eq_ignore_ascii_case(&state.config.username)
+                    && let Some(afk) = wire::parse_uotls_afk(csv)
+                {
+                    state.is_afk = afk;
+                    if from_network && afk {
+                        state.maybe_postpone_afk(now);
+                    }
+                }
+                FrameAction::Continue
+            }
+            _ => FrameAction::Continue,
+        },
+        Packet::Json {
+            cmd: Some(cmd),
+            room,
+            ..
+        } => {
+            if cmd == "moveToArea"
+                && let Some(r) = room
+            {
+                state.cur_room = *r;
+            }
+            FrameAction::Continue
+        }
+        _ => FrameAction::Continue,
+    };
+
+    // Forward raw bytes with trailing `\0` restored to `Bot::on_socket` synchronously in order.
+    let mut framed = Vec::with_capacity(kept.len() + 1);
+    framed.extend_from_slice(&kept);
+    framed.push(0);
+    state
+        .bot
+        .on_socket(state.socket_id, Direction::Received, &framed);
+    state.emit(SessionEvent::Packet(packet));
+
+    action
+}
+
+fn configure_socket(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let keepalive = TcpKeepalive::new().with_time(TCP_KEEPALIVE_TIME);
+    let _ = SockRef::from(stream).set_tcp_keepalive(&keepalive);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbox_prioritizes_afk_scrolls_walks_normal_aggro() {
+        let mut outbox = Outbox::new(0, 350, 30_000);
+        outbox.enqueue("%xt%zm%gar%1%1%a1>m:1%wvz%".into(), 1000);
+        outbox.enqueue("%xt%zm%aggroMon%1%3%".into(), 1000);
+        // Same aggro within 2 s is ignored.
+        outbox.enqueue("%xt%zm%aggroMon%1%3%".into(), 1500);
+        // Different aggro replaces queued aggro.
+        outbox.enqueue("%xt%zm%aggroMon%1%3%4%".into(), 1600);
+        // Scroll queued before walk must STILL precede walk.
+        outbox.enqueue("%xt%zm%gar%1%2%i1>m:1%wvz%".into(), 1700);
+        outbox.enqueue("%xt%zm%mv%1%10%20%8%".into(), 1750);
+        outbox.enqueue("%xt%zm%mv%1%30%40%8%".into(), 1800);
+        // AFK clear goes ahead of everything.
+        outbox.enqueue_afk_clear("%xt%zm%afk%1%false%".into(), 1850);
+
+        assert_eq!(
+            outbox.pop_ready(1900).as_deref(),
+            Some("%xt%zm%afk%1%false%")
+        );
+        assert_eq!(
+            outbox.pop_ready(1900).as_deref(),
+            Some("%xt%zm%gar%1%2%i1>m:1%wvz%")
+        );
+        assert_eq!(
+            outbox.pop_ready(1900).as_deref(),
+            Some("%xt%zm%mv%1%30%40%8%")
+        );
+        assert_eq!(
+            outbox.pop_ready(1900).as_deref(),
+            Some("%xt%zm%gar%1%1%a1>m:1%wvz%")
+        );
+        assert_eq!(
+            outbox.pop_ready(1900).as_deref(),
+            Some("%xt%zm%aggroMon%1%3%4%")
+        );
+        assert!(outbox.is_empty());
+    }
+
+    #[test]
+    fn outbox_widens_gap_on_slow_down_and_evicts_filler_before_normal_and_scrolls() {
+        let mut outbox = Outbox::new(0, 350, 30_000);
+        outbox.note_slow_down(1000);
+        outbox.enqueue("%xt%zm%gar%1%1%a1>m:1%wvz%".into(), 1000);
+        outbox.enqueue("%xt%zm%gar%1%2%a2>m:1%wvz%".into(), 1000);
+        assert!(outbox.pop_ready(1000).is_some());
+        assert_eq!(outbox.wait_ms(1100), Some(250));
+        assert!(outbox.pop_ready(1100).is_none());
+        assert!(outbox.pop_ready(1350).is_some());
+
+        // Past the 30 s hold window, normal gap (0 ms) resumes.
+        assert_eq!(outbox.send_gap_ms(31_000), 0);
+
+        // Fill with 1 scroll, 1 walk, 1 aggro, and 60 normal packets -> overflow drops aggro,
+        // walk, and oldest normal, preserving the scroll.
+        outbox.enqueue("%xt%zm%gar%1%0%i1>m:1%wvz%".into(), 31_000);
+        outbox.enqueue("%xt%zm%mv%1%10%20%8%".into(), 31_000);
+        outbox.enqueue("%xt%zm%aggroMon%1%3%".into(), 31_000);
+        for i in 0..60 {
+            outbox.enqueue(format!("%xt%zm%gar%1%{i}%a1>m:1%wvz%"), 31_000);
+        }
+        assert_eq!(outbox.len(), MAX_OUTBOX_LEN);
+        assert_eq!(outbox.dropped(), 3);
+        // Priority scroll survived intact at the front.
+        assert_eq!(
+            outbox.pop_ready(31_000).as_deref(),
+            Some("%xt%zm%gar%1%0%i1>m:1%wvz%")
+        );
+        // Oldest normal packet (0) was evicted after aggro & walk; next is packet 1.
+        assert_eq!(
+            outbox.pop_ready(31_000).as_deref(),
+            Some("%xt%zm%gar%1%1%a1>m:1%wvz%")
+        );
+    }
+}

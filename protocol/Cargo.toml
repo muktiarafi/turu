@@ -1,0 +1,32 @@
+[package]
+name = "turu_protocol"
+description = "Turu: Flashless AQW wire-protocol client and headless host"
+authors.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+version.workspace = true
+
+[dependencies]
+turu_bot = { path = "../bot", default-features = false }
+# Pure-Rust SWF / AVM2 reader from ruffle/swf (no ruffle_core dependency).
+swf = { path = "../ruffle/swf", default-features = false, features = ["flate2", "lzma"] }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+socket2 = "0.6"
+reqwest = { workspace = true, features = ["gzip", "form"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+parking_lot = "0.12"
+rand = { workspace = true, features = ["thread_rng"] }
+
+[features]
+default = ["native-tls"]
+native-tls = ["turu_bot/native-tls", "reqwest/native-tls"]
+rustls-tls = ["turu_bot/rustls-tls", "reqwest/rustls"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,7 +1,9 @@
 # Proposal: a Flashless protocol host for headless Turu
 
 Status (2026-12-08): revision 2 (design reviewed by Gemini 4 Neon (Medium); see "Review log").
-M0 done on branch `protocol-m0` (reviewed by Gemini 4 Neon (Medium), 2 rounds to `VERDICT: CLEAN`). Touches a new crate `protocol/` (`turu_protocol`), `frontend/` (`map_pads.rs` tag 86
+M0 done on branch `protocol-m0` (`1ad3fb125`, 2 review rounds to `VERDICT: CLEAN`); M1 done on
+branch `protocol-m1` (2 review rounds to `VERDICT: CLEAN`; live check on `Twig` still to do).
+Touches a new crate `protocol/` (`turu_protocol`), `frontend/` (`map_pads.rs` tag 86
 extension), `app/src/headless.rs`, a future `turu-headless` binary, `bot/src/host.rs`,
 `bot/src/flash.rs`, `Dockerfile`, and `docs/HEADLESS.md`.
 Reference: `docs/ARCHITECTURE.md`, `docs/HEADLESS.md`, `docs/HOST_SWF_PROPOSAL.md`,
@@ -136,10 +138,10 @@ Non-goals:
      `loginResponse`.
 
 2. **HTTP login & server list (`auth.rs`):**
-   - `POST https://game.aq.com/game/api/login/now?ran=<rand>` with JSON body
-     `{"user": ..., "pass": ..., "option": 1}`, `User-Agent: turu_bot::GAME_USER_AGENT`
-     (required to pass Cloudflare), `Referer: https://game.aq.com/game/gamefiles/`, and
-     `X-Requested-With`.
+   - `POST https://game.aq.com/game/api/login/now?ran=<rand>` with `application/x-www-form-urlencoded`
+     form body (`user`, `pass`, `option=1`, matching Flash's `URLVariables`), `User-Agent:
+     turu_bot::GAME_USER_AGENT` (required to pass Cloudflare), `Referer:
+     https://game.aq.com/game/gamefiles/`, and `X-Requested-With`.
    - Returns `{ login: { bSuccess, sToken, unm, userid, iLevel, iUpgDays, ... }, servers: [...] }`.
    - `GET https://game.aq.com/game/api/data/servers` (short TTL cache) for server list queries when
      not logging in.
@@ -393,9 +395,9 @@ untouched.
   - Extended `frontend/src/map_pads.rs` to parse `DefineSceneAndFrameLabelData` (tag 86) alongside
     `FrameLabel` (tag 43), deduplicating identical labels per frame and skipping empty labels.
 
-- **M1 — `turu_protocol` transport & login (smoke-testable on Twig):**
+- **M1 — `turu_protocol` transport & login (done on `protocol-m1`; live check on `Twig` to do):**
   - Implement `auth.rs` (`gameversion`, ABC `TraitKind::Slot` + bytecode `vParam` extraction from
-    `Game*.swf`, `api/login/now` JSON with `GAME_USER_AGENT`, `api/data/servers`) and `socket.rs`
+    `Game*.swf`, `api/login/now` form-encoded with `GAME_USER_AGENT`, `api/data/servers`) and `socket.rs`
     (dedicated Tokio actor, SmartFox handshake, NUL framing, `CaptureProxy` + `capture::unpack` +
     `Bot::on_socket` / `on_socket_closed`, adaptive pacing, liveness probe, `AggroMonsters` timers).
   - Unit tests against an in-process fake SmartFox TCP server (login, compressed packets, slow-down
