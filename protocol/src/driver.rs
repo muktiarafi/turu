@@ -84,6 +84,8 @@ struct LiveDriverInner {
     session: Mutex<Option<Session>>,
     session_gen: AtomicU64,
     login_gen: AtomicU64,
+    area_join_gen: AtomicU64,
+    respawn_gen: AtomicU64,
 }
 
 impl LiveDriver {
@@ -120,6 +122,8 @@ impl LiveDriver {
             session: Mutex::new(None),
             session_gen: AtomicU64::new(0),
             login_gen: AtomicU64::new(0),
+            area_join_gen: AtomicU64::new(0),
+            respawn_gen: AtomicU64::new(0),
         });
         Ok(Arc::new(Self {
             rt: Some(rt),
@@ -196,6 +200,17 @@ impl LiveDriverInner {
                 .load_map(&self.rt_handle, self.world.clone(), &map_name, &map_file);
         }
 
+        // Complete AQW's post-`moveToArea` client bootstrap (`moveToCell` + `retrieveUserData(s)`
+        // + `retrieveInventory` on first join), matching `Game.as` / `World.as`.
+        if let Some(join) = side_effects.area_join {
+            self.schedule_area_join_bootstrap(join);
+        }
+
+        // Schedule AQW's 10-second `resPlayerTimed` respawn when the player dies.
+        if let Some((room, uid)) = side_effects.player_died {
+            self.schedule_respawn(room, uid);
+        }
+
         // Execute mtcid (`moveToCellByIDb`) if server sent one.
         if let Some((map_name, map_file, tid, room)) = side_effects.mtcid {
             if let Some((cell, pad)) = self.map_meta.try_resolve_mtcid(&map_name, tid) {
@@ -242,6 +257,139 @@ impl LiveDriverInner {
         for (map_name, key, detail) in side_effects.unhandled_map_events {
             self.map_meta.log_unhandled_once(&map_name, &key, &detail);
         }
+    }
+
+    fn schedule_area_join_bootstrap(self: &Arc<Self>, join: AreaJoinBootstrap) {
+        self.respawn_gen.fetch_add(1, Ordering::SeqCst);
+        let my_join_gen = self.area_join_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        let inner = Arc::clone(self);
+        self.rt_handle.spawn(async move {
+            let still_here = |inner: &LiveDriverInner| -> bool {
+                inner.session_gen.load(Ordering::SeqCst) == generation
+                    && inner.area_join_gen.load(Ordering::SeqCst) == my_join_gen
+                    && inner.world.read().cur_room == join.room
+            };
+
+            if join.inv_loaded {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if still_here(&inner) && join.uid > 0 {
+                    let uid_s = join.uid.to_string();
+                    inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
+                }
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                if still_here(&inner) {
+                    let (frame, pad) = {
+                        let w = inner.world.read();
+                        (w.str_frame.clone(), w.str_pad.clone())
+                    };
+                    let pkt = wire::xt("moveToCell", &[frame.as_str(), pad.as_str()], join.room);
+                    inner.send_raw(&pkt);
+                }
+            } else {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                if !still_here(&inner) {
+                    return;
+                }
+                let (frame, pad) = {
+                    let w = inner.world.read();
+                    (w.str_frame.clone(), w.str_pad.clone())
+                };
+                inner.send_raw(&wire::xt(
+                    "moveToCell",
+                    &[frame.as_str(), pad.as_str()],
+                    join.room,
+                ));
+
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if !still_here(&inner) {
+                    return;
+                }
+                if !join.uo_ids.is_empty() {
+                    let id_strings: Vec<String> =
+                        join.uo_ids.iter().map(ToString::to_string).collect();
+                    let id_refs: Vec<&str> = id_strings.iter().map(String::as_str).collect();
+                    inner.send_raw(&wire::xt("retrieveUserDatas", &id_refs, join.room));
+                }
+
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                if !still_here(&inner) {
+                    return;
+                }
+                if join.uid > 0 {
+                    let uid_s = join.uid.to_string();
+                    inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
+                }
+
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if !still_here(&inner) {
+                    return;
+                }
+                if join.uid > 0 && !inner.world.read().inv_loaded {
+                    let uid_s = join.uid.to_string();
+                    inner.send_raw(&wire::xt("retrieveInventory", &[uid_s.as_str()], join.room));
+                }
+            }
+        });
+    }
+
+    fn schedule_respawn(self: &Arc<Self>, room: i64, uid: i64) {
+        if uid <= 0 {
+            return;
+        }
+        let my_respawn_gen = self.respawn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        let inner = Arc::clone(self);
+        self.rt_handle.spawn(async move {
+            // AQW enforces a 10-second death timer; ask at 10.5 s and retry every 3 s while
+            // still dead in the same room/session (in case the first ask arrived a few ms early).
+            tokio::time::sleep(Duration::from_millis(10_500)).await;
+            for _ in 0..10 {
+                if inner.session_gen.load(Ordering::SeqCst) != generation
+                    || inner.respawn_gen.load(Ordering::SeqCst) != my_respawn_gen
+                {
+                    break;
+                }
+                let (still_dead, cur_room) = {
+                    let w = inner.world.read();
+                    let leaf = w.uo_tree.get(&w.me_key());
+                    let hp = leaf.map(|l| inv_cat::val_i64(l.get("intHP"))).unwrap_or(1);
+                    let state = leaf
+                        .map(|l| inv_cat::val_i64(l.get("intState")))
+                        .unwrap_or(1);
+                    (hp <= 0 || state == 0, w.cur_room)
+                };
+                if !still_dead || cur_room != room {
+                    break;
+                }
+                let uid_s = uid.to_string();
+                let pkt = wire::xt("resPlayerTimed", &[uid_s.as_str()], cur_room);
+                tracing::debug!("protocol: sending respawn {pkt}");
+                inner.send_raw(&pkt);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        });
+    }
+
+    fn spawn_auto_attack_loop(self: &Arc<Self>, generation: u64) {
+        let inner = Arc::clone(self);
+        self.rt_handle.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(150));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if inner.session_gen.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let pkt = {
+                    let mut w = inner.world.write();
+                    w.tick_auto_attack(inner.clock.now_ms())
+                };
+                if let Some(pkt) = pkt {
+                    inner.send_raw(&pkt);
+                }
+            }
+        });
     }
 
     fn execute_mtcid_move(&self, map_name: &str, cell: &str, pad: &str, room: i64) {
@@ -314,9 +462,18 @@ impl LiveDriverInner {
     }
 }
 
+struct AreaJoinBootstrap {
+    room: i64,
+    uid: i64,
+    inv_loaded: bool,
+    uo_ids: Vec<i64>,
+}
+
 #[derive(Default)]
 struct PacketSideEffects {
     load_map: Option<(String, String)>,
+    area_join: Option<AreaJoinBootstrap>,
+    player_died: Option<(i64, i64)>,
     mtcid: Option<(String, String, i64, i64)>,
     hook_triggers: Vec<(String, HookTrigger, i64)>,
     unhandled_map_events: Vec<(String, String, String)>,
@@ -343,6 +500,30 @@ fn collect_packet_side_effects(
                 if !map_file.is_empty() {
                     out.load_map = Some((map_name.clone(), map_file));
                 }
+                let uo_ids: Vec<i64> = data
+                    .get("uoBranch")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|u| inv_cat::val_i64(u.get("entID")))
+                            .filter(|&id| id > 0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let uid = if w.uid > 0 {
+                    w.uid
+                } else {
+                    w.uo_tree
+                        .get(&w.me_key())
+                        .map(|leaf| inv_cat::val_i64(leaf.get("entID")))
+                        .unwrap_or(0)
+                };
+                out.area_join = Some(AreaJoinBootstrap {
+                    room,
+                    uid,
+                    inv_loaded: w.inv_loaded,
+                    uo_ids,
+                });
                 if !map_name.is_empty() && !w.str_frame.is_empty() {
                     out.hook_triggers.push((
                         map_name,
@@ -359,9 +540,9 @@ fn collect_packet_side_effects(
                     out.mtcid = Some((map_name, map_file, tid, room));
                 }
             }
-            "uotls" => {
+            "uotls" | "ct" => {
                 if !map_name.is_empty() {
-                    if w.str_frame != prev_frame && !w.str_frame.is_empty() {
+                    if cmd == "uotls" && w.str_frame != prev_frame && !w.str_frame.is_empty() {
                         out.hook_triggers.push((
                             map_name.clone(),
                             HookTrigger::CellEnter {
@@ -376,6 +557,15 @@ fn collect_packet_side_effects(
                         .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
                         .unwrap_or(1);
                     if prev_hp > 0 && cur_hp <= 0 {
+                        let uid = if w.uid > 0 {
+                            w.uid
+                        } else {
+                            w.uo_tree
+                                .get(&w.me_key())
+                                .map(|leaf| inv_cat::val_i64(leaf.get("entID")))
+                                .unwrap_or(0)
+                        };
+                        out.player_died = Some((room, uid));
                         out.hook_triggers
                             .push((map_name, HookTrigger::PlayerDeath, room));
                     }
@@ -421,6 +611,34 @@ fn collect_packet_side_effects(
                 && tid > 0
             {
                 out.mtcid = Some((map_name, map_file, tid, room));
+            } else if cmd == "uotls" && !map_name.is_empty() {
+                if w.str_frame != prev_frame && !w.str_frame.is_empty() {
+                    out.hook_triggers.push((
+                        map_name.clone(),
+                        HookTrigger::CellEnter {
+                            cell: w.str_frame.clone(),
+                        },
+                        room,
+                    ));
+                }
+                let cur_hp = w
+                    .uo_tree
+                    .get(&w.me_key())
+                    .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
+                    .unwrap_or(1);
+                if prev_hp > 0 && cur_hp <= 0 {
+                    let uid = if w.uid > 0 {
+                        w.uid
+                    } else {
+                        w.uo_tree
+                            .get(&w.me_key())
+                            .map(|leaf| inv_cat::val_i64(leaf.get("entID")))
+                            .unwrap_or(0)
+                    };
+                    out.player_died = Some((room, uid));
+                    out.hook_triggers
+                        .push((map_name, HookTrigger::PlayerDeath, room));
+                }
             }
         }
         _ => {}
@@ -645,6 +863,7 @@ impl PacketSink for Arc<LiveDriver> {
                             w.bump_all_revs();
                         }
                         inner.emit_flash_events(&[WorldEvent::World]);
+                        inner.spawn_auto_attack_loop(generation);
                     }
                     // Already applied synchronously via `on_packet` hook before `Bot::on_socket`.
                     SessionEvent::Packet(_) | SessionEvent::SlowedDown(_) => {}

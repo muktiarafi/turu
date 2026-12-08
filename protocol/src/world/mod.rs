@@ -143,6 +143,7 @@ pub struct WorldState {
     pub last_skill_slot: Option<usize>,
     pub last_skill_prev_ts: Option<i64>,
     pub last_class_name: String,
+    pub auto_attacking: bool,
 
     // Dual auras: raw (`leaf.auras`) and AQW 5.0 HUD (`leaf.hudAuras`)
     pub player_auras: BTreeMap<String, Vec<Value>>,
@@ -260,6 +261,7 @@ impl WorldState {
             last_skill_slot: None,
             last_skill_prev_ts: None,
             last_class_name: String::new(),
+            auto_attacking: false,
             player_auras: BTreeMap::new(),
             mon_auras: BTreeMap::new(),
             player_hud_auras: BTreeMap::new(),
@@ -327,6 +329,7 @@ impl WorldState {
     pub fn on_disconnected(&mut self, reason: &str) -> Vec<WorldEvent> {
         let was_connected = self.connected;
         self.connected = false;
+        self.auto_attacking = false;
         self.art_loaded = false;
         self.map_load_in_progress = false;
         self.str_map_name.clear();
@@ -411,6 +414,9 @@ impl WorldState {
         match cmd {
             "moveToCell" => {
                 if let Some(&cell) = args.first() {
+                    if !self.str_frame.eq_ignore_ascii_case(cell) {
+                        self.auto_attacking = false;
+                    }
                     self.str_frame = cell.to_owned();
                     self.str_pad = args.get(1).copied().unwrap_or("Spawn").to_owned();
                     self.update_my_leaf_cell();
@@ -699,7 +705,12 @@ impl WorldState {
         let mut events = Vec::new();
         match cmd {
             Some("moveToArea") => {
-                if let Some(r) = room.or_else(|| data.get("areaId").and_then(Value::as_i64)) {
+                // AQW sends `"r": -1` in the outer JSON envelope and the real room ID in `areaId`.
+                let area_id = val_i64(data.get("areaId"));
+                if let Some(r) = (area_id > 0)
+                    .then_some(area_id)
+                    .or_else(|| room.filter(|&id| id > 0))
+                {
                     self.cur_room = r;
                     self.area_id = r;
                 }
@@ -713,6 +724,7 @@ impl WorldState {
                 self.conn_detail_text.clear();
                 self.target_mon_map_id = None;
                 self.target_player_uid = None;
+                self.auto_attacking = false;
                 self.uo_tree.clear();
                 self.avatars.clear();
                 self.player_auras.clear();
@@ -810,6 +822,46 @@ impl WorldState {
                 events.push(WorldEvent::MapLoaded);
                 events.push(WorldEvent::Loading);
             }
+            Some("uotls") => {
+                let unm = val_str(data.get("unm"));
+                if !unm.is_empty()
+                    && let Some(patch) = data.get("o").and_then(Value::as_object)
+                {
+                    let key = unm.to_lowercase();
+                    let is_me = key == self.me_key();
+                    let old_cell = self.str_frame.clone();
+                    let entry = self.uo_tree.entry(key).or_insert_with(|| json!({}));
+                    if let Some(obj) = entry.as_object_mut() {
+                        for (k, v) in patch {
+                            if !v.is_null() {
+                                obj.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                    if is_me {
+                        if let Some(lvl) = patch.get("intLevel") {
+                            self.my_obj_data.insert("intLevel".into(), lvl.clone());
+                        }
+                        if let Some(f) = patch.get("strFrame").and_then(Value::as_str) {
+                            self.str_frame = f.to_owned();
+                        }
+                        if let Some(p) = patch.get("strPad").and_then(Value::as_str) {
+                            self.str_pad = p.to_owned();
+                        }
+                        if self.str_frame != old_cell {
+                            events.push(WorldEvent::CellChanged);
+                        }
+                    }
+                }
+            }
+            Some("mtls") => {
+                let mon_map_id = val_i64(data.get("id"));
+                if mon_map_id > 0
+                    && let Some(patch) = data.get("o").and_then(Value::as_object)
+                {
+                    self.apply_mon_leaf_update(mon_map_id, patch);
+                }
+            }
             Some("initUserData") => {
                 let uid = val_i64(data.get("uid"));
                 if let Some(obj) = data.get("data").and_then(Value::as_object) {
@@ -867,6 +919,54 @@ impl WorldState {
                     }
                 }
             }
+            Some("loadFactions") => {
+                if let Some(factions) = data.get("factions").and_then(Value::as_array) {
+                    self.factions = factions.clone();
+                    for f in &mut self.factions {
+                        inv_cat::init_faction(f);
+                    }
+                }
+            }
+            Some("addFaction") => {
+                if let Some(mut f) = data.get("faction").cloned() {
+                    inv_cat::init_faction(&mut f);
+                    let fid = val_i64(f.get("FactionID"));
+                    if fid > 0
+                        && let Some(existing) = self
+                            .factions
+                            .iter_mut()
+                            .find(|e| val_i64(e.get("FactionID")) == fid)
+                    {
+                        *existing = f;
+                    } else {
+                        self.factions.push(f);
+                    }
+                }
+            }
+            Some("seia") => {
+                if val_i64(data.get("iRes")) == 1
+                    && let Some(patch) = data.get("o").and_then(Value::as_object)
+                {
+                    if self.active_skills.len() < 6 {
+                        self.active_skills.resize(6, Value::Null);
+                    }
+                    if !self.active_skills[5].is_object() {
+                        self.active_skills[5] = json!({ "ref": "i1", "ts": 0, "isOK": true });
+                    }
+                    if let Some(obj) = self.active_skills[5].as_object_mut() {
+                        obj.remove("tgtMax");
+                        obj.remove("tgtMin");
+                        obj.remove("auras");
+                        obj.insert("ts".into(), json!(0));
+                        obj.insert("isOK".into(), json!(true));
+                        for (k, v) in patch {
+                            if !matches!(k.as_str(), "nam" | "ref" | "desc" | "typ") {
+                                obj.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+            }
             Some("sAct") => {
                 if let Some(acts) = data.get("actions") {
                     self.apply_sact(acts);
@@ -886,6 +986,9 @@ impl WorldState {
                 }
                 if let Some(factions) = data.get("factions").and_then(Value::as_array) {
                     self.factions = factions.clone();
+                    for f in &mut self.factions {
+                        inv_cat::init_faction(f);
+                    }
                 }
                 if let Some(ms) = data.get("iMiscSlots") {
                     let v = val_i64(Some(ms));
@@ -982,23 +1085,22 @@ impl WorldState {
             Some("updateQuest") => {
                 let slot = val_i64(data.get("iIndex"));
                 let value = val_i64(data.get("iValue"));
-                if slot >= 0 && (0..36).contains(&value) {
+                if let Some((key, idx)) = quest_string_key_and_offset(slot)
+                    && (0..36).contains(&value)
+                {
                     let ch = if value < 10 {
                         (b'0' + value as u8) as char
                     } else {
                         (b'a' + (value - 10) as u8) as char
                     };
                     let mut chars: Vec<char> =
-                        val_str(self.my_obj_data.get("strQuests")).chars().collect();
-                    let idx = slot as usize;
+                        val_str(self.my_obj_data.get(&key)).chars().collect();
                     if chars.len() <= idx {
                         chars.resize(idx + 1, '0');
                     }
                     chars[idx] = ch;
-                    self.my_obj_data.insert(
-                        "strQuests".into(),
-                        Value::String(chars.into_iter().collect()),
-                    );
+                    self.my_obj_data
+                        .insert(key, Value::String(chars.into_iter().collect()));
                 }
             }
             Some("dropItem") => {
@@ -1042,6 +1144,58 @@ impl WorldState {
                 self.rev_items += 1;
                 self.rev_temp += 1;
                 self.rev_quests += 1;
+            }
+            Some("enhanceItemShop") | Some("enhanceItemLocal") => {
+                let ok = data
+                    .get("bSuccess")
+                    .or_else(|| data.get("bitSuccess"))
+                    .is_none_or(|v| val_i64(Some(v)) != 0);
+                if ok {
+                    let target_id = val_i64(data.get("ItemID"));
+                    let enh = data.get("enh").unwrap_or(data);
+                    if target_id > 0
+                        && let Some(item) = self
+                            .items
+                            .iter_mut()
+                            .find(|i| val_i64(i.get("ItemID")) == target_id)
+                        && let Some(obj) = item.as_object_mut()
+                    {
+                        let enh_id = val_i64(enh.get("EnhID").or_else(|| enh.get("ItemID")));
+                        if enh_id > 0 {
+                            obj.insert("EnhID".into(), json!(enh_id));
+                        }
+                        if let Some(lvl) = enh.get("EnhLvl").or_else(|| enh.get("iLvl")) {
+                            obj.insert("EnhLvl".into(), json!(val_i64(Some(lvl))));
+                        }
+                        if let Some(pat) = enh.get("EnhPatternID").or_else(|| enh.get("PatternID"))
+                        {
+                            obj.insert("EnhPatternID".into(), json!(val_i64(Some(pat))));
+                        }
+                        if let Some(dps) = enh.get("EnhDPS").or_else(|| enh.get("iDPS")) {
+                            obj.insert("EnhDPS".into(), json!(val_i64(Some(dps))));
+                        }
+                        if let Some(rty) = enh.get("EnhRty").or_else(|| enh.get("iRty")) {
+                            obj.insert("EnhRty".into(), json!(val_i64(Some(rty))));
+                        }
+                        let proc_id = val_i64(enh.get("ProcID"));
+                        obj.insert("ProcID".into(), json!(proc_id));
+                        if let Some(meta) = enh.get("sMeta").and_then(Value::as_str) {
+                            obj.insert("sMeta".into(), Value::String(meta.to_owned()));
+                        }
+                        self.rev_items += 1;
+                    }
+                    let cost = val_i64(data.get("iCost"));
+                    if cost > 0 {
+                        let key = if val_i64(data.get("bCoins")) != 0 {
+                            "intCoins"
+                        } else {
+                            "intGold"
+                        };
+                        let cur = val_i64(self.my_obj_data.get(key));
+                        self.my_obj_data
+                            .insert(key.into(), json!((cur - cost).max(0)));
+                    }
+                }
             }
             Some("buyItem") => {
                 if val_i64(data.get("bitSuccess")) == 1 {
@@ -1303,6 +1457,20 @@ impl WorldState {
                         .insert("iRank".into(), json!(inv_cat::rank_from_points(next)));
                     self.rev_items += 1;
                 }
+                let fid = val_i64(data.get("FactionID"));
+                let add_rep = val_i64(data.get("iRep"));
+                if fid > 0 && add_rep != 0 {
+                    for f in &mut self.factions {
+                        if val_i64(f.get("FactionID")) == fid {
+                            if let Some(obj) = f.as_object_mut() {
+                                let next = val_i64(obj.get("iRep")) + add_rep;
+                                obj.insert("iRep".into(), json!(next));
+                            }
+                            inv_cat::init_faction(f);
+                            break;
+                        }
+                    }
+                }
             }
             Some("levelUp") => {
                 if let Some(lvl) = data.get("intLevel") {
@@ -1406,6 +1574,12 @@ impl WorldState {
                 if let Some(obj) = next.as_object_mut() {
                     obj.insert("ts".into(), json!(prev_ts));
                     obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
+                    if slot == 5
+                        && !obj.contains_key("sArg1")
+                        && let Some(arg1) = prev.get("sArg1")
+                    {
+                        obj.insert("sArg1".into(), arg1.clone());
+                    }
                 }
                 self.active_skills[slot] = next;
             }
@@ -1624,6 +1798,11 @@ impl WorldState {
         }
         if dead && self.target_mon_map_id == Some(mon_map_id) {
             self.target_mon_map_id = None;
+            self.auto_attacking = false;
+        }
+        if matches!(patch.get("intState").map(|v| val_i64(Some(v))), Some(0 | 1)) {
+            self.mon_auras.remove(&mon_map_id);
+            self.mon_hud_auras.remove(&mon_map_id);
         }
     }
 
@@ -1762,15 +1941,21 @@ impl WorldState {
     }
 
     fn skill_time_ready(&self, skill: &Value, now_ms: i64) -> bool {
-        if now_ms - self.gcd_ts < self.gcd_ms {
-            return false;
+        let is_auto = val_str(skill.get("ref")) == "aa"
+            || skill.get("auto").and_then(Value::as_bool) == Some(true);
+        let haste = self.haste_multiplier();
+        if !is_auto {
+            let eff_gcd = ((self.gcd_ms as f64) * haste).round() as i64;
+            if now_ms - self.gcd_ts < eff_gcd {
+                return false;
+            }
         }
         let base_cd = skill
             .get("OldCD")
             .or_else(|| skill.get("cd"))
             .map(|v| val_i64(Some(v)))
             .unwrap_or(0);
-        let eff_cd = ((base_cd as f64) * self.haste_multiplier()).round() as i64;
+        let eff_cd = ((base_cd as f64) * haste).round() as i64;
         let ts = val_i64(skill.get("ts"));
         now_ms - ts >= eff_cd
     }
@@ -1781,38 +1966,124 @@ impl WorldState {
             return None;
         }
         let tgt = val_str(self.active_skills[slot].get("tgt"));
-        let target_spec = match tgt {
-            "s" => format!("p:{}", self.uid),
-            "f" => format!("p:{}", self.target_player_uid.unwrap_or(self.uid)),
-            _ => {
-                if let Some(mid) = self.target_mon_map_id {
-                    format!("m:{mid}")
-                } else {
-                    let uid = self.target_player_uid?;
-                    format!("p:{uid}")
-                }
-            }
-        };
         let skill_ref = val_str(self.active_skills[slot].get("ref")).to_owned();
         if skill_ref.is_empty() {
             return None;
         }
+        let tgt_max = val_i64(self.active_skills[slot].get("tgtMax"));
+        let spec = match tgt {
+            "s" => format!("{skill_ref}>p:{}", self.uid),
+            "f" => {
+                // Friendly skills hit up to `tgtMax` alive players in the same cell, preferring
+                // any explicitly targeted friendly player (if alive & in cell) and self.
+                let max_targets = if tgt_max > 0 { tgt_max as usize } else { 6 };
+                let mut uids = Vec::with_capacity(max_targets);
+                if let Some(tp) = self.target_player_uid
+                    && tp > 0
+                {
+                    let tp_valid = self.uo_tree.values().any(|leaf| {
+                        val_i64(leaf.get("entID")) == tp
+                            && val_str(leaf.get("strFrame")).eq_ignore_ascii_case(&self.str_frame)
+                            && val_i64(leaf.get("intState")) != 0
+                    });
+                    if tp_valid {
+                        uids.push(tp);
+                    }
+                }
+                if self.uid > 0 && uids.len() < max_targets && !uids.contains(&self.uid) {
+                    uids.push(self.uid);
+                }
+                if max_targets > uids.len() {
+                    for leaf in self.uo_tree.values() {
+                        if uids.len() >= max_targets {
+                            break;
+                        }
+                        let id = val_i64(leaf.get("entID"));
+                        let same_cell =
+                            val_str(leaf.get("strFrame")).eq_ignore_ascii_case(&self.str_frame);
+                        let alive = val_i64(leaf.get("intState")) != 0;
+                        if id > 0 && same_cell && alive && !uids.contains(&id) {
+                            uids.push(id);
+                        }
+                    }
+                }
+                if uids.is_empty() {
+                    return None;
+                }
+                uids.into_iter()
+                    .map(|id| format!("{skill_ref}>p:{id}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
+            _ => {
+                let max_targets = tgt_max.max(1) as usize;
+                if let Some(mid) = self.target_mon_map_id {
+                    let mut mids = vec![mid];
+                    if max_targets > 1 {
+                        for m in &self.monsters {
+                            if mids.len() >= max_targets {
+                                break;
+                            }
+                            let id = val_i64(m.get("MonMapID"));
+                            if id <= 0 || mids.contains(&id) {
+                                continue;
+                            }
+                            if !val_str(m.get("strFrame")).eq_ignore_ascii_case(&self.str_frame) {
+                                continue;
+                            }
+                            let alive = self.mon_tree.get(&id).is_none_or(|leaf| {
+                                val_i64(leaf.get("intState")) != 0 && val_i64(leaf.get("intHP")) > 0
+                            });
+                            if alive {
+                                mids.push(id);
+                            }
+                        }
+                    }
+                    mids.into_iter()
+                        .map(|id| format!("{skill_ref}>m:{id}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                } else {
+                    let uid = self.target_player_uid?;
+                    format!("{skill_ref}>p:{uid}")
+                }
+            }
+        };
+        if slot <= 4 && !matches!(tgt, "s" | "f") {
+            self.auto_attacking = true;
+        }
+        let is_auto = skill_ref == "aa"
+            || self.active_skills[slot]
+                .get("auto")
+                .and_then(Value::as_bool)
+                == Some(true);
         let prev_ts = val_i64(self.active_skills[slot].get("ts"));
         if let Some(obj) = self.active_skills[slot].as_object_mut() {
             obj.insert("ts".into(), json!(now_ms));
             obj.remove("OldCD");
         }
-        self.gcd_ts = now_ms;
+        if !is_auto {
+            self.gcd_ts = now_ms;
+        }
         self.last_skill_slot = Some(slot);
         self.last_skill_prev_ts = Some(prev_ts);
-        self.action_id += 1;
+        self.action_id = if self.action_id >= 250 {
+            1
+        } else {
+            self.action_id + 1
+        };
         let act_s = self.action_id.to_string();
-        let spec = format!("{skill_ref}>{target_spec}");
-        Some(wire::xt(
-            "gar",
-            &[act_s.as_str(), spec.as_str(), "wvz"],
-            self.cur_room,
-        ))
+        if skill_ref == "i1" {
+            let s_arg1 = val_str(self.active_skills[slot].get("sArg1")).to_owned();
+            if !s_arg1.is_empty() {
+                return Some(wire::xt(
+                    "gar",
+                    &[act_s.as_str(), spec.as_str(), s_arg1.as_str(), "wvz"],
+                    1,
+                ));
+            }
+        }
+        Some(wire::xt("gar", &[act_s.as_str(), spec.as_str(), "wvz"], 1))
     }
 
     /// Refunds the most recent skill cooldown when the server replies `"Please slow down"`.
@@ -1889,6 +2160,23 @@ impl WorldState {
             .unwrap_or_else(|| json!({}))
     }
 
+    /// Periodic client auto-attack tick (`aa`, slot 0) while `auto_attacking` and targeting a
+    /// live enemy, matching AQW's client-side auto-attack timer.
+    pub fn tick_auto_attack(&mut self, now_ms: i64) -> Option<String> {
+        if !self.connected || !self.auto_attacking {
+            return None;
+        }
+        let alive = self
+            .uo_tree
+            .get(&self.me_key())
+            .is_none_or(|l| val_i64(l.get("intHP")) > 0 && val_i64(l.get("intState")) != 0);
+        if !alive || !self.has_live_target() {
+            self.auto_attacking = false;
+            return None;
+        }
+        self.use_skill(0, now_ms)
+    }
+
     /// Selects best matching monster in current cell: alive first, lowest HP, lowest `MonMapID`.
     pub fn attack_monster<F: Fn(&Value) -> bool>(&mut self, matcher: F) -> bool {
         let mut candidates: Vec<(bool, i64, i64)> = self
@@ -1912,6 +2200,7 @@ impl WorldState {
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         self.target_mon_map_id = Some(candidates[0].2);
         self.target_player_uid = None;
+        self.auto_attacking = candidates[0].0;
         true
     }
 
@@ -1929,6 +2218,7 @@ impl WorldState {
         }
         self.target_player_uid = Some(uid);
         self.target_mon_map_id = None;
+        self.auto_attacking = true;
         true
     }
 
@@ -1993,8 +2283,11 @@ impl WorldState {
     }
 
     pub fn get_quest_value(&self, slot: i64) -> i64 {
-        let str_quests = val_str(self.my_obj_data.get("strQuests"));
-        inv_cat::quest_value(str_quests, slot)
+        let Some((key, offset)) = quest_string_key_and_offset(slot) else {
+            return 0;
+        };
+        let str_quests = val_str(self.my_obj_data.get(&key));
+        inv_cat::quest_value(str_quests, offset as i64)
     }
 
     /// Computes `world.maximumQuestTurnIns(questId)` from `questTree[id].turnin` against bags.
@@ -2176,4 +2469,20 @@ fn parse_scalar(v: &str) -> Value {
         return Value::Number(n);
     }
     Value::String(v.to_owned())
+}
+
+/// Maps a quest slot index to its `myAvatar.objData` string key (`strQuests`, `strQuests2`, ...)
+/// and 0..100 character offset (100 slots per string, matching AQW `World.getQuestValue`).
+fn quest_string_key_and_offset(slot: i64) -> Option<(String, usize)> {
+    if slot < 0 {
+        return None;
+    }
+    let chunk = slot / 100;
+    let offset = (slot % 100) as usize;
+    let key = if chunk == 0 {
+        "strQuests".to_owned()
+    } else {
+        format!("strQuests{}", chunk + 1)
+    };
+    Some((key, offset))
 }

@@ -868,12 +868,35 @@ fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], from_network: bool) 
         Packet::Json {
             cmd: Some(cmd),
             room,
+            data,
             ..
         } => {
-            if cmd == "moveToArea"
-                && let Some(r) = room
+            if cmd == "moveToArea" {
+                let area_id = data
+                    .get("areaId")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    })
+                    .filter(|&id| id > 0)
+                    .or_else(|| (*room).filter(|&id| id > 0));
+                if let Some(r) = area_id {
+                    state.cur_room = r;
+                }
+            } else if cmd == "uotls"
+                && data
+                    .get("unm")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|u| u.eq_ignore_ascii_case(&state.config.username))
+                && let Some(afk) = data
+                    .get("o")
+                    .and_then(|o| o.get("afk"))
+                    .and_then(serde_json::Value::as_bool)
             {
-                state.cur_room = *r;
+                state.is_afk = afk;
+                if from_network && afk {
+                    state.maybe_postpone_afk(now);
+                }
             }
             FrameAction::Continue
         }

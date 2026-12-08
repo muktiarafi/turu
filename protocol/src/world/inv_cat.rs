@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// Item ID whose stack is kept at 0 instead of freeing a slot (AQW 5.0 `InvCat.KEPT_AT_ZERO`).
 pub const KEPT_AT_ZERO: i64 = 45739;
 
-const MISC_TYPES: &[&str] = &["Item", "Note", "Quest Item", "Resource"];
+pub const MISC_TYPES: &[&str] = &["Item", "Note", "Quest Item", "Resource"];
 const HOUSE_TYPES: &[&str] = &["House", "Wall Item", "Floor Item", "Guild"];
 
 /// The four AQW 5.0 inventory pools.
@@ -297,8 +297,7 @@ pub fn quest_value(str_quests: &str, slot: i64) -> i64 {
 }
 
 /// AQW `Game.initArrRep`: cumulative points needed for ranks 1..=10.
-pub fn rank_from_points(points: i64) -> i64 {
-    let p = points.max(0);
+pub fn rank_thresholds() -> [i64; 10] {
     let mut thresholds = [0i64; 10];
     for i in 1..10 {
         let step = ((i as i64) + 1).pow(3) * 100;
@@ -308,6 +307,13 @@ pub fn rank_from_points(points: i64) -> i64 {
             step + 100
         };
     }
+    thresholds
+}
+
+/// AQW `Game.initArrRep`: rank (1..=10) for cumulative reputation/class points.
+pub fn rank_from_points(points: i64) -> i64 {
+    let p = points.max(0);
+    let thresholds = rank_thresholds();
     let mut rank = 1i64;
     for &t in &thresholds[1..] {
         if p < t {
@@ -316,6 +322,26 @@ pub fn rank_from_points(points: i64) -> i64 {
         rank += 1;
     }
     rank
+}
+
+/// Computes `iRank`, `iRepToRank`, and `iSpillRep` from `iRep` (AQW `Avatar.initFaction`).
+pub fn init_faction(f: &mut Value) {
+    if let Some(obj) = f.as_object_mut() {
+        let rep = val_i64(obj.get("iRep")).max(0);
+        let thresholds = rank_thresholds();
+        let rank = rank_from_points(rep);
+        let idx = (rank.clamp(1, 10) - 1) as usize;
+        let rep_to_rank = if rank < 10 {
+            thresholds[idx + 1] - thresholds[idx]
+        } else {
+            0
+        };
+        let spill_rep = rep - thresholds[idx];
+        obj.insert("iRep".into(), serde_json::json!(rep));
+        obj.insert("iRank".into(), serde_json::json!(rank));
+        obj.insert("iRepToRank".into(), serde_json::json!(rep_to_rank));
+        obj.insert("iSpillRep".into(), serde_json::json!(spill_rep));
+    }
 }
 
 #[cfg(test)]

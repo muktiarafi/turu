@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use turu_bot::host::{FlashArg, FlashHost};
 use turu_bot::tape::{self, Line};
-use turu_protocol::ManualClock;
 use turu_protocol::bridge::{CALLBACKS, ProtocolHost, RecordingSink};
 use turu_protocol::wire;
+use turu_protocol::{Clock, ManualClock};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -183,7 +183,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%7%1%a1>m:1%wvz%")
+        Some("%xt%zm%gar%1%1%a1>m:1%wvz%")
     );
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
@@ -195,7 +195,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%7%2%i1>m:1%wvz%")
+        Some("%xt%zm%gar%1%2%i1>m:1%wvz%")
     );
 
     // Advance past Focus & Feeding duration (10 s + 2 s grace) -> Focus expires and re-applying
@@ -243,7 +243,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%7%3%a1>p:42%wvz%")
+        Some("%xt%zm%gar%1%3%a1>p:42%wvz%")
     );
 
     // Negative haste clamps down to -1.0 (2.0x CD), not -0.5.
@@ -623,5 +623,439 @@ fn tape_replay_parity_against_committed_tapes() {
         ratio >= 0.95,
         "tape parity too low: {total_matched}/{total_checked} ({:.1}%)",
         ratio * 100.0
+    );
+}
+
+#[test]
+fn live_protocol_fixes_parity() {
+    let clock = Arc::new(ManualClock::new(200_000));
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::with_clock(sink.clone(), clock.clone());
+
+    host.apply_packet(&wire::parse("%xt%loginResponse%-1%true%10%Questwalker%"));
+
+    // 1. moveToArea with outer envelope r: -1 must adopt data.areaId (4201).
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 4201,
+                    "areaName": "championdrakath-1001",
+                    "strMapName": "championdrakath",
+                    "strMapFileName": "championdrakath.swf",
+                    "monmap": [{"MonMapID": 1, "MonID": 99, "strFrame": "r2"}],
+                    "mondef": [{"MonID": 99, "strMonName": "Champion Drakath", "intLevel": 100, "intHP": 20_000_000, "intHPMax": 20_000_000}],
+                    "uoBranch": [
+                        {"entID": 10, "strUsername": "Questwalker", "intHP": 4000, "intHPMax": 4000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "r2", "strPad": "Left"},
+                        {"entID": 11, "strUsername": "AllyOne", "intHP": 4000, "intHPMax": 4000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "r2", "strPad": "Left"},
+                        {"entID": 12, "strUsername": "AllyTwo", "intHP": 0, "intHPMax": 4000, "intMP": 100, "intMPMax": 100, "intState": 0, "strFrame": "r2", "strPad": "Left"},
+                        {"entID": 13, "strUsername": "AllyThree", "intHP": 4000, "intHPMax": 4000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "Enter", "strPad": "Spawn"}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.curRoom".into()])
+            .unwrap(),
+        "4201"
+    );
+
+    // 2. JSON uotls updates uo_tree and strFrame/strPad.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "uotls",
+                    "unm": "Questwalker",
+                    "o": {"intHP": 3500, "intState": 1, "strFrame": "r2", "strPad": "Left"}
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.dataLeaf.intHP".into()]
+        )
+        .unwrap(),
+        "3500"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.strFrame".into()])
+            .unwrap(),
+        "\"r2\""
+    );
+
+    // 3. JSON mtls updates monster HP and clears stale auras on intState 0 or 1.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "ct",
+                    "m": {"1": {"intHP": 12_000_000, "intState": 2}},
+                    "a": [{"cmd": "aura+", "tInf": "m:1", "aura": {"nam": "Focus", "val": 1, "dur": 6}}]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("attackMonsterID", vec![1.into()]).unwrap(),
+        "true"
+    );
+    assert_eq!(
+        host.call("HasAnyActiveAura", vec!["Target".into(), "Focus".into()])
+            .unwrap(),
+        "true"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "mtls",
+                    "id": 1,
+                    "o": {"intHP": 20_000_000, "intState": 1}
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let target: Value =
+        serde_json::from_str(&host.call("getTargetMonster", vec![]).unwrap()).unwrap();
+    assert_eq!(target["intHP"], 20_000_000);
+    assert_eq!(
+        host.call("HasAnyActiveAura", vec!["Target".into(), "Focus".into()])
+            .unwrap(),
+        "false"
+    );
+
+    // 4. Friendly AoE skill expands to alive same-cell players up to tgtMax (Questwalker + AllyOne,
+    // excluding dead AllyTwo and other-cell AllyThree).
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": 4201, "o": {"cmd": "stu", "sta": {"$tha": 0.50}}}
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "sAct",
+                    "actions": {
+                        "active": [
+                            {"ref": "aa", "nam": "Auto Attack", "cd": 2000, "tgt": "h", "isOK": true},
+                            {"ref": "a1", "nam": "Party Heal", "cd": 4000, "tgt": "f", "tgtMax": 4, "isOK": true}
+                        ],
+                        "passive": []
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
+    assert_eq!(
+        sink.sent.lock().last().map(String::as_str),
+        Some("%xt%zm%gar%1%1%a1>p:10,a1>p:11%wvz%")
+    );
+
+    // 5. Auto-attack (slot 0) is exempt from GCD, while GCD itself scales by haste (750 ms at 50%).
+    assert_eq!(host.call("canUseSkill", vec![0.into()]).unwrap(), "true");
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+
+    // 6. Consumables: world.equipUseableItem sends geia, seia populates slot 5 with sArg1,
+    // and useSkill(5) includes sArg1 in gar.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "iMiscSlots": 20,
+                    "items": [
+                        {"ItemID": 1749, "sName": "Scroll of Enrage", "sType": "Item", "sES": "None", "sLink": "enrage", "sMeta": "123", "bEquip": 0, "iQty": 50, "iStk": 100}
+                    ],
+                    "hitems": [],
+                    "factions": [
+                        {"FactionID": 44, "sName": "SpellCrafting", "iRep": 25_000}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    // 7. Faction rank is computed from iRep (25,000 rep -> rank 5).
+    let factions: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.factions".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(factions[0]["iRank"], 5);
+
+    let mut item_arg = BTreeMap::new();
+    item_arg.insert("ItemID".into(), 1749.into());
+    item_arg.insert("sLink".into(), FlashArg::String("enrage".into()));
+    item_arg.insert("sMeta".into(), FlashArg::String("123".into()));
+    host.call(
+        "callGameFunction",
+        vec!["world.equipUseableItem".into(), FlashArg::Object(item_arg)],
+    )
+    .unwrap();
+    assert_eq!(
+        sink.sent.lock().last().map(String::as_str),
+        Some("%xt%zm%geia%4201%enrage%123%1749%")
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "seia",
+                    "iRes": 1,
+                    "o": {"ref": "i1", "nam": "Scroll of Enrage", "cd": 6000, "tgt": "h", "isOK": true}
+                }
+            }
+        })
+        .to_string(),
+    ));
+    // Haste-scaled GCD boundary: 1500 ms * 0.5 = 750 ms -> still on GCD at +700 ms, ready at +800 ms.
+    clock.advance(700);
+    assert_eq!(host.call("canUseSkill", vec![5.into()]).unwrap(), "false");
+    clock.advance(100);
+    assert_eq!(host.call("canUseSkill", vec![5.into()]).unwrap(), "true");
+    // Re-applying sAct with i1 must preserve sArg1 on slot 5.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "sAct",
+                    "actions": {
+                        "active": [
+                            {"ref": "aa", "nam": "Auto Attack", "cd": 2000, "tgt": "h", "isOK": true},
+                            {"ref": "a1", "nam": "Single Heal", "cd": 4000, "tgt": "f", "tgtMax": 1, "isOK": true},
+                            {"ref": "i1", "nam": "Scroll of Enrage", "cd": 6000, "tgt": "h", "isOK": true}
+                        ],
+                        "passive": []
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
+    assert_eq!(
+        sink.sent.lock().last().map(String::as_str),
+        Some("%xt%zm%gar%1%2%i1>m:1%1749%wvz%")
+    );
+
+    // Friendly tgtMax == 1 with explicit target_player_uid must emit at most 1 target.
+    clock.advance(4_000);
+    host.world().write().target_player_uid = Some(11);
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
+    assert_eq!(
+        sink.sent.lock().last().map(String::as_str),
+        Some("%xt%zm%gar%1%3%a1>p:11%wvz%")
+    );
+
+    // addFaction updates existing FactionID instead of duplicating.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "addFaction",
+                    "faction": {"FactionID": 44, "sName": "SpellCrafting", "iRep": 302_500}
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let factions2: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.factions".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(factions2.as_array().unwrap().len(), 1);
+    assert_eq!(factions2[0]["iRank"], 10);
+
+    // 8. world.showQuests splits CSV quest IDs into getQuests args.
+    host.call(
+        "callGameFunction",
+        vec!["world.showQuests".into(), "8297,8298".into(), "q".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        sink.sent.lock().last().map(String::as_str),
+        Some("%xt%zm%getQuests%4201%8297%8298%")
+    );
+
+    // 9. loaderInfo.applicationDomain.getDefinition("InvCat") exposes MISC_SLOTS and MISC_TYPES.
+    let inv_cat: Value = serde_json::from_str(
+        &host
+            .call(
+                "callGameFunction",
+                vec![
+                    "loaderInfo.applicationDomain.getDefinition".into(),
+                    "InvCat".into(),
+                ],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv_cat["MISC_SLOTS"], 20);
+    assert!(
+        inv_cat["MISC_TYPES"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "Note")
+    );
+
+    // 10. world.getQuestValue and updateQuest span strQuests, strQuests2, ..., strQuestsN (100 slots each).
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 10,
+                    "data": {"strUsername": "Questwalker", "strQuests": "005", "strQuests2": "0a", "strQuests3": "00z"}
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getQuestValue".into(), 2.into()]
+        )
+        .unwrap(),
+        "5"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getQuestValue".into(), 101.into()]
+        )
+        .unwrap(),
+        "10"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getQuestValue".into(), 202.into()]
+        )
+        .unwrap(),
+        "35"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": 4201, "o": {"cmd": "updateQuest", "iIndex": 150, "iValue": 12}}
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getQuestValue".into(), 150.into()]
+        )
+        .unwrap(),
+        "12"
+    );
+
+    // 11. enhanceItemShop updates EnhID/EnhLvl/EnhPatternID/ProcID on the target item.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "enhanceItemShop",
+                    "bSuccess": 1,
+                    "ItemID": 1749,
+                    "iCost": 5000,
+                    "enh": {
+                        "ItemID": 29112,
+                        "EnhPatternID": 9,
+                        "iLvl": 100,
+                        "iDPS": 100,
+                        "iRty": 10,
+                        "ProcID": 3
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let items: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let enhanced = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["ItemID"] == 1749)
+        .unwrap();
+    assert_eq!(enhanced["EnhID"], 29112);
+    assert_eq!(enhanced["EnhLvl"], 100);
+    assert_eq!(enhanced["EnhPatternID"], 9);
+    assert_eq!(enhanced["ProcID"], 3);
+
+    // 12. Client auto-attack loop (`tick_auto_attack`) casts `aa` on haste-scaled CD and stops on
+    // `world.cancelAutoAttack`.
+    assert_eq!(
+        host.call("attackMonsterID", vec![1.into()]).unwrap(),
+        "true"
+    );
+    let aa1 = host.world().write().tick_auto_attack(clock.now_ms());
+    assert_eq!(aa1.as_deref(), Some("%xt%zm%gar%1%4%aa>m:1%wvz%"));
+    // Still on 1000 ms haste-scaled CD (2000 * 0.5).
+    clock.advance(500);
+    assert_eq!(host.world().write().tick_auto_attack(clock.now_ms()), None);
+    clock.advance(600);
+    let aa2 = host.world().write().tick_auto_attack(clock.now_ms());
+    assert_eq!(aa2.as_deref(), Some("%xt%zm%gar%1%5%aa>m:1%wvz%"));
+    // world.cancelAutoAttack stops further auto-attacks until a hostile class skill resumes them.
+    host.call("callGameFunction", vec!["world.cancelAutoAttack".into()])
+        .unwrap();
+    clock.advance(2_000);
+    assert_eq!(host.world().write().tick_auto_attack(clock.now_ms()), None);
+    // Casting a hostile class skill (`aa`, slot 0) re-enables auto-attacking.
+    assert_eq!(host.call("useSkill", vec![0.into()]).unwrap(), "true");
+    clock.advance(1_100);
+    assert!(
+        host.world()
+            .write()
+            .tick_auto_attack(clock.now_ms())
+            .is_some()
     );
 }

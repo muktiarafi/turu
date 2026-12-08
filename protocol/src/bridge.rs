@@ -300,6 +300,18 @@ impl ProtocolHost {
                 let has = matches!(name.as_str(), "InvCat" | "liteAssets.draw.FavStore");
                 return has.to_string();
             }
+            "loaderInfo.applicationDomain.getDefinition" => {
+                let name = arg_str(args, 0);
+                if name == "InvCat" {
+                    let misc_slots = self.world.read().misc_slots;
+                    return json!({
+                        "MISC_SLOTS": misc_slots,
+                        "MISC_TYPES": inv_cat::MISC_TYPES,
+                    })
+                    .to_string();
+                }
+                return "null".into();
+            }
             "sfc.sendString" | "sfc.sendJson" => {
                 let pkt = arg_str(args, 0);
                 if !pkt.is_empty() {
@@ -354,18 +366,44 @@ impl ProtocolHost {
                 let mut w = self.world.write();
                 w.target_mon_map_id = None;
                 w.target_player_uid = None;
+                w.auto_attacking = false;
+                return "null".into();
+            }
+            "world.cancelAutoAttack" => {
+                self.world.write().auto_attacking = false;
                 return "null".into();
             }
             "world.exitCombat" => {
                 let mut w = self.world.write();
                 w.target_mon_map_id = None;
                 w.target_player_uid = None;
+                w.auto_attacking = false;
                 let room = w.cur_room;
                 let cell = w.str_frame.clone();
                 let pad = w.str_pad.clone();
                 drop(w);
                 let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
                 self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.showQuests" => {
+                let raw = arg_str(args, 0);
+                let ids: Vec<String> = raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| s.parse::<i64>().is_ok_and(|id| id > 0))
+                    .map(str::to_owned)
+                    .collect();
+                if !ids.is_empty() {
+                    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    let pkt = {
+                        let mut w = self.world.write();
+                        let pkt = wire::xt("getQuests", &refs, w.cur_room);
+                        w.on_outgoing(&pkt, now);
+                        pkt
+                    };
+                    self.sink.send_packet(pkt);
+                }
                 return "null".into();
             }
             "world.acceptQuest" => {
@@ -507,16 +545,63 @@ impl ProtocolHost {
                             if w.active_skills.len() < 6 {
                                 w.active_skills.resize(6, Value::Null);
                             }
+                            let arg_s_link = inv_cat::val_str(item.get("sLink")).to_owned();
+                            let arg_s_meta = inv_cat::val_str(item.get("sMeta")).to_owned();
                             let mut skill = item;
                             if let Some(obj) = skill.as_object_mut() {
+                                let name_lower = inv_cat::val_str(obj.get("sName")).to_lowercase();
+                                let default_tgt = if name_lower.contains("enrage") {
+                                    "h"
+                                } else {
+                                    "s"
+                                };
                                 obj.insert("ref".into(), Value::String("i1".into()));
+                                obj.insert("sArg1".into(), Value::String(item_id.to_string()));
+                                obj.entry("tgt".to_owned())
+                                    .or_insert_with(|| Value::String(default_tgt.into()));
                                 obj.entry("ts".to_owned()).or_insert_with(|| json!(0));
                                 obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
                                 obj.entry("cd".to_owned()).or_insert_with(|| json!(2000));
                             }
                             w.active_skills[5] = skill;
+                            // AQW's `World.equipUseableItem` marks the consumable `bEquip = 1`
+                            // locally and sends `%xt%zm%geia%<room>%<sLink>%<sMeta>%<ItemID>%`
+                            // to bind it to action slot `i1`.
+                            let mut s_link = String::new();
+                            let mut s_meta = String::new();
+                            for it in &mut w.items {
+                                let id = inv_cat::val_i64(it.get("ItemID"));
+                                if let Some(obj) = it.as_object_mut() {
+                                    let is_usable = inv_cat::val_str(obj.get("sType"))
+                                        .eq_ignore_ascii_case("Item")
+                                        && !inv_cat::val_str(obj.get("sLink"))
+                                            .eq_ignore_ascii_case("none");
+                                    if id == item_id {
+                                        obj.insert("bEquip".into(), json!(1));
+                                        s_link = inv_cat::val_str(obj.get("sLink")).to_owned();
+                                        s_meta = inv_cat::val_str(obj.get("sMeta")).to_owned();
+                                    } else if is_usable && inv_cat::val_i64(obj.get("bEquip")) != 0
+                                    {
+                                        obj.insert("bEquip".into(), json!(0));
+                                    }
+                                }
+                            }
+                            if s_link.is_empty() {
+                                s_link = arg_s_link;
+                                s_meta = arg_s_meta;
+                            }
+                            w.rev_items += 1;
                             let id_s = item_id.to_string();
-                            let pkt = wire::xt("equipItem", &[id_s.as_str()], w.cur_room);
+                            let pkt = if !s_link.is_empty() && !s_link.eq_ignore_ascii_case("none")
+                            {
+                                wire::xt(
+                                    "geia",
+                                    &[s_link.as_str(), s_meta.as_str(), id_s.as_str()],
+                                    w.cur_room,
+                                )
+                            } else {
+                                wire::xt("equipItem", &[id_s.as_str()], w.cur_room)
+                            };
                             w.on_outgoing(&pkt, now);
                             pkt
                         };
@@ -611,7 +696,6 @@ impl ProtocolHost {
             }
             // Visual-only game functions (Cosmetics, Butler antilag, UI helpers): clean no-ops.
             "world.approachTarget"
-            | "world.cancelAutoAttack"
             | "world.myAvatar.unloadMovieAtES"
             | "world.destroyPet"
             | "world.destroyPetMC"
