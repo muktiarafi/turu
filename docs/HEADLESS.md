@@ -31,6 +31,33 @@ It logs in once the game has loaded, then starts the script; the log goes to the
 Ctrl+C stops the script, logs out and quits. `--server` is also where relogins go for this run: pick a quiet server, so a
 relogin finds room (without it, Twilly).
 
+### Backends: `ruffle` (default) vs `protocol` (`turu-headless`)
+
+`--headless` supports two host backends:
+
+| | `ruffle` (default) | `protocol` (`--backend=protocol` / `turu-headless`) |
+|---|---|---|
+| **How it runs** | Ruffle AVM2 VM + null renderer at 2 FPS | Native Rust AQW wire-protocol client (`turu_protocol`), no Flash/Ruffle |
+| **Runtime libs (Linux)** | `libasound2`, `libudev1`, `libssl3`, `libfontconfig1`, `libfreetype6` | `libssl3`, `ca-certificates` only |
+| **Typical RSS / account** | ~250–450 MB | ~15–40 MB (target; measure on your workload with `TURU_PERF_LOG`) |
+| **Docker build target** | Default (`docker build -t turu .`) | Slim (`docker build --target protocol -t turu-headless .`) |
+| **When to use** | Default; full ActionScript fidelity for custom map SWF scripts | High-density VPS/Docker farms, low-RAM servers, faster builds |
+
+You can switch backends either on the main binary or by running the standalone `turu-headless` binary (which links no Ruffle, GPU, audio, or font libraries at all):
+
+```bash
+# Using the main binary with the wire-protocol backend:
+/opt/turu/turu --headless --backend=protocol --user YourName --server Twig --run-script farm/GoldFarm
+
+# Or using the standalone slim binary (no Ruffle/audio/font deps):
+/opt/turu/turu-headless --user YourName --server Twig --run-script farm/GoldFarm
+
+# Or building the slim Docker image:
+docker build --target protocol -t turu-headless .
+```
+
+All flags (`--user`, `--server`, `--run-script`, `--run-playlist`, `--api`, `--monitor`, `--report-to`, `--record-tape`, `--exit-on-script-stop`), Butler, and `turu-mcp` work the same on both backends. Maps that rely on custom ActionScript hooks can be extended in `<data>/map-hooks.json`. Note that `turu-headless` (and the slim `protocol` Docker image) refuses in-place `POST /update` — update by rebuilding or replacing the binary.
+
 Everything Turu keeps is in its data folder (or `TURU_DATA_DIR`): `~/.local/share/Turu` on
 Linux, `~/Library/Application Support/Turu` on macOS, `%APPDATA%\Turu` on Windows.
 
@@ -165,10 +192,11 @@ The first build takes a while (the `dist` profile, as the release packages, with
 ones reuse BuildKit's cargo cache. `--build-arg PROFILE=release` builds faster,
 `--build-arg TURU_VERSION=0.4.0` sets the version Turu reports and compares with its releases.
 
-`docker/entrypoint.sh` turns the env file into flags: `TURU_USER`, `TURU_SERVER`,
-`TURU_RUN_SCRIPT` / `TURU_LOAD_SCRIPT`, `TURU_RUN_PLAYLIST` / `TURU_LOAD_PLAYLIST`,
-`TURU_API` (the image sets `0.0.0.0:9091`; empty turns it off), `TURU_MONITOR`, `TURU_REPORT_TO`;
-`TURU_PASSWORD`, `TURU_API_TOKEN` and the other variables (Reference, below) are read as they are.
+`docker/entrypoint.sh` turns the env file into flags: `TURU_USER`, `TURU_SERVER`, `TURU_BACKEND`
+(`ruffle` or `protocol`), `TURU_RUN_SCRIPT` / `TURU_LOAD_SCRIPT`, `TURU_RUN_PLAYLIST` /
+`TURU_LOAD_PLAYLIST`, `TURU_API` (the image sets `0.0.0.0:9091`; empty turns it off),
+`TURU_MONITOR`, `TURU_REPORT_TO`; `TURU_PASSWORD`, `TURU_API_TOKEN` and the other variables
+(Reference, below) are read as they are.
 Arguments after the image name are added last, so they win:
 
 ```bash
@@ -490,6 +518,7 @@ program's folder (`/opt/turu` above is root's: `chown` it to that user, or updat
 | Flag | What |
 |---|---|
 | `--headless` | No window. |
+| `--backend=<ruffle\|protocol>` | Which `--headless` backend to run (`ruffle` default, or `protocol` for the Flashless wire-protocol host). |
 | `--user <name>`, `--password <password>` | Log in once the game has loaded (password better in `TURU_PASSWORD`). |
 | `--server <name>` | The server to log in on (default Twilly), and the one relogins go back to for this run (Relogin Server; not saved). |
 | `--run-script <path>` / `--load-script <path>` | Start the script after the login, once the player has loaded (up to 20 s) / only load it. |

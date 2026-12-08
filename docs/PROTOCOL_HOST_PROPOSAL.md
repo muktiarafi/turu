@@ -5,7 +5,8 @@ M0 done on branch `protocol-m0` (`1ad3fb125`, 2 review rounds to `VERDICT: CLEAN
 branch `protocol-m1` (`67a528029`, 2 review rounds to `VERDICT: CLEAN`; live check on `Twig` still
 to do); M2 done on branch `protocol-m2` (`afec04fdd`, 2 review rounds to `VERDICT: CLEAN`;
 `TURU_TAPE_FROM_START=1` live recording on `Twig` still to do); M3 done on branch `protocol-m3`
-(2 review rounds to `VERDICT: CLEAN`; live soak test on `Twig` still to do).
+(`76e7a0788`, 2 review rounds to `VERDICT: CLEAN`; live soak test on `Twig` still to do); M4 done
+on branch `protocol-m4` (2 review rounds to `VERDICT: CLEAN`).
 Touches a new crate `protocol/` (`turu_protocol`), `frontend/` (`map_pads.rs` tag 86
 extension), `app/src/headless.rs`, a future `turu-headless` binary, `bot/src/host.rs`,
 `bot/src/flash.rs`, `Dockerfile`, and `docs/HEADLESS.md`.
@@ -431,7 +432,7 @@ untouched.
   - Live soak test on `Twig` (farming, quest turn-ins, bank load, shop buy, auto-relogin) and
     memory/CPU measurement via `TURU_PERF_LOG` vs Ruffle `--headless`.
 
-- **M4 — Standalone `turu-headless` binary & slim Docker image:**
+- **M4 — Standalone `turu-headless` binary & slim Docker image (done on `protocol-m4`):**
   - Add a `turu-headless` binary linking `turu_frontend` (`default-features = false`) + `turu_bot`
     + `turu_protocol` (no `ruffle_core`, `wgpu`, `cpal`, or fontconfig).
   - Add a slim Docker build target and update `docs/HEADLESS.md` with comparison numbers (RSS,

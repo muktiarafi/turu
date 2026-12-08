@@ -12,15 +12,21 @@ turu_bot = { path = "../bot", default-features = false }
 turu_frontend = { path = "../frontend", default-features = false }
 # Pure-Rust SWF / AVM2 reader from ruffle/swf (no ruffle_core dependency).
 swf = { path = "../ruffle/swf", default-features = false, features = ["flate2", "lzma"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
 socket2 = "0.6"
 reqwest = { workspace = true, features = ["gzip", "form"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+anyhow = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 parking_lot = "0.12"
 rand = { workspace = true, features = ["thread_rng"] }
+
+[[bin]]
+name = "turu-headless"
+path = "src/bin/turu_headless.rs"
 
 [features]
 default = ["native-tls"]

@@ -7972,6 +7972,7 @@ dependencies = [
 name = "turu_protocol"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
  "parking_lot",
  "rand 0.10.2",
  "reqwest",
@@ -7983,6 +7984,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "turu_bot",
  "turu_frontend",
 ]

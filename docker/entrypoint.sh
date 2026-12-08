@@ -8,6 +8,7 @@
 #   TURU_RUN_SCRIPT              a script to start after the login (TURU_LOAD_SCRIPT: only load it)
 #   TURU_RUN_PLAYLIST            a playlist to start (TURU_LOAD_PLAYLIST: only load it)
 #   TURU_API                     the control API's address (default 0.0.0.0:9091; empty: off)
+#   TURU_BACKEND                 headless host backend: `ruffle` (default) or `protocol`
 #   TURU_MONITOR                 the web monitor's address, e.g. 0.0.0.0:9021
 #   TURU_REPORT_TO               report to another web monitor (with TURU_MONITOR_PUSH_KEY)
 set -eu
@@ -15,6 +16,7 @@ set -eu
 # The arguments given stay first while the flags are added, then move to the end.
 given=$#
 set -- "$@" --headless
+if [ -n "${TURU_BACKEND:-}" ]; then set -- "$@" "--backend=$TURU_BACKEND"; fi
 if [ -n "${TURU_USER:-}" ]; then set -- "$@" --user "$TURU_USER"; fi
 if [ -n "${TURU_SERVER:-}" ]; then set -- "$@" --server "$TURU_SERVER"; fi
 if [ -n "${TURU_RUN_SCRIPT:-}" ]; then set -- "$@" --run-script "$TURU_RUN_SCRIPT"; fi
