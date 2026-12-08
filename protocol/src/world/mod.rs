@@ -1047,6 +1047,7 @@ impl WorldState {
                         self.quest_tree.insert(id_s.clone(), q_val);
                     }
                     self.rev_quests += 1;
+                    self.refresh_quest_statuses();
                 }
             }
             Some("acceptQuest") => {
@@ -1059,6 +1060,7 @@ impl WorldState {
                         {
                             obj.insert("status".into(), Value::String("p".into()));
                         }
+                        self.refresh_quest_statuses();
                     } else {
                         self.accepted_quests.remove(&id);
                         if let Some(q) = self.quest_tree.get_mut(&id.to_string())
@@ -1144,6 +1146,7 @@ impl WorldState {
                 self.rev_items += 1;
                 self.rev_temp += 1;
                 self.rev_quests += 1;
+                self.refresh_quest_statuses();
             }
             Some("enhanceItemShop") | Some("enhanceItemLocal") => {
                 let ok = data
@@ -1820,7 +1823,11 @@ impl WorldState {
         if item_id <= 0 {
             return;
         }
-        let is_temp = val_i64(item.get("bTemp")) == 1;
+        let is_temp = val_i64(item.get("bTemp")) == 1
+            || self
+                .temp_items
+                .iter()
+                .any(|x| val_i64(x.get("ItemID")) == item_id);
         let is_bank = val_i64(item.get("bBank")) == 1;
         let is_house = !is_temp && !is_bank && inv_cat::is_house(item);
         let target_vec = if is_temp {
@@ -1856,6 +1863,7 @@ impl WorldState {
             }
             target_vec.push(inserted);
         }
+        self.refresh_quest_statuses();
     }
 
     fn apply_turnin_deductions(&mut self, csv: &str) {
@@ -2275,11 +2283,53 @@ impl WorldState {
         if self.accepted_quests.contains(&id) {
             return true;
         }
-        self.quest_tree
-            .get(&id.to_string())
-            .and_then(|q| q.get("status"))
-            .and_then(Value::as_str)
-            == Some("p")
+        matches!(
+            self.quest_tree
+                .get(&id.to_string())
+                .and_then(|q| q.get("status"))
+                .and_then(Value::as_str),
+            Some("p" | "c")
+        )
+    }
+
+    /// Recomputes `questTree[id].status` (`"c"` when all turn-in requirements are met, else `"p"`)
+    /// for every accepted/in-progress quest, matching AQW's `World.checkQuestComplete`.
+    fn refresh_quest_statuses(&mut self) {
+        let mut changed = false;
+        for (id_s, q) in &mut self.quest_tree {
+            let id = id_s.parse::<i64>().unwrap_or(0);
+            let cur_status = q.get("status").and_then(Value::as_str);
+            let active = (id > 0 && self.accepted_quests.contains(&id))
+                || matches!(cur_status, Some("p" | "c"));
+            if !active {
+                continue;
+            }
+            let met = match q.get("turnin").and_then(Value::as_array) {
+                Some(turnins) if !turnins.is_empty() => turnins.iter().all(|req| {
+                    let need = val_i64(req.get("iQty"));
+                    if need <= 0 {
+                        return true;
+                    }
+                    let item_id = val_i64(req.get("ItemID"));
+                    let have = inv_cat::owned(&self.items, item_id)
+                        .or_else(|| inv_cat::owned(&self.temp_items, item_id))
+                        .or_else(|| inv_cat::owned(&self.house_items, item_id))
+                        .map_or(0, |it| val_i64(it.get("iQty")));
+                    have >= need
+                }),
+                _ => true,
+            };
+            let next_status = if met { "c" } else { "p" };
+            if cur_status != Some(next_status)
+                && let Some(obj) = q.as_object_mut()
+            {
+                obj.insert("status".into(), Value::String(next_status.into()));
+                changed = true;
+            }
+        }
+        if changed {
+            self.rev_quests += 1;
+        }
     }
 
     pub fn get_quest_value(&self, slot: i64) -> i64 {

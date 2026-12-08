@@ -1058,4 +1058,97 @@ fn live_protocol_fixes_parity() {
             .tick_auto_attack(clock.now_ms())
             .is_some()
     );
+
+    // 13. Quest status transitions "p" -> "c" when temp/bag turn-in requirements are met,
+    // and back to "p" after turnIn deduction.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "getQuests",
+                    "quests": {
+                        "3992": {
+                            "QuestID": 3992,
+                            "sName": "Level 61-75",
+                            "turnin": [{"ItemID": 23199, "iQty": 10}]
+                        }
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": 4201, "o": {"cmd": "acceptQuest", "QuestID": 3992, "bSuccess": 1}}
+        })
+        .to_string(),
+    ));
+    let qs1: Value = serde_json::from_str(
+        &host
+            .call("questStates", vec![FlashArg::from(json!([3992]))])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(qs1["3992"]["inProgress"], true);
+    assert_eq!(qs1["3992"]["quest"]["status"], "p");
+
+    // First temp-item drop carries bTemp: true; subsequent drops omit bTemp and must still stack
+    // into temp_items (not regular bag items).
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "23199": {"ItemID": 23199, "sName": "Battleground E Opponent Defeated", "bTemp": true, "iQty": 1, "iStk": 10}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "23199": {"ItemID": "23199", "iQty": 9}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let qs2: Value = serde_json::from_str(
+        &host
+            .call("questStates", vec![FlashArg::from(json!([3992]))])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(qs2["3992"]["inProgress"], true);
+    assert_eq!(qs2["3992"]["quest"]["status"], "c");
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": 4201, "o": {"cmd": "turnIn", "sItems": "23199:10"}}
+        })
+        .to_string(),
+    ));
+    let qs3: Value = serde_json::from_str(
+        &host
+            .call("questStates", vec![FlashArg::from(json!([3992]))])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(qs3["3992"]["quest"]["status"], "p");
 }
