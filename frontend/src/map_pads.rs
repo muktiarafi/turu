@@ -98,6 +98,8 @@ pub fn scan(swf_data: &[u8]) -> Result<MapCells, String> {
     let parsed = swf::parse_swf(&buf).map_err(|e| format!("not a SWF: {e}"))?;
     let mut pad_symbols = Vec::new();
     let mut exits: HashMap<String, Exit> = HashMap::new();
+    // 0-based frame index -> labels from DefineSceneAndFrameLabelData (tag 86).
+    let mut scene_labels: HashMap<u32, Vec<String>> = HashMap::new();
     for tag in &parsed.tags {
         match tag {
             swf::Tag::SymbolClass(links) => pad_symbols.extend(
@@ -106,6 +108,18 @@ pub fn scan(swf_data: &[u8]) -> Result<MapCells, String> {
                     .filter(|link| is_pad_class(&link.class_name.to_string_lossy(swf::UTF_8)))
                     .map(|link| link.id),
             ),
+            swf::Tag::DefineSceneAndFrameLabelData(data) => {
+                for label in &data.frame_labels {
+                    let text = label.label.to_string_lossy(swf::UTF_8);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let entry = scene_labels.entry(label.frame_num).or_default();
+                    if !entry.iter().any(|seen| seen.eq_ignore_ascii_case(&text)) {
+                        entry.push(text);
+                    }
+                }
+            }
             swf::Tag::DoAbc(data) => read_exits(data, &mut exits),
             swf::Tag::DoAbc2(do_abc) => read_exits(do_abc.data, &mut exits),
             _ => {}
@@ -116,10 +130,16 @@ pub fn scan(swf_data: &[u8]) -> Result<MapCells, String> {
     let mut cells: Vec<(String, Vec<String>)> = Vec::new();
     // Each named instance's cells (by lower-case name, as the bytecode reader gives them).
     let mut shown_in: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut frame_num: u32 = 0;
+    let mut pending_labels: Vec<String> = Vec::new();
+    let mut active_cells: Vec<usize> = Vec::new();
     for tag in &parsed.tags {
         match tag {
             swf::Tag::FrameLabel(label) => {
-                cells.push((label.label.to_string_lossy(swf::UTF_8), Vec::new()));
+                let text = label.label.to_string_lossy(swf::UTF_8);
+                if !text.is_empty() && !pending_labels.iter().any(|seen| seen.eq_ignore_ascii_case(&text)) {
+                    pending_labels.push(text);
+                }
             }
             swf::Tag::PlaceObject(place) => {
                 let name = place.name.map(|n| n.to_string_lossy(swf::UTF_8));
@@ -141,25 +161,51 @@ pub fn scan(swf_data: &[u8]) -> Result<MapCells, String> {
                 display.remove(&remove.depth);
             }
             swf::Tag::ShowFrame => {
-                let Some(cell) = cells.len().checked_sub(1) else {
-                    continue;
-                };
-                for name in display.values().filter_map(|(_, name)| name.as_ref()) {
-                    let seen = shown_in.entry(name.to_lowercase()).or_default();
-                    if !seen.contains(&cell) {
-                        seen.push(cell);
+                if let Some(labels) = scene_labels.get(&frame_num) {
+                    for text in labels {
+                        if !pending_labels.iter().any(|seen| seen.eq_ignore_ascii_case(text)) {
+                            pending_labels.push(text.clone());
+                        }
                     }
                 }
-                let pads = &mut cells[cell].1;
+                if !pending_labels.is_empty() {
+                    active_cells.clear();
+                    for text in pending_labels.drain(..) {
+                        let idx = if let Some(existing) =
+                            cells.iter().position(|(name, _)| name.eq_ignore_ascii_case(&text))
+                        {
+                            existing
+                        } else {
+                            cells.push((text, Vec::new()));
+                            cells.len() - 1
+                        };
+                        if !active_cells.contains(&idx) {
+                            active_cells.push(idx);
+                        }
+                    }
+                }
+                frame_num = frame_num.saturating_add(1);
+                if active_cells.is_empty() {
+                    continue;
+                }
                 let mut shown: Vec<(u16, &String)> = display
                     .iter()
                     .filter(|(_, (id, _))| pad_symbols.contains(id))
                     .filter_map(|(depth, (_, name))| Some((*depth, name.as_ref().filter(|n| !n.is_empty())?)))
                     .collect();
                 shown.sort();
-                for (_, name) in shown {
-                    if !pads.contains(name) {
-                        pads.push(name.clone());
+                for &cell in &active_cells {
+                    for name in display.values().filter_map(|(_, name)| name.as_ref()) {
+                        let seen = shown_in.entry(name.to_lowercase()).or_default();
+                        if !seen.contains(&cell) {
+                            seen.push(cell);
+                        }
+                    }
+                    let pads = &mut cells[cell].1;
+                    for (_, name) in &shown {
+                        if !pads.contains(*name) {
+                            pads.push((*name).clone());
+                        }
                     }
                 }
             }
@@ -372,6 +418,150 @@ mod tests {
                 ("Enter".to_owned(), strings(&["Spawn"])),
                 ("r2".to_owned(), strings(&["Left", "Tower"])),
                 ("r3".to_owned(), strings(&[])),
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_cells_and_pads_from_scene_and_frame_label_data() {
+        use PlaceObjectAction::Place;
+        use swf::{DefineSceneAndFrameLabelData, FrameLabelData};
+        let tags = [
+            Tag::DefineSceneAndFrameLabelData(DefineSceneAndFrameLabelData {
+                scenes: vec![FrameLabelData {
+                    frame_num: 0,
+                    label: SwfStr::from_utf8_str("Scene 1"),
+                }],
+                frame_labels: vec![
+                    FrameLabelData {
+                        frame_num: 0,
+                        label: SwfStr::from_utf8_str("Enter"),
+                    },
+                    FrameLabelData {
+                        frame_num: 1,
+                        label: SwfStr::from_utf8_str("r2"),
+                    },
+                    FrameLabelData {
+                        frame_num: 1,
+                        label: SwfStr::from_utf8_str(""),
+                    },
+                    FrameLabelData {
+                        frame_num: 3,
+                        label: SwfStr::from_utf8_str("r3"),
+                    },
+                ],
+            }),
+            place(1, Place(5), Some("Spawn")),
+            Tag::ShowFrame, // frame 0: Enter
+            remove(1),
+            place(2, Place(5), Some("Left")),
+            Tag::ShowFrame, // frame 1: r2
+            place(3, Place(5), Some("Right")),
+            Tag::ShowFrame, // frame 2: still r2
+            remove(2),
+            remove(3),
+            Tag::ShowFrame, // frame 3: r3
+            Tag::SymbolClass(vec![SymbolClassLink {
+                id: 5,
+                class_name: SwfStr::from_utf8_str("town_fla.Pad_70"),
+            }]),
+        ];
+        let mut swf = Vec::new();
+        swf::write_swf(&swf::Header::default_with_swf_version(10), &tags, &mut swf).unwrap();
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            scan(&swf).unwrap().cells,
+            [
+                ("Enter".to_owned(), strings(&["Spawn"])),
+                ("r2".to_owned(), strings(&["Left", "Right"])),
+                ("r3".to_owned(), strings(&[])),
+            ]
+        );
+    }
+
+    #[test]
+    fn deduplicates_identical_labels_across_tag_43_and_tag_86() {
+        use PlaceObjectAction::Place;
+        use swf::{DefineSceneAndFrameLabelData, FrameLabelData};
+        let tags = [
+            Tag::DefineSceneAndFrameLabelData(DefineSceneAndFrameLabelData {
+                scenes: vec![],
+                frame_labels: vec![
+                    FrameLabelData {
+                        frame_num: 0,
+                        label: SwfStr::from_utf8_str("Enter"),
+                    },
+                    FrameLabelData {
+                        frame_num: 1,
+                        label: SwfStr::from_utf8_str("r2"),
+                    },
+                ],
+            }),
+            label("Enter"),
+            place(1, Place(5), Some("Spawn")),
+            Tag::ShowFrame,
+            label("r2"),
+            remove(1),
+            place(2, Place(5), Some("Left")),
+            Tag::ShowFrame,
+            Tag::SymbolClass(vec![SymbolClassLink {
+                id: 5,
+                class_name: SwfStr::from_utf8_str("town_fla.Pad_70"),
+            }]),
+        ];
+        let mut swf = Vec::new();
+        swf::write_swf(&swf::Header::default_with_swf_version(10), &tags, &mut swf).unwrap();
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            scan(&swf).unwrap().cells,
+            [
+                ("Enter".to_owned(), strings(&["Spawn"])),
+                ("r2".to_owned(), strings(&["Left"])),
+            ]
+        );
+    }
+
+    #[test]
+    fn deduplicates_case_differing_labels_and_shares_pads_on_multi_label_frames() {
+        use PlaceObjectAction::Place;
+        use swf::{DefineSceneAndFrameLabelData, FrameLabelData};
+        let tags = [
+            Tag::DefineSceneAndFrameLabelData(DefineSceneAndFrameLabelData {
+                scenes: vec![],
+                frame_labels: vec![
+                    FrameLabelData {
+                        frame_num: 0,
+                        label: SwfStr::from_utf8_str("enter"),
+                    },
+                    FrameLabelData {
+                        frame_num: 1,
+                        label: SwfStr::from_utf8_str("r2_alias"),
+                    },
+                ],
+            }),
+            label("Enter"),
+            place(1, Place(5), Some("Spawn")),
+            Tag::ShowFrame, // frame 0: Enter + enter (deduped case-insensitively)
+            label("r2"),
+            remove(1),
+            place(2, Place(5), Some("Left")),
+            Tag::ShowFrame, // frame 1: r2 + r2_alias (both receive Left)
+            // Trailing FrameLabel with no ShowFrame creates no phantom cell.
+            label("Phantom"),
+            Tag::SymbolClass(vec![SymbolClassLink {
+                id: 5,
+                class_name: SwfStr::from_utf8_str("town_fla.Pad_70"),
+            }]),
+        ];
+        let mut swf = Vec::new();
+        swf::write_swf(&swf::Header::default_with_swf_version(10), &tags, &mut swf).unwrap();
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            scan(&swf).unwrap().cells,
+            [
+                ("Enter".to_owned(), strings(&["Spawn"])),
+                ("r2".to_owned(), strings(&["Left"])),
+                ("r2_alias".to_owned(), strings(&["Left"])),
             ]
         );
     }

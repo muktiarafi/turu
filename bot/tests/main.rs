@@ -45,6 +45,7 @@ mod loader_grabber;
 mod monitor;
 mod notifications;
 mod player_packets;
+mod protocol_audit;
 mod reads;
 mod replay;
 mod reputation_auras;
