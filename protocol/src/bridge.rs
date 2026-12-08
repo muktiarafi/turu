@@ -1,0 +1,1221 @@
+//! [`ProtocolHost`]: implements [`turu_bot::host::FlashHost`] over [`WorldState`] and a
+//! [`PacketSink`] (live SmartFoxServer [`Session`] or a test/tape sink).
+
+use crate::wire::{self, Packet};
+use crate::world::{WorldEvent, WorldState, inv_cat, path};
+use crate::{Clock, SystemClock};
+use parking_lot::{Mutex, RwLock};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use turu_bot::host::{FlashArg, FlashHost, HostError};
+
+/// Every callback `host/as3/turu/host/*.as` exposes (68 total), enforced by
+/// `protocol/tests/parity.rs`.
+pub const CALLBACKS: &[&str] = &[
+    // Items.as (8)
+    "hasInventoryCategories",
+    "inventoryBagUsedSlots",
+    "inventoryHasSpaceFor",
+    "isFavoriteItem",
+    "getUnmetPurchaseRequirements",
+    "buyItemByName",
+    "buyItemByID",
+    "rejectExcept",
+    // Auras.as (7)
+    "GetPlayerAura",
+    "GetMonsterAuraByID",
+    "GetMonsterAuraByName",
+    "GetAuraSnapshots",
+    "GetAurasValue",
+    "HasAnyActiveAura",
+    "GetAuraIcon",
+    // Main.as (5)
+    "loadClient",
+    "setBackgroundValues",
+    "hostInfo",
+    "setPacketCapture",
+    "catchPackets",
+    // Levers.as (1)
+    "setLever",
+    // Options.as (6)
+    "disableDeathAd",
+    "killLag",
+    "skipCutscenes",
+    "modEnable",
+    "modDisable",
+    "keepWalkSpeed",
+    // World.as (9)
+    "isLoggedIn",
+    "isKicked",
+    "gender",
+    "getAvatar",
+    "getActiveModalMessage",
+    "questStates",
+    "walkTo",
+    "jumpCorrectRoom",
+    "sendClientPacket",
+    // GameCalls.as (13)
+    "isNull",
+    "getGameObject",
+    "getGameObjectS",
+    "getGameObjectKey",
+    "getArrayObject",
+    "selectArrayObjects",
+    "selectArrayObjectsWhere",
+    "getMany",
+    "setGameObject",
+    "setGameObjectKey",
+    "deleteGameObjectKey",
+    "callGameFunction",
+    "callGameFunction0",
+    // Servers.as (6)
+    "clickServer",
+    "connectToServer",
+    "killLoginModals",
+    "resetConnectionState",
+    "loadPolicyFile",
+    "loadPolicyFiles",
+    // Events.as (1)
+    "setFrameReport",
+    // Combat.as (12)
+    "availableMonsters",
+    "getMonsters",
+    "getTargetMonster",
+    "canUseSkill",
+    "snapshot",
+    "attackMonsterName",
+    "attackMonsterID",
+    "attackPlayer",
+    "untargetSelf",
+    "useSkill",
+    "infiniteRange",
+    "magnetize",
+];
+
+/// Outbound transport actions produced by [`ProtocolHost`] callbacks.
+pub trait PacketSink: Send + Sync {
+    fn send_packet(&self, packet: String);
+    fn inject_client_packet(&self, packet: String);
+    fn set_aggro_targets(&self, _mon_map_ids: Vec<i64>) {}
+    fn on_world_events(&self, _events: &[WorldEvent]) {}
+    fn on_login_requested(&self, _username: String, _password: String) {}
+    fn on_connect_server(&self, _server: Value) {}
+    fn on_logout_requested(&self) {}
+}
+
+/// No-op / recording sink for offline tests and tape-replay parity checks.
+#[derive(Default)]
+pub struct RecordingSink {
+    pub sent: Mutex<Vec<String>>,
+    pub injected: Mutex<Vec<String>>,
+    pub events: Mutex<Vec<WorldEvent>>,
+}
+
+impl PacketSink for RecordingSink {
+    fn send_packet(&self, packet: String) {
+        self.sent.lock().push(packet);
+    }
+
+    fn inject_client_packet(&self, packet: String) {
+        self.injected.lock().push(packet);
+    }
+
+    fn on_world_events(&self, events: &[WorldEvent]) {
+        self.events.lock().extend(events.iter().cloned());
+    }
+}
+
+/// Revision-keyed JSON cache for large reads (`items`, `tempitems`, `houseitems`, `bank`,
+/// `questTree`, `shopinfo`).
+#[derive(Default)]
+struct ReadCache {
+    entries: HashMap<String, (u64, String)>,
+}
+
+/// Flashless implementation of [`turu_bot::host::FlashHost`].
+pub struct ProtocolHost {
+    world: Arc<RwLock<WorldState>>,
+    clock: Arc<dyn Clock>,
+    sink: Arc<dyn PacketSink>,
+    cache: Mutex<ReadCache>,
+    loaded_swfs: RwLock<HashMap<String, Vec<u8>>>,
+}
+
+impl ProtocolHost {
+    pub fn new(sink: Arc<dyn PacketSink>) -> Self {
+        Self::with_clock(sink, Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(sink: Arc<dyn PacketSink>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            world: Arc::new(RwLock::new(WorldState::new())),
+            clock,
+            sink,
+            cache: Mutex::new(ReadCache::default()),
+            loaded_swfs: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn world(&self) -> &Arc<RwLock<WorldState>> {
+        &self.world
+    }
+
+    /// Applies an inbound SmartFoxServer [`Packet`] to `WorldState` and emits any wake events
+    /// **after** releasing the write lock.
+    pub fn apply_packet(&self, packet: &Packet) {
+        let now = self.clock.now_ms();
+        let events = {
+            let mut w = self.world.write();
+            w.on_packet(packet, now)
+        };
+        if !events.is_empty() {
+            self.sink.on_world_events(&events);
+        }
+    }
+
+    /// Applies an outbound `%xt%zm%...` packet to `WorldState`.
+    pub fn apply_outgoing(&self, msg: &str) {
+        let now = self.clock.now_ms();
+        self.world.write().on_outgoing(msg, now);
+    }
+
+    /// Marks the session disconnected and notifies wake listeners.
+    pub fn apply_disconnected(&self, reason: &str) {
+        let events = {
+            let mut w = self.world.write();
+            w.on_disconnected(reason)
+        };
+        if !events.is_empty() {
+            self.sink.on_world_events(&events);
+        }
+    }
+
+    /// Caches an uncompressed map SWF (for `FlashHost::loaded_swf` and `/map?items=1`).
+    pub fn insert_loaded_swf(&self, path: String, swf_bytes: Vec<u8>) {
+        self.loaded_swfs.write().insert(path, swf_bytes);
+    }
+
+    fn rev_for_path(w: &WorldState, path_str: &str) -> Option<u64> {
+        match path_str {
+            "world.myAvatar.items" | "world.myAvatar.items.length" => Some(w.rev_items),
+            "world.myAvatar.tempitems" => Some(w.rev_temp),
+            "world.myAvatar.houseitems" => Some(w.rev_house),
+            "world.bankinfo.items" => Some(w.rev_bank),
+            "world.questTree" => Some(w.rev_quests),
+            "world.shopinfo" => Some(w.rev_shop),
+            _ => None,
+        }
+    }
+
+    fn get_game_object(&self, path_str: &str) -> String {
+        let w = self.world.read();
+        if let Some(rev) = Self::rev_for_path(&w, path_str) {
+            let cache = self.cache.lock();
+            if let Some((cached_rev, cached_json)) = cache.entries.get(path_str)
+                && *cached_rev == rev
+            {
+                return cached_json.clone();
+            }
+        }
+        let result = match path::resolve_path(&w, path_str) {
+            Some(v) => v.to_string(),
+            None => "null".into(),
+        };
+        if let Some(rev) = Self::rev_for_path(&w, path_str) {
+            self.cache
+                .lock()
+                .entries
+                .insert(path_str.to_owned(), (rev, result.clone()));
+        }
+        result
+    }
+
+    fn call_game_function(&self, fn_path: &str, args: &[FlashArg]) -> String {
+        let now = self.clock.now_ms();
+        match fn_path {
+            "world.myAvatar.pMC.artLoaded" => {
+                return self.world.read().art_loaded.to_string();
+            }
+            "world.isQuestInProgress" => {
+                let id = arg_i64(args, 0);
+                return self.world.read().is_quest_in_progress(id).to_string();
+            }
+            "world.getQuestValue" => {
+                let slot = arg_i64(args, 0);
+                return self.world.read().get_quest_value(slot).to_string();
+            }
+            "world.maximumQuestTurnIns" => {
+                let id = arg_i64(args, 0);
+                return self.world.read().maximum_quest_turn_ins(id).to_string();
+            }
+            "loaderInfo.applicationDomain.hasDefinition" => {
+                let name = arg_str(args, 0);
+                let has = matches!(name.as_str(), "InvCat" | "liteAssets.draw.FavStore");
+                return has.to_string();
+            }
+            "sfc.sendString" | "sfc.sendJson" => {
+                let pkt = arg_str(args, 0);
+                if !pkt.is_empty() {
+                    self.world.write().on_outgoing(&pkt, now);
+                    self.sink.send_packet(pkt);
+                }
+                return "null".into();
+            }
+            "world.moveToCell" => {
+                let cell = arg_str(args, 0);
+                let pad = arg_str_or(args, 1, "Spawn");
+                let (pkt, events) = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], w.cur_room);
+                    let changed = w.str_frame != cell;
+                    w.on_outgoing(&pkt, now);
+                    let events = if changed {
+                        vec![WorldEvent::CellChanged]
+                    } else {
+                        Vec::new()
+                    };
+                    (pkt, events)
+                };
+                self.sink.send_packet(pkt);
+                if !events.is_empty() {
+                    self.sink.on_world_events(&events);
+                }
+                return "null".into();
+            }
+            "world.goto" => {
+                let target = arg_str(args, 0);
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("cmd", &["goto", target.as_str()], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.rest" => {
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("restRequest", &[], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.cancelTarget" => {
+                let mut w = self.world.write();
+                w.target_mon_map_id = None;
+                w.target_player_uid = None;
+                return "null".into();
+            }
+            "world.exitCombat" => {
+                let mut w = self.world.write();
+                w.target_mon_map_id = None;
+                w.target_player_uid = None;
+                let room = w.cur_room;
+                let cell = w.str_frame.clone();
+                let pad = w.str_pad.clone();
+                drop(w);
+                let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.acceptQuest" => {
+                let id = arg_i64(args, 0).to_string();
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("acceptQuest", &[id.as_str()], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.abandonQuest" => {
+                let id = arg_i64(args, 0);
+                let mut w = self.world.write();
+                w.accepted_quests.remove(&id);
+                if let Some(q) = w.quest_tree.get_mut(&id.to_string())
+                    && let Some(obj) = q.as_object_mut()
+                {
+                    obj.remove("status");
+                }
+                w.rev_quests += 1;
+                return "null".into();
+            }
+            "world.getQuests" => {
+                let ids: Vec<String> = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        FlashArg::Number(n) => Some((*n as i64).to_string()),
+                        FlashArg::String(s) if !s.is_empty() => Some(s.clone()),
+                        FlashArg::List(list) => {
+                            let joined: Vec<String> = list
+                                .iter()
+                                .filter_map(|x| match x {
+                                    FlashArg::Number(n) => Some((*n as i64).to_string()),
+                                    FlashArg::String(s) => Some(s.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                            (!joined.is_empty()).then(|| joined.join("%"))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !ids.is_empty() {
+                    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    let pkt = {
+                        let mut w = self.world.write();
+                        let pkt = wire::xt("getQuests", &refs, w.cur_room);
+                        w.on_outgoing(&pkt, now);
+                        pkt
+                    };
+                    self.sink.send_packet(pkt);
+                }
+                return "null".into();
+            }
+            "world.tryQuestComplete" => {
+                let qid = arg_i64(args, 0).to_string();
+                let item_id = arg_i64_or(args, 1, -1).to_string();
+                let special = arg_bool(args, 2);
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = if special {
+                        wire::xt(
+                            "tryQuestComplete",
+                            &[qid.as_str(), item_id.as_str(), "wvz"],
+                            w.cur_room,
+                        )
+                    } else {
+                        wire::xt(
+                            "tryQuestComplete",
+                            &[qid.as_str(), item_id.as_str()],
+                            w.cur_room,
+                        )
+                    };
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.getMapItem" => {
+                let id = arg_i64(args, 0).to_string();
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("getMapItem", &[id.as_str()], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.sendLoadShopRequest" => {
+                let id = arg_i64(args, 0).to_string();
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("loadShop", &[id.as_str()], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.sendLoadHairShopRequest" => {
+                let id = arg_i64(args, 0).to_string();
+                let pkt = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("loadHairShop", &[id.as_str()], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
+                };
+                self.sink.send_packet(pkt);
+                return "null".into();
+            }
+            "world.sendLoadBankRequest" | "world.toggleBank" => {
+                let (room, already_loaded) = {
+                    let mut w = self.world.write();
+                    w.popup_label = if w.popup_label == "Bank" && fn_path == "world.toggleBank" {
+                        String::new()
+                    } else {
+                        "Bank".into()
+                    };
+                    (w.cur_room, w.bank_loaded)
+                };
+                if fn_path == "world.sendLoadBankRequest" || !already_loaded {
+                    let pkt = wire::xt("loadBank", &["All"], room);
+                    self.world.write().on_outgoing(&pkt, now);
+                    self.sink.send_packet(pkt);
+                }
+                return "null".into();
+            }
+            "world.equipUseableItem" => {
+                if let Some(item) = parse_json_arg(args, 0) {
+                    let item_id = inv_cat::val_i64(item.get("ItemID"));
+                    if item_id > 0 {
+                        let pkt = {
+                            let mut w = self.world.write();
+                            if w.active_skills.len() < 6 {
+                                w.active_skills.resize(6, Value::Null);
+                            }
+                            let mut skill = item;
+                            if let Some(obj) = skill.as_object_mut() {
+                                obj.insert("ref".into(), Value::String("i1".into()));
+                                obj.entry("ts".to_owned()).or_insert_with(|| json!(0));
+                                obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
+                                obj.entry("cd".to_owned()).or_insert_with(|| json!(2000));
+                            }
+                            w.active_skills[5] = skill;
+                            let id_s = item_id.to_string();
+                            let pkt = wire::xt("equipItem", &[id_s.as_str()], w.cur_room);
+                            w.on_outgoing(&pkt, now);
+                            pkt
+                        };
+                        self.sink.send_packet(pkt);
+                    }
+                }
+                return "null".into();
+            }
+            "world.reloadCurrentMap" => {
+                let pkt = {
+                    let mut w = self.world.write();
+                    if w.str_area_name.is_empty() {
+                        None
+                    } else {
+                        let pkt = wire::xt(
+                            "cmd",
+                            &["tfer", w.username.as_str(), w.str_area_name.as_str()],
+                            w.cur_room,
+                        );
+                        w.on_outgoing(&pkt, now);
+                        Some(pkt)
+                    }
+                };
+                if let Some(pkt) = pkt {
+                    self.sink.send_packet(pkt);
+                }
+                return "null".into();
+            }
+            "world.setSpawnPoint" => {
+                let cell = arg_str(args, 0);
+                let pad = arg_str(args, 1);
+                let mut w = self.world.write();
+                if !cell.is_empty() {
+                    w.str_frame = cell;
+                }
+                if !pad.is_empty() {
+                    w.str_pad = pad;
+                }
+                return "null".into();
+            }
+            "sfc.disconnect" => {
+                self.sink.on_logout_requested();
+                self.apply_disconnected("disconnected");
+                return "null".into();
+            }
+            "world.toggleMonsters" => {
+                let mut w = self.world.write();
+                w.monsters_hidden = !w.monsters_hidden;
+                return "null".into();
+            }
+            "login" => {
+                let user = arg_str(args, 0);
+                let pass = arg_str(args, 1);
+                self.sink.on_login_requested(user, pass);
+                return "null".into();
+            }
+            "logout" => {
+                let room = self.world.read().cur_room;
+                self.sink.send_packet(wire::xt("cmd", &["logout"], room));
+                self.sink.on_logout_requested();
+                return "null".into();
+            }
+            "connectTo" => {
+                if let Some(first) = args.first() {
+                    let server_val = match first {
+                        FlashArg::String(ip) => {
+                            let port = arg_i64_or(args, 1, 5588);
+                            let name = self
+                                .world
+                                .read()
+                                .servers
+                                .iter()
+                                .find(|s| inv_cat::val_str(s.get("sIP")) == ip)
+                                .map(|s| inv_cat::val_str(s.get("sName")).to_owned())
+                                .unwrap_or_default();
+                            json!({ "sName": name, "sIP": ip, "iPort": port })
+                        }
+                        other => flash_arg_to_json(other),
+                    };
+                    self.world.write().set_server(server_val.clone());
+                    self.sink.on_connect_server(server_val);
+                }
+                return "null".into();
+            }
+            "gotoAndPlay" => {
+                if arg_str(args, 0).eq_ignore_ascii_case("Login") {
+                    let mut w = self.world.write();
+                    w.mc_login_visible = true;
+                    w.conn_detail_visible = false;
+                }
+                return "null".into();
+            }
+            // Visual-only game functions (Cosmetics, Butler antilag, UI helpers): clean no-ops.
+            "world.approachTarget"
+            | "world.cancelAutoAttack"
+            | "world.myAvatar.unloadMovieAtES"
+            | "world.destroyPet"
+            | "world.destroyPetMC"
+            | "world.myAvatar.unloadPet"
+            | "world.myAvatar.pMC.updateColor"
+            | "world.myAvatar.pMC.draw"
+            | "showCharPage" => return "null".into(),
+            _ => {}
+        }
+        // Fallback: ActionScript allows reading a property via CallGameFunction.
+        if args.is_empty()
+            && let Some(val) = path::resolve_path(&self.world.read(), fn_path)
+        {
+            return val.to_string();
+        }
+        "null".into()
+    }
+}
+
+impl FlashHost for ProtocolHost {
+    fn player_packets(&self) -> bool {
+        true
+    }
+
+    fn loaded_swf(&self, path_suffix: &str) -> Option<Vec<u8>> {
+        let map = self.loaded_swfs.read();
+        if let Some(bytes) = map.get(path_suffix) {
+            return Some(bytes.clone());
+        }
+        map.iter()
+            .find(|(k, _)| k.ends_with(path_suffix))
+            .map(|(_, v)| v.clone())
+    }
+
+    fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
+        let now = self.clock.now_ms();
+        let reply = match name {
+            "hostInfo" => json!({
+                "name": "turu-protocol",
+                "version": 11,
+                "features": ["errors", "packetCapture", "events"],
+                "callbacks": CALLBACKS,
+            })
+            .to_string(),
+            // GameCalls.as
+            "isNull" => {
+                let p = arg_str(&args, 0);
+                let is_null = matches!(
+                    path::resolve_path(&self.world.read(), &p),
+                    None | Some(Value::Null)
+                );
+                is_null.to_string()
+            }
+            "getGameObject" => self.get_game_object(&arg_str(&args, 0)),
+            "getGameObjectS" => {
+                match path::resolve_static_path(&self.world.read(), &arg_str(&args, 0)) {
+                    Some(v) => v.to_string(),
+                    None => "null".into(),
+                }
+            }
+            "getGameObjectKey" => {
+                let p = arg_str(&args, 0);
+                let k = arg_str(&args, 1);
+                match path::resolve_key(&self.world.read(), &p, &k) {
+                    Some(v) => v.to_string(),
+                    None => "null".into(),
+                }
+            }
+            "getArrayObject" => {
+                let p = arg_str(&args, 0);
+                let idx = arg_i64(&args, 1);
+                let full = format!("{p}.{idx}");
+                self.get_game_object(&full)
+            }
+            "selectArrayObjects" => {
+                let p = arg_str(&args, 0);
+                let sel = arg_str(&args, 1);
+                match path::select_array_objects(&self.world.read(), &p, &sel) {
+                    Some(v) => Value::Array(v).to_string(),
+                    None => String::new(),
+                }
+            }
+            "selectArrayObjectsWhere" => {
+                let p = arg_str(&args, 0);
+                let filter = arg_object_map(&args, 1);
+                match path::select_array_objects_where(&self.world.read(), &p, &filter) {
+                    Some(v) => Value::Array(v).to_string(),
+                    None => String::new(),
+                }
+            }
+            "getMany" => {
+                let map = arg_string_map(&args, 0);
+                path::get_many(&self.world.read(), &map).to_string()
+            }
+            "setGameObject" => {
+                let p = arg_str(&args, 0);
+                let val = args.get(1).map(flash_arg_to_json).unwrap_or(Value::Null);
+                path::set_path(&mut self.world.write(), &p, val);
+                "null".into()
+            }
+            "setGameObjectKey" => {
+                let p = arg_str(&args, 0);
+                let k = arg_str(&args, 1);
+                let val = args.get(2).map(flash_arg_to_json).unwrap_or(Value::Null);
+                path::set_key(&mut self.world.write(), &p, &k, val);
+                "null".into()
+            }
+            "deleteGameObjectKey" => {
+                let p = arg_str(&args, 0);
+                let k = arg_str(&args, 1);
+                path::delete_key(&mut self.world.write(), &p, &k);
+                "null".into()
+            }
+            "callGameFunction" => {
+                let fn_path = arg_str(&args, 0);
+                let fn_args = args.get(1..).unwrap_or(&[]);
+                self.call_game_function(&fn_path, fn_args)
+            }
+            "callGameFunction0" => {
+                let fn_path = arg_str(&args, 0);
+                self.call_game_function(&fn_path, &[])
+            }
+            // Combat.as
+            "snapshot" => {
+                let with_target = arg_bool(&args, 0);
+                self.world.write().snapshot(with_target).to_string()
+            }
+            "availableMonsters" => Value::Array(self.world.read().available_monsters()).to_string(),
+            "getMonsters" => Value::Array(self.world.read().all_monsters()).to_string(),
+            "getTargetMonster" => self.world.write().get_target_monster().to_string(),
+            "canUseSkill" => {
+                let slot = usize::try_from(arg_i64(&args, 0)).unwrap_or(usize::MAX);
+                self.world.read().can_use_skill(slot, now).to_string()
+            }
+            "useSkill" => {
+                let slot = usize::try_from(arg_i64(&args, 0)).unwrap_or(usize::MAX);
+                let pkt = self.world.write().use_skill(slot, now);
+                if let Some(pkt) = pkt {
+                    self.sink.send_packet(pkt);
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
+            "attackMonsterName" => {
+                let wanted = arg_str(&args, 0).to_lowercase();
+                let ok = self.world.write().attack_monster(|m| {
+                    wanted == "*"
+                        || inv_cat::val_str(m.get("strMonName"))
+                            .to_lowercase()
+                            .contains(&wanted)
+                });
+                ok.to_string()
+            }
+            "attackMonsterID" => {
+                let wanted = arg_i64(&args, 0);
+                let ok = self.world.write().attack_monster(|m| {
+                    inv_cat::val_i64(m.get("MonMapID")) == wanted
+                        || inv_cat::val_i64(m.get("MonID")) == wanted
+                });
+                ok.to_string()
+            }
+            "attackPlayer" => {
+                let name = arg_str(&args, 0);
+                self.world.write().attack_player(&name).to_string()
+            }
+            "untargetSelf" => {
+                let mut w = self.world.write();
+                if w.target_player_uid == Some(w.uid) {
+                    w.target_player_uid = None;
+                }
+                "null".into()
+            }
+            "infiniteRange" => {
+                let mut w = self.world.write();
+                for skill in &mut w.active_skills {
+                    if let Some(obj) = skill.as_object_mut() {
+                        obj.insert("range".into(), json!(20000));
+                    }
+                }
+                "null".into()
+            }
+            "magnetize" => "null".into(),
+            // Auras.as
+            "GetPlayerAura" => {
+                let user = arg_str(&args, 0);
+                Value::Array(self.world.read().player_auras_live(&user, now)).to_string()
+            }
+            "GetMonsterAuraByID" => {
+                let id = arg_i64(&args, 0);
+                Value::Array(self.world.read().monster_auras_by_id(id, now)).to_string()
+            }
+            "GetMonsterAuraByName" => {
+                let mon_name = arg_str(&args, 0);
+                Value::Array(self.world.read().monster_auras_by_name(&mon_name, now)).to_string()
+            }
+            "GetAuraSnapshots" => {
+                let subject = arg_str(&args, 0);
+                Value::Array(self.world.read().aura_snapshots(&subject, now)).to_string()
+            }
+            "GetAurasValue" => {
+                let subject = arg_str(&args, 0);
+                let aura_name = arg_str(&args, 1);
+                self.world
+                    .read()
+                    .aura_value(&subject, &aura_name, now)
+                    .to_string()
+            }
+            "HasAnyActiveAura" => {
+                let subject = arg_str(&args, 0);
+                let names = arg_str(&args, 1);
+                self.world
+                    .read()
+                    .has_any_active_aura(&subject, &names, now)
+                    .to_string()
+            }
+            "GetAuraIcon" => String::new(),
+            // Items.as
+            "hasInventoryCategories" => "true".into(),
+            "inventoryBagUsedSlots" => inv_cat::count_bag(&self.world.read().items).to_string(),
+            "inventoryHasSpaceFor" => {
+                let item = parse_json_arg(&args, 0);
+                let qty = arg_i64_or(&args, 1, 1);
+                let purchase = arg_bool(&args, 2);
+                let outgoing = parse_json_arg(&args, 3);
+                let w = self.world.read();
+                let ok = item.is_some_and(|it| {
+                    inv_cat::has_space_for(
+                        &w.items,
+                        &w.house_items,
+                        &it,
+                        qty,
+                        purchase,
+                        outgoing.as_ref(),
+                        inv_cat::SlotCaps {
+                            bag: inv_cat::val_i64(w.my_obj_data.get("iBagSlots")),
+                            misc: w.misc_slots,
+                            house: inv_cat::val_i64(w.my_obj_data.get("iHouseSlots")),
+                        },
+                    )
+                });
+                ok.to_string()
+            }
+            "isFavoriteItem" => "false".into(),
+            "getUnmetPurchaseRequirements" => {
+                let id = arg_i64(&args, 0);
+                let shop_item_id = arg_i64_or(&args, 1, -1);
+                let qty = arg_i64_or(&args, 2, -1);
+                let w = self.world.read();
+                let shop_items = w
+                    .shop_info
+                    .as_ref()
+                    .and_then(|s| s.get("items"))
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let str_quests = inv_cat::val_str(w.my_obj_data.get("strQuests"));
+                let unmet = inv_cat::unmet_purchase_requirements(
+                    shop_items,
+                    &w.items,
+                    str_quests,
+                    id,
+                    shop_item_id,
+                    qty,
+                );
+                json!(unmet).to_string()
+            }
+            "buyItemByName" => {
+                let wanted = arg_str(&args, 0).to_lowercase();
+                let qty = arg_i64_or(&args, 1, -1);
+                self.send_buy_matching(
+                    |it| inv_cat::val_str(it.get("sName")).to_lowercase() == wanted,
+                    qty,
+                    now,
+                );
+                "null".into()
+            }
+            "buyItemByID" => {
+                let id = arg_i64(&args, 0);
+                let shop_item_id = arg_i64_or(&args, 1, -1);
+                let qty = arg_i64_or(&args, 2, -1);
+                self.send_buy_matching(
+                    |it| {
+                        inv_cat::val_i64(it.get("ItemID")) == id
+                            && (shop_item_id == -1
+                                || inv_cat::val_i64(it.get("ShopItemID")) == shop_item_id)
+                    },
+                    qty,
+                    now,
+                );
+                "null".into()
+            }
+            "rejectExcept" => "true".into(),
+            // World.as
+            "isLoggedIn" => self.world.read().connected.to_string(),
+            "isKicked" => self.world.read().kicked.to_string(),
+            "gender" => match self.world.read().my_obj_data.get("strGender") {
+                Some(Value::String(s)) if !s.is_empty() => json!(s.to_uppercase()).to_string(),
+                _ => "null".into(),
+            },
+            "getAvatar" => {
+                let uid = arg_i64(&args, 0);
+                self.world
+                    .read()
+                    .avatars
+                    .get(&uid)
+                    .map_or_else(|| "null".into(), Value::to_string)
+            }
+            "getActiveModalMessage" => self.world.read().active_modal_message.clone(),
+            "questStates" => {
+                let ids = arg_i64_list(&args, 0);
+                self.world.read().quest_states(&ids).to_string()
+            }
+            "walkTo" => {
+                let x = arg_i64(&args, 0);
+                let y = arg_i64(&args, 1);
+                let sp_arg = arg_i64_or(&args, 2, 8);
+                let (room, sp) = {
+                    let mut w = self.world.write();
+                    w.avatar_x = x;
+                    w.avatar_y = y;
+                    let sp = if sp_arg == 8 {
+                        w.walk_speed.round() as i64
+                    } else {
+                        sp_arg
+                    };
+                    (w.cur_room, sp)
+                };
+                let xs = x.to_string();
+                let ys = y.to_string();
+                let sps = sp.to_string();
+                self.sink.send_packet(wire::xt(
+                    "mv",
+                    &[xs.as_str(), ys.as_str(), sps.as_str()],
+                    room,
+                ));
+                "null".into()
+            }
+            "jumpCorrectRoom" => {
+                let cell = arg_str(&args, 0);
+                let pad = arg_str_or(&args, 1, "Spawn");
+                let client_only = arg_bool(&args, 3);
+                let (pkt, changed) = {
+                    let mut w = self.world.write();
+                    let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], w.cur_room);
+                    let changed = w.str_frame != cell;
+                    w.on_outgoing(&pkt, now);
+                    (pkt, changed)
+                };
+                if !client_only {
+                    self.sink.send_packet(pkt);
+                }
+                if changed {
+                    self.sink.on_world_events(&[WorldEvent::CellChanged]);
+                }
+                "null".into()
+            }
+            "sendClientPacket" => {
+                let pkt = arg_str(&args, 0);
+                let kind = arg_str_or(&args, 1, "str");
+                if !pkt.is_empty() && !kind.eq_ignore_ascii_case("xml") {
+                    self.apply_packet(&wire::parse(&pkt));
+                    self.sink.inject_client_packet(pkt);
+                }
+                "null".into()
+            }
+            // Servers.as
+            "clickServer" => {
+                let wanted = arg_str(&args, 0).to_lowercase();
+                let found = self
+                    .world
+                    .read()
+                    .servers
+                    .iter()
+                    .find(|s| {
+                        inv_cat::val_str(s.get("sName"))
+                            .to_lowercase()
+                            .contains(&wanted)
+                    })
+                    .cloned();
+                if let Some(s) = found {
+                    self.world.write().set_server(s.clone());
+                    self.sink.on_connect_server(s);
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
+            "connectToServer" => {
+                if let Some(s) = parse_json_arg(&args, 0) {
+                    self.world.write().set_server(s.clone());
+                    self.sink.on_connect_server(s);
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
+            "killLoginModals" => {
+                let mut w = self.world.write();
+                w.active_modal_message.clear();
+                w.conn_detail_visible = false;
+                w.conn_detail_text.clear();
+                "null".into()
+            }
+            "resetConnectionState" => {
+                let mut w = self.world.write();
+                w.connected = false;
+                w.conn_detail_visible = false;
+                w.conn_detail_text.clear();
+                w.active_modal_message.clear();
+                w.mc_login_visible = true;
+                "null".into()
+            }
+            // Options.as
+            "modEnable" => {
+                let module = arg_str(&args, 0);
+                match module.as_str() {
+                    "AggroMonsters" => {
+                        let ids: Vec<i64> = self
+                            .world
+                            .read()
+                            .available_monsters()
+                            .iter()
+                            .map(|m| inv_cat::val_i64(m.get("MonMapID")))
+                            .filter(|&id| id > 0)
+                            .collect();
+                        self.sink.set_aggro_targets(ids);
+                    }
+                    "AggroAllMonsters" => {
+                        let ids: Vec<i64> = self
+                            .world
+                            .read()
+                            .all_monsters()
+                            .iter()
+                            .map(|m| inv_cat::val_i64(m.get("MonMapID")))
+                            .filter(|&id| id > 0)
+                            .collect();
+                        self.sink.set_aggro_targets(ids);
+                    }
+                    "InfiniteRange" => {
+                        let mut w = self.world.write();
+                        for skill in &mut w.active_skills {
+                            if let Some(obj) = skill.as_object_mut() {
+                                obj.insert("range".into(), json!(20000));
+                            }
+                        }
+                    }
+                    "UntargetLite" => {
+                        let mut w = self.world.write();
+                        w.lite_pref
+                            .insert("bUntargetDead".into(), Value::Bool(true));
+                        w.lite_pref
+                            .insert("bUntargetSelf".into(), Value::Bool(true));
+                    }
+                    _ => {}
+                }
+                "null".into()
+            }
+            "modDisable" => {
+                let module = arg_str(&args, 0);
+                if matches!(module.as_str(), "AggroMonsters" | "AggroAllMonsters") {
+                    self.sink.set_aggro_targets(Vec::new());
+                }
+                "null".into()
+            }
+            "keepWalkSpeed" => {
+                if let Some(FlashArg::Number(sp)) = args.first()
+                    && *sp > 0.0
+                {
+                    self.world.write().walk_speed = *sp;
+                }
+                "null".into()
+            }
+            "disableDeathAd" => {
+                let disable = arg_bool(&args, 0);
+                self.world
+                    .write()
+                    .user_pref
+                    .insert("bDeathAd".into(), Value::Bool(!disable));
+                "null".into()
+            }
+            "killLag" => {
+                let kill = arg_bool(&args, 0);
+                self.world.write().world_visible = !kill;
+                "null".into()
+            }
+            // Visual / lifecycle no-ops
+            "loadClient"
+            | "setBackgroundValues"
+            | "setPacketCapture"
+            | "catchPackets"
+            | "skipCutscenes"
+            | "loadPolicyFile"
+            | "loadPolicyFiles"
+            | "setFrameReport"
+            | "setLever" => "null".into(),
+            _ => "null".into(),
+        };
+        Ok(reply)
+    }
+}
+
+impl ProtocolHost {
+    fn send_buy_matching<F: Fn(&Value) -> bool>(&self, matcher: F, qty: i64, now_ms: i64) {
+        let (room, shop_id, item_id, shop_item_id) = {
+            let w = self.world.read();
+            let Some(si) = w.shop_info.as_ref() else {
+                return;
+            };
+            let shop_id = inv_cat::val_i64(si.get("ShopID"));
+            let Some(item) = si
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find(|it| matcher(it)))
+            else {
+                return;
+            };
+            (
+                w.cur_room,
+                shop_id,
+                inv_cat::val_i64(item.get("ItemID")),
+                inv_cat::val_i64(item.get("ShopItemID")),
+            )
+        };
+        let iid = item_id.to_string();
+        let sid = shop_id.to_string();
+        let siid = shop_item_id.to_string();
+        let pkt = if qty > 0 {
+            let qs = qty.to_string();
+            wire::xt(
+                "buyItem",
+                &[iid.as_str(), sid.as_str(), siid.as_str(), qs.as_str()],
+                room,
+            )
+        } else {
+            wire::xt(
+                "buyItem",
+                &[iid.as_str(), sid.as_str(), siid.as_str()],
+                room,
+            )
+        };
+        self.world.write().on_outgoing(&pkt, now_ms);
+        self.sink.send_packet(pkt);
+    }
+}
+
+fn flash_arg_to_json(arg: &FlashArg) -> Value {
+    match arg {
+        FlashArg::Null => Value::Null,
+        FlashArg::Bool(b) => Value::Bool(*b),
+        FlashArg::Number(n) => {
+            if n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 {
+                json!(*n as i64)
+            } else {
+                json!(*n)
+            }
+        }
+        FlashArg::String(s) => Value::String(s.clone()),
+        FlashArg::List(items) => Value::Array(items.iter().map(flash_arg_to_json).collect()),
+        FlashArg::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), flash_arg_to_json(v)))
+                .collect(),
+        ),
+    }
+}
+
+fn arg_str(args: &[FlashArg], idx: usize) -> String {
+    match args.get(idx) {
+        Some(FlashArg::String(s)) => s.clone(),
+        Some(FlashArg::Number(n)) => {
+            if n.fract() == 0.0 {
+                (*n as i64).to_string()
+            } else {
+                n.to_string()
+            }
+        }
+        Some(FlashArg::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn arg_str_or(args: &[FlashArg], idx: usize, default: &str) -> String {
+    let s = arg_str(args, idx);
+    if s.is_empty() { default.to_owned() } else { s }
+}
+
+fn arg_i64(args: &[FlashArg], idx: usize) -> i64 {
+    arg_i64_or(args, idx, 0)
+}
+
+fn arg_i64_or(args: &[FlashArg], idx: usize, default: i64) -> i64 {
+    match args.get(idx) {
+        Some(FlashArg::Number(n)) => *n as i64,
+        Some(FlashArg::String(s)) => s.trim().parse::<i64>().unwrap_or(default),
+        Some(FlashArg::Bool(b)) => i64::from(*b),
+        _ => default,
+    }
+}
+
+fn arg_bool(args: &[FlashArg], idx: usize) -> bool {
+    match args.get(idx) {
+        Some(FlashArg::Bool(b)) => *b,
+        Some(FlashArg::Number(n)) => *n != 0.0,
+        Some(FlashArg::String(s)) => s == "1" || s.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+fn parse_json_arg(args: &[FlashArg], idx: usize) -> Option<Value> {
+    match args.get(idx)? {
+        FlashArg::String(s) if !s.is_empty() => serde_json::from_str(s).ok(),
+        other @ (FlashArg::Object(_) | FlashArg::List(_)) => Some(flash_arg_to_json(other)),
+        _ => None,
+    }
+}
+
+fn arg_object_map(args: &[FlashArg], idx: usize) -> BTreeMap<String, Value> {
+    match args.get(idx) {
+        Some(FlashArg::Object(map)) => map
+            .iter()
+            .map(|(k, v)| (k.clone(), flash_arg_to_json(v)))
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+fn arg_string_map(args: &[FlashArg], idx: usize) -> BTreeMap<String, String> {
+    match args.get(idx) {
+        Some(FlashArg::Object(map)) => map
+            .iter()
+            .filter_map(|(k, v)| match v {
+                FlashArg::String(s) => Some((k.clone(), s.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+fn arg_i64_list(args: &[FlashArg], idx: usize) -> Vec<i64> {
+    match args.get(idx) {
+        Some(FlashArg::List(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                FlashArg::Number(n) => Some(*n as i64),
+                FlashArg::String(s) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}

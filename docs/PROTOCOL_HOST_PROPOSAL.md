@@ -2,7 +2,9 @@
 
 Status (2026-12-08): revision 2 (design reviewed by Gemini 4 Neon (Medium); see "Review log").
 M0 done on branch `protocol-m0` (`1ad3fb125`, 2 review rounds to `VERDICT: CLEAN`); M1 done on
-branch `protocol-m1` (2 review rounds to `VERDICT: CLEAN`; live check on `Twig` still to do).
+branch `protocol-m1` (`67a528029`, 2 review rounds to `VERDICT: CLEAN`; live check on `Twig` still
+to do); M2 done on branch `protocol-m2` (2 review rounds to `VERDICT: CLEAN`; `TURU_TAPE_FROM_START=1`
+live recording on `Twig` still to do).
 Touches a new crate `protocol/` (`turu_protocol`), `frontend/` (`map_pads.rs` tag 86
 extension), `app/src/headless.rs`, a future `turu-headless` binary, `bot/src/host.rs`,
 `bot/src/flash.rs`, `Dockerfile`, and `docs/HEADLESS.md`.
@@ -405,7 +407,7 @@ untouched.
   - Live check on a quiet server (`Twig`): connect, `firstJoin`, receive `moveToArea` +
     `initUserData` + `loadInventoryBig`, disconnect cleanly.
 
-- **M2 — `WorldState` + `FlashHost` bridge (parity against recorded tapes):**
+- **M2 — `WorldState` + `FlashHost` bridge (done on `protocol-m2`; `TURU_TAPE_FROM_START=1` tape on `Twig` to do):**
   - Implement `world/` (including synthetic UI/static state and injectable Unix-ms `Clock`) and
     `bridge.rs` (all 68 `turu.swf` callbacks, `hostInfo`, typed path router, revision-cached big
     reads, event wakes, Cosmetics/Butler visual no-ops).

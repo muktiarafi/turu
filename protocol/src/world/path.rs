@@ -1,0 +1,521 @@
+//! Typed dotted-path router over [`WorldState`] (`getGameObject`, `getGameObjectS`,
+//! `setGameObject`, `deleteGameObjectKey`, `selectArrayObjects`, `selectArrayObjectsWhere`,
+//! `getMany`).
+
+use super::WorldState;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// Resolves a dotted Flash path on `WorldState` (matching `GameCalls.as` `getGameObject`).
+pub fn resolve_path(state: &WorldState, path: &str) -> Option<Value> {
+    let parts: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
+    let (&root, rest) = parts.split_first()?;
+    let val = match root {
+        "world" => resolve_world(state, rest)?,
+        "sfc" => resolve_sfc(state, rest)?,
+        "ui" => resolve_ui(state, rest)?,
+        "stage" => resolve_stage(state, rest)?,
+        "mcLogin" => resolve_mc_login(state, rest)?,
+        "mcConnDetail" => resolve_mc_conn_detail(state, rest)?,
+        "litePreference" => resolve_pref(&state.lite_pref, rest)?,
+        "userPreference" => resolve_pref(&state.user_pref, rest)?,
+        "uoPref" => walk_map(&state.uo_pref, rest)?,
+        "serialCmd" => match rest {
+            ["servers"] => Value::Array(state.servers.clone()),
+            ["servers", idx, tail @ ..] => {
+                let i: usize = idx.parse().ok()?;
+                walk_value(state.servers.get(i)?, tail)?
+            }
+            _ => return None,
+        },
+        "loginInfo" => walk_value(&state.login_info, rest)?,
+        "objLogin" => walk_value(&state.obj_login, rest)?,
+        "objServerInfo" => walk_value(&state.obj_server_info, rest)?,
+        "serverIP" if rest.is_empty() => Value::String(state.server_ip.clone()),
+        _ => return None,
+    };
+    Some(val)
+}
+
+/// Resolves a single literal key on the object at `path` (`getGameObjectKey`), without splitting
+/// `key` on `.` and returning `None` for empty keys.
+pub fn resolve_key(state: &WorldState, path: &str, key: &str) -> Option<Value> {
+    if key.is_empty() {
+        return None;
+    }
+    let parent = resolve_path(state, path)?;
+    match parent {
+        Value::Object(mut obj) => obj.remove(key),
+        _ => None,
+    }
+}
+
+/// Resolves a static class path (`getGameObjectS`).
+pub fn resolve_static_path(state: &WorldState, path: &str) -> Option<Value> {
+    resolve_path(state, path)
+}
+
+/// Writes a value to a supported Flash path (`setGameObject`).
+pub fn set_path(state: &mut WorldState, path: &str, value: Value) {
+    match path {
+        "world.WALKSPEED" => {
+            if let Some(sp) = value.as_f64() {
+                state.walk_speed = sp;
+            }
+        }
+        "world.visible" => {
+            if let Some(v) = value.as_bool() {
+                state.world_visible = v;
+            }
+        }
+        "world.questTree" => {
+            if let Some(obj) = value.as_object() {
+                state.quest_tree = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                state.rev_quests += 1;
+            }
+        }
+        "stage.frameRate" => {
+            if let Some(fps) = value.as_f64() {
+                state.stage_frame_rate = fps;
+            }
+        }
+        "stage.quality" => {
+            if let Some(q) = value.as_str() {
+                state.stage_quality = q.to_owned();
+            }
+        }
+        "ui.mcFPS.visible" => {
+            if let Some(v) = value.as_bool() {
+                state.show_fps = v;
+            }
+        }
+        "ui.mcPopup.currentLabel" => {
+            if let Some(lbl) = value.as_str() {
+                state.popup_label = lbl.to_owned();
+            }
+        }
+        "ui.monsterIcon.redX.visible" => {
+            if let Some(v) = value.as_bool() {
+                state.monsters_hidden = v;
+            }
+        }
+        _ => {
+            if let Some(key) = path.strip_prefix("litePreference.data.") {
+                state.lite_pref.insert(key.to_owned(), value);
+            } else if let Some(key) = path.strip_prefix("userPreference.data.") {
+                state.user_pref.insert(key.to_owned(), value);
+            } else if let Some(key) = path.strip_prefix("uoPref.") {
+                state.uo_pref.insert(key.to_owned(), value);
+            } else if let Some(key) = path.strip_prefix("world.myAvatar.objData.") {
+                state.my_obj_data.insert(key.to_owned(), value);
+            }
+        }
+    }
+}
+
+/// Sets a key on a map object at `path` (`setGameObjectKey`).
+pub fn set_key(state: &mut WorldState, path: &str, key: &str, value: Value) {
+    match path {
+        "world.questTree" => {
+            state.quest_tree.insert(key.to_owned(), value);
+            state.rev_quests += 1;
+        }
+        "litePreference.data" => {
+            state.lite_pref.insert(key.to_owned(), value);
+        }
+        "userPreference.data" => {
+            state.user_pref.insert(key.to_owned(), value);
+        }
+        "uoPref" => {
+            state.uo_pref.insert(key.to_owned(), value);
+        }
+        "world.myAvatar.objData" => {
+            state.my_obj_data.insert(key.to_owned(), value);
+        }
+        _ => {}
+    }
+}
+
+/// Deletes a key on a map object at `path` (`deleteGameObjectKey`).
+pub fn delete_key(state: &mut WorldState, path: &str, key: &str) {
+    match path {
+        "world.questTree" => {
+            state.quest_tree.remove(key);
+            state.rev_quests += 1;
+        }
+        "litePreference.data" => {
+            state.lite_pref.remove(key);
+        }
+        "userPreference.data" => {
+            state.user_pref.remove(key);
+        }
+        "uoPref" => {
+            state.uo_pref.remove(key);
+        }
+        "world.myAvatar.objData" => {
+            state.my_obj_data.remove(key);
+        }
+        _ => {}
+    }
+}
+
+/// `GameCalls.as` `selectArrayObjects(path, selector)`.
+pub fn select_array_objects(state: &WorldState, path: &str, selector: &str) -> Option<Vec<Value>> {
+    let Value::Array(items) = resolve_path(state, path)? else {
+        return None;
+    };
+    let sel_parts: Vec<&str> = selector.split('.').filter(|s| !s.is_empty()).collect();
+    Some(
+        items
+            .iter()
+            .map(|item| walk_value(item, &sel_parts).unwrap_or(Value::Null))
+            .collect(),
+    )
+}
+
+/// `GameCalls.as` `selectArrayObjectsWhere(path, filter)` with loose matching.
+pub fn select_array_objects_where(
+    state: &WorldState,
+    path: &str,
+    filter: &BTreeMap<String, Value>,
+) -> Option<Vec<Value>> {
+    let Value::Array(items) = resolve_path(state, path)? else {
+        return None;
+    };
+    Some(
+        items
+            .into_iter()
+            .filter(|item| !item.is_null() && matches_all(item, filter))
+            .collect(),
+    )
+}
+
+/// `GameCalls.as` `getMany(map)` where `map` maps alias -> dotted path.
+pub fn get_many(state: &WorldState, entries: &BTreeMap<String, String>) -> Value {
+    let mut out = Map::new();
+    for (alias, path) in entries {
+        out.insert(
+            alias.clone(),
+            resolve_path(state, path).unwrap_or(Value::Null),
+        );
+    }
+    Value::Object(out)
+}
+
+fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    if rest.is_empty() {
+        return state
+            .connected
+            .then(|| json!({ "strMapName": state.str_map_name }));
+    }
+    match rest[0] {
+        "strMapName" => Some(Value::String(state.str_map_name.clone())),
+        "strAreaName" => Some(Value::String(state.str_area_name.clone())),
+        "strMapFileName" => Some(Value::String(state.str_map_file_name.clone())),
+        "strFrame" => Some(Value::String(state.str_frame.clone())),
+        "strPad" => Some(Value::String(state.str_pad.clone())),
+        "curRoom" => Some(json!(state.cur_room)),
+        "areaId" => Some(json!(state.area_id)),
+        "WALKSPEED" => Some(json!(state.walk_speed)),
+        "visible" => Some(Value::Bool(state.world_visible)),
+        "mapLoadInProgress" => Some(Value::Bool(state.map_load_in_progress)),
+        "partyMembers" => Some(json!(state.party_members)),
+        "partyOwner" => Some(Value::String(state.party_owner.clone())),
+        "areaUsers" => {
+            let users: Vec<Value> = state
+                .uo_tree
+                .values()
+                .filter_map(|u| u.get("strUsername").cloned())
+                .collect();
+            Some(Value::Array(users))
+        }
+        "myAvatar" => resolve_my_avatar(state, &rest[1..]),
+        "uoTree" => resolve_btree(&state.uo_tree, &rest[1..]),
+        "monTree" => resolve_i64_btree(&state.mon_tree, &rest[1..]),
+        "avatars" => resolve_i64_btree(&state.avatars, &rest[1..]),
+        "monsters" => resolve_slice(&state.monsters, &rest[1..]),
+        "questTree" => resolve_btree(&state.quest_tree, &rest[1..]),
+        "shopinfo" => walk_value(state.shop_info.as_ref()?, &rest[1..]),
+        "hairshopinfo" => walk_value(state.hair_shop_info.as_ref()?, &rest[1..]),
+        "bankinfo" => match &rest[1..] {
+            [] => Some(json!({ "items": state.bank_items })),
+            ["items", tail @ ..] => resolve_slice(&state.bank_items, tail),
+            ["Count"] => Some(json!(state.bank_items.len())),
+            _ => None,
+        },
+        "actions" => match &rest[1..] {
+            ["active", tail @ ..] => resolve_slice(&state.active_skills, tail),
+            ["passive", tail @ ..] => resolve_slice(&state.passive_skills, tail),
+            [] => Some(json!({ "active": state.active_skills, "passive": state.passive_skills })),
+            _ => None,
+        },
+        "map" => match &rest[1..] {
+            ["currentLabel"] => Some(Value::String(state.str_frame.clone())),
+            ["currentScene", "labels"] => {
+                let labels: Vec<Value> = state
+                    .map_labels
+                    .iter()
+                    .map(|l| json!({ "name": l }))
+                    .collect();
+                Some(Value::Array(labels))
+            }
+            _ => None,
+        },
+        "lock" => resolve_locks(state, &rest[1..]),
+        _ => None,
+    }
+}
+
+fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    if !state.connected && state.my_obj_data.is_empty() && state.items.is_empty() {
+        return None;
+    }
+    if rest.is_empty() {
+        return Some(json!({ "uid": state.uid, "pnm": state.me_key() }));
+    }
+    match rest[0] {
+        "uid" => Some(json!(state.uid)),
+        "pnm" => Some(Value::String(state.me_key())),
+        "objData" => walk_map(&state.my_obj_data, &rest[1..]),
+        "dataLeaf" => {
+            let leaf = state.uo_tree.get(&state.me_key())?;
+            walk_value(leaf, &rest[1..])
+        }
+        "items" => resolve_slice(&state.items, &rest[1..]),
+        "tempitems" => resolve_slice(&state.temp_items, &rest[1..]),
+        "houseitems" => resolve_slice(&state.house_items, &rest[1..]),
+        "factions" => resolve_slice(&state.factions, &rest[1..]),
+        "iBankCount" => Some(json!(state.bank_items.len())),
+        "invLoaded" => Some(Value::Bool(state.inv_loaded)),
+        "target" => {
+            let mid = state.target_mon_map_id?;
+            let mon = state
+                .monsters
+                .iter()
+                .find(|m| super::inv_cat::val_i64(m.get("MonMapID")) == mid)?;
+            let target_val = json!({
+                "objData": mon,
+                "dataLeaf": state.mon_tree.get(&mid).cloned().unwrap_or(Value::Null),
+            });
+            walk_value(&target_val, &rest[1..])
+        }
+        "pMC" => match &rest[1..] {
+            ["x"] => Some(json!(state.avatar_x)),
+            ["y"] => Some(json!(state.avatar_y)),
+            ["pname", "tg", "text"] => Some(Value::String(
+                state
+                    .my_obj_data
+                    .get("guild")
+                    .and_then(|g| g.get("Name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )),
+            [] => Some(json!({ "x": state.avatar_x, "y": state.avatar_y })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn resolve_locks(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    match rest {
+        [] => {
+            let mut m = Map::new();
+            for (k, v) in &state.locks {
+                m.insert(k.clone(), json!({ "ts": v.ts, "cd": v.cd }));
+            }
+            Some(Value::Object(m))
+        }
+        [name] => {
+            let l = state.locks.get(*name)?;
+            Some(json!({ "ts": l.ts, "cd": l.cd }))
+        }
+        [name, "ts"] => Some(json!(state.locks.get(*name)?.ts)),
+        [name, "cd"] => Some(json!(state.locks.get(*name)?.cd)),
+        _ => None,
+    }
+}
+
+fn resolve_sfc(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    match rest {
+        [] => Some(json!({
+            "isConnected": state.connected,
+            "myUserId": state.uid,
+            "myUserName": state.username,
+        })),
+        ["isConnected"] => Some(Value::Bool(state.connected)),
+        ["myUserId"] => Some(json!(state.uid)),
+        ["myUserName"] => Some(Value::String(state.username.clone())),
+        _ => None,
+    }
+}
+
+fn resolve_ui(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    match rest {
+        ["mcInterface", "areaList", "title", "t1", "text"] => {
+            Some(Value::String(state.str_area_name.clone()))
+        }
+        ["mcPopup", "currentLabel"] => Some(Value::String(state.popup_label.clone())),
+        ["monsterIcon", "redX", "visible"] => Some(Value::Bool(state.monsters_hidden)),
+        ["mcFPS", "visible"] => Some(Value::Bool(state.show_fps)),
+        _ => None,
+    }
+}
+
+fn resolve_stage(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    match rest {
+        ["frameRate"] => Some(json!(state.stage_frame_rate)),
+        ["quality"] => Some(Value::String(state.stage_quality.clone())),
+        _ => None,
+    }
+}
+
+fn resolve_mc_login(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    match rest {
+        ["visible"] => Some(Value::Bool(state.mc_login_visible)),
+        ["warning", "visible"] => Some(Value::Bool(state.kicked)),
+        ["sl", "iList"] => (state.mc_login_visible && !state.servers.is_empty())
+            .then(|| json!({ "numChildren": state.servers.len() })),
+        ["sl", "iList", "numChildren"] => Some(json!(if state.mc_login_visible {
+            state.servers.len()
+        } else {
+            0
+        })),
+        _ => None,
+    }
+}
+
+fn resolve_mc_conn_detail(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    match rest {
+        ["stage"] => state.conn_detail_visible.then_some(Value::Bool(true)),
+        ["txtDetail", "text"] => Some(Value::String(state.conn_detail_text.clone())),
+        _ => None,
+    }
+}
+
+fn resolve_pref(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {
+    match rest {
+        ["data", tail @ ..] => walk_map(map, tail),
+        _ => None,
+    }
+}
+
+fn resolve_btree(map: &BTreeMap<String, Value>, rest: &[&str]) -> Option<Value> {
+    if rest.is_empty() {
+        let mut obj = Map::new();
+        for (k, v) in map {
+            obj.insert(k.clone(), v.clone());
+        }
+        return Some(Value::Object(obj));
+    }
+    let val = map.get(rest[0])?;
+    walk_value(val, &rest[1..])
+}
+
+fn resolve_i64_btree(map: &BTreeMap<i64, Value>, rest: &[&str]) -> Option<Value> {
+    if rest.is_empty() {
+        let mut obj = Map::new();
+        for (k, v) in map {
+            obj.insert(k.to_string(), v.clone());
+        }
+        return Some(Value::Object(obj));
+    }
+    let id: i64 = rest[0].parse().ok()?;
+    let val = map.get(&id)?;
+    walk_value(val, &rest[1..])
+}
+
+fn resolve_slice(slice: &[Value], rest: &[&str]) -> Option<Value> {
+    if rest.is_empty() {
+        return Some(Value::Array(slice.to_vec()));
+    }
+    if rest == ["length"] {
+        return Some(json!(slice.len()));
+    }
+    let idx: usize = rest[0].parse().ok()?;
+    walk_value(slice.get(idx)?, &rest[1..])
+}
+
+fn walk_map(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {
+    if rest.is_empty() {
+        return Some(Value::Object(map.clone()));
+    }
+    let val = map.get(rest[0])?;
+    walk_value(val, &rest[1..])
+}
+
+fn walk_value(mut cur: &Value, parts: &[&str]) -> Option<Value> {
+    for &part in parts {
+        match cur {
+            Value::Object(obj) => cur = obj.get(part)?,
+            Value::Array(arr) => {
+                if part == "length" {
+                    return Some(json!(arr.len()));
+                }
+                let idx: usize = part.parse().ok()?;
+                cur = arr.get(idx)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur.clone())
+}
+
+fn matches_all(item: &Value, filter: &BTreeMap<String, Value>) -> bool {
+    let Some(obj) = item.as_object() else {
+        return false;
+    };
+    for (key, want) in filter {
+        let have = obj.get(key);
+        match want {
+            Value::Bool(b) => {
+                if truthy(have) != *b {
+                    return false;
+                }
+            }
+            Value::Number(n) => {
+                let want_f = n.as_f64().unwrap_or(f64::NAN);
+                let have_f = have.and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+                });
+                if have_f != Some(want_f) {
+                    return false;
+                }
+            }
+            _ => {
+                if loose_name(have) != loose_name(Some(want)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn truthy(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) != 0.0,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        }
+        _ => false,
+    }
+}
+
+fn loose_name(val: Option<&Value>) -> String {
+    let raw = match val {
+        Some(Value::String(s)) => s.as_str(),
+        Some(Value::Number(n)) => return n.to_string(),
+        Some(Value::Bool(b)) => return b.to_string(),
+        _ => return String::new(),
+    };
+    raw.trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .to_ascii_lowercase()
+}

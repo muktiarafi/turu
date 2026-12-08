@@ -9,8 +9,10 @@
 //!   priority queue, AFK postpone, aggro timers, and liveness probing.
 
 pub mod auth;
+pub mod bridge;
 pub mod socket;
 pub mod wire;
+pub mod world;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
