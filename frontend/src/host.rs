@@ -295,6 +295,15 @@ pub trait Host: Send + Sync {
 
     /// Saves Safe Drawing for the next start (the switches are read once, as they're first used).
     fn set_safe_drawing(&self, _on: bool) {}
+
+    /// Whether the render thread (`RUFFLE_RENDER_THREAD`) is saved on for the next start, or None
+    /// where Options doesn't offer it (a computer has a `render-thread` file next to the program).
+    fn render_thread(&self) -> Option<bool> {
+        None
+    }
+
+    /// Saves Render Thread for the next start (read once at startup, ignored under Safe Drawing).
+    fn set_render_thread(&self, _on: bool) {}
 }
 
 /// Mugetsu 2.0.0's speed-ups, which its player turns on when AQW is played: the switch, and

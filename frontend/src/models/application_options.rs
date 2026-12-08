@@ -87,6 +87,8 @@ pub enum Field {
     Graphics,
     /// Safe Drawing, saved by the frontend for the next start (`Host::safe_drawing`).
     SafeDrawing,
+    /// Render Thread, saved by the frontend for the next start (`Host::render_thread`).
+    RenderThread,
     /// The FPS counter (`Host::show_fps`).
     ShowFps,
     /// Mugetsu 2.0.0's frame pacing, V-sync or Uncapped (`Host::frame_pacing`).
@@ -161,6 +163,17 @@ pub fn entries() -> Vec<Entry> {
                 "Safe Drawing",
                 "Turns off Turu's drawing speed-ups and draws the game the plain way. Try it if the game shows streaks, stripes or garbled colours, or parts of maps go missing. Slower, above all in crowded rooms, so leave it off when the game draws fine. Each tab takes it at its next start",
                 Field::SafeDrawing
+            )
+        });
+    }
+    if crate::host::host().render_thread().is_some() {
+        entries.push(Entry {
+            restart: true,
+            ..entry!(
+                General,
+                "Render Thread",
+                "Draws pictures on a thread of their own while the game runs. Can make crowded rooms smoother on faster phones, but may add lag or crash graphics on some devices. Ignored while Safe Drawing is on. Each tab takes it at its next start",
+                Field::RenderThread
             )
         });
     }
@@ -576,6 +589,7 @@ fn kind(field: &Field) -> KindView {
         Field::Bool(_) | Field::Unused(_) | Field::ClientUpdates(_) | Field::OptionBool(_) => KindView::Switch,
         Field::FrameInterpolation
         | Field::SafeDrawing
+        | Field::RenderThread
         | Field::ShowFps
         | Field::FullScreen
         | Field::CrashReports
@@ -620,6 +634,7 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
         Field::Text(access) | Field::Secret(access) => OptionValue::Text(access(&mut settings).clone()),
         Field::FrameInterpolation => OptionValue::Switch(platform.frame_interpolation()),
         Field::SafeDrawing => OptionValue::Switch(platform.safe_drawing() == Some(true)),
+        Field::RenderThread => OptionValue::Switch(platform.render_thread() == Some(true)),
         Field::ShowFps => OptionValue::Switch(platform.show_fps() == Some(true)),
         Field::FullScreen => OptionValue::Switch(platform.full_screen() == Some(true)),
         Field::CrashReports => OptionValue::Switch(settings.send_crash_reports == Some(true)),
@@ -766,6 +781,7 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
         }
         Field::FrameInterpolation => platform.set_frame_interpolation(value.as_bool().ok_or_else(wrong)?),
         Field::SafeDrawing => platform.set_safe_drawing(value.as_bool().ok_or_else(wrong)?),
+        Field::RenderThread => platform.set_render_thread(value.as_bool().ok_or_else(wrong)?),
         Field::ShowFps => platform.set_show_fps(value.as_bool().ok_or_else(wrong)?),
         Field::FullScreen => platform.set_full_screen(value.as_bool().ok_or_else(wrong)?),
         Field::CrashReports => {

@@ -260,6 +260,13 @@ impl ApplicationOptionsWindow {
                                             platform.set_safe_drawing(on);
                                         }
                                     }
+                                    Field::RenderThread => {
+                                        let platform = crate::host::host();
+                                        let mut on = platform.render_thread() == Some(true);
+                                        if widgets::switch(ui, &mut on).changed() {
+                                            platform.set_render_thread(on);
+                                        }
+                                    }
                                     Field::Graphics => {
                                         let platform = crate::host::host();
                                         if let Some((choices, saved)) = platform.graphics_choices() {
@@ -626,6 +633,7 @@ fn control_width(field: &Field) -> f32 {
         | Field::OptionBool(_)
         | Field::FrameInterpolation
         | Field::SafeDrawing
+        | Field::RenderThread
         | Field::ShowFps
         | Field::FullScreen
         | Field::CrashReports

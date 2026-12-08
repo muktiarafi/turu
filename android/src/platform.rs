@@ -103,6 +103,20 @@ impl Host for AndroidHost {
         );
     }
 
+    // Render Thread, off by default, from each slot's next start (`--render-thread` in turu-args.txt too).
+    fn render_thread(&self) -> Option<bool> {
+        let root = turu_bot::paths::Paths::new().root;
+        Some(crate::saved_render_thread(&root))
+    }
+
+    fn set_render_thread(&self, on: bool) {
+        crate::save_render_thread(on);
+        tracing::info!(
+            "Render Thread turned {} from each tab's next start",
+            if on { "on" } else { "off" }
+        );
+    }
+
     fn frame_interpolation(&self) -> bool {
         crate::user_interpolation()
     }

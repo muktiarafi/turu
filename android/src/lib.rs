@@ -580,6 +580,8 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     .collect::<Vec<_>>();
     // Safe Drawing: `--safe-drawing` in turu-args.txt, else Options > Application's switch.
     let safe_drawing = take_flag(&mut args, "--safe-drawing") || saved_safe_drawing(root);
+    // Render Thread: off by default; `--render-thread` in turu-args.txt, else Options > Application's switch.
+    let render_thread = take_flag(&mut args, "--render-thread") || saved_render_thread(root);
     let perf_log = take_value(&mut args, "--perf-log");
     // `--env NAME=value` (repeatable): an environment variable, which an app can't be started
     // with (`--env NAME` unsets one): Ruffle's test and A/B switches (`RUFFLE_GL_STATS`, `RUFFLE_GL_LEVERS`,
@@ -617,12 +619,13 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             _ => tracing::warn!("--env {pair:?}: expected NAME=value or NAME"),
         }
     }
-    // ruffle-aqw's render thread, on by default (docs/GL_RENDERER_PROPOSAL.md, "Step 4": twice
-    // the pictures and the game at its full rate on a phone in a crowded room): each picture's
-    // GPU commands, with OpenGL ES its GL calls too, are made there while the engine thread runs
-    // the game. Never without the shape uploads it counts on (Safe Drawing turns those off), as
-    // a computer's `render-thread` file; `--env RUFFLE_RENDER_THREAD=0` turns it off.
-    if std::env::var_os("RUFFLE_RENDER_THREAD").is_none()
+    // ruffle-aqw's render thread, off by default (Options > Application > Render Thread, or
+    // `--render-thread` / `--env RUFFLE_RENDER_THREAD=1`): each picture's GPU commands, with
+    // OpenGL ES its GL calls too, are made there while the engine thread runs the game. Never
+    // without the shape uploads it counts on (Safe Drawing turns those off), as a computer's
+    // `render-thread` file; `--env RUFFLE_RENDER_THREAD=0` overrides the saved switch.
+    if render_thread
+        && std::env::var_os("RUFFLE_RENDER_THREAD").is_none()
         && std::env::var_os("RUFFLE_SHAPE_UPLOADS").is_some()
     {
         // SAFETY: as the drawing switches'.
@@ -737,10 +740,14 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     let tab = turu::active_tab();
     let bot = turu::bot();
     let mut players = Players::new();
-    // ruffle-aqw's render thread (on by default, see `RUFFLE_RENDER_THREAD` above): each
+    // ruffle-aqw's render thread (off by default, see `RUFFLE_RENDER_THREAD` above): each
     // picture's GPU commands (on OpenGL ES, the GL calls too) are made there while this thread
     // runs the game; the screen's frame follows the picture there (`screen::Paint`).
     let player = if ruffle_render_wgpu::render_thread::enabled() {
+        turu::bot()
+            .logs
+            .debug
+            .push("Render Thread: pictures are drawn on a render thread");
         let renderer = ruffle_render_wgpu::render_thread::ThreadedBackend::new(renderer);
         build_player(root, &movie_url, renderer, sender.clone(), tab, &bot)
     } else {
@@ -857,6 +864,20 @@ pub(crate) fn saved_safe_drawing(root: &Path) -> bool {
 /// Saves Safe Drawing's switch (`platform.rs`).
 pub(crate) fn save_safe_drawing(on: bool) {
     save_switch(SAFE_DRAWING_FILE, on);
+}
+
+/// Render Thread (Options > Application; off by default) is on while this file is in the data
+/// folder: each slot reads it at its start (`RUFFLE_RENDER_THREAD`).
+const RENDER_THREAD_FILE: &str = "render-thread.txt";
+
+/// Whether Render Thread is saved on.
+pub(crate) fn saved_render_thread(root: &Path) -> bool {
+    root.join(RENDER_THREAD_FILE).exists()
+}
+
+/// Saves Render Thread's switch (`platform.rs`).
+pub(crate) fn save_render_thread(on: bool) {
+    save_switch(RENDER_THREAD_FILE, on);
 }
 
 /// The graphics API Options > Application chose (`--graphics`' values; no file: Automatic). Each
