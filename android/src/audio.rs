@@ -14,6 +14,7 @@ pub struct AAudioAudioBackend {
     stream: Option<AudioStream>,
     mixer: AudioMixer,
     paused: bool,
+    background_muted: bool,
 }
 
 type Error = Box<dyn std::error::Error>;
@@ -27,6 +28,7 @@ impl AAudioAudioBackend {
             stream: None,
             mixer: AudioMixer::new(2, 44100),
             paused: false,
+            background_muted: false,
         };
         backend.recreate_stream()?;
         Ok(backend)
@@ -49,22 +51,70 @@ impl AAudioAudioBackend {
                 ndk::audio::AudioCallbackResult::Continue
             }))
             .open_stream()?;
-        if !self.paused {
+        if !self.paused && !self.background_muted {
             stream.request_start()?;
         }
         self.stream = Some(stream);
         Ok(())
     }
 
-    /// Opens a new stream when the device went away (headphones unplugged, ...).
+    /// Opens a new stream when the device went away (headphones unplugged, ...), or resumes one
+    /// that finished pausing after a quick background/foreground transition.
     pub fn recreate_stream_if_needed(&mut self) {
-        if self
-            .stream
-            .as_ref()
-            .is_some_and(|s| s.state() == AudioStreamState::Disconnected)
-            && let Err(e) = self.recreate_stream()
+        if self.background_muted {
+            return;
+        }
+        let state = self.stream.as_ref().map(|s| s.state());
+        if state == Some(AudioStreamState::Disconnected) {
+            if let Err(e) = self.recreate_stream() {
+                tracing::warn!("Couldn't reopen the sound stream: {e}");
+            }
+        } else if !self.paused
+            && state == Some(AudioStreamState::Paused)
+            && let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_start())
         {
-            tracing::warn!("Couldn't reopen the sound stream: {e}");
+            tracing::warn!("Couldn't resume sound: {e}");
+        }
+    }
+
+    /// Pauses the AAudio stream while no window shows the game so the `AudioTrack` thread and
+    /// audio HAL can sleep in the background. Already-playing sounds stay paused for return;
+    /// newly started sounds use silent wall-clock streams reaped in [`AudioBackend::tick`].
+    pub fn mute_in_background(&mut self) {
+        if self.background_muted {
+            return;
+        }
+        self.background_muted = true;
+        self.mixer.enter_silent_mode();
+        if !self.paused
+            && let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_pause())
+        {
+            tracing::warn!("Couldn't pause background sound: {e}");
+        }
+    }
+
+    /// Resumes the AAudio stream when a window comes back on screen.
+    pub fn unmute_in_background(&mut self) {
+        if !self.background_muted {
+            return;
+        }
+        self.background_muted = false;
+        self.mixer.leave_silent_mode();
+        let state = self.stream.as_ref().map(|s| s.state());
+        if state == Some(AudioStreamState::Disconnected) {
+            if let Err(e) = self.recreate_stream() {
+                tracing::warn!("Couldn't reopen the sound stream: {e}");
+            }
+            return;
+        }
+        if !self.paused
+            && !matches!(
+                state,
+                Some(AudioStreamState::Starting | AudioStreamState::Started)
+            )
+            && let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_start())
+        {
+            tracing::warn!("Couldn't resume sound: {e}");
         }
     }
 }
@@ -73,17 +123,30 @@ impl AudioBackend for AAudioAudioBackend {
     impl_audio_mixer_backend!(mixer);
 
     fn play(&mut self) {
-        if let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_start()) {
+        self.paused = false;
+        if !self.background_muted
+            && let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_start())
+        {
             tracing::warn!("Couldn't start sound: {e}");
         }
-        self.paused = false;
     }
 
     fn pause(&mut self) {
-        if let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_pause()) {
+        if !self.background_muted
+            && let Some(Err(e)) = self.stream.as_mut().map(|s| s.request_pause())
+        {
             tracing::warn!("Couldn't pause sound: {e}");
         }
         self.paused = true;
+    }
+
+    fn tick(&mut self) {
+        // While the stream is paused in the background, the AAudio callback isn't pulling samples
+        // from the mixer: reap expired silent sounds each tick so `AudioManager` sees them finish
+        // on schedule without filling its 32-sound cap or leaking `SoundChannel`s.
+        if self.background_muted {
+            self.mixer.reap_exhausted_sounds();
+        }
     }
 }
 

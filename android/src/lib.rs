@@ -230,20 +230,32 @@ pub(crate) fn with_screen(work: impl FnOnce(&mut Screen)) {
     });
 }
 
-/// Mutes the game while no window shows it, as a hidden desktop tab (`set_tab_volumes`), and gives
-/// its volume back when one does. Notify Drop's beep has a stream of its own and still sounds.
-/// Not a paused stream: Ruffle's mixer only lets a sound finish by playing it, so sounds started
-/// while paused would pile up (32 at most, then no new ones) and all play at once on return.
+/// Mutes the game and pauses its AAudio stream while no window shows it, as a hidden desktop tab
+/// (`set_tab_volumes`), and gives its volume back when one does. Notify Drop's beep has a stream
+/// of its own and still sounds. While paused, `AudioMixer`'s silent mode tracks newly started
+/// event sounds by wall-clock duration and `AAudioAudioBackend::tick` reaps expired ones so
+/// Ruffle's mixer doesn't pile up to its 32-sound limit while already-playing looping sounds stay
+/// paused for return.
 fn set_heard(player: &mut Player, heard: bool) {
     match (heard, BACKGROUND_MUTED.get()) {
         (true, Some(volume)) => {
             player.set_volume(volume);
+            if let Some(audio) =
+                <dyn Any>::downcast_mut::<audio::AAudioAudioBackend>(player.audio_mut())
+            {
+                audio.unmute_in_background();
+            }
             BACKGROUND_MUTED.set(None);
             tracing::info!("Sound back on");
         }
         (false, None) => {
             BACKGROUND_MUTED.set(Some(player.volume()));
             player.set_volume(0.0);
+            if let Some(audio) =
+                <dyn Any>::downcast_mut::<audio::AAudioAudioBackend>(player.audio_mut())
+            {
+                audio.mute_in_background();
+            }
             tracing::info!("Sound muted while no window shows the game");
         }
         _ => {}

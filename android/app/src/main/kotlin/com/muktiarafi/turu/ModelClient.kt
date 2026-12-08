@@ -53,15 +53,19 @@ class ModelClient(
         }
         thread(name = "Turu Models") {
             var seenHides = startHides
-            while (awaitShown()) {
+            while (true) {
+                val currentHides = awaitShown() ?: break
                 // Off screen since the last pass (even briefly): what it missed is read again.
-                if (hides != seenHides) {
-                    seenHides = hides
+                if (currentHides != seenHides) {
+                    seenHides = currentHides
                     main.post { if (!stopped) onResume() }
                 }
                 try {
-                    for (model in models) fetch(model)
-                    listen()
+                    for (model in models) {
+                        if (stopped || !shown) break
+                        fetch(model)
+                    }
+                    if (!stopped && shown) listen()
                 } catch (e: Exception) {
                     if (!stopped && shown) Log.w(TAG, "Models at $api: $e")
                 }
@@ -72,18 +76,19 @@ class ModelClient(
     }
 
     fun stop() {
-        stopped = true
-        LOCK.withLock { SHOWN.signalAll() }
-        runCatching { events?.disconnect() }
+        val current = LOCK.withLock {
+            stopped = true
+            SHOWN.signalAll()
+            events.also { events = null }
+        }
+        runCatching { current?.disconnect() }
         actions.shutdown()
     }
 
-    /** Waits while the app is off screen; false once stopped. */
-    private fun awaitShown(): Boolean {
-        LOCK.withLock {
-            while (!shown && !stopped) SHOWN.await()
-        }
-        return !stopped
+    /** Waits while the app is off screen; returns the hide count when shown, or null once stopped. */
+    private fun awaitShown(): Int? = LOCK.withLock {
+        while (!shown && !stopped) SHOWN.await()
+        if (stopped) null else hides
     }
 
     private fun open(path: String, method: String = "GET"): HttpURLConnection =
@@ -97,25 +102,44 @@ class ModelClient(
     private fun listen() {
         val query = "models=${models.joinToString(",")}&logs=${logs.joinToString(",")}"
         val connection = open("/events?$query").apply { readTimeout = 30_000 }
-        events = connection
-        BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
-            var event = ""
-            while (!stopped && shown) {
-                val line = reader.readLine() ?: return
-                when {
-                    line.startsWith("event: ") -> event = line.removePrefix("event: ")
-                    line.startsWith("data: ") -> {
-                        val data = JSONObject(line.removePrefix("data: "))
-                        when (event) {
-                            "model" -> fetch(data.getString("name"))
-                            "log" -> {
-                                val (kind, time, text) = Triple(data.getString("type"), data.getString("time"), data.getString("text"))
-                                main.post { if (!stopped) onLog(kind, time, text) }
+        val keep = LOCK.withLock {
+            if (stopped || !shown) {
+                false
+            } else {
+                events = connection
+                true
+            }
+        }
+        if (!keep) {
+            runCatching { connection.disconnect() }
+            return
+        }
+        try {
+            if (stopped || !shown) return
+            BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
+                var event = ""
+                while (!stopped && shown) {
+                    val line = reader.readLine() ?: return
+                    when {
+                        line.startsWith("event: ") -> event = line.removePrefix("event: ")
+                        line.startsWith("data: ") -> {
+                            val data = JSONObject(line.removePrefix("data: "))
+                            when (event) {
+                                "model" -> if (!stopped && shown) fetch(data.getString("name"))
+                                "log" -> {
+                                    val (kind, time, text) = Triple(data.getString("type"), data.getString("time"), data.getString("text"))
+                                    main.post { if (!stopped) onLog(kind, time, text) }
+                                }
                             }
                         }
                     }
                 }
             }
+        } finally {
+            LOCK.withLock {
+                if (events === connection) events = null
+            }
+            runCatching { connection.disconnect() }
         }
     }
 
@@ -229,14 +253,18 @@ class ModelClient(
          * client lets go of its stream and waits; back on, it reads its views again.
          */
         fun setShown(on: Boolean) {
-            val clients = LOCK.withLock {
+            val connections = LOCK.withLock {
                 if (!on && shown) hides++
                 shown = on
                 SHOWN.signalAll()
-                live.toList()
+                if (on) {
+                    emptyList()
+                } else {
+                    live.mapNotNull { client -> client.events.also { client.events = null } }
+                }
             }
             // The streams block in a read: closing them ends it.
-            if (!on) clients.forEach { runCatching { it.events?.disconnect() } }
+            connections.forEach { runCatching { it.disconnect() } }
         }
 
         /** Actions out and answers in; an answer may carry fields a newer slot added. */

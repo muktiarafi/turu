@@ -335,9 +335,15 @@ fn check_severe(state: &mut State, status: i32) {
     }
     let charging = crate::notify::with_service(|env| TuruService::charging(env)) == Some(true);
     let saver = crate::notify::with_service(|env| TuruService::power_save(env)) == Some(true);
+    let on_screen = crate::screen::SCREEN.with_borrow(|screen| {
+        screen
+            .as_ref()
+            .is_some_and(crate::screen::Screen::has_surface)
+    });
     let summary = format!(
-        "thermal status {}, {}, up {} min{}{}",
+        "thermal status {}, {}, {}, up {} min{}{}",
         status_name(Some(status)),
+        if on_screen { "on screen" } else { "off screen" },
         state.polls.summary(),
         state.started.elapsed().as_secs() / 60,
         if charging { ", charging" } else { "" },
