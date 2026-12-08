@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-base64 = "0.22.1"
+base64 = "0.23.1"
 image = { workspace = true, features = ["png"] }
 reqwest = { workspace = true, features = ["native-tls"] }
 ruffle_core = { path = "../../ruffle/core", features = ["default_compatibility_rules"] }

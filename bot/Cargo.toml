@@ -25,7 +25,7 @@ dirs = "6.0"
 chrono = { workspace = true, features = ["clock"] }
 regex = "1"
 rquickjs = { version = "0.15", features = ["loader", "macro"] }
-oxc = { version = "0.156", features = ["transformer", "codegen", "semantic"] }
+oxc = { version = "0.162", features = ["transformer", "codegen", "semantic"] }
 # The server list (`bot.servers.getServers`); the desktop already builds it. The TLS backend is a
 # feature (below).
 reqwest = { workspace = true, features = ["blocking", "gzip"] }
@@ -35,7 +35,7 @@ hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = { version = "0.1", features = ["channel"] }
 tokio = { workspace = true, features = ["rt", "net", "time"] }
-getrandom = "0.3"
+getrandom = "0.4"
 # Search Scripts (`repo.rs`): checking downloads, and the repository zip.
 sha2 = { workspace = true }
 zip = { workspace = true, features = ["deflate"] }

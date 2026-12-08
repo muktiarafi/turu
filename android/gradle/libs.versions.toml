@@ -2,7 +2,7 @@
 [versions]
 agp = "9.5.0"
 kotlin = "2.4.21"
-sentry = "8.61.1"
+sentry = "8.63.0"
 # The one android-activity 0.6 is written against (its README); no prefab: it has its own glue.
 gamesActivity = "4.4.0"
 # GameActivity is an AppCompatActivity, and its POM names neither.
