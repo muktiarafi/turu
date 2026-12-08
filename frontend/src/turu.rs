@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -48,6 +48,16 @@ static SCRIPT_REPO: OnceLock<Arc<turu_bot::repo::ScriptRepo>> = OnceLock::new();
 static LAUNCHED_BY_ARMY: AtomicBool = AtomicBool::new(false);
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 static HEADLESS: AtomicBool = AtomicBool::new(false);
+/// `--backend=<ruffle|protocol>`: which `--headless` host to run (0 = Ruffle, 1 = Protocol).
+static HEADLESS_BACKEND: AtomicU8 = AtomicU8::new(0);
+
+/// Which host backend `--headless` uses (`--backend=ruffle` or `--backend=protocol`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeadlessBackend {
+    #[default]
+    Ruffle,
+    Protocol,
+}
 /// This process is one of a shell's tabs: a desktop client or an Android slot (M3).
 static SHELL_TAB: AtomicBool = AtomicBool::new(false);
 /// `--client=<address>`: the shell this process is a client of (docs/TAB_PROCESSES_PROPOSAL.md).
@@ -1165,6 +1175,7 @@ pub fn take_startup_args(args: &mut Vec<OsString>) {
         exit_on_stop,
         exit_with_parent,
         headless,
+        backend,
         client,
         shell,
         api,
@@ -1186,6 +1197,16 @@ pub fn take_startup_args(args: &mut Vec<OsString>) {
         });
     }
     HEADLESS.store(headless, Ordering::Relaxed);
+    let backend_code = match backend.as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("protocol") => 1,
+        Some(v) if v.is_empty() || v.eq_ignore_ascii_case("ruffle") => 0,
+        Some(other) => {
+            tracing::warn!("--backend={other}: expected 'ruffle' or 'protocol'; defaulting to ruffle");
+            0
+        }
+        None => 0,
+    };
+    HEADLESS_BACKEND.store(backend_code, Ordering::Relaxed);
     SHELL.store(shell, Ordering::Relaxed);
     *CLIENT_OF.lock().unwrap_or_else(|e| e.into_inner()) = client;
     if let Ok(mut slot) = API.lock() {
@@ -1792,6 +1813,14 @@ pub fn headless() -> bool {
     HEADLESS.load(Ordering::Relaxed)
 }
 
+/// Which backend `--headless` uses (`--backend=ruffle` default, or `--backend=protocol`).
+pub fn headless_backend() -> HeadlessBackend {
+    match HEADLESS_BACKEND.load(Ordering::Relaxed) {
+        1 => HeadlessBackend::Protocol,
+        _ => HeadlessBackend::Ruffle,
+    }
+}
+
 /// Marks this process as one of a shell's tabs (an Android slot; a desktop client is one by
 /// `--client`).
 pub fn mark_shell_tab() {
@@ -2005,6 +2034,8 @@ struct Flags {
     exit_on_stop: bool,
     exit_with_parent: bool,
     headless: bool,
+    /// `--backend=<ruffle|protocol>`.
+    backend: Option<String>,
     /// `--client`'s address.
     client: Option<String>,
     shell: bool,
@@ -2061,6 +2092,7 @@ fn parse_startup_args(args: &mut Vec<OsString>) -> Flags {
             "--script-options-storage" => startup.options_storage = value(),
             "--exit-on-script-stop" | "--exit-on-finish" => flags.exit_on_stop = true,
             "--headless" => flags.headless = true,
+            "--backend" => flags.backend = value(),
             "--exit-with-parent" => flags.exit_with_parent = true,
             // The address only inline (`--client=127.0.0.1:port`).
             "--client" => flags.client = inline,
@@ -2342,5 +2374,25 @@ mod tests {
         assert_eq!(startup.server.as_deref(), Some("Artix"));
         assert_eq!(startup.script, Some("farm/GoldFarm.ts".into()));
         assert!(startup.run_script && startup.logs_in() && exit);
+    }
+
+    #[test]
+    fn parses_headless_backend_flag() {
+        let mut args: Vec<OsString> = ["turu", "--headless", "--backend=protocol"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let flags = parse_startup_args(&mut args);
+        assert!(flags.headless);
+        assert_eq!(flags.backend.as_deref(), Some("protocol"));
+        assert_eq!(args, ["turu"]);
+
+        let mut args2: Vec<OsString> = ["turu", "--headless", "--backend", "ruffle"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let flags2 = parse_startup_args(&mut args2);
+        assert_eq!(flags2.backend.as_deref(), Some("ruffle"));
+        assert_eq!(args2, ["turu"]);
     }
 }

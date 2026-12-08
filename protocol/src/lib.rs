@@ -1,16 +1,21 @@
 //! Flashless AQW wire-protocol client and headless host (`docs/PROTOCOL_HOST_PROPOSAL.md`).
 //!
-//! M1 provides the transport layer:
 //! - [`wire`]: SmartFoxServer XML / `%xt%` / JSON framing and packet classification.
 //! - [`auth`]: HTTPS login (`api/login/now`), server list (`api/data/servers`), and `vParam`
 //!   extraction from `Game*.swf` via `swf` without executing Flash.
 //! - [`socket`]: dedicated Tokio session actor managing the TCP SmartFoxServer connection,
 //!   `CaptureProxy` + `Bot::on_socket` / `Bot::on_socket_closed`, adaptive outbound pacing,
 //!   priority queue, AFK postpone, aggro timers, and liveness probing.
+//! - [`world`]: in-memory AQW client state model (`WorldState`), AQW 5.0 `InvCat` pools, and typed path router.
+//! - [`bridge`]: [`bridge::ProtocolHost`] implementing [`turu_bot::host::FlashHost`] (all 68 callbacks).
+//! - [`swf_meta`]: async cached map SWF metadata loader (`map_pads`, `map_items`, `mtcid`, `map-hooks.json`).
+//! - [`driver`]: live runtime driver connecting [`bridge::ProtocolHost`] to [`auth`], [`socket`], and [`swf_meta`].
 
 pub mod auth;
 pub mod bridge;
+pub mod driver;
 pub mod socket;
+pub mod swf_meta;
 pub mod wire;
 pub mod world;
 

@@ -28,6 +28,8 @@ image = { workspace = true, features = ["png"] }
 egui-winit = { workspace = true }
 fontdb = "0.23"
 turu_bot = { path = "../bot" }
+# Turu: Flashless AQW wire-protocol host for `--headless --backend=protocol`.
+turu_protocol = { path = "../protocol" }
 # Turu: the bridge to the bot and the bot windows, shared with other frontends.
 turu_frontend = { path = "../frontend" }
 # Turu: the egui bot windows and a client's screen.

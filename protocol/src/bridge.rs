@@ -1,6 +1,7 @@
 //! [`ProtocolHost`]: implements [`turu_bot::host::FlashHost`] over [`WorldState`] and a
 //! [`PacketSink`] (live SmartFoxServer [`Session`] or a test/tape sink).
 
+use crate::swf_meta::DEFAULT_MAP_WAIT_TIMEOUT;
 use crate::wire::{self, Packet};
 use crate::world::{WorldEvent, WorldState, inv_cat, path};
 use crate::{Clock, SystemClock};
@@ -8,6 +9,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 use turu_bot::host::{FlashArg, FlashHost, HostError};
 
 /// Every callback `host/as3/turu/host/*.as` exposes (68 total), enforced by
@@ -96,12 +98,21 @@ pub const CALLBACKS: &[&str] = &[
 /// Outbound transport actions produced by [`ProtocolHost`] callbacks.
 pub trait PacketSink: Send + Sync {
     fn send_packet(&self, packet: String);
-    fn inject_client_packet(&self, packet: String);
+    /// Injects a synthetic server-to-client packet. Returns `true` if the sink owns applying it
+    /// to `WorldState` (live `Session` runs its synchronous packet hook), or `false` if
+    /// [`ProtocolHost`] should apply it directly (offline/test sinks).
+    fn inject_client_packet(&self, packet: String) -> bool;
     fn set_aggro_targets(&self, _mon_map_ids: Vec<i64>) {}
     fn on_world_events(&self, _events: &[WorldEvent]) {}
     fn on_login_requested(&self, _username: String, _password: String) {}
     fn on_connect_server(&self, _server: Value) {}
     fn on_logout_requested(&self) {}
+    fn on_start(&self) {}
+    fn on_load_client(&self) {}
+    fn wait_for_map_meta(&self, _file_name: &str, _timeout: Duration) {}
+    fn loaded_swf(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// No-op / recording sink for offline tests and tape-replay parity checks.
@@ -117,8 +128,9 @@ impl PacketSink for RecordingSink {
         self.sent.lock().push(packet);
     }
 
-    fn inject_client_packet(&self, packet: String) {
+    fn inject_client_packet(&self, packet: String) -> bool {
         self.injected.lock().push(packet);
+        false
     }
 
     fn on_world_events(&self, events: &[WorldEvent]) {
@@ -148,12 +160,42 @@ impl ProtocolHost {
     }
 
     pub fn with_clock(sink: Arc<dyn PacketSink>, clock: Arc<dyn Clock>) -> Self {
+        Self::with_world_and_clock(Arc::new(RwLock::new(WorldState::new())), sink, clock)
+    }
+
+    pub fn with_world_and_clock(
+        world: Arc<RwLock<WorldState>>,
+        sink: Arc<dyn PacketSink>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
-            world: Arc::new(RwLock::new(WorldState::new())),
+            world,
             clock,
             sink,
             cache: Mutex::new(ReadCache::default()),
             loaded_swfs: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Starts the startup handshake (`Bot::on_flash_call("requestLoadGame", &[])`).
+    pub fn start(&self) {
+        self.sink.on_start();
+    }
+
+    /// Waits for in-flight map SWF metadata if `map_labels` is empty and a map file is active.
+    /// Always runs outside any `WorldState` lock.
+    fn maybe_wait_for_map_meta(&self) {
+        let pending_file = {
+            let w = self.world.read();
+            if w.map_labels.is_empty() && !w.str_map_file_name.is_empty() {
+                Some(w.str_map_file_name.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(file_name) = pending_file {
+            self.sink
+                .wait_for_map_meta(&file_name, DEFAULT_MAP_WAIT_TIMEOUT);
         }
     }
 
@@ -204,11 +246,15 @@ impl ProtocolHost {
             "world.bankinfo.items" => Some(w.rev_bank),
             "world.questTree" => Some(w.rev_quests),
             "world.shopinfo" => Some(w.rev_shop),
+            "world.map.currentScene.labels" => Some(w.rev_map),
             _ => None,
         }
     }
 
     fn get_game_object(&self, path_str: &str) -> String {
+        if path_str.starts_with("world.map.currentScene") {
+            self.maybe_wait_for_map_meta();
+        }
         let w = self.world.read();
         if let Some(rev) = Self::rev_for_path(&w, path_str) {
             let cache = self.cache.lock();
@@ -591,13 +637,20 @@ impl FlashHost for ProtocolHost {
     }
 
     fn loaded_swf(&self, path_suffix: &str) -> Option<Vec<u8>> {
-        let map = self.loaded_swfs.read();
-        if let Some(bytes) = map.get(path_suffix) {
-            return Some(bytes.clone());
+        {
+            let map = self.loaded_swfs.read();
+            if let Some(bytes) = map.get(path_suffix) {
+                return Some(bytes.clone());
+            }
+            if let Some(bytes) = map
+                .iter()
+                .find(|(k, _)| k.ends_with(path_suffix))
+                .map(|(_, v)| v.clone())
+            {
+                return Some(bytes);
+            }
         }
-        map.iter()
-            .find(|(k, _)| k.ends_with(path_suffix))
-            .map(|(_, v)| v.clone())
+        self.sink.loaded_swf(path_suffix)
     }
 
     fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
@@ -643,6 +696,9 @@ impl FlashHost for ProtocolHost {
             "selectArrayObjects" => {
                 let p = arg_str(&args, 0);
                 let sel = arg_str(&args, 1);
+                if p == "world.map.currentScene.labels" {
+                    self.maybe_wait_for_map_meta();
+                }
                 match path::select_array_objects(&self.world.read(), &p, &sel) {
                     Some(v) => Value::Array(v).to_string(),
                     None => String::new(),
@@ -651,6 +707,9 @@ impl FlashHost for ProtocolHost {
             "selectArrayObjectsWhere" => {
                 let p = arg_str(&args, 0);
                 let filter = arg_object_map(&args, 1);
+                if p == "world.map.currentScene.labels" {
+                    self.maybe_wait_for_map_meta();
+                }
                 match path::select_array_objects_where(&self.world.read(), &p, &filter) {
                     Some(v) => Value::Array(v).to_string(),
                     None => String::new(),
@@ -658,6 +717,12 @@ impl FlashHost for ProtocolHost {
             }
             "getMany" => {
                 let map = arg_string_map(&args, 0);
+                if map
+                    .values()
+                    .any(|p| p.starts_with("world.map.currentScene"))
+                {
+                    self.maybe_wait_for_map_meta();
+                }
                 path::get_many(&self.world.read(), &map).to_string()
             }
             "setGameObject" => {
@@ -906,10 +971,24 @@ impl FlashHost for ProtocolHost {
             }
             "jumpCorrectRoom" => {
                 let cell = arg_str(&args, 0);
-                let pad = arg_str_or(&args, 1, "Spawn");
+                let wanted_pad = arg_str(&args, 1);
+                let auto_correct = arg_bool_or(&args, 2, true);
                 let client_only = arg_bool(&args, 3);
+                if auto_correct {
+                    self.maybe_wait_for_map_meta();
+                }
                 let (pkt, changed) = {
                     let mut w = self.world.write();
+                    let pad = if auto_correct
+                        && let Some(pads) = w.map_pads.get(&cell.to_ascii_lowercase())
+                        && !pads.is_empty()
+                    {
+                        pick_pad(pads, &cell, &wanted_pad)
+                    } else if wanted_pad.is_empty() {
+                        "Spawn".to_owned()
+                    } else {
+                        wanted_pad
+                    };
                     let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], w.cur_room);
                     let changed = w.str_frame != cell;
                     w.on_outgoing(&pkt, now);
@@ -927,8 +1006,10 @@ impl FlashHost for ProtocolHost {
                 let pkt = arg_str(&args, 0);
                 let kind = arg_str_or(&args, 1, "str");
                 if !pkt.is_empty() && !kind.eq_ignore_ascii_case("xml") {
-                    self.apply_packet(&wire::parse(&pkt));
-                    self.sink.inject_client_packet(pkt);
+                    let applied_by_sink = self.sink.inject_client_packet(pkt.clone());
+                    if !applied_by_sink {
+                        self.apply_packet(&wire::parse(&pkt));
+                    }
                 }
                 "null".into()
             }
@@ -1052,9 +1133,13 @@ impl FlashHost for ProtocolHost {
                 self.world.write().world_visible = !kill;
                 "null".into()
             }
+            // Lifecycle
+            "loadClient" => {
+                self.sink.on_load_client();
+                "null".into()
+            }
             // Visual / lifecycle no-ops
-            "loadClient"
-            | "setBackgroundValues"
+            "setBackgroundValues"
             | "setPacketCapture"
             | "catchPackets"
             | "skipCutscenes"
@@ -1167,12 +1252,36 @@ fn arg_i64_or(args: &[FlashArg], idx: usize, default: i64) -> i64 {
 }
 
 fn arg_bool(args: &[FlashArg], idx: usize) -> bool {
+    arg_bool_or(args, idx, false)
+}
+
+fn arg_bool_or(args: &[FlashArg], idx: usize, default: bool) -> bool {
     match args.get(idx) {
         Some(FlashArg::Bool(b)) => *b,
         Some(FlashArg::Number(n)) => *n != 0.0,
         Some(FlashArg::String(s)) => s == "1" || s.eq_ignore_ascii_case("true"),
-        _ => false,
+        Some(FlashArg::Null) | None => default,
+        _ => default,
     }
+}
+
+/// Auto-corrects a jump pad against a cell's known pads (matching `World.as` / `map_pads::pick`):
+/// exact match (case-insensitive) -> `"Spawn"` for `"Enter"` -> `"Left"` -> `pads[0]`.
+fn pick_pad(pads: &[String], cell: &str, wanted: &str) -> String {
+    if !wanted.is_empty()
+        && let Some(exact) = pads.iter().find(|p| p.eq_ignore_ascii_case(wanted))
+    {
+        return exact.clone();
+    }
+    if cell.eq_ignore_ascii_case("Enter")
+        && let Some(spawn) = pads.iter().find(|p| p.eq_ignore_ascii_case("Spawn"))
+    {
+        return spawn.clone();
+    }
+    if let Some(left) = pads.iter().find(|p| p.eq_ignore_ascii_case("Left")) {
+        return left.clone();
+    }
+    pads[0].clone()
 }
 
 fn parse_json_arg(args: &[FlashArg], idx: usize) -> Option<Value> {

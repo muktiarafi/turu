@@ -3,8 +3,9 @@
 Status (2026-12-08): revision 2 (design reviewed by Gemini 4 Neon (Medium); see "Review log").
 M0 done on branch `protocol-m0` (`1ad3fb125`, 2 review rounds to `VERDICT: CLEAN`); M1 done on
 branch `protocol-m1` (`67a528029`, 2 review rounds to `VERDICT: CLEAN`; live check on `Twig` still
-to do); M2 done on branch `protocol-m2` (2 review rounds to `VERDICT: CLEAN`; `TURU_TAPE_FROM_START=1`
-live recording on `Twig` still to do).
+to do); M2 done on branch `protocol-m2` (`afec04fdd`, 2 review rounds to `VERDICT: CLEAN`;
+`TURU_TAPE_FROM_START=1` live recording on `Twig` still to do); M3 done on branch `protocol-m3`
+(2 review rounds to `VERDICT: CLEAN`; live soak test on `Twig` still to do).
 Touches a new crate `protocol/` (`turu_protocol`), `frontend/` (`map_pads.rs` tag 86
 extension), `app/src/headless.rs`, a future `turu-headless` binary, `bot/src/host.rs`,
 `bot/src/flash.rs`, `Dockerfile`, and `docs/HEADLESS.md`.
@@ -420,7 +421,7 @@ untouched.
   - CI checks: `turu_protocol` has no `ruffle_core` dependency and covers every callback in
     `host/as3/` and the M0 audit.
 
-- **M3 — Static map metadata & CLI integration (`--headless --backend=protocol`):**
+- **M3 — Static map metadata & CLI integration (`--headless --backend=protocol`; done on `protocol-m3`, live soak test on `Twig` to do):**
   - Implement `swf_meta.rs` (async cached map SWF download via `turu_frontend::game_files`,
     lock-free `watch::Receiver` wait, `map_pads`/`map_items`, `loaded_swf`, `mtcid` & map-hook
     table + unhandled-event logging).

@@ -1,0 +1,14 @@
+{
+  "maps": {
+    "dagepvp": {
+      "mtcid": {
+        "1": ["Enter", "Spawn"],
+        "2": ["r2", "Left"],
+        "3": ["r3", "Left"],
+        "4": ["r4", "Left"],
+        "5": ["r5", "Left"]
+      },
+      "hooks": []
+    }
+  }
+}

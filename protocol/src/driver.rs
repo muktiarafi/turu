@@ -1,0 +1,709 @@
+//! Live runtime driver connecting [`ProtocolHost`] to HTTPS [`crate::auth`], TCP SmartFoxServer
+//! [`crate::socket::Session`], static map SWF metadata ([`crate::swf_meta::MapMetaLoader`]), and
+//! [`turu_bot::Bot`].
+
+use crate::auth::{self, DEFAULT_BASE_URL};
+use crate::bridge::{PacketSink, ProtocolHost};
+use crate::socket::{PacketHook, Session, SessionConfig, SessionEvent};
+use crate::swf_meta::{
+    DEFAULT_MAP_WAIT_TIMEOUT, DEFAULT_MAPS_BASE_URL, HookTrigger, MapHook, MapHookTable,
+    MapMetaLoader, SwfFetcher, default_fetcher,
+};
+use crate::wire::{self, Packet};
+use crate::world::{WorldEvent, WorldState, inv_cat};
+use crate::{Clock, ProtocolError, SystemClock};
+use parking_lot::{Mutex, RwLock};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use turu_bot::Bot;
+
+/// Configuration for a live [`ProtocolHost`] session.
+pub struct LiveConfig {
+    pub auth_base_url: String,
+    pub maps_base_url: String,
+    pub swf_fetcher: SwfFetcher,
+    pub map_hooks: MapHookTable,
+    pub data_dir: Option<PathBuf>,
+    /// Optional fixed `vParam` override (skips `gameversion` + `Game*.swf` discovery in tests).
+    pub vparam_override: Option<String>,
+    /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%%` (default 700 ms).
+    pub first_join_delay: Duration,
+}
+
+impl Default for LiveConfig {
+    fn default() -> Self {
+        let data_dir = turu_bot::paths::Paths::new().root;
+        let hooks_override = data_dir.join("map-hooks.json");
+        Self {
+            auth_base_url: DEFAULT_BASE_URL.to_owned(),
+            maps_base_url: DEFAULT_MAPS_BASE_URL.to_owned(),
+            swf_fetcher: default_fetcher(),
+            map_hooks: MapHookTable::load(Some(&hooks_override)),
+            data_dir: Some(data_dir),
+            vparam_override: None,
+            first_join_delay: Duration::from_millis(700),
+        }
+    }
+}
+
+/// Outer owner of the dedicated Tokio runtime and [`LiveDriverInner`].
+///
+/// Spawned tasks only ever capture `Arc<LiveDriverInner>` (never `Arc<LiveDriver>`), preventing
+/// strong reference cycles and ensuring `tokio::runtime::Runtime` is never dropped from inside one
+/// of its own worker threads.
+pub struct LiveDriver {
+    rt: Option<tokio::runtime::Runtime>,
+    inner: Arc<LiveDriverInner>,
+}
+
+impl Drop for LiveDriver {
+    fn drop(&mut self) {
+        self.inner.disconnect_current_sync();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+struct LiveDriverInner {
+    bot: Arc<Bot>,
+    world: Arc<RwLock<WorldState>>,
+    clock: Arc<dyn Clock>,
+    rt_handle: tokio::runtime::Handle,
+    http: reqwest::Client,
+    auth_base_url: String,
+    data_dir: Option<PathBuf>,
+    vparam_override: Option<String>,
+    first_join_delay: Duration,
+    vparam: Mutex<Option<String>>,
+    map_meta: Arc<MapMetaLoader>,
+    session: Mutex<Option<Session>>,
+    session_gen: AtomicU64,
+    login_gen: AtomicU64,
+}
+
+impl LiveDriver {
+    pub fn new(
+        bot: Arc<Bot>,
+        world: Arc<RwLock<WorldState>>,
+        config: LiveConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Arc<Self>, ProtocolError> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("turu-protocol")
+            .build()
+            .map_err(ProtocolError::Io)?;
+        let http = auth::http_client()?;
+        let map_meta = Arc::new(MapMetaLoader::with_config(
+            config.maps_base_url,
+            config.swf_fetcher,
+            config.map_hooks,
+        ));
+        let inner = Arc::new(LiveDriverInner {
+            bot,
+            world,
+            clock,
+            rt_handle: rt.handle().clone(),
+            http,
+            auth_base_url: config.auth_base_url,
+            data_dir: config.data_dir,
+            vparam_override: config.vparam_override,
+            first_join_delay: config.first_join_delay,
+            vparam: Mutex::new(None),
+            map_meta,
+            session: Mutex::new(None),
+            session_gen: AtomicU64::new(0),
+            login_gen: AtomicU64::new(0),
+        });
+        Ok(Arc::new(Self {
+            rt: Some(rt),
+            inner,
+        }))
+    }
+
+    pub fn map_meta(&self) -> &Arc<MapMetaLoader> {
+        &self.inner.map_meta
+    }
+}
+
+impl LiveDriverInner {
+    fn send_raw(&self, packet: &str) {
+        if let Some(session) = self.session.lock().as_ref()
+            && let Err(e) = session.send(packet)
+        {
+            tracing::debug!("protocol: failed to send packet: {e}");
+        }
+    }
+
+    async fn ensure_vparam(&self) -> String {
+        if let Some(ref fixed) = self.vparam_override {
+            return fixed.clone();
+        }
+        if let Some(cached) = self.vparam.lock().clone() {
+            return cached;
+        }
+        let resolved =
+            auth::resolve_vparam(&self.http, &self.auth_base_url, self.data_dir.as_deref()).await;
+        *self.vparam.lock() = Some(resolved.clone());
+        resolved
+    }
+
+    fn emit_flash_events(&self, events: &[WorldEvent]) {
+        for ev in events {
+            let name = match ev {
+                WorldEvent::MapLoaded => "mapLoaded",
+                WorldEvent::CellChanged => "cellChanged",
+                WorldEvent::World => "world",
+                WorldEvent::Loading => "loading",
+                WorldEvent::Kicked => "kicked",
+            };
+            self.bot
+                .on_flash_call("event", vec![Value::String(name.to_owned())]);
+        }
+    }
+
+    /// Synchronous packet handler invoked on the `Session` actor thread **before**
+    /// `Bot::on_socket`, guaranteeing `WorldState` is always up to date when `turu_bot` wakes
+    /// scripts or `Work` handlers.
+    fn handle_inbound_packet(self: &Arc<Self>, pkt: &Packet) {
+        let now = self.clock.now_ms();
+        let (events, side_effects) = {
+            let mut w = self.world.write();
+            let prev_frame = w.str_frame.clone();
+            let prev_hp = w
+                .uo_tree
+                .get(&w.me_key())
+                .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
+                .unwrap_or(1);
+            let events = w.on_packet(pkt, now);
+            let side_effects = collect_packet_side_effects(&w, pkt, &prev_frame, prev_hp);
+            (events, side_effects)
+        };
+
+        if !events.is_empty() {
+            self.emit_flash_events(&events);
+        }
+
+        // Trigger async map SWF metadata load outside any WorldState lock.
+        if let Some((map_name, map_file)) = side_effects.load_map {
+            self.map_meta
+                .load_map(&self.rt_handle, self.world.clone(), &map_name, &map_file);
+        }
+
+        // Execute mtcid (`moveToCellByIDb`) if server sent one.
+        if let Some((map_name, map_file, tid, room)) = side_effects.mtcid {
+            if let Some((cell, pad)) = self.map_meta.try_resolve_mtcid(&map_name, tid) {
+                self.execute_mtcid_move(&map_name, &cell, &pad, room);
+            } else if !map_file.is_empty()
+                && self
+                    .map_meta
+                    .current()
+                    .is_none_or(|m| !m.file_name.eq_ignore_ascii_case(&map_file))
+            {
+                // SWF metadata is still downloading: wait off the Session TCP thread, then retry.
+                let inner = Arc::clone(self);
+                self.rt_handle.spawn_blocking(move || {
+                    let _ = inner.map_meta.wait_for(&map_file, DEFAULT_MAP_WAIT_TIMEOUT);
+                    if let Some((cell, pad)) = inner.map_meta.resolve_mtcid(&map_name, tid) {
+                        inner.execute_mtcid_move(&map_name, &cell, &pad, room);
+                    }
+                });
+            } else {
+                // Already loaded (or no map file): log unhandled once.
+                let _ = self.map_meta.resolve_mtcid(&map_name, tid);
+            }
+        }
+
+        // Execute data-driven map hooks for cell enter / player death / custom events.
+        for (map_name, trigger, room) in side_effects.hook_triggers {
+            let hooks = self.map_meta.hooks_for_trigger(&map_name, &trigger);
+            if hooks.is_empty()
+                && let HookTrigger::Event { ref name } = trigger
+            {
+                self.map_meta.log_unhandled_once(
+                    &map_name,
+                    &format!("event:{name}"),
+                    &format!(
+                        "custom map event '{name}' on map '{map_name}' (check map-hooks.json if script stalls)"
+                    ),
+                );
+            } else {
+                self.run_map_hooks(&hooks, room);
+            }
+        }
+
+        // Log unhandled map-script packets once per map.
+        for (map_name, key, detail) in side_effects.unhandled_map_events {
+            self.map_meta.log_unhandled_once(&map_name, &key, &detail);
+        }
+    }
+
+    fn execute_mtcid_move(&self, map_name: &str, cell: &str, pad: &str, room: i64) {
+        let pkt_str = wire::xt("moveToCell", &[cell, pad], room);
+        let changed = {
+            let mut w = self.world.write();
+            let changed = !w.str_frame.eq_ignore_ascii_case(cell);
+            w.on_outgoing(&pkt_str, self.clock.now_ms());
+            changed
+        };
+        self.send_raw(&pkt_str);
+        if changed {
+            let hooks = self.map_meta.hooks_for_trigger(
+                map_name,
+                &HookTrigger::CellEnter {
+                    cell: cell.to_owned(),
+                },
+            );
+            self.run_map_hooks(&hooks, room);
+        }
+    }
+
+    fn run_map_hooks(&self, hooks: &[MapHook], room: i64) {
+        for hook in hooks {
+            if let Some(qid) = hook.quest_id
+                && !self.world.read().is_quest_in_progress(qid)
+            {
+                continue;
+            }
+            if let Some(item_id) = hook.map_item_id {
+                let id_s = item_id.to_string();
+                let pkt = wire::xt("getMapItem", &[id_s.as_str()], room);
+                self.world.write().on_outgoing(&pkt, self.clock.now_ms());
+                self.send_raw(&pkt);
+            }
+            if let Some((ref cell, ref pad)) = hook.move_to {
+                let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
+                self.world.write().on_outgoing(&pkt, self.clock.now_ms());
+                self.send_raw(&pkt);
+            }
+        }
+    }
+
+    /// Increments `session_gen` and disconnects any existing session asynchronously so
+    /// `clickServer`/`connectToServer` never block `FlashHost::call` on a stalled TCP socket.
+    fn disconnect_current_async(&self) -> u64 {
+        let (next_gen, prev) = {
+            let mut slot = self.session.lock();
+            let next_gen = self.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            (next_gen, slot.take())
+        };
+        if let Some(prev) = prev {
+            self.rt_handle.spawn_blocking(move || prev.disconnect());
+        }
+        next_gen
+    }
+
+    /// Increments `session_gen` and disconnects any existing session synchronously (used on
+    /// explicit logout and `Drop` so logout flushes cleanly).
+    fn disconnect_current_sync(&self) -> u64 {
+        let (next_gen, prev) = {
+            let mut slot = self.session.lock();
+            let next_gen = self.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            (next_gen, slot.take())
+        };
+        if let Some(prev) = prev {
+            prev.disconnect();
+        }
+        next_gen
+    }
+}
+
+#[derive(Default)]
+struct PacketSideEffects {
+    load_map: Option<(String, String)>,
+    mtcid: Option<(String, String, i64, i64)>,
+    hook_triggers: Vec<(String, HookTrigger, i64)>,
+    unhandled_map_events: Vec<(String, String, String)>,
+}
+
+fn collect_packet_side_effects(
+    w: &WorldState,
+    pkt: &Packet,
+    prev_frame: &str,
+    prev_hp: i64,
+) -> PacketSideEffects {
+    let mut out = PacketSideEffects::default();
+    let map_name = w.str_map_name.clone();
+    let map_file = w.str_map_file_name.clone();
+    let room = w.cur_room;
+
+    match pkt {
+        Packet::Json {
+            cmd: Some(cmd),
+            data,
+            ..
+        } => match cmd.as_str() {
+            "moveToArea" => {
+                if !map_file.is_empty() {
+                    out.load_map = Some((map_name.clone(), map_file));
+                }
+                if !map_name.is_empty() && !w.str_frame.is_empty() {
+                    out.hook_triggers.push((
+                        map_name,
+                        HookTrigger::CellEnter {
+                            cell: w.str_frame.clone(),
+                        },
+                        room,
+                    ));
+                }
+            }
+            "mtcid" => {
+                let tid = inv_cat::val_i64(data.get("tID").or_else(|| data.get("id")));
+                if tid > 0 {
+                    out.mtcid = Some((map_name, map_file, tid, room));
+                }
+            }
+            "uotls" => {
+                if !map_name.is_empty() {
+                    if w.str_frame != prev_frame && !w.str_frame.is_empty() {
+                        out.hook_triggers.push((
+                            map_name.clone(),
+                            HookTrigger::CellEnter {
+                                cell: w.str_frame.clone(),
+                            },
+                            room,
+                        ));
+                    }
+                    let cur_hp = w
+                        .uo_tree
+                        .get(&w.me_key())
+                        .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
+                        .unwrap_or(1);
+                    if prev_hp > 0 && cur_hp <= 0 {
+                        out.hook_triggers
+                            .push((map_name, HookTrigger::PlayerDeath, room));
+                    }
+                }
+            }
+            "event" => {
+                let args = data.get("args");
+                let has_zone_set = args.and_then(|a| a.get("zoneSet")).is_some();
+                if !has_zone_set {
+                    let ev_name = args
+                        .and_then(|a| {
+                            a.get("cmd")
+                                .or_else(|| a.get("sName"))
+                                .or_else(|| a.get("name"))
+                                .and_then(Value::as_str)
+                        })
+                        .unwrap_or("unknown");
+                    if !map_name.is_empty() {
+                        out.hook_triggers.push((
+                            map_name,
+                            HookTrigger::Event {
+                                name: ev_name.to_owned(),
+                            },
+                            room,
+                        ));
+                    }
+                }
+            }
+            "dungeonCompleted" if !map_name.is_empty() => {
+                out.unhandled_map_events.push((
+                    map_name.clone(),
+                    "dungeonCompleted".to_owned(),
+                    format!(
+                        "unhandled dungeonCompleted packet on map '{map_name}' (check map-hooks.json if needed)"
+                    ),
+                ));
+            }
+            _ => {}
+        },
+        Packet::Xt { cmd, args, .. } => {
+            if cmd == "mtcid"
+                && let Some(tid) = args.first().and_then(|s| s.trim().parse::<i64>().ok())
+                && tid > 0
+            {
+                out.mtcid = Some((map_name, map_file, tid, room));
+            }
+        }
+        _ => {}
+    }
+
+    out
+}
+
+impl PacketSink for Arc<LiveDriver> {
+    fn send_packet(&self, packet: String) {
+        self.inner.send_raw(&packet);
+    }
+
+    fn inject_client_packet(&self, packet: String) -> bool {
+        if let Some(session) = self.inner.session.lock().as_ref() {
+            match session.inject_client_packet(&packet) {
+                Ok(()) => return true,
+                Err(e) => tracing::debug!("protocol: failed to inject client packet: {e}"),
+            }
+        }
+        false
+    }
+
+    fn set_aggro_targets(&self, mon_map_ids: Vec<i64>) {
+        if let Some(session) = self.inner.session.lock().as_ref()
+            && let Err(e) = session.set_aggro_targets(mon_map_ids)
+        {
+            tracing::debug!("protocol: failed to update aggro targets: {e}");
+        }
+    }
+
+    fn on_world_events(&self, events: &[WorldEvent]) {
+        self.inner.emit_flash_events(events);
+        if events.contains(&WorldEvent::CellChanged) {
+            let (map_name, cell, room) = {
+                let w = self.inner.world.read();
+                (w.str_map_name.clone(), w.str_frame.clone(), w.cur_room)
+            };
+            if !map_name.is_empty() && !cell.is_empty() {
+                let hooks = self
+                    .inner
+                    .map_meta
+                    .hooks_for_trigger(&map_name, &HookTrigger::CellEnter { cell });
+                self.inner.run_map_hooks(&hooks, room);
+            }
+        }
+    }
+
+    fn on_start(&self) {
+        self.inner.bot.on_flash_call("requestLoadGame", Vec::new());
+    }
+
+    fn on_load_client(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.rt_handle.spawn(async move {
+            let vparam = inner.ensure_vparam().await;
+            tracing::info!("protocol: client ready (vParam={vparam})");
+            inner.bot.on_flash_call("loaded", Vec::new());
+        });
+    }
+
+    fn on_login_requested(&self, username: String, password: String) {
+        let my_gen = self.inner.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut w = self.inner.world.write();
+            w.conn_detail_visible = true;
+            w.conn_detail_text = "Authenticating Account Info...".into();
+        }
+        let inner = Arc::clone(&self.inner);
+        self.inner.rt_handle.spawn(async move {
+            let res = auth::login(&inner.http, &inner.auth_base_url, &username, &password).await;
+            if inner.login_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            match res {
+                Ok(info) => {
+                    let servers: Vec<Value> = info
+                        .servers
+                        .iter()
+                        .filter_map(|s| serde_json::to_value(s).ok())
+                        .collect();
+                    let mut w = inner.world.write();
+                    w.set_login(&info.username, &password, info.raw_login, servers);
+                    w.bump_all_revs();
+                }
+                Err(err) => {
+                    tracing::warn!("protocol: HTTP login failed: {err}");
+                    let mut w = inner.world.write();
+                    w.conn_detail_visible = true;
+                    w.conn_detail_text = err.to_string();
+                    w.active_modal_message = err.to_string();
+                    w.mc_login_visible = true;
+                    w.bump_all_revs();
+                }
+            }
+        });
+    }
+
+    fn on_connect_server(&self, server: Value) {
+        let generation = self.inner.disconnect_current_async();
+        let inner = Arc::clone(&self.inner);
+        self.inner.rt_handle.spawn(async move {
+            let host = inv_cat::val_str(server.get("sIP")).to_owned();
+            let port_i64 = inv_cat::val_i64(server.get("iPort"));
+            let port = u16::try_from(port_i64).unwrap_or(5588);
+            let port = if port == 0 { 5588 } else { port };
+
+            let (username, token) = {
+                let w = inner.world.read();
+                let u = if !w.username.is_empty() {
+                    w.username.clone()
+                } else {
+                    inv_cat::val_str(w.obj_login.get("unm")).to_owned()
+                };
+                let t = inv_cat::val_str(w.obj_login.get("sToken")).to_owned();
+                (u, t)
+            };
+
+            if host.is_empty() || username.is_empty() || token.is_empty() {
+                let msg = "Missing server host, username, or login token";
+                tracing::warn!("protocol: cannot connect: {msg}");
+                {
+                    let mut w = inner.world.write();
+                    w.conn_detail_visible = true;
+                    w.conn_detail_text = msg.into();
+                    w.bump_all_revs();
+                }
+                inner.bot.on_flash_call("connectionLost", Vec::new());
+                return;
+            }
+
+            let vparam = inner.ensure_vparam().await;
+            if inner.session_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
+
+            let mut cfg = SessionConfig::new(host, port, username, token, vparam);
+            cfg.first_join_delay = inner.first_join_delay;
+            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+            let bot = inner.bot.clone();
+            let clock = inner.clock.clone();
+
+            // Synchronous PacketHook runs on the Session thread BEFORE `Bot::on_socket` so
+            // `WorldState` is always up to date when `turu_bot` wakes scripts or `Work` handlers.
+            let hook_inner = Arc::clone(&inner);
+            let on_packet: PacketHook = Arc::new(move |pkt, _from_network| {
+                if hook_inner.session_gen.load(Ordering::SeqCst) == generation {
+                    hook_inner.handle_inbound_packet(pkt);
+                }
+            });
+
+            let connect_res = tokio::task::spawn_blocking(move || {
+                Session::connect_with_hook(bot, cfg, clock, Some(ev_tx), Some(on_packet))
+            })
+            .await;
+
+            let session = match connect_res {
+                Ok(Ok(sess)) => sess,
+                Ok(Err(err)) => {
+                    if matches!(err, ProtocolError::VersionRejected) {
+                        // Invalidate cached vParam so the next reconnect re-discovers Game*.swf.
+                        *inner.vparam.lock() = None;
+                    }
+                    if inner.session_gen.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    tracing::warn!("protocol: game server connect failed: {err}");
+                    let events = {
+                        let mut w = inner.world.write();
+                        let mut evs = w.on_disconnected(&err.to_string());
+                        if matches!(
+                            err,
+                            ProtocolError::LoginFailed(ref m) if m.to_lowercase().contains("kick")
+                        ) {
+                            w.kicked = true;
+                            evs.push(WorldEvent::Kicked);
+                        }
+                        evs
+                    };
+                    inner.emit_flash_events(&events);
+                    inner.bot.on_flash_call("connectionLost", Vec::new());
+                    return;
+                }
+                Err(join_err) => {
+                    tracing::warn!("protocol: connect task panicked: {join_err}");
+                    if inner.session_gen.load(Ordering::SeqCst) == generation {
+                        inner.bot.on_flash_call("connectionLost", Vec::new());
+                    }
+                    return;
+                }
+            };
+
+            // Install the session atomically with the generation check so a concurrent
+            // `disconnect_current_*` can never leave a zombie session behind.
+            let stale_session = {
+                let mut slot = inner.session.lock();
+                if inner.session_gen.load(Ordering::SeqCst) == generation {
+                    *slot = Some(session);
+                    None
+                } else {
+                    Some(session)
+                }
+            };
+            if let Some(stale) = stale_session {
+                let _ = tokio::task::spawn_blocking(move || stale.disconnect()).await;
+                return;
+            }
+
+            while let Some(event) = ev_rx.recv().await {
+                if inner.session_gen.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                match event {
+                    SessionEvent::LoggedIn { uid } => {
+                        {
+                            let mut w = inner.world.write();
+                            w.uid = uid;
+                            w.connected = true;
+                            w.mc_login_visible = false;
+                            w.conn_detail_visible = false;
+                            w.conn_detail_text.clear();
+                            w.bump_all_revs();
+                        }
+                        inner.emit_flash_events(&[WorldEvent::World]);
+                    }
+                    // Already applied synchronously via `on_packet` hook before `Bot::on_socket`.
+                    SessionEvent::Packet(_) | SessionEvent::SlowedDown(_) => {}
+                    SessionEvent::Disconnected(reason) => {
+                        let is_current = {
+                            let mut slot = inner.session.lock();
+                            if inner.session_gen.load(Ordering::SeqCst) == generation {
+                                *slot = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if is_current {
+                            let events = inner.world.write().on_disconnected(&reason);
+                            inner.emit_flash_events(&events);
+                            inner.bot.on_flash_call("connectionLost", Vec::new());
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    fn on_logout_requested(&self) {
+        self.inner.disconnect_current_sync();
+        let events = self.inner.world.write().on_disconnected("");
+        self.inner.emit_flash_events(&events);
+    }
+
+    fn wait_for_map_meta(&self, file_name: &str, timeout: Duration) {
+        let _ = self.inner.map_meta.wait_for(file_name, timeout);
+    }
+
+    fn loaded_swf(&self, path: &str) -> Option<Vec<u8>> {
+        self.inner.map_meta.loaded_swf(path)
+    }
+}
+
+impl ProtocolHost {
+    /// Creates a live [`ProtocolHost`] backed by HTTPS auth, SmartFoxServer TCP [`Session`],
+    /// and async cached map SWF metadata loading.
+    pub fn live(bot: Arc<Bot>) -> Result<Arc<Self>, ProtocolError> {
+        Self::live_with_config(bot, LiveConfig::default(), Arc::new(SystemClock))
+    }
+
+    /// Creates a live [`ProtocolHost`] with custom endpoints, SWF fetcher, and clock (for tests).
+    pub fn live_with_config(
+        bot: Arc<Bot>,
+        config: LiveConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Arc<Self>, ProtocolError> {
+        let world = Arc::new(RwLock::new(WorldState::new()));
+        let driver = LiveDriver::new(bot, world.clone(), config, clock.clone())?;
+        Ok(Arc::new(Self::with_world_and_clock(
+            world,
+            Arc::new(driver),
+            clock,
+        )))
+    }
+}

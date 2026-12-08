@@ -78,6 +78,78 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url) -> Result<(), Error> 
     Ok(())
 }
 
+/// Runs the Flashless wire-protocol host (`--headless --backend=protocol`) without Ruffle, a
+/// window, GPU, or audio, until stopped by SIGINT/SIGTERM or `--exit-on-script-stop`.
+pub fn run_protocol() -> Result<(), Error> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .thread_name("turu-headless-signal")
+        .build()?;
+    let bot = turu::bot();
+    let host = turu_protocol::bridge::ProtocolHost::live(bot.clone())
+        .map_err(|e| anyhow::anyhow!("couldn't start protocol host: {e}"))?;
+    bot.set_host(Some(host.clone()));
+    bot.state.lock().hidden_tab = true;
+    host.start();
+    tracing::info!("Running without a window (--headless --backend=protocol); stop with Ctrl+C");
+    runtime.spawn(quit_on_signal());
+    turu::start_updates();
+
+    let mut memory_log = turu::perf_log_every().map(|every| (every, Instant::now()));
+    let mut last_collect = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if last_collect.elapsed() >= Duration::from_secs(60) {
+            last_collect = Instant::now();
+            crate::release_free_memory();
+        }
+        if let Some((every, last)) = &mut memory_log
+            && last.elapsed() >= *every
+        {
+            *last = Instant::now();
+            log_protocol_memory();
+        }
+    }
+}
+
+fn log_protocol_memory() {
+    let mut info = [0usize; 8];
+    // SAFETY: plain out-pointers.
+    unsafe {
+        let [
+            elapsed,
+            user,
+            system,
+            rss,
+            peak_rss,
+            commit,
+            peak_commit,
+            faults,
+        ] = &mut info;
+        libmimalloc_sys::mi_process_info(
+            elapsed,
+            user,
+            system,
+            rss,
+            peak_rss,
+            commit,
+            peak_commit,
+            faults,
+        );
+    }
+    let [_, _, _, rss, peak_rss, commit, peak_commit, _] = info.map(|bytes| bytes >> 20);
+    tracing::info!(
+        target: "turu_perf",
+        "memory (protocol): process resident {rss} MB (peak {peak_rss}), commit {commit} MB (peak {peak_commit}), rust heap {} MB; {}",
+        crate::HEAP_BYTES.load(std::sync::atomic::Ordering::Relaxed) >> 20,
+        crate::memory_split::report(),
+    );
+    if let Some(summary) = turu_frontend::game_files::summary() {
+        tracing::info!(target: "turu_perf", "game files: {summary}");
+    }
+}
+
 /// How long a signal's clean quit may take before the process quits anyway: under `docker stop`'s
 /// 10 s, after which Docker kills it.
 const QUIT_LIMIT: Duration = Duration::from_secs(8);
@@ -130,8 +202,26 @@ pub(crate) fn log_memory(player: &mut Player) {
     let mut info = [0usize; 8];
     // SAFETY: plain out-pointers.
     unsafe {
-        let [elapsed, user, system, rss, peak_rss, commit, peak_commit, faults] = &mut info;
-        libmimalloc_sys::mi_process_info(elapsed, user, system, rss, peak_rss, commit, peak_commit, faults);
+        let [
+            elapsed,
+            user,
+            system,
+            rss,
+            peak_rss,
+            commit,
+            peak_commit,
+            faults,
+        ] = &mut info;
+        libmimalloc_sys::mi_process_info(
+            elapsed,
+            user,
+            system,
+            rss,
+            peak_rss,
+            commit,
+            peak_commit,
+            faults,
+        );
     }
     let [_, _, _, rss, peak_rss, commit, peak_commit, _] = info.map(|bytes| bytes >> 20);
     tracing::info!(
@@ -213,7 +303,8 @@ pub(crate) fn build_player(
         },
     )
     .with_http_cache(turu_frontend::game_files::cache());
-    let navigator = crate::capture::CaptureNavigator::new(navigator, Some(turu::bot().capture.clone()));
+    let navigator =
+        crate::capture::CaptureNavigator::new(navigator, Some(turu::bot().capture.clone()));
     let mut builder = PlayerBuilder::new();
     match client {
         Some((ui, notifications)) => {
@@ -263,7 +354,11 @@ pub(crate) fn build_player(
         // 30 FPS, 75% at 2 FPS (updates run for timers and the socket whatever the frame rate).
         locked.set_mouse_in_stage(false);
         crate::player::set_default_fonts(&mut locked);
-        locked.fetch_root_movie(movie_url.to_string(), opt.player.parameters, Box::new(|_| {}));
+        locked.fetch_root_movie(
+            movie_url.to_string(),
+            opt.player.parameters,
+            Box::new(|_| {}),
+        );
     }
     player
 }

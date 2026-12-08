@@ -1,0 +1,464 @@
+//! End-to-end M3 integration tests for [`ProtocolHost::live_with_config`], [`MapMetaLoader`],
+//! `mtcid`, `MapHookTable`, `FlashHost::loaded_swf`, and `Bot` lifecycle events.
+
+use serde_json::json;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+use swf::avm2::types::{
+    AbcFile, ConstantPool, Index, Method, MethodBody, MethodFlags, Multiname, Namespace, Op, Script,
+};
+use swf::{
+    DoAbc2, DoAbc2Flag, FrameLabel, Header, PlaceObject, PlaceObjectAction, SymbolClassLink, Tag,
+    Twips,
+};
+use turu_bot::Bot;
+use turu_bot::events::BotEvent;
+use turu_bot::host::{FlashArg, FlashHost};
+use turu_protocol::SystemClock;
+use turu_protocol::bridge::ProtocolHost;
+use turu_protocol::driver::LiveConfig;
+use turu_protocol::swf_meta::{MapHookTable, SwfFetcher};
+
+fn make_test_map_swf() -> Vec<u8> {
+    let mut abc = AbcFile {
+        major_version: 46,
+        minor_version: 16,
+        constant_pool: ConstantPool {
+            ints: vec![],
+            uints: vec![],
+            doubles: vec![],
+            strings: vec![
+                b"".to_vec(),
+                b"moveToCell".to_vec(),
+                b"r3".to_vec(),
+                b"Left".to_vec(),
+            ],
+            namespaces: vec![Namespace::Package(Index::new(1))],
+            namespace_sets: vec![],
+            multinames: vec![Multiname::QName {
+                namespace: Index::new(1),
+                name: Index::new(2),
+            }],
+        },
+        methods: vec![Method {
+            params: vec![],
+            return_type: Index::new(0),
+            name: Index::new(0),
+            flags: MethodFlags::empty(),
+            body: Some(Index::new(0)),
+        }],
+        metadata: vec![],
+        instances: vec![],
+        classes: vec![],
+        scripts: vec![Script {
+            init_method: Index::new(0),
+            traits: vec![],
+        }],
+        method_bodies: vec![],
+    };
+
+    let mut code = Vec::new();
+    let mut writer = swf::avm2::write::Writer::new(&mut code);
+    for op in [
+        Op::GetLocal { index: 1 },
+        Op::PushByte { value: 3 },
+        Op::IfStrictNe { offset: 0 },
+        Op::GetLocal { index: 0 },
+        Op::PushString {
+            value: Index::new(3),
+        },
+        Op::PushString {
+            value: Index::new(4),
+        },
+        Op::CallPropVoid {
+            index: Index::new(1),
+            num_args: 2,
+        },
+        Op::ReturnVoid,
+    ] {
+        writer.write_op(&op).unwrap();
+    }
+    abc.method_bodies.push(MethodBody {
+        method: Index::new(0),
+        max_stack: 4,
+        num_locals: 2,
+        init_scope_depth: 0,
+        max_scope_depth: 1,
+        code,
+        exceptions: vec![],
+        traits: vec![],
+    });
+
+    let mut abc_bytes = Vec::new();
+    swf::avm2::write::Writer::new(&mut abc_bytes)
+        .write(abc)
+        .unwrap();
+
+    let header = Header {
+        compression: swf::Compression::Zlib,
+        num_frames: 2,
+        ..Header::default_with_swf_version(15)
+    };
+    let tags = vec![
+        Tag::SymbolClass(vec![SymbolClassLink {
+            id: 1,
+            class_name: swf::SwfStr::from_utf8_str("Pad_1"),
+        }]),
+        Tag::DoAbc2(DoAbc2 {
+            flags: DoAbc2Flag::LAZY_INITIALIZE,
+            name: swf::SwfStr::from_utf8_str("map"),
+            data: &abc_bytes,
+        }),
+        Tag::FrameLabel(FrameLabel {
+            label: swf::SwfStr::from_utf8_str("Enter"),
+            is_anchor: false,
+        }),
+        Tag::PlaceObject(Box::new(PlaceObject {
+            version: 2,
+            action: PlaceObjectAction::Place(1),
+            depth: 1,
+            matrix: Some(swf::Matrix::translate(
+                Twips::from_pixels(100.0),
+                Twips::from_pixels(200.0),
+            )),
+            color_transform: None,
+            ratio: None,
+            name: Some(swf::SwfStr::from_utf8_str("Spawn")),
+            clip_depth: None,
+            class_name: None,
+            filters: None,
+            background_color: None,
+            clip_actions: None,
+            has_image: false,
+            is_bitmap_cached: None,
+            is_visible: None,
+            amf_data: None,
+            blend_mode: None,
+        })),
+        Tag::ShowFrame,
+        Tag::FrameLabel(FrameLabel {
+            label: swf::SwfStr::from_utf8_str("r3"),
+            is_anchor: false,
+        }),
+        Tag::PlaceObject(Box::new(PlaceObject {
+            version: 2,
+            action: PlaceObjectAction::Replace(1),
+            depth: 1,
+            matrix: Some(swf::Matrix::translate(
+                Twips::from_pixels(50.0),
+                Twips::from_pixels(200.0),
+            )),
+            color_transform: None,
+            ratio: None,
+            name: Some(swf::SwfStr::from_utf8_str("Left")),
+            clip_depth: None,
+            class_name: None,
+            filters: None,
+            background_color: None,
+            clip_actions: None,
+            has_image: false,
+            is_bitmap_cached: None,
+            is_visible: None,
+            amf_data: None,
+            blend_mode: None,
+        })),
+        Tag::ShowFrame,
+        Tag::End,
+    ];
+    let mut out = Vec::new();
+    swf::write_swf(&header, &tags, &mut out).unwrap();
+    out
+}
+
+fn read_frame(stream: &mut std::net::TcpStream, buf: &mut Vec<u8>) -> Option<String> {
+    let mut tmp = [0u8; 4096];
+    loop {
+        if let Some(pos) = buf.iter().position(|&b| b == 0) {
+            let frame = String::from_utf8_lossy(&buf[..pos]).into_owned();
+            buf.drain(..=pos);
+            return Some(frame);
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => return None,
+        }
+    }
+}
+
+fn send_frame(stream: &mut std::net::TcpStream, msg: &str) {
+    stream.write_all(msg.as_bytes()).unwrap();
+    stream.write_all(&[0]).unwrap();
+    stream.flush().unwrap();
+}
+
+#[test]
+fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+    let addr = listener.local_addr().unwrap();
+
+    let got_mtcid_move = Arc::new(AtomicBool::new(false));
+    let got_hook_item = Arc::new(AtomicBool::new(false));
+    let got_mtcid_srv = got_mtcid_move.clone();
+    let got_hook_srv = got_hook_item.clone();
+
+    let server_handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+
+        // 1. verChk -> apiOK
+        let f1 = read_frame(&mut stream, &mut buf).unwrap();
+        assert!(f1.contains("verChk"), "expected verChk, got {f1}");
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
+        );
+
+        // 2. login -> logOK + loginResponse
+        let f2 = read_frame(&mut stream, &mut buf).unwrap();
+        assert!(f2.contains("login"), "expected login, got {f2}");
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='logOK' r='0'><login n='Questwalker' id='777' mod='0'/></body></msg>",
+        );
+        send_frame(&mut stream, "%xt%loginResponse%-1%true%777%Questwalker%ok%");
+
+        // 3. firstJoin -> moveToArea + acceptQuest(42) + mtcid(3)
+        let f3 = read_frame(&mut stream, &mut buf).unwrap();
+        assert!(f3.contains("firstJoin"), "expected firstJoin, got {f3}");
+
+        let move_to_area = json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 1001,
+                    "areaName": "testmap-1",
+                    "strMapName": "testmap",
+                    "strMapFileName": "Test/town-TestMap.swf",
+                    "uoBranch": [{
+                        "uoName": "questwalker",
+                        "strUsername": "Questwalker",
+                        "entID": 777,
+                        "strFrame": "Enter",
+                        "strPad": "Spawn",
+                        "intHP": 2000,
+                        "intHPMax": 2000,
+                        "intMP": 100,
+                        "intMPMax": 100,
+                        "intState": 1
+                    }],
+                    "monBranch": [],
+                    "mondef": [],
+                    "monmap": []
+                }
+            }
+        });
+        send_frame(&mut stream, &move_to_area.to_string());
+
+        let accept_quest = json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "acceptQuest",
+                    "QuestID": 42,
+                    "bSuccess": 1
+                }
+            }
+        });
+        send_frame(&mut stream, &accept_quest.to_string());
+
+        // Wait briefly for map SWF metadata to parse, then send mtcid(3) and uotls into r3.
+        thread::sleep(Duration::from_millis(120));
+        send_frame(&mut stream, "%xt%mtcid%1001%3%");
+
+        let uotls_r3 = json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "uotls",
+                    "unm": "questwalker",
+                    "o": {
+                        "strFrame": "r3",
+                        "strPad": "Left"
+                    }
+                }
+            }
+        });
+        send_frame(&mut stream, &uotls_r3.to_string());
+
+        // Read outbound packets until we see both mtcid moveToCell and hook getMapItem.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            let Some(pkt) = read_frame(&mut stream, &mut buf) else {
+                break;
+            };
+            if pkt.contains("%moveToCell%") && pkt.contains("%r3%Left%") {
+                got_mtcid_srv.store(true, Ordering::SeqCst);
+            }
+            if pkt.contains("%getMapItem%") && pkt.contains("%999%") {
+                got_hook_srv.store(true, Ordering::SeqCst);
+            }
+            if got_mtcid_srv.load(Ordering::SeqCst) && got_hook_srv.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        // Drop TCP connection to simulate unexpected server disconnect.
+    });
+
+    let swf_bytes = make_test_map_swf();
+    let fetcher: SwfFetcher = Arc::new(move |_url| {
+        // Slight delay to prove wait_for_map_meta waits cleanly outside WorldState lock.
+        thread::sleep(Duration::from_millis(40));
+        Ok(swf_bytes.clone())
+    });
+    let hooks = MapHookTable::from_json(
+        r#"{"maps":{"testmap":{"hooks":[{"trigger":"cell_enter","cell":"r3","quest_id":42,"map_item_id":999}]}}}"#,
+    )
+    .unwrap();
+
+    let cfg = LiveConfig {
+        auth_base_url: "http://127.0.0.1:1".into(),
+        maps_base_url: "http://127.0.0.1:1/maps/".into(),
+        swf_fetcher: fetcher,
+        map_hooks: hooks,
+        data_dir: None,
+        vparam_override: Some("R9999".into()),
+        first_join_delay: Duration::from_millis(20),
+    };
+
+    let bot = Bot::new();
+    let game_loaded = Arc::new(AtomicBool::new(false));
+    let conn_lost = Arc::new(AtomicBool::new(false));
+    {
+        let gl = game_loaded.clone();
+        let cl = conn_lost.clone();
+        bot.events.subscribe(move |ev| match ev {
+            BotEvent::GameLoaded => gl.store(true, Ordering::SeqCst),
+            BotEvent::ConnectionLost => cl.store(true, Ordering::SeqCst),
+            _ => {}
+        });
+    }
+
+    let host =
+        ProtocolHost::live_with_config(bot.clone(), cfg, Arc::new(SystemClock)).expect("live host");
+    bot.set_host(Some(host.clone()));
+    host.start();
+
+    // Wait for requestLoadGame -> loadClient -> loaded.
+    let start = Instant::now();
+    while !game_loaded.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        game_loaded.load(Ordering::SeqCst),
+        "GameLoaded event should fire"
+    );
+
+    // Seed login credentials & connect to our fake SmartFox server.
+    host.world().write().set_login(
+        "Questwalker",
+        "secret",
+        json!({ "unm": "Questwalker", "sToken": "tok_test" }),
+        vec![json!({ "sName": "Twig", "sIP": addr.ip().to_string(), "iPort": addr.port() })],
+    );
+    let clicked = host
+        .call("clickServer", vec![FlashArg::String("Twig".into())])
+        .unwrap();
+    assert_eq!(clicked, "true");
+
+    // Wait until moveToArea arrives and map labels are populated via MapMetaLoader.
+    let wait_map = Instant::now();
+    let mut labels = String::new();
+    while wait_map.elapsed() < Duration::from_secs(4) {
+        let map_name = host
+            .call(
+                "getGameObject",
+                vec![FlashArg::String("world.strMapName".into())],
+            )
+            .unwrap();
+        if map_name == "\"testmap\"" {
+            labels = host
+                .call(
+                    "getGameObject",
+                    vec![FlashArg::String("world.map.currentScene.labels".into())],
+                )
+                .unwrap();
+            if labels.contains("Enter") && labels.contains("r3") {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        labels.contains("Enter") && labels.contains("r3"),
+        "expected map SWF labels, got {labels}"
+    );
+
+    // FlashHost::loaded_swf serves uncompressed FWS bytes for Grabber / /map?items=1.
+    let loaded_swf = host
+        .loaded_swf("town-TestMap.swf")
+        .expect("loaded_swf should return map SWF");
+    assert_eq!(&loaded_swf[..3], b"FWS");
+
+    // jumpCorrectRoom auto-corrects nonexistent pad "Right" on "r3" to "Left" (clientOnly=true).
+    host.call(
+        "jumpCorrectRoom",
+        vec![
+            FlashArg::String("r3".into()),
+            FlashArg::String("Right".into()),
+            FlashArg::Bool(true),
+            FlashArg::Bool(true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(host.world().read().str_pad, "Left");
+
+    // With autoCorrect=false, jumpCorrectRoom keeps the requested pad as-is.
+    host.call(
+        "jumpCorrectRoom",
+        vec![
+            FlashArg::String("r3".into()),
+            FlashArg::String("CustomPad".into()),
+            FlashArg::Bool(false),
+            FlashArg::Bool(true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(host.world().read().str_pad, "CustomPad");
+
+    // Wait for server thread to observe both mtcid moveToCell and cell_enter hook getMapItem.
+    server_handle.join().expect("server thread finished");
+    assert!(
+        got_mtcid_move.load(Ordering::SeqCst),
+        "mtcid(3) should send moveToCell r3 Left"
+    );
+    assert!(
+        got_hook_item.load(Ordering::SeqCst),
+        "cell_enter hook on r3 should send getMapItem 999"
+    );
+
+    // Unexpected server close should fire BotEvent::ConnectionLost.
+    let wait_disc = Instant::now();
+    while !conn_lost.load(Ordering::SeqCst) && wait_disc.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        conn_lost.load(Ordering::SeqCst),
+        "server drop should emit ConnectionLost"
+    );
+
+    // Dropping host + bot cleanly shuts down LiveDriver's runtime without panicking.
+    bot.set_host(None);
+    drop(host);
+}

@@ -10,20 +10,13 @@ mod app;
 mod backends;
 mod beep; // Turu: Notify Drop's beep
 mod cli;
+mod client;
 mod crash_uploads; // Turu: crash reports to Sentry, once the user agreed
 mod custom_event;
 mod dbus;
 mod desktop_host; // Turu: file dialogs and links for the bot windows
 mod gui;
-mod client;
 mod headless;
-mod shell;
-#[cfg(target_os = "macos")]
-mod shared_surface; // Turu: the shell's pictures as IOSurfaces (M5)
-#[cfg(any(windows, target_os = "linux"))]
-mod shared_gpu; // Turu: the shell's pictures as Vulkan or D3D12 surfaces (M5)
-#[cfg(any(target_os = "linux", all(test, unix)))]
-mod shell_sockets; // Turu: the shell's Linux sockets for shared surfaces (M5)
 mod heap_census;
 mod log;
 mod memory; // Turu: the memory watch, shared with the clients
@@ -31,9 +24,16 @@ mod memory_split;
 mod mugetsu;
 mod player;
 mod preferences;
+#[cfg(any(windows, target_os = "linux"))]
+mod shared_gpu; // Turu: the shell's pictures as Vulkan or D3D12 surfaces (M5)
+#[cfg(target_os = "macos")]
+mod shared_surface; // Turu: the shell's pictures as IOSurfaces (M5)
+mod shell;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod shell_sockets; // Turu: the shell's Linux sockets for shared surfaces (M5)
+mod thread_perf;
 #[cfg(feature = "tracy")]
 mod tracy;
-mod thread_perf;
 mod util;
 // Turu: the bridge to the bot, the bot windows and what they share, from `turu_frontend`.
 use turu_frontend::{capture, host, pacing, turu};
@@ -273,7 +273,10 @@ fn panic_hook(info: &PanicHookInfo) {
     ];
     // Turu: the crash file's real path (the data folder isn't the same on every system).
     let saved = crash_file.map_or_else(
-        || "Details were saved to ruffle.log (it is replaced the next time Turu starts).".to_string(),
+        || {
+            "Details were saved to ruffle.log (it is replaced the next time Turu starts)."
+                .to_string()
+        },
         |path| format!("Details were saved to {}.", path.display()),
     );
     let description = if GPU_RESET_HINTS.iter().any(|hint| message.contains(hint)) {
@@ -300,9 +303,10 @@ fn panic_hook(info: &PanicHookInfo) {
 /// ones Artix's own launcher uses for its Ruffle mode); options given on the command line win over
 /// those defaults. `--no-obs` turns off OBS's Game Capture hook (its Vulkan layer) for the game.
 fn mugetsu_args() -> Vec<std::ffi::OsString> {
-
     let mut args: Vec<std::ffi::OsString> = env::args_os().collect();
-    let is = |arg: &std::ffi::OsString, flag: &str| arg.to_str().is_some_and(|a| a.eq_ignore_ascii_case(flag));
+    let is = |arg: &std::ffi::OsString, flag: &str| {
+        arg.to_str().is_some_and(|a| a.eq_ignore_ascii_case(flag))
+    };
     if args.iter().any(|a| is(a, "--no-obs")) {
         args.retain(|a| !is(a, "--no-obs"));
         // SAFETY: this runs first thing in `main`, before any other thread exists.
@@ -332,7 +336,7 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
     mugetsu::load_performance();
     mugetsu::load_memory_limit();
     heap_census::enable_if_flagged();
-    let given =|flag: &str| {
+    let given = |flag: &str| {
         args.iter().skip(1).any(|a| {
             a.to_str()
                 .is_some_and(|a| a == flag || a.starts_with(&format!("{flag}=")))
@@ -341,9 +345,10 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
     // Mugetsu 2.0.0: DirectX 12 is the default on Windows, Vulkan on Linux and where DirectX 12
     // crashed while starting (see `mugetsu::automatic_graphics`). The shell's clients run this
     // too, with the shell's flags, and so take the same.
-    let low_power = args.windows(2).any(|pair| {
-        (is(&pair[0], "--power") || is(&pair[0], "-p")) && is(&pair[1], "low")
-    }) || args.iter().any(|a| is(a, "--power=low"));
+    let low_power = args
+        .windows(2)
+        .any(|pair| (is(&pair[0], "--power") || is(&pair[0], "-p")) && is(&pair[1], "low"))
+        || args.iter().any(|a| is(a, "--power=low"));
     mugetsu::apply_drawing_switches();
     let graphics = if given("--graphics") || given("-g") {
         "vulkan" // unused: the given option wins
@@ -381,9 +386,8 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
         chosen.arg()
     };
     // (option, short form, value)
-    let mut defaults: Vec<(&str, Option<&str>, Option<&str>)> = vec![
-        ("--tcp-connections", None, Some("allow")),
-    ];
+    let mut defaults: Vec<(&str, Option<&str>, Option<&str>)> =
+        vec![("--tcp-connections", None, Some("allow"))];
     // `--width`/`--height` are physical pixels. On a Retina display 960x580 would make the
     // window half the apparent size of the 960x550 game, so let the loader SWF's stage size
     // decide there instead.
@@ -471,7 +475,8 @@ fn main() -> Result<(), Error> {
     // Turu: each writer's queue is allocated whole up front: 128 000 lines by default, ~4 MB
     // each. Lines past the limit are dropped (as before, only later), and 8192 lines waiting
     // to be written is already a flood.
-    let non_blocking = || tracing_appender::non_blocking::NonBlockingBuilder::default().buffered_lines_limit(8192);
+    let non_blocking =
+        || tracing_appender::non_blocking::NonBlockingBuilder::default().buffered_lines_limit(8192);
     let (non_blocking_file, _file_guard) = non_blocking().finish(File::create(log_path)?);
     let (non_blocking_stdout, _stdout_guard) = non_blocking().finish(std::io::stdout());
 
@@ -510,7 +515,10 @@ fn main() -> Result<(), Error> {
 
     subscriber.init();
 
-    tracing::info!("Turu {APP_VERSION} (Mugetsu {} on ruffle-aqw)", mugetsu::VERSION);
+    tracing::info!(
+        "Turu {APP_VERSION} (Mugetsu {} on ruffle-aqw)",
+        mugetsu::VERSION
+    );
     INTEL_DX12.with(|intel| {
         if let Some(name) = &*intel.borrow() {
             tracing::info!(
@@ -576,6 +584,9 @@ fn main() -> Result<(), Error> {
     }
     // Turu: `--headless` runs the game without a window.
     if turu::headless() && !turu::shell() {
+        if turu::headless_backend() == turu::HeadlessBackend::Protocol {
+            return headless::run_protocol();
+        }
         let Some(movie_url) = preferences.cli.movie_url.clone() else {
             return Err(anyhow!("--headless needs the host SWF, turu.swf"));
         };

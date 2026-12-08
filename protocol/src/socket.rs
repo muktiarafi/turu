@@ -89,6 +89,10 @@ impl SessionConfig {
     }
 }
 
+/// Synchronous hook invoked for each inbound (or client-injected) packet **before**
+/// `Bot::on_socket` fires, so `WorldState` is always up to date when `turu_bot` wakes scripts.
+pub type PacketHook = Arc<dyn Fn(&Packet, bool) + Send + Sync>;
+
 /// Lifecycle and packet events emitted by the session actor (for M2's `WorldState` and tests).
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
@@ -287,6 +291,18 @@ impl Session {
         clock: Arc<dyn Clock>,
         events: Option<mpsc::UnboundedSender<SessionEvent>>,
     ) -> Result<Self, ProtocolError> {
+        Self::connect_with_hook(bot, config, clock, events, None)
+    }
+
+    /// Connects with an injectable [`Clock`] and an optional synchronous [`PacketHook`] that runs
+    /// before `Bot::on_socket` for every inbound or injected packet.
+    pub fn connect_with_hook(
+        bot: Arc<Bot>,
+        config: SessionConfig,
+        clock: Arc<dyn Clock>,
+        events: Option<mpsc::UnboundedSender<SessionEvent>>,
+        on_packet: Option<PacketHook>,
+    ) -> Result<Self, ProtocolError> {
         let login_xml = wire::login_msg(&config.username, &config.token, &config.client_version)?;
         let socket_id = NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed);
         let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
@@ -316,6 +332,7 @@ impl Session {
                     shutdown_rx,
                     ready_tx,
                     events,
+                    on_packet,
                 ));
             })?;
 
@@ -413,6 +430,7 @@ struct ActorState {
     login_xml: String,
     clock: Arc<dyn Clock>,
     events: Option<mpsc::UnboundedSender<SessionEvent>>,
+    on_packet: Option<PacketHook>,
     outbox: Outbox,
     cur_room: i64,
     uid: i64,
@@ -501,6 +519,7 @@ async fn run_actor(
     mut shutdown_rx: oneshot::Receiver<()>,
     ready_tx: std::sync::mpsc::Sender<Result<(), ProtocolError>>,
     events: Option<mpsc::UnboundedSender<SessionEvent>>,
+    on_packet: Option<PacketHook>,
 ) {
     let connect_deadline = tokio::time::Instant::now() + config.connect_timeout;
     let addr = format!("{}:{}", config.host, config.port);
@@ -531,6 +550,7 @@ async fn run_actor(
         login_xml,
         clock,
         events,
+        on_packet,
         outbox,
         cur_room: 1,
         uid: 0,
@@ -859,6 +879,12 @@ fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], from_network: bool) 
         }
         _ => FrameAction::Continue,
     };
+
+    // Update WorldState synchronously BEFORE forwarding to `Bot::on_socket` so wakes never see
+    // stale state (Section 5 ordering contract).
+    if let Some(ref hook) = state.on_packet {
+        hook(&packet, from_network);
+    }
 
     // Forward raw bytes with trailing `\0` restored to `Bot::on_socket` synchronously in order.
     let mut framed = Vec::with_capacity(kept.len() + 1);

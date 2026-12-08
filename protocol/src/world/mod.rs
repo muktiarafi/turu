@@ -110,6 +110,7 @@ pub struct WorldState {
     pub map_load_in_progress: bool,
     pub art_loaded: bool,
     pub map_labels: Vec<String>,
+    pub map_pads: std::collections::HashMap<String, Vec<String>>,
     pub uo_tree: BTreeMap<String, Value>,
     pub avatars: BTreeMap<i64, Value>,
     pub avatar_x: i64,
@@ -173,6 +174,7 @@ pub struct WorldState {
     pub rev_bank: u64,
     pub rev_quests: u64,
     pub rev_shop: u64,
+    pub rev_map: u64,
 }
 
 impl Default for WorldState {
@@ -229,6 +231,7 @@ impl WorldState {
             map_load_in_progress: false,
             art_loaded: false,
             map_labels: Vec::new(),
+            map_pads: std::collections::HashMap::new(),
             uo_tree: BTreeMap::new(),
             avatars: BTreeMap::new(),
             avatar_x: 0,
@@ -278,6 +281,7 @@ impl WorldState {
             rev_bank: 1,
             rev_quests: 1,
             rev_shop: 1,
+            rev_map: 1,
         }
     }
 
@@ -328,6 +332,8 @@ impl WorldState {
         self.str_map_name.clear();
         self.str_area_name.clear();
         self.str_map_file_name.clear();
+        self.map_labels.clear();
+        self.map_pads.clear();
         self.str_frame = "Enter".into();
         self.str_pad = "Spawn".into();
         self.my_obj_data.clear();
@@ -371,6 +377,7 @@ impl WorldState {
         self.rev_bank += 1;
         self.rev_quests += 1;
         self.rev_shop += 1;
+        self.rev_map += 1;
     }
 
     /// Updates `WorldState` from an outbound `%xt%zm%...` packet.
@@ -716,6 +723,8 @@ impl WorldState {
                 self.mon_auras.clear();
                 self.mon_hud_auras.clear();
                 self.map_labels.clear();
+                self.map_pads.clear();
+                self.rev_map += 1;
 
                 if let Some(defs) = data.get("mondef").and_then(Value::as_array) {
                     for d in defs {

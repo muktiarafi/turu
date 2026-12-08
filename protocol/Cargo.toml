@@ -8,9 +8,11 @@ version.workspace = true
 
 [dependencies]
 turu_bot = { path = "../bot", default-features = false }
+# Shared disk cache (`game_files`) and SWF cell/pad/item scanners without Ruffle or GPU deps.
+turu_frontend = { path = "../frontend", default-features = false }
 # Pure-Rust SWF / AVM2 reader from ruffle/swf (no ruffle_core dependency).
 swf = { path = "../ruffle/swf", default-features = false, features = ["flate2", "lzma"] }
-tokio = { workspace = true, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 socket2 = "0.6"
 reqwest = { workspace = true, features = ["gzip", "form"] }
 serde = { workspace = true, features = ["derive"] }

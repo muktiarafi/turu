@@ -7784,6 +7784,7 @@ dependencies = [
  "turu_bot",
  "turu_egui",
  "turu_frontend",
+ "turu_protocol",
  "turu_shell",
  "unic-langid",
  "unicode-bidi",
@@ -7983,6 +7984,7 @@ dependencies = [
  "tokio",
  "tracing",
  "turu_bot",
+ "turu_frontend",
 ]
 
 [[package]]
