@@ -1506,4 +1506,62 @@ fn class_points_sync_equipped_item_and_level_up_resets_exp() {
     )
     .unwrap();
     assert_eq!(inv_max[0]["iQty"], 302_500);
+
+    // AQW sends `updateClass` for the newly equipped class ~180 ms BEFORE `equipItem` flips
+    // `bEquip`. Updating CP by `strClassName` first must not clobber the previously equipped class.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "15653": {"ItemID": 15653, "CharItemID": 9003, "sName": "Mage", "sType": "Class", "sES": "ar", "bEquip": 0, "iQty": 1, "iStk": 1}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "updateClass",
+                    "uid": 1001,
+                    "sClassName": "Mage",
+                    "iCP": 1
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "equipItem",
+                    "uid": 1001,
+                    "strES": "ar",
+                    "ItemID": 15653
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let inv_after_swap: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv_after_swap[0]["sName"], "Rogue");
+    assert_eq!(inv_after_swap[0]["iQty"], 302_500);
+    assert_eq!(inv_after_swap[1]["sName"], "Mage");
+    assert_eq!(inv_after_swap[1]["iQty"], 1);
 }

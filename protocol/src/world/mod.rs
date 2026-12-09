@@ -1942,19 +1942,22 @@ impl WorldState {
         self.my_obj_data
             .insert("iCPToRank".into(), json!(cp_to_rank));
 
-        // Keep the equipped Class inventory item's `iQty` synchronized with cumulative CP so
+        // Keep the active Class inventory item's `iQty` synchronized with cumulative CP so
         // scripts checking non-equipped class ranks via inventory items see earned rank-ups.
+        // Match `strClassName` first because AQW sends `updateClass` ~180 ms BEFORE `equipItem`,
+        // while `bEquip == 1` still points at the previously equipped class.
         let class_name = val_str(self.my_obj_data.get("strClassName")).to_owned();
-        let equipped = self
-            .items
-            .iter_mut()
-            .find(|it| inv_cat::is_class(it) && val_i64(it.get("bEquip")) == 1);
-        let target = match equipped {
-            Some(item) => Some(item),
-            None if !class_name.is_empty() => self.items.iter_mut().find(|it| {
+        let by_name = (!class_name.is_empty()).then(|| {
+            self.items.iter_mut().find(|it| {
                 inv_cat::is_class(it) && val_str(it.get("sName")).eq_ignore_ascii_case(&class_name)
-            }),
-            None => None,
+            })
+        });
+        let target = match by_name.flatten() {
+            Some(item) => Some(item),
+            None => self
+                .items
+                .iter_mut()
+                .find(|it| inv_cat::is_class(it) && val_i64(it.get("bEquip")) == 1),
         };
         if let Some(obj) = target.and_then(Value::as_object_mut) {
             obj.insert("iQty".into(), json!(clamped));
