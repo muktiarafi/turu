@@ -25,6 +25,8 @@ pub struct GameState {
     pub game_loaded: bool,
     /// Logged in and the world is up, as of the last background tick.
     pub in_game: bool,
+    /// Has been in game at least once this session (distinguishes a dropped session from first login).
+    pub ever_in_game: bool,
     /// `catchPackets` was called for this login (VibeSkua: the timer's `catching`).
     pub catching_packets: bool,
     /// When the last two `tryQuestComplete` packets for each quest were sent (earlier, latest),

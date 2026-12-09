@@ -118,6 +118,11 @@ impl ServerRunner {
             .map(|(username, _)| username.clone())
     }
 
+    /// Whether saved credentials are available for [`ensure_relogin`].
+    pub fn has_login_info(&self) -> bool {
+        self.login_info.lock().is_some()
+    }
+
     /// Turu: forgets the `setLoginInfo` login when another account logged in (`loginResponse`):
     /// it was left from an earlier login (the command line's, `bot.army.login`'s) and relogins
     /// would take the tab back to that account. Relogins then use the game's login.

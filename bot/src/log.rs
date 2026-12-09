@@ -120,6 +120,11 @@ impl LogBuffer {
         ))
     }
 
+    /// The newest logged line's message text, without cloning the whole buffer.
+    pub fn last_text(&self) -> Option<String> {
+        self.lines.lock().back().map(|line| line.text.clone())
+    }
+
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::Relaxed)
     }

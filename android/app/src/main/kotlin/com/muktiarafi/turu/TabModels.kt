@@ -113,6 +113,12 @@ class TabModels {
         client.act(model, action, done)
     }
 
+    /** Calls a control API endpoint (`POST path`) on the active tab's client. */
+    fun call(path: String, wait: Int = 10_000, done: (String?) -> Unit = {}) {
+        val client = client ?: return done("This tab is still starting up")
+        client.call(path, wait, done)
+    }
+
     fun clearLog(kind: String) {
         act(Api.logs, LogsAct.clear(kind)) { if (it == null) log(kind)?.clear() }
     }

@@ -139,7 +139,7 @@ object RailIcons {
         moveTo(7f, 7f); lineTo(17f, 7f); lineTo(17f, 17f); lineTo(7f, 17f); close()
     }
 
-    /** A monitor with a diagonal slash: headless / Flashless viewport cover. */
+    /** A monitor with a diagonal slash: Ruffle headless viewport cover. */
     val MonitorOff = icon("MonitorOff") {
         // Screen frame (inset 1.5 units from 3..21 x 4..16).
         moveTo(3.5f, 5.5f); lineTo(20.5f, 5.5f); lineTo(20.5f, 16.5f); lineTo(3.5f, 16.5f); close()
@@ -148,5 +148,12 @@ object RailIcons {
         moveTo(8f, 20f); lineTo(16f, 20f)
         // Diagonal slash across the monitor.
         moveTo(3f, 3f); lineTo(21f, 21f)
+    }
+
+    /** A terminal prompt frame (`>_`): Protocol (Flashless) slot cover. */
+    val Protocol = icon("Protocol") {
+        moveTo(3.5f, 5.5f); lineTo(20.5f, 5.5f); lineTo(20.5f, 18.5f); lineTo(3.5f, 18.5f); close()
+        moveTo(7.5f, 9.5f); lineTo(10.5f, 12f); lineTo(7.5f, 14.5f)
+        moveTo(12.5f, 14.5f); lineTo(16.5f, 14.5f)
     }
 }

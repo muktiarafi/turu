@@ -354,6 +354,12 @@ impl TuruUi {
         let tab = self.active();
         hotkeys::run_pressed(ctx, tab);
         let w = &mut tab.windows;
+        if let Some((key, title)) = take_headless_window(ctx) {
+            w.open(key);
+            let id = egui::Id::new(("turu_window", title));
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+            ctx.request_repaint();
+        }
         // Android's shell has these natively (docs/UI.md, "Native shells"): however they were
         // opened here (a menu, the script chip, a hotkey, Search Scripts' Start), the shell shows
         // its own.
@@ -612,10 +618,10 @@ impl TuruUi {
     }
 }
 
-/// VibeSkua's headless overlay (`HeadlessOverlay`), shown in Headless Mode over the game area
-/// (below the bar, `top` points down, and right of the rail): a dark page, a "monitor off" icon,
-/// two lines of text, and (on Ruffle tabs) a quiet "Show game" button. It takes the game's clicks,
-/// as VibeSkua's hidden host gets none; the tool windows stay over it.
+/// Headless viewport cover shown over the game area (below the bar, `top` points down, and right
+/// of the rail): a calm live status card with backend icon/pill, connection & script status, last
+/// log/error line, and contextual quick actions ("Log in", "Scripts", "Logs", plus "Show game" on
+/// Ruffle tabs). Absorbs clicks over the suspended stage while tool windows stay above it.
 pub fn show_headless_screen(ctx: &Context, top: f32) {
     let screen = ctx.content_rect();
     let left = screen.left() + crate::gui::left_width() as f32;
@@ -633,19 +639,206 @@ pub fn show_headless_tile(ctx: &Context) {
     paint_headless_cover(ctx, ctx.content_rect(), false);
 }
 
-fn paint_headless_cover(ctx: &Context, rect: Rect, interactive: bool) {
+/// Window `(key, title)` queued by the headless cover's quick actions ("Scripts", "Logs") in
+/// `ctx`'s temp data, opened and raised on the same frame by [`TuruUi::show_windows`].
+const HEADLESS_WINDOW_KEY: &str = "turu_headless_open_window";
+
+fn request_headless_window(ctx: &Context, key: &'static str, title: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(HEADLESS_WINDOW_KEY), (key, title)));
+}
+
+fn take_headless_window(ctx: &Context) -> Option<(&'static str, &'static str)> {
+    ctx.data_mut(|d| {
+        let id = egui::Id::new(HEADLESS_WINDOW_KEY);
+        let pending = d.get_temp::<(&'static str, &'static str)>(id);
+        if pending.is_some() {
+            d.remove_temp::<(&'static str, &'static str)>(id);
+        }
+        pending
+    })
+}
+
+/// Prevents double-clicking "Log in" on the headless cover from launching concurrent relogins.
+static HEADLESS_LOGIN_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct HeadlessLoginGuard;
+impl Drop for HeadlessLoginGuard {
+    fn drop(&mut self) {
+        HEADLESS_LOGIN_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Cached live state shown on the headless cover (zero Flash calls).
+struct HeadlessStatus {
+    protocol: bool,
+    title: String,
+    backend_pill: &'static str,
+    backend_pill_compact: &'static str,
+    status_text: String,
+    status_color: egui::Color32,
+    detail: Option<(String, bool)>,
+    can_log_in: bool,
+    can_show_game: bool,
+}
+
+fn headless_status() -> HeadlessStatus {
+    use turu_bot::script::ScriptStatus;
+
+    let bot = crate::turu::bot();
     let protocol = crate::turu::is_protocol_tab();
-    let (title, subtitle) = if protocol {
-        (
-            "Protocol · Flashless",
-            "Running on the wire protocol — no Flash viewport",
-        )
+    let label = crate::turu::tab_label(&bot);
+    let title = if label.is_empty() {
+        if protocol {
+            "Protocol (Flashless)".to_owned()
+        } else {
+            "Headless Mode".to_owned()
+        }
     } else {
+        label
+    };
+    let (game_loaded, in_game, ever_in_game, map) = {
+        let s = bot.state.lock();
         (
-            "Headless Mode Active",
-            "Viewport suspended to minimize CPU and GPU usage",
+            s.game_loaded,
+            s.in_game,
+            s.ever_in_game,
+            s.map_name.clone().filter(|_| s.in_game),
         )
     };
+    let relogging = bot.servers.is_relogging()
+        || bot.servers.is_auto_relogging()
+        || HEADLESS_LOGIN_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire);
+    let has_login = bot.servers.has_login_info();
+    let waits = crate::turu::waits_for(&bot);
+    let script_status = bot.scripts.status();
+    let script_name = bot
+        .scripts
+        .loaded()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
+    let where_suffix = map.as_deref().map(|m| format!(" · {m}")).unwrap_or_default();
+
+    let (status_text, status_color) = if let Some(why) = waits {
+        (format!("Waiting for you: {why}"), theme::WARNING)
+    } else if relogging {
+        ("Logging in…".to_owned(), theme::WARNING)
+    } else if !game_loaded {
+        ("Starting…".to_owned(), theme::MUTED)
+    } else if !in_game {
+        if ever_in_game {
+            ("Disconnected".to_owned(), theme::DANGER)
+        } else {
+            let text = if protocol {
+                "Logged out"
+            } else if has_login {
+                "Not logged in"
+            } else {
+                "At the login screen"
+            };
+            (text.to_owned(), theme::MUTED)
+        }
+    } else {
+        match script_status {
+            ScriptStatus::Error => (
+                script_name
+                    .as_deref()
+                    .map_or_else(|| "Script error".to_owned(), |s| format!("Script error · {s}")),
+                theme::DANGER,
+            ),
+            ScriptStatus::Paused => (
+                script_name
+                    .as_deref()
+                    .map_or_else(|| "Paused".to_owned(), |s| format!("Paused · {s}")),
+                theme::WARNING,
+            ),
+            _ if crate::turu::busy(&bot) => {
+                let run = script_name
+                    .as_deref()
+                    .map_or_else(|| "Auto running".to_owned(), |s| format!("Running {s}"));
+                (format!("{run}{where_suffix}"), theme::SUCCESS)
+            }
+            _ => (
+                map.as_deref()
+                    .map_or_else(|| "Idle".to_owned(), |m| format!("Idle in {m}")),
+                theme::MUTED,
+            ),
+        }
+    };
+
+    let format_detail = |raw: String, is_err: bool| -> Option<(String, bool)> {
+        let single = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if single.is_empty() {
+            return None;
+        }
+        let truncated = if single.chars().count() > 120 {
+            let head: String = single.chars().take(119).collect();
+            format!("{head}…")
+        } else {
+            single
+        };
+        Some((truncated, is_err))
+    };
+
+    let detail = if script_status == ScriptStatus::Error
+        && let (_, Some(end)) = bot.scripts.last_end()
+        && let Some(err) = end.error
+    {
+        format_detail(err, true)
+    } else {
+        bot.logs
+            .script
+            .last_text()
+            .and_then(|raw| format_detail(raw, status_color == theme::DANGER))
+    };
+
+    HeadlessStatus {
+        protocol,
+        title,
+        backend_pill: if protocol {
+            "Protocol · Flashless"
+        } else {
+            "Headless · Ruffle"
+        },
+        backend_pill_compact: if protocol { "Protocol" } else { "Headless" },
+        status_text,
+        status_color,
+        detail,
+        can_log_in: game_loaded && !in_game && !relogging && has_login,
+        can_show_game: !protocol && game_loaded,
+    }
+}
+
+fn draw_headless_icon(painter: &egui::Painter, center: egui::Pos2, protocol: bool) {
+    let stroke = egui::Stroke::new(1.8, theme::MUTED);
+    let screen = Rect::from_center_size(center - vec2(0.0, 2.0), vec2(28.0, 19.0));
+    painter.rect_stroke(screen, 3.0, stroke, egui::StrokeKind::Middle);
+    if protocol {
+        // Terminal/wire prompt (`>_`): distinct from Ruffle's slashed monitor.
+        let p0 = screen.center() + vec2(-7.0, -3.5);
+        let p1 = screen.center() + vec2(-2.5, 0.0);
+        let p2 = screen.center() + vec2(-7.0, 3.5);
+        painter.line_segment([p0, p1], stroke);
+        painter.line_segment([p1, p2], stroke);
+        painter.line_segment(
+            [screen.center() + vec2(0.5, 3.5), screen.center() + vec2(7.0, 3.5)],
+            stroke,
+        );
+    } else {
+        // Monitor with stand and diagonal slash (viewport suspended).
+        let foot = screen.bottom() + 4.5;
+        painter.line_segment([pos2(center.x, screen.bottom()), pos2(center.x, foot)], stroke);
+        painter.line_segment([pos2(center.x - 6.5, foot), pos2(center.x + 6.5, foot)], stroke);
+        painter.line_segment([center - vec2(15.5, 13.5), center + vec2(15.5, 13.5)], stroke);
+    }
+}
+
+fn paint_headless_cover(ctx: &Context, rect: Rect, interactive: bool) {
+    let status = headless_status();
+    let compact = !interactive || rect.height() < 220.0 || rect.width() < 280.0;
+    let height_id = egui::Id::new(("turu_headless_height", compact));
+    // Keep live status fresh on Ruffle Headless tabs and non-active Grid View tiles without
+    // spinning at 60 FPS.
+    ctx.request_repaint_after(std::time::Duration::from_millis(if compact { 1000 } else { 500 }));
+
     egui::Area::new(egui::Id::new("turu_headless_screen"))
         .order(egui::Order::Background)
         .fixed_pos(rect.min)
@@ -658,47 +851,197 @@ fn paint_headless_cover(ctx: &Context, rect: Rect, interactive: bool) {
             let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(rect, 0.0, theme::INSET);
 
-            // A monitor (36 px, as VibeSkua's icon) with a slash through it.
-            let c = rect.center() - vec2(0.0, 24.0);
-            let stroke = egui::Stroke::new(2.0, theme::MUTED);
-            let screen = Rect::from_center_size(c - vec2(0.0, 3.0), vec2(30.0, 20.0));
-            painter.rect_stroke(screen, 3.0, stroke, egui::StrokeKind::Middle);
-            let foot = screen.bottom() + 5.0;
-            painter.line_segment([pos2(c.x, screen.bottom()), pos2(c.x, foot)], stroke);
-            painter.line_segment([pos2(c.x - 7.0, foot), pos2(c.x + 7.0, foot)], stroke);
-            painter.line_segment([c - vec2(17.0, 15.0), c + vec2(17.0, 15.0)], stroke);
-
-            painter.text(
-                rect.center() + vec2(0.0, 10.0),
-                egui::Align2::CENTER_CENTER,
-                title,
-                egui::FontId::proportional(18.0),
-                theme::TEXT,
-            );
-            painter.text(
-                rect.center() + vec2(0.0, 34.0),
-                egui::Align2::CENTER_CENTER,
-                subtitle,
-                egui::FontId::proportional(12.0),
-                theme::MUTED,
+            let card_w = (rect.width() - 32.0)
+                .clamp(0.0, 420.0)
+                .max(rect.width().min(140.0))
+                .min(rect.width());
+            let max_h = (rect.height() - 16.0).max(40.0);
+            let default_h = if compact { 84.0 } else { 184.0 };
+            let prev_h = ctx
+                .data(|d| d.get_temp::<f32>(height_id))
+                .unwrap_or(default_h)
+                .min(max_h);
+            let top_y = (rect.center().y - prev_h * 0.5).max(rect.top() + 8.0);
+            let inner_rect = Rect::from_min_max(
+                pos2(rect.center().x - card_w * 0.5, top_y),
+                pos2(rect.center().x + card_w * 0.5, (rect.bottom() - 8.0).max(top_y + 1.0)),
             );
 
-            if interactive && !protocol {
-                let button_size = vec2(104.0, widgets::target(28.0, 40.0));
-                let button_rect = Rect::from_center_size(rect.center() + vec2(0.0, 68.0), button_size);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(button_rect), |ui| {
-                    if widgets::button(ui, "Show game", widgets::Kind::Outline, true, button_size, "")
-                        .on_hover_text("Turn off Headless Mode and show the Flash viewport")
-                        .clicked()
-                    {
-                        crate::turu::bot().options.write().headless_mode = false;
+            let inner = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+                |ui| {
+                    ui.set_clip_rect(rect);
+                    ui.spacing_mut().item_spacing = vec2(8.0, if compact { 4.0 } else { 6.0 });
+
+                    // Distinct icon per backend.
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(36.0, 26.0), egui::Sense::hover());
+                    draw_headless_icon(ui.painter(), icon_rect.center(), status.protocol);
+
+                    // Heading: character / account name (no eyebrow above heading).
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&status.title)
+                                .size(if compact { 14.0 } else { 18.0 })
+                                .strong()
+                                .color(theme::TEXT),
+                        )
+                        .wrap(),
+                    );
+
+                    // Live status line with colored dot.
+                    ui.horizontal_wrapped(|ui| {
+                        let gap = ui.spacing().item_spacing.x;
+                        let font_size = if compact { 11.5 } else { 13.0 };
+                        let text_w = ui
+                            .fonts_mut(|f| {
+                                f.layout_no_wrap(
+                                    status.status_text.clone(),
+                                    egui::FontId::proportional(font_size),
+                                    theme::TEXT,
+                                )
+                                .size()
+                                .x
+                            })
+                            .min((card_w - 8.0 - gap).max(0.0));
+                        let row_w = 8.0 + gap + text_w;
+                        let pad = (ui.available_width() - row_w) * 0.5 - gap;
+                        if pad > 0.0 {
+                            ui.add_space(pad);
+                        }
+                        let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 3.5, status.status_color);
+                        let text_color =
+                            if status.status_color == theme::DANGER || status.status_color == theme::WARNING {
+                                status.status_color
+                            } else {
+                                theme::MUTED
+                            };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&status.status_text)
+                                    .size(font_size)
+                                    .color(text_color),
+                            )
+                            .wrap(),
+                        );
+                    });
+
+                    // Quiet backend pill beneath the status.
+                    let pill_text = if compact {
+                        status.backend_pill_compact
+                    } else {
+                        status.backend_pill
+                    };
+                    egui::Frame::NONE
+                        .fill(theme::CARD)
+                        .stroke(egui::Stroke::new(1.0, theme::EDGE))
+                        .corner_radius(999.0)
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(pill_text).size(11.0).color(theme::MUTED));
+                        });
+
+                    if !compact {
+                        if let Some((detail, is_err)) = &status.detail {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(detail).size(12.0).color(if *is_err {
+                                    theme::DANGER
+                                } else {
+                                    theme::MUTED
+                                }))
+                                .wrap(),
+                            );
+                        }
+
+                        if interactive {
+                            ui.add_space(8.0);
+                            let btn_h = widgets::target(28.0, 38.0);
+                            let mut actions: Vec<(&'static str, widgets::Kind, bool, f32)> = Vec::new();
+                            if status.can_log_in {
+                                actions.push(("Log in", widgets::Kind::Primary, true, 78.0));
+                            }
+                            actions.push(("Scripts", widgets::Kind::Outline, true, 78.0));
+                            actions.push(("Logs", widgets::Kind::Outline, true, 68.0));
+                            if !status.protocol {
+                                actions.push(("Show game", widgets::Kind::Outline, status.can_show_game, 96.0));
+                            }
+                            let gap = ui.spacing().item_spacing.x;
+                            let total_w: f32 = actions.iter().map(|(_, _, _, w)| *w).sum::<f32>()
+                                + (actions.len().saturating_sub(1) as f32) * gap;
+                            ui.horizontal_wrapped(|ui| {
+                                // `add_space(pad)` itself adds `gap`, so subtract `gap` to avoid
+                                // shifting right or forcing a premature wrap when buttons fit.
+                                let pad = (ui.available_width() - total_w) * 0.5 - gap;
+                                if pad > 0.0 {
+                                    ui.add_space(pad);
+                                }
+                                for (label, kind, enabled, w) in actions {
+                                    let size = vec2(w, btn_h);
+                                    let resp = ui
+                                        .push_id(("turu_headless_action", label), |ui| {
+                                            widgets::button(ui, label, kind, enabled, size, "")
+                                        })
+                                        .inner;
+                                    #[cfg(test)]
+                                    if label == "Show game" {
+                                        ctx.data_mut(|d| {
+                                            d.insert_temp(egui::Id::new("turu_headless_show_game_rect"), resp.rect)
+                                        });
+                                    }
+                                    let resp = if label == "Show game" {
+                                        resp.on_hover_text("Turn off Headless Mode and show the Flash viewport")
+                                    } else {
+                                        resp
+                                    };
+                                    if resp.clicked() {
+                                        match label {
+                                            "Log in" => {
+                                                if HEADLESS_LOGIN_IN_FLIGHT
+                                                    .compare_exchange(
+                                                        false,
+                                                        true,
+                                                        std::sync::atomic::Ordering::AcqRel,
+                                                        std::sync::atomic::Ordering::Acquire,
+                                                    )
+                                                    .is_ok()
+                                                {
+                                                    crate::turu::spawn_action("Login", |bot| {
+                                                        let _guard = HeadlessLoginGuard;
+                                                        if bot.servers.is_relogging() || bot.servers.is_auto_relogging()
+                                                        {
+                                                            return Ok(());
+                                                        }
+                                                        let ctx = turu_bot::api::servers::Ctx::new(bot);
+                                                        turu_bot::api::servers::ensure_relogin(&ctx, None).map(|_| ())
+                                                    });
+                                                }
+                                            }
+                                            "Scripts" => request_headless_window(ctx, "script_loader", "Script Loader"),
+                                            "Logs" => request_headless_window(ctx, "logs", "Logs"),
+                                            "Show game" => {
+                                                crate::turu::bot().options.write().headless_mode = false;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
-                });
+                },
+            );
+            let measured = inner.response.rect.height().min(max_h);
+            if (measured - prev_h).abs() > 1.0 {
+                ctx.data_mut(|d| d.insert_temp(height_id, measured));
+                ctx.request_repaint();
             }
         });
 }
 
-pub use crate::turu::{busy, waits_for};
+pub use crate::turu::{busy, tab_activity, waits_for};
 
 /// Hides or shows the rail and keeps the choice (the shell's native rail asks, Android).
 pub fn set_side_bar_hidden(hidden: bool) {
@@ -984,14 +1327,12 @@ mod tests {
     #[test]
     fn show_game_button_on_headless_screen_turns_headless_mode_off() {
         let bot = crate::turu::bot();
+        bot.state.lock().game_loaded = true;
         bot.options.write().headless_mode = true;
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 600.0));
         let top = 30.0;
-        let cover = Rect::from_min_max(pos2(0.0, top), screen.max);
-        let button_center = cover.center() + vec2(0.0, 68.0);
-        // Frame 1: lay out the cover and button.
         let step = |events: Vec<egui::Event>| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
@@ -1003,17 +1344,20 @@ mod tests {
             );
             out.textures_delta.clear();
         };
+        // Settle vertical centering across two frames before reading the button rect.
         step(Vec::new());
-        // Frame 2: hover over "Show game".
+        step(Vec::new());
+        let button_center = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("turu_headless_show_game_rect")))
+            .expect("Show game button rect should be recorded")
+            .center();
         step(vec![egui::Event::PointerMoved(button_center)]);
-        // Frame 3: press.
         step(vec![egui::Event::PointerButton {
             pos: button_center,
             button: egui::PointerButton::Primary,
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         }]);
-        // Frame 4: release.
         step(vec![egui::Event::PointerButton {
             pos: button_center,
             button: egui::PointerButton::Primary,
@@ -1030,12 +1374,12 @@ mod tests {
     #[test]
     fn show_headless_rect_stays_in_tile_and_clears_headless_mode() {
         let bot = crate::turu::bot();
+        bot.state.lock().game_loaded = true;
         bot.options.write().headless_mode = true;
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 600.0));
         let tile = Rect::from_min_size(pos2(480.0, 30.0), vec2(480.0, 570.0));
-        let button_center = tile.center() + vec2(0.0, 68.0);
         let step = |events: Vec<egui::Event>| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
@@ -1048,6 +1392,15 @@ mod tests {
             out.textures_delta.clear();
         };
         step(Vec::new());
+        step(Vec::new());
+        let button_rect = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("turu_headless_show_game_rect")))
+            .expect("Show game button rect should be recorded");
+        assert!(
+            tile.contains_rect(button_rect),
+            "Show game button must stay inside the Grid View tile rect"
+        );
+        let button_center = button_rect.center();
         step(vec![egui::Event::PointerMoved(button_center)]);
         step(vec![egui::Event::PointerButton {
             pos: button_center,

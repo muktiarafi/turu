@@ -197,6 +197,9 @@ fn timer(weak: Weak<Bot>) {
             let mut state = bot.state.lock();
             let was = state.in_game;
             state.in_game = in_game;
+            if in_game {
+                state.ever_in_game = true;
+            }
             if !in_game && was {
                 // The session ended: its drops are gone (its guild roster too, below).
                 state.drops.clear();

@@ -42,8 +42,11 @@ class ModelClient(
     private val models = models.map { it.name }
     @Volatile private var stopped = false
     @Volatile private var events: HttpURLConnection? = null
+    @Volatile private var activeCall: HttpURLConnection? = null
     private val main = Handler(Looper.getMainLooper())
     private val actions = Executors.newSingleThreadExecutor { Thread(it, "Turu Model Actions") }
+    /** Dedicated executor for long-running endpoints (`/login`) so they never starve `actions`. */
+    private val calls = Executors.newSingleThreadExecutor { Thread(it, "Turu Model Calls") }
 
     fun start() {
         // Started off screen (a tab's hello in the background): its first pass is a return too.
@@ -82,7 +85,9 @@ class ModelClient(
             events.also { events = null }
         }
         runCatching { current?.disconnect() }
+        runCatching { activeCall?.disconnect() }
         actions.shutdown()
+        calls.shutdownNow()
     }
 
     /** Waits while the app is off screen; returns the hide count when shown, or null once stopped. */
@@ -213,18 +218,24 @@ class ModelClient(
      * `done` gets the error, or null.
      */
     fun call(path: String, wait: Int = 10_000, done: (String?) -> Unit = {}) {
-        actions.execute {
+        if (stopped) return
+        calls.execute {
             val error = runCatching {
                 val connection = open(path, "POST").apply {
                     readTimeout = wait
                     doOutput = true
                 }
-                connection.outputStream.use { it.write(ByteArray(0)) }
-                if (connection.responseCode == 200) {
-                    null
-                } else {
-                    val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
+                activeCall = connection
+                try {
+                    connection.outputStream.use { it.write(ByteArray(0)) }
+                    if (connection.responseCode == 200) {
+                        null
+                    } else {
+                        val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
+                    }
+                } finally {
+                    if (activeCall === connection) activeCall = null
                 }
             }.getOrElse { it.message ?: "The tab didn't respond" }
             main.post { if (!stopped) done(error) }
