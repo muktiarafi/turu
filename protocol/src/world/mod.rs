@@ -356,6 +356,7 @@ impl WorldState {
         self.mon_hud_auras.clear();
         self.active_skills.clear();
         self.passive_skills.clear();
+        self.quest_tree.clear();
         self.shop_info = None;
         self.target_mon_map_id = None;
         self.target_player_uid = None;
