@@ -79,6 +79,18 @@ bot/                     crate `turu_bot`: the bot engine (no dependency on the 
                          login tracking, rest packets, option enforcement, the relogin watchdog
     script/              ScriptManager: load/start/stop/pause, TS transpile, QuickJS runtime, bindings,
                          script options (`options.rs`: the `scriptOptions` declaration and its values)
+protocol/                crate `turu_protocol`: Flashless AQW wire-protocol client and headless
+                         `FlashHost` (docs/PROTOCOL_HOST_PROPOSAL.md, docs/HEADLESS.md):
+  src/auth.rs, socket.rs AQW login/vParam fetch and TCP socket transport (`wire.rs`)
+  src/world/             in-memory AQW client state (`WorldState`: player, map, combat, quests, items)
+  src/bridge.rs          `FlashHost` implementation answering bot calls without Flash/Ruffle
+  src/driver.rs          headless session driver, auto-attack/respawn, and socket packet dispatch
+  src/swf_meta.rs        static SWF metadata loader (reusing `ruffle/swf` and `turu_frontend`)
+  src/bin/turu_headless.rs standalone `turu-headless` binary (no `ruffle_core`, GPU, audio, or font deps)
+api_types/               crate `turu_api_types`: serde reply types for the control API, shared by
+                         `turu_bot` and `turu_mcp`
+mcp/                     crate `turu_mcp` (binary `turu-mcp`): MCP server over stdio talking to the
+                         control API on its agent token (docs/AQW_MCP_PROPOSAL.md); no `turu_bot` dep
 frontend/                crate `turu_frontend`: what any Turu frontend shares (no egui, winit, rfd or window)
   src/client.rs          `Client`: a handle over the process's client (tabs, services, the view
                          models read and acted on in process, typed)
@@ -124,6 +136,10 @@ app/                     crate `turu`, the desktop app: started from ruffle-aqw'
                          at its root (`crate::turu`, `crate::grid`, ...)
 scripts/                 submodule: muktiarafi/turu-scripts, the TypeScript scripts (Core libraries,
                          ported farms) and their index generator
+docker/                  container support files (`entrypoint.sh`, `turu.env.example`,
+                         `mcp-smoke-test.sh`) for `Dockerfile` and `compose.yaml`
+tools/                   helper tools and benchmarks: crate `turu_charpic` (`tools/charpic/`),
+                         plus `drafts/`, `farmrun/`, `memrun/`, `pgo/`, `shell/`, `slots/` scripts
 docs/                    these docs
 ```
 
@@ -168,7 +184,10 @@ Android. A process with a game holds one `Player` and its `Bot` (`frontend/src/p
   `select`, `close`, `kill`, `click`, `dump`; `shell/src/lib.rs` lists them all).
   `--in-process` is ignored since M6.
 * **`--headless`** (`app/src/headless.rs`) is one process, one tab, with no shell, window or
-  GPU: the null renderer and UI, the loop on the main thread (docs/HEADLESS.md).
+  GPU (docs/HEADLESS.md). The default `--backend=ruffle` runs Ruffle's null renderer and UI on the
+  main thread; `--backend=protocol` (or the standalone `turu-headless` binary in `protocol/`)
+  replaces Ruffle with `turu_protocol`, implementing `FlashHost` over a native Rust AQW
+  wire-protocol client and in-memory `WorldState` with no Flash, GPU, audio, or font dependencies.
 * **Turu Mas** is the exception: AIR runs the game, and one process keeps several bots through
   `turu_frontend`'s tab list (`turu::TABS`, `air/ane/rust/src/clients.rs`).
 
@@ -294,6 +313,7 @@ the game. Colours, corner radii and fonts come from Mugetsu's menu style
 | `settings.json` | application settings (Options > Application, `bot/src/settings.rs`), saved on every change |
 | `QuestData.json` | Tools > Loader's quest cache, VibeSkua's format (`bot/src/quest_cache.rs`); not shipped: downloaded from `auqw/Scripts` when the Loader first opens (and by its Download button), its ETag in `QuestData.json.etag` |
 | `map-items.json` | Grabber > GetMap Item IDs: the map items found in each map's SWF, by map file (`bot/src/map_items.rs`) |
+| `map-hooks.json` | optional custom ActionScript hook overrides for `turu_protocol` / `turu-headless` maps (`protocol/src/map_hooks_default.json`) |
 | `butler.json` | Butler's options, shared by every client (re-read when another client changes it) |
 | `butler_logs/` | Butler's saved debug logs (`export_<account>_<time>.log`) and, with Auto-save logs on, `debug_<account>.log` |
 | `cosmetics/` | Cosmetics' `catalog.json` (VibeSkua's community item sheet, downloaded on first open and by Check Updates), `favorites.json` and `outfits.json`, shared by every client |

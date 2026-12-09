@@ -18,6 +18,8 @@ windows on Android (Compose pages over view models, branch `native-ui`): `docs/N
 The MCP server that lets an AI agent play AQW through Turu: `docs/AQW_MCP_HANDOVER.md` (start
 here: state, next milestone, how the work and its Gemini review loop are done, traps), and
 `docs/AQW_MCP_PROPOSAL.md` (design, milestones M0 to M7, measurements, review log).
+The Flashless wire-protocol headless host (`protocol/`, `turu-headless`):
+`docs/PROTOCOL_HOST_PROPOSAL.md`.
 Turu Mas, the Android app on Adobe AIR: `docs/TURU_MAS.md` (build, release,
 license; how it came about: `docs/AIR_PROPOSAL.md`). Reference: `docs/VIBESKUA_SPEC.md` (VibeSkua's
 behaviour, Flash bridge, API and UI, surveyed from its source), `docs/SCRIPTING.md`
@@ -34,6 +36,7 @@ Turu builds on **ruffle-aqw** (`ruffle/`, submodule `muktiarafi/ruffle-aqw`, bra
 |---|---|
 | `bot/` | crate `turu_bot`: the engine. No dependency on Ruffle or the app crate. TLS is a feature (`native-tls` default, `rustls-tls`). |
 | `bot/js/turu.ts` | **The script API contract** (runtime + types, embedded). Rust implements each `"module.method"` it calls in `bot/src/api/<module>.rs`. Change both sides together. |
+| `protocol/` | crate `turu_protocol`: Flashless AQW wire-protocol client and headless `FlashHost` (`docs/PROTOCOL_HOST_PROPOSAL.md`, `docs/HEADLESS.md`), plus standalone `turu-headless` binary (`src/bin/turu_headless.rs`). Uses `turu_bot`, `turu_frontend` (no default features), and `ruffle/swf` for static SWF metadata, with no `ruffle_core`, GPU, audio, or font dependencies. |
 | `api_types/`, `mcp/` | crates `turu_api_types` (the control API's replies as serde types, shared by the engine and the MCP server) and `turu_mcp` (binary `turu-mcp`: the MCP server over stdio, on the control API's agent token; docs/MCP.md). `turu_mcp` never depends on `turu_bot` (CI checks). |
 | `host/` | crate `turu_host`: Turu's own host SWF, `turu.swf`, the default (`docs/HOST_SWF_PROPOSAL.md`): its AS3 (`as3/`, package `turu.host`, written from `docs/VIBESKUA_SPEC.md`, not from VibeSkua's source) and its build with Ruffle's `asc.jar`. Rebuild and commit `bot/assets/turu.swf` after changing `as3/`; CI checks they match. |
 | `app/` | crate `turu`: the app. Started from ruffle-aqw's `desktop/` (Ruffle's frontend + Mugetsu's changes, marked `AQW build:`); Turu's code is the rest. |
@@ -44,6 +47,8 @@ Turu builds on **ruffle-aqw** (`ruffle/`, submodule `muktiarafi/ruffle-aqw`, bra
 | `air/`, `air_patch/` | Turu Mas (`docs/TURU_MAS.md`): crate `turu_air` (`air/ane/rust`, the engine as an AIR native extension, with its Kotlin in `air/ane/android`), the host SWF and `app.xml` (`air/app`), and crate `turu_air_patch` (patches AQW's client and the SWFs it loads for AIR's sandbox at run time). Built with the AIR SDK: `air/app/build.sh`. |
 | `frontend/src/turu.rs`, `frontend/src/turu/ruffle_host.rs` | Tabs and `spawn_action`; `ruffle_host.rs` holds the Flash host (`TuruFlashHost`, bot -> player via the event loop) and the ExternalInterface provider (player -> bot). |
 | `egui_ui/src/gui/turu/` | egui UI: nav bar, Script Loader, Options, Skills, logs (VibeSkua layout, Mugetsu palette). |
+| `docker/` | Container support files (`entrypoint.sh`, `turu.env.example`, `mcp-smoke-test.sh`) for `Dockerfile` (default Ruffle and slim `--target protocol` images) and `compose.yaml`. |
+| `tools/` | Helper tools and benchmarks: crate `turu_charpic` (`tools/charpic/`, renders AQW character profile pics on Ruffle), plus `drafts/`, `farmrun/`, `memrun/`, `pgo/`, `shell/`, and `slots/` scripts (`docs/DIAGNOSTICS.md`). |
 | `scripts/` | Submodule `muktiarafi/turu-scripts`: TypeScript scripts (`core/` CoreBots/CoreFarms ports, `nation/`, `farm/`, ...), `tsconfig.json`, `types/turu.ts` (copy of `bot/js/turu.ts`), `tools/build-index.mjs` (the index Search Scripts reads). Commit there first. |
 | `ruffle/` | Submodule ruffle-aqw: Ruffle's crates (`core`, `render`, `frontend-utils`, `video`) and Mugetsu's patched crates (`ruffle/patches/`, wired up by `[patch.crates-io]` in the root `Cargo.toml`). Change it when the fix belongs in the player: a missing or wrong Flash API, the player's performance, or AQW-specific behaviour Turu can't reach from outside. Turu's own logic stays in this repo, not in Ruffle. Commit in ruffle-aqw (marked `AQW build:` / `Turu:`), then bump the submodule. |
 
@@ -70,6 +75,8 @@ cargo build -p turu --no-default-features --features software_video,external_vid
 cargo test -p turu_bot                   # engine + script runtime tests (fake Flash host): ~30 s on macOS (~16 s with `ulimit -n 4096` and `-- --test-threads=32`); on Linux/CI use `cargo nextest run -p turu_bot`
 cargo test -p turu_shell                 # the desktop shell's logic with fake clients, no window: a few seconds
 cargo test -p turu_api_types -p turu_mcp # the MCP server: the binary over stdio against a fake control API
+cargo build -p turu_protocol --bin turu-headless # standalone Flashless headless binary (no Ruffle/GPU/audio/font deps)
+cargo test -p turu_protocol              # wire-protocol client, WorldState, FlashHost bridge, and tape parity tests
 cargo run -p turu_host                   # rebuild bot/assets/turu.swf from host/as3 (Java); `-- --check` as CI
 cargo test -p turu -p turu_frontend -p turu_egui --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen   # app + bot windows (see STATUS.md); when testing multiple crates together, include `-p turu_bot -p turu_shell -p turu_api_types -p turu_mcp` here to avoid feature-flip recompiles
 cargo clippy -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu -p turu_api_types -p turu_mcp --all-targets --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen -- -D warnings -A clippy::redundant_clone   # see STATUS.md
@@ -77,6 +84,7 @@ cd android && ./gradlew assembleDebug   # Android APK (SDK, NDK 27, cargo-ndk: d
 cd android && ./gradlew :app:testDebugUnitTest :shared:testDebugUnitTest   # the generated Kotlin types decode every model's view as Rust writes it; exit reports
 air/app/build.sh --no-install           # Turu Mas APK (AIR SDK, JDK 17: docs/TURU_MAS.md)
 docker build -t turu .                  # headless image (Dockerfile, compose.yaml: docs/HEADLESS.md, "Docker")
+docker build --target protocol -t turu-headless . # slim Flashless headless image (turu-headless)
 cd scripts && npx -y -p typescript@5.9.3 tsc --noEmit -p .    # type-check scripts
 cd scripts && npx -y prettier@3.6.2 --write "**/*.{ts,mjs}"   # format scripts (their CI checks it)
 ```
