@@ -5,13 +5,11 @@
 
 use super::theme::{ACCENT_HOVER, DANGER, MUTED, SUCCESS, TEXT, WARNING};
 use super::widgets::{self, Kind};
-#[cfg(test)]
-use crate::models::game_options::UNUSED_GROUP;
 use crate::models::game_options::{
-    self as model, Entry, FPS_PRESETS, Field, MAX_FPS, PRIORITIES, Section, UNUSED, Warning, defaults, differing,
-    entries, matches, options, priority_label, revert_mine,
+    self as model, Entry, FPS_PRESETS, Field, MAX_FPS, Section, Warning, defaults, differing, entries, matches,
+    options, revert_mine,
 };
-use egui::{ComboBox, Context, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::{Context, Layout, RichText, ScrollArea, Ui, vec2};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use turu_bot::options::BotOptions;
@@ -24,7 +22,7 @@ fn field_width(field: &Field) -> f32 {
         // The number and its presets' ▾.
         Field::Fps => 96.0 + 6.0 + widgets::target(24.0, 40.0),
         Field::ReloadMap => 80.0,
-        Field::Server | Field::Priority => 150.0,
+        Field::Server => 150.0,
         Field::Text(..) => 200.0,
     }
 }
@@ -616,7 +614,7 @@ fn title(ui: &mut Ui, entry: &Entry, mark: Option<Mark>) {
         .on_hover_text(why);
 }
 
-/// `entry`'s control, greyed for an [`UNUSED`] option; returns whether it changed the option.
+/// `entry`'s control; returns whether it changed the option.
 /// A switch with a [warning](Entry::warn_off) that the user turns off stays on and sets `ask_off`.
 fn control(
     ui: &mut Ui,
@@ -625,12 +623,6 @@ fn control(
     bot: &std::sync::Arc<turu_bot::Bot>,
     ask_off: &mut Option<&'static str>,
 ) -> bool {
-    if UNUSED.contains(&entry.label) {
-        ui.add_enabled_ui(false, |ui| edit(ui, entry.label, &entry.field, snapshot, bot, None))
-            .response
-            .on_disabled_hover_text("Coming soon: Turu doesn't use this yet");
-        return false;
-    }
     if entry.label == "Headless Mode" && crate::turu::is_protocol_tab() {
         let mut always_on = true;
         ui.add_enabled_ui(false, |ui| widgets::switch(ui, &mut always_on))
@@ -737,21 +729,6 @@ fn edit(
                 changed = true;
             }
         }
-        Field::Priority => {
-            let current = snapshot.hunt_priority;
-            ComboBox::from_id_salt("hunt_priority")
-                .selected_text(priority_label(current))
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    ui.spacing_mut().interact_size.y = widgets::target(24.0, 40.0);
-                    for choice in PRIORITIES {
-                        if ui.selectable_label(current == choice, priority_label(choice)).clicked() {
-                            bot.options.write().hunt_priority = choice;
-                            changed = true;
-                        }
-                    }
-                });
-        }
         Field::ReloadMap => {
             let in_game = bot.state.lock().in_game;
             let size = vec2(80.0, widgets::target(24.0, 40.0));
@@ -847,8 +824,6 @@ mod tests {
         assert_eq!(differing(&entries, &reverted, &saved), ["Aggro Monsters"]);
     }
 
-    /// Unused options come last in their section, under their own heading; Private Number
-    /// follows Private Rooms, which it requires.
     #[test]
     fn only_private_rooms_asks_before_going_off() {
         let asking: Vec<&str> = entries()
@@ -863,33 +838,15 @@ mod tests {
         assert!(entry.warn_off.unwrap().text.contains("report"));
     }
 
+    /// Sections stay together in the chips' order; Private Number follows Private Rooms, which it
+    /// requires.
     #[test]
     fn entries_order() {
         let list = entries();
-        for section in Section::ALL {
-            let rows: Vec<&Entry> = list.iter().filter(|e| e.section == section).collect();
-            let first_unused = rows
-                .iter()
-                .position(|e| UNUSED.contains(&e.label))
-                .unwrap_or(rows.len());
-            assert!(rows[first_unused..].iter().all(|e| e.group == UNUSED_GROUP));
-            assert!(rows[..first_unused].iter().all(|e| e.group != UNUSED_GROUP));
-        }
-        // Sections stay together, in the chips' order.
         let order: Vec<usize> = list.iter().map(|e| e.section as usize).collect();
         assert!(order.is_sorted());
         let at = |label| list.iter().position(|e| e.label == label).unwrap();
         assert_eq!(at("Private Number"), at("Private Rooms") + 1);
         assert!(list[at("Private Number")].requires.is_some());
-        assert_eq!(list[at("Hunt Priority")].section as usize, Section::Combat as usize);
-    }
-
-    /// Every option the window greys out is one it has (a renamed label would leave it live).
-    #[test]
-    fn unused_options_exist() {
-        let labels: Vec<&str> = entries().iter().map(|e| e.label).collect();
-        for label in UNUSED {
-            assert!(labels.contains(&label), "{label} isn't an option");
-        }
     }
 }

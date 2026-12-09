@@ -701,7 +701,8 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   (Search Scripts) and, with both AdvanceSkill Sets switches on, the community skill sets
   (`auqw/Scripts`' `AdvancedSkills.json`) merged into the user's, new classes and modes only
   (`turu_bot::skills::startup_skill_sets`, also with `--headless`; tested with a fake download).
-  The junk-item switches are stored only (VibeSkua never reads them either).
+  The junk-item update switches are omitted from Options > Application and stored only in
+  `settings.json` (VibeSkua never reads them either).
 - **Junk Items:** Tools & Helpers > Junk Items (`egui_ui/src/gui/turu/junk_items.rs`) lists the
   inventory and bank items (filters, quantities, equipped / favourite / near-cap chips, quantity
   goals), marks the selected ones as junk and sells the junk in the inventory;

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use turu_bot::Bot;
-use turu_bot::options::{BotOptions, HuntPriority};
+use turu_bot::options::BotOptions;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -55,7 +55,6 @@ pub enum Field {
     /// A text box with a hint for when it's empty.
     Text(fn(&mut BotOptions) -> &mut String, &'static str),
     Server,
-    Priority,
     ReloadMap,
 }
 
@@ -154,12 +153,9 @@ fn grouped(group: &'static str, entries: Vec<Entry>) -> Vec<Entry> {
     entries.into_iter().map(|e| Entry { group, ..e }).collect()
 }
 
-/// The heading the [`UNUSED`] options sit under, at the end of their section.
-pub const UNUSED_GROUP: &str = "Not used by Turu yet";
-
 /// Every field, in VibeSkua's order and with its names, but for Gameplay, which is grouped under
-/// small headings, and the options Turu doesn't read yet, which go last in their section. The
-/// descriptions say what Turu does with each option (some are only read by scripts).
+/// small headings. The descriptions say what Turu does with each option (some are only read by
+/// scripts).
 pub fn entries() -> Vec<Entry> {
     let mut list = vec![
         b!(
@@ -227,13 +223,6 @@ pub fn entries() -> Vec<Entry> {
             "ms",
             "The least time between room jumps while hunting monsters"
         ),
-        n!(
-            Combat,
-            "Hunt Buffer",
-            hunt_buffer,
-            0,
-            "In VibeSkua, kills to wait for before picking up drops while hunting"
-        ),
         b!(
             Combat,
             "Rest Packets",
@@ -245,12 +234,6 @@ pub fn entries() -> Vec<Entry> {
             "Safe Timings",
             safe_timings,
             "Scripts that read it (CoreBots) wait for actions such as pickups to finish before going on. Keep it on"
-        ),
-        entry(
-            Section::Combat,
-            "Hunt Priority",
-            Field::Priority,
-            "In VibeSkua, which monster a hunt attacks first",
         ),
         b!(
             Drops,
@@ -436,31 +419,8 @@ pub fn entries() -> Vec<Entry> {
             ),
         ],
     ));
-    list.push(b!(
-        Gameplay,
-        "Use Function Based Skills",
-        use_function_based_skills,
-        "In VibeSkua, the choice between skill files and function-based skills"
-    ));
-    // The unused options last in their section (a stable sort keeps the rest in order), under
-    // their own heading.
-    list.sort_by_key(|e| (e.section as usize, UNUSED.contains(&e.label)));
-    for e in &mut list {
-        if UNUSED.contains(&e.label) {
-            e.group = UNUSED_GROUP;
-        }
-    }
+    list.sort_by_key(|e| e.section as usize);
     list
-}
-
-/// Hunt Priority's choices, as the combo box shows them.
-pub fn priority_label(priority: HuntPriority) -> &'static str {
-    match priority {
-        HuntPriority::None => "None",
-        HuntPriority::HighHP => "Highest HP",
-        HuntPriority::LowHP => "Lowest HP",
-        HuntPriority::Close => "Closest",
-    }
 }
 
 /// "1 option", "3 options".
@@ -481,7 +441,6 @@ impl Field {
             Field::Text(access, _) => *access(a) == *access(b),
             Field::Fps => a.set_fps == b.set_fps,
             Field::Server => a.relogin_server == b.relogin_server,
-            Field::Priority => a.hunt_priority == b.hunt_priority,
             Field::ReloadMap => true,
         }
     }
@@ -507,7 +466,6 @@ impl Field {
             Field::Text(access, _) => *access(to) = std::mem::take(access(&mut from)),
             Field::Fps => to.set_fps = from.set_fps,
             Field::Server => to.relogin_server = from.relogin_server,
-            Field::Priority => to.hunt_priority = from.hunt_priority,
             Field::ReloadMap => {}
         }
     }
@@ -561,10 +519,6 @@ pub const MAX_FPS: i32 = 240;
 /// Set FPS's ▾: Off, AQW's own 24, then the usual display refresh rates.
 pub const FPS_PRESETS: [i32; 9] = [0, 24, 30, 60, 90, 120, 144, 165, 240];
 
-/// Options VibeSkua has that Turu stores but nothing reads yet (their descriptions say so): shown
-/// greyed, as Application Options' "coming soon" rows.
-pub const UNUSED: [&str; 3] = ["Hunt Buffer", "Hunt Priority", "Use Function Based Skills"];
-
 /// The status line while the live options differ from `options.json`: who changed what. A
 /// script's changes stay after it stops (but Auto Relogin, which stopping turns off), so Save
 /// would keep them too; Revert puts the saved options back (a window asks first while the script
@@ -605,14 +559,6 @@ pub fn unsaved_status(
     format!("{names} changed outside this window, most likely by a script.{yours} Save keeps them too; {revert}.")
 }
 
-/// Hunt Priority's choices, in the drop-down's order.
-pub const PRIORITIES: [HuntPriority; 4] = [
-    HuntPriority::None,
-    HuntPriority::HighHP,
-    HuntPriority::LowHP,
-    HuntPriority::Close,
-];
-
 /// Game Options for a shell: every option, live and saved, and what differs.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
@@ -645,12 +591,6 @@ fn kind_view(field: &Field) -> KindView {
         },
         Field::Text(_, hint) => KindView::Text { hint },
         Field::Server => KindView::Server,
-        Field::Priority => KindView::Choice {
-            choices: PRIORITIES
-                .iter()
-                .map(|p| (format!("{p:?}"), priority_label(*p).to_owned()))
-                .collect(),
-        },
         Field::ReloadMap => KindView::Action {
             label: "Reload",
             login: true,
@@ -668,7 +608,6 @@ impl Field {
             Field::Text(access, _) => OptionValue::Text(access(&mut options).clone()),
             Field::Fps => OptionValue::Number(i64::from(options.set_fps)),
             Field::Server => OptionValue::Text(options.relogin_server.clone()),
-            Field::Priority => OptionValue::Text(format!("{:?}", options.hunt_priority)),
             Field::ReloadMap => OptionValue::None,
         }
     }
@@ -688,7 +627,6 @@ impl Field {
             }
             Field::Text(access, _) => *access(options) = value.as_str().ok_or_else(wrong)?.to_owned(),
             Field::Server => options.relogin_server = value.as_str().ok_or_else(wrong)?.to_owned(),
-            Field::Priority => options.hunt_priority = serde_json::from_value(value.clone()).map_err(|_| wrong())?,
             Field::ReloadMap => return Err("Reload Map is an action, not an option".into()),
         }
         Ok(())
@@ -733,7 +671,7 @@ pub fn view(bot: &Bot) -> GameOptionsView {
                 restart: false,
                 differs: differs.contains(&e.label),
                 applies: e.requires.is_none_or(|requires| requires(&live)),
-                unused: UNUSED.contains(&e.label),
+                unused: false,
             })
             .collect(),
         warnings,
@@ -784,9 +722,6 @@ pub fn set(bot: &Bot, label: &str, value: &Value) -> Result<(), String> {
         .iter()
         .find(|e| e.label == label)
         .ok_or_else(|| format!("no option named {label}"))?;
-    if UNUSED.contains(&entry.label) {
-        return Err(format!("Turu doesn't use {label} yet"));
-    }
     if matches!(entry.field, Field::ReloadMap) {
         reload_map(bot);
         return Ok(());

@@ -27,8 +27,9 @@ pub struct AppSettings {
     pub starting_frame_rate: i32,
     /// VibeSkua's "Grandpa Mode" (`GrandpaMode`): larger text in the logs and the packet tools.
     pub grandpa_mode: bool,
-    // Auto Updates & Sync. The script ones are read at launch (`repo::ScriptRepo::startup`);
-    // the skill-set and junk-item ones are stored only.
+    // Auto Updates & Sync. Scripts (`repo::ScriptRepo::startup`) and skill sets
+    // (`skills::startup_skill_sets`) are read at launch; the junk-item fields are kept only for
+    // settings.json compatibility (VibeSkua never reads them either).
     pub check_bot_scripts_updates: bool,
     pub auto_update_bot_scripts: bool,
     pub check_advance_skill_sets_updates: bool,

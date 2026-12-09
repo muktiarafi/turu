@@ -62,8 +62,6 @@ pub enum Field {
     Text(fn(&mut AppSettings) -> &mut String),
     /// Text shown as dots (a key).
     Secret(fn(&mut AppSettings) -> &mut String),
-    /// Stored, but nothing reads it yet: shown greyed.
-    Unused(fn(&mut AppSettings) -> &mut bool),
     /// A client update switch: greyed on a nightly build, which doesn't update.
     ClientUpdates(fn(&mut AppSettings) -> &mut bool),
     OptionBool(fn(&mut BotOptions) -> &mut bool),
@@ -385,18 +383,6 @@ fn vibeskua_entries() -> Vec<Entry> {
             Field::Bool(|s| &mut s.auto_update_advance_skill_sets_updates)
         ),
         entry!(
-            Updates,
-            "Check for Junk Items Updates",
-            "Whether to check for junk items updates when launching the Manager",
-            Field::Unused(|s| &mut s.check_junk_items_updates)
-        ),
-        entry!(
-            Updates,
-            "Auto Update Junk Items",
-            "Whether to auto update junk items when launching the Manager, needs \"Check for Junk Items Updates\" to be true",
-            Field::Unused(|s| &mut s.auto_update_junk_items)
-        ),
-        entry!(
             Webhooks,
             "Discord Webhook URL",
             "URL to send Discord notifications and live statistics when scripts start, stop, or crash",
@@ -586,7 +572,7 @@ fn choices(field: &Field) -> Option<Vec<(String, String)>> {
 fn kind(field: &Field) -> KindView {
     let action = |label| KindView::Action { label, login: false };
     match field {
-        Field::Bool(_) | Field::Unused(_) | Field::ClientUpdates(_) | Field::OptionBool(_) => KindView::Switch,
+        Field::Bool(_) | Field::ClientUpdates(_) | Field::OptionBool(_) => KindView::Switch,
         Field::FrameInterpolation
         | Field::SafeDrawing
         | Field::RenderThread
@@ -625,9 +611,7 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
     let platform = crate::host::host();
     let (mut settings, mut options) = (settings.clone(), options.clone());
     match field {
-        Field::Bool(access) | Field::Unused(access) | Field::ClientUpdates(access) => {
-            OptionValue::Switch(*access(&mut settings))
-        }
+        Field::Bool(access) | Field::ClientUpdates(access) => OptionValue::Switch(*access(&mut settings)),
         Field::OptionBool(access) => OptionValue::Switch(*access(&mut options)),
         Field::Int(access, ..) => OptionValue::Number(i64::from(*access(&mut settings))),
         Field::OptionInt(access, _) => OptionValue::Number(i64::from(*access(&mut options))),
@@ -663,10 +647,9 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
     }
 }
 
-/// Whether the option can be changed here now (nightly builds don't update, unused ones wait).
+/// Whether the option can be changed here now (nightly builds don't update).
 fn usable(field: &Field) -> bool {
     match field {
-        Field::Unused(_) => false,
         Field::ClientUpdates(_) => !turu_bot::updates::this_is_nightly(),
         Field::CheckClientUpdates => {
             !turu_bot::updates::this_is_nightly()

@@ -141,11 +141,6 @@ impl ApplicationOptionsWindow {
                                     Field::Bool(access) => {
                                         settings_changed |= widgets::switch(ui, access(&mut settings)).changed();
                                     }
-                                    Field::Unused(access) => {
-                                        ui.add_enabled_ui(false, |ui| widgets::switch(ui, access(&mut settings)))
-                                            .inner
-                                            .on_disabled_hover_text("Coming soon: Turu doesn't update these yet");
-                                    }
                                     Field::ClientUpdates(access) => {
                                         let nightly = turu_bot::updates::this_is_nightly();
                                         settings_changed |= ui
@@ -628,7 +623,6 @@ fn control_width(field: &Field) -> f32 {
         // Open, Copy Link, Copy Key / Copy Report Settings, Regenerate.
         Field::MonitorLinks | Field::PushKey => 228.0,
         Field::Bool(_)
-        | Field::Unused(_)
         | Field::ClientUpdates(_)
         | Field::OptionBool(_)
         | Field::FrameInterpolation

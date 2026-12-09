@@ -252,16 +252,16 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   A native shell shows the same ones (Android's `PromptsHost`), and egui leaves them to it.
 * **Game options** (`game_options.rs`, 612x720): search box, chips All/Visuals/Combat/Drops/
   Relogin/Gameplay, the five sections with the fields of `BotOptions` (switches, number boxes,
-  text boxes, Relogin Server and Hunt Priority combos, a Reload Map button), each with a one-line
+  text boxes, Relogin Server combo, a Reload Map button), each with a one-line
   description under its label (search matches it; VibeSkua's window has none). Search also
   finds a section by the start of a word of its title (3 letters or more: "network" finds
   Relogin; "&" finds nothing); the chips count what it finds per section; the section headings
   (with a count) show only under All, as VibeSkua's `ShowSectionHeaders`; a search that finds
   nothing says so, with Clear search (and Search all sections when another section has
   matches). Reload Map is enabled only in game. The descriptions
-  say what Turu does: Hunt Buffer, Hunt Priority and Use Function Based Skills say Turu doesn't
-  use them yet (their controls are greyed, as Application Options' "coming soon" rows: `UNUSED`),
-  and Safe Timings that only scripts read it. Options sit one per row, as in Application
+  say what Turu does (e.g. Safe Timings notes that only scripts read it); VibeSkua's unused options
+  (Hunt Buffer, Hunt Priority, Use Function Based Skills) are omitted from the UI while staying in
+  `BotOptions` for compatibility. Options sit one per row, as in Application
   Options (`widgets::setting_row`, shared by both): label and description on the left, the
   control at the right edge, centred on them; when the text would be narrower than 150 px beside
   it (a phone, Set FPS), the control goes under the text, still at the right. Edits are written to
@@ -361,7 +361,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   `AdvancedSkills.json` becomes the default sets and its new classes and modes are added to
   `UserAdvancedSkills.json`, keeping yours (VibeSkua `RefreshDefaultSkillsAsync`;
   `turu_bot::skills::startup_skill_sets`, also with `--headless`); an open Skills window reads
-  them again. The two junk-item switches stay greyed ("Coming soon"): VibeSkua never reads them. Webhooks: the Discord URL with Test, the notify
+  them again. The two junk-item update switches are omitted from the UI (VibeSkua never reads them
+  either; their fields stay in `settings.json` for compatibility). Webhooks: the Discord URL with Test, the notify
   switches, Drop List, Health Pings and their interval, sent by `bot/src/webhooks.rs` (VibeSkua
   `DiscordWebhookService`): one thread posting embeds, two a second, retrying on 429; the health
   pings' snapshot is read on that thread. The drop alert has no screenshot (VibeSkua attaches
