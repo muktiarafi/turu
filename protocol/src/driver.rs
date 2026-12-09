@@ -774,8 +774,14 @@ impl PacketSink for Arc<LiveDriver> {
         let my_gen = self.inner.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut w = self.inner.world.write();
+            // Clear any stale server list / session token from a previous login so
+            // `wait_for_server_list` waits for this HTTP auth round-trip instead of
+            // racing ahead and connecting with an expired or soon-to-be-superseded `sToken`.
+            w.servers.clear();
+            w.obj_login = Value::Null;
             w.conn_detail_visible = true;
             w.conn_detail_text = "Authenticating Account Info...".into();
+            w.bump_all_revs();
         }
         let inner = Arc::clone(&self.inner);
         self.inner.rt_handle.spawn(async move {

@@ -464,22 +464,15 @@ impl ProtocolHost {
             "world.tryQuestComplete" => {
                 let qid = arg_i64(args, 0).to_string();
                 let item_id = arg_i64_or(args, 1, -1).to_string();
-                let special = arg_bool(args, 2);
+                let special = if arg_bool(args, 2) { "true" } else { "false" };
+                let qty = arg_i64_or(args, 3, 1).max(1).to_string();
                 let pkt = {
                     let mut w = self.world.write();
-                    let pkt = if special {
-                        wire::xt(
-                            "tryQuestComplete",
-                            &[qid.as_str(), item_id.as_str(), "wvz"],
-                            w.cur_room,
-                        )
-                    } else {
-                        wire::xt(
-                            "tryQuestComplete",
-                            &[qid.as_str(), item_id.as_str()],
-                            w.cur_room,
-                        )
-                    };
+                    let pkt = wire::xt(
+                        "tryQuestComplete",
+                        &[qid.as_str(), item_id.as_str(), special, qty.as_str(), "wvz"],
+                        w.cur_room,
+                    );
                     w.on_outgoing(&pkt, now);
                     pkt
                 };
