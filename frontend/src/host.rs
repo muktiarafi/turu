@@ -336,12 +336,14 @@ pub const DEFAULT_ON: [(&str, &str); 8] = [
 /// [`drawing_switches`] leaves [`DEFAULT_ON`] off too, as Mugetsu 2.0.0's `safe-drawing` does.
 /// It only tells whether a speed-up is at fault; single `no-<name>` files (a computer) or
 /// `--env` lines (`turu-args.txt` on Android) find which.
-pub const SAFE_DRAWING: [(&str, &str); 6] = [
+pub const SAFE_DRAWING: [(&str, &str); 7] = [
     ("RUFFLE_NO_SHARED_SHAPES", "1"),
     ("RUFFLE_NO_ATLAS", "1"),
     ("RUFFLE_NO_CACHE_BATCH", "1"),
     ("RUFFLE_NO_PASS_MERGE", "1"),
     ("RUFFLE_SLOW_MULTIPLY", "1"),
+    // Turu: auto-caching settled containers with many complex blends (Overlay/HardLight/etc.).
+    ("RUFFLE_NO_AUTO_BLEND_CACHE", "1"),
     // Turu: ruffle-aqw's OpenGL replay skips calls that set what is already set (both levers on
     // unless `RUFFLE_GL_LEVERS` lists them): a suspect on phones drawing with OpenGL, which
     // Mugetsu doesn't have. An empty list turns both off.
