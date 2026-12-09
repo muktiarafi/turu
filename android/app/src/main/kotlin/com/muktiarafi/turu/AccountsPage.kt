@@ -747,13 +747,6 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Picker(
-                label = "Server",
-                value = list.server,
-                options = accounts.servers?.map { it.name to it.line }
-                    ?: listOf(list.server to (accounts.serversError?.let { "${list.server} (couldn't load server list)" } ?: list.server)),
-                loading = accounts.servers == null && accounts.serversError == null,
-            ) { accounts.launch(it, list.script, list.autoStart, list.mode) }
-            Picker(
                 label = "Mode",
                 value = list.mode.name,
                 options = listOf(
@@ -776,6 +769,13 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 color = Turu.Muted,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            Picker(
+                label = "Server",
+                value = list.server,
+                options = accounts.servers?.map { it.name to it.line }
+                    ?: listOf(list.server to (accounts.serversError?.let { "${list.server} (couldn't load server list)" } ?: list.server)),
+                loading = accounts.servers == null && accounts.serversError == null,
+            ) { accounts.launch(it, list.script, list.autoStart, list.mode) }
             Picker(
                 label = "Script",
                 value = list.script ?: "",
