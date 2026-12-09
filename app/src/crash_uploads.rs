@@ -19,9 +19,10 @@
 
 use crate::turu;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The project's DSN, given when building.
 const DSN: Option<&str> = option_env!("TURU_SENTRY_DSN");
@@ -40,6 +41,62 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Sentry's client, alive for the whole process.
 static CLIENT: OnceLock<sentry::ClientInitGuard> = OnceLock::new();
+
+/// The active graphics adapter's metadata, attached to Sentry scopes and [`gpu_lost`] reports.
+static GPU_INFO: Mutex<Option<GpuInfo>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct GpuInfo {
+    backend: String,
+    name: String,
+    device_type: String,
+    vendor: u32,
+    device: u32,
+    driver: String,
+    driver_info: String,
+}
+
+impl GpuInfo {
+    fn from_adapter(info: &wgpu::AdapterInfo) -> Self {
+        Self {
+            backend: info.backend.to_str().to_owned(),
+            name: info.name.clone(),
+            device_type: format!("{:?}", info.device_type),
+            vendor: info.vendor,
+            device: info.device,
+            driver: info.driver.clone(),
+            driver_info: info.driver_info.clone(),
+        }
+    }
+
+    fn apply(&self, scope: &mut sentry::Scope) {
+        scope.set_tag("gpu.backend", &self.backend);
+        scope.set_tag("gpu.device_type", &self.device_type);
+        let mut map = BTreeMap::new();
+        map.insert("name".into(), self.name.clone().into());
+        map.insert("backend".into(), self.backend.clone().into());
+        map.insert("device_type".into(), self.device_type.clone().into());
+        map.insert("vendor_id".into(), format!("{:#06x}", self.vendor).into());
+        map.insert("device_id".into(), format!("{:#06x}", self.device).into());
+        if !self.driver.is_empty() {
+            map.insert("driver".into(), self.driver.clone().into());
+        }
+        if !self.driver_info.is_empty() {
+            map.insert("driver_info".into(), self.driver_info.clone().into());
+        }
+        scope.set_context("gpu", sentry::protocol::Context::Other(map));
+    }
+}
+
+/// Records the chosen GPU adapter so Sentry events (including [`gpu_lost`] and panics) identify
+/// the backend, chip and driver.
+pub fn set_gpu_info(info: &wgpu::AdapterInfo) {
+    let gpu = GpuInfo::from_adapter(info);
+    if let Ok(mut slot) = GPU_INFO.lock() {
+        *slot = Some(gpu.clone());
+    }
+    sentry::configure_scope(|scope| gpu.apply(scope));
+}
 
 /// Whether this build can send crash reports.
 pub fn available() -> bool {
@@ -207,16 +264,39 @@ fn report_head(summary: &str) -> String {
     )
 }
 
+/// Formats process and video memory for a [`gpu_lost`] Sentry breadcrumb.
+fn format_memory_breadcrumb((working_set_mb, commit_mb): (u64, u64), vram: Option<(u64, u64)>) -> String {
+    match vram {
+        Some((budget, usage)) => format!(
+            "working set {working_set_mb} MB, commit {commit_mb} MB, VRAM {} / {} MB",
+            usage >> 20,
+            budget >> 20
+        ),
+        None => format!("working set {working_set_mb} MB, commit {commit_mb} MB"),
+    }
+}
+
 /// The GPU dropped the device (a driver reset, or out of memory): Turu keeps running without a
 /// picture. A warning of its own, one issue whatever the driver's message (TURU-DESKTOP-5: two
 /// clients panicked on the same reset).
 pub fn gpu_lost(why: &str) {
+    let gpu = GPU_INFO.lock().ok().and_then(|slot| slot.clone());
+    let mem = format_memory_breadcrumb(crate::mugetsu::process_memory_mb(), crate::mugetsu::video_memory());
     sentry::with_scope(
         |scope| {
             scope.set_tag("gpu", "lost");
+            if let Some(gpu) = &gpu {
+                gpu.apply(scope);
+            }
             scope.set_fingerprint(Some(["gpu-lost"].as_slice()));
         },
         || {
+            sentry::add_breadcrumb(sentry::Breadcrumb {
+                category: Some("memory".into()),
+                level: sentry::Level::Warning,
+                message: Some(mem),
+                ..Default::default()
+            });
             sentry::capture_message(
                 &scrub_text(&format!("The GPU stopped working: {why}")),
                 sentry::Level::Warning,
@@ -331,5 +411,17 @@ mod tests {
         assert!(!message.contains(&*home.to_string_lossy()), "{message}");
         assert!(message.starts_with("crashed in ~"), "{message}");
         assert_eq!(event.server_name, None);
+    }
+
+    #[test]
+    fn memory_breadcrumb_formats_with_and_without_vram() {
+        assert_eq!(
+            format_memory_breadcrumb((412, 580), Some((2048 << 20, 1200 << 20))),
+            "working set 412 MB, commit 580 MB, VRAM 1200 / 2048 MB"
+        );
+        assert_eq!(
+            format_memory_breadcrumb((412, 580), None),
+            "working set 412 MB, commit 580 MB"
+        );
     }
 }

@@ -599,6 +599,7 @@ fn gpu(preferences: &GlobalPreferences) -> Result<Gpu, Error> {
         }
     };
     let info = adapter.get_info();
+    crate::crash_uploads::set_gpu_info(&info);
     crate::mugetsu::set_adapter_ids(info.vendor, info.device);
     #[cfg(not(windows))]
     crate::mugetsu::set_video_memory_adapter(adapter.clone());

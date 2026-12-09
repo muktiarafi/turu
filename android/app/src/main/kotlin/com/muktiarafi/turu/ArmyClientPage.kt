@@ -50,6 +50,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.ArmyClientAct
 import com.muktiarafi.turu.models.ArmyGearView
@@ -124,13 +127,16 @@ fun ArmyGearPage(state: ShellState, panel: ArmyClientPanel, key: String, label: 
     var view by remember { mutableStateOf<ArmyGearView?>(null) }
     var stop by remember { mutableStateOf(false) }
     val picked = remember { mutableStateMapOf<String, Long>() }
-    // The gear file is read again each second, as the egui window does.
-    LaunchedEffect(key, state.tabs.active?.api) {
-        while (true) {
-            if (panel.ready) {
-                panel.read(ArmyClientAct.gear(key), ArmyGearView.serializer()) { view = it }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The gear file is read again each second while on screen, as the egui window does.
+    LaunchedEffect(key, state.tabs.active?.api, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (panel.ready) {
+                    panel.read(ArmyClientAct.gear(key), ArmyGearView.serializer()) { view = it }
+                }
+                delay(1000)
             }
-            delay(1000)
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -228,21 +234,24 @@ fun ArmyLogsPage(state: ShellState, panel: ArmyClientPanel, key: String, label: 
     var kind by remember { mutableStateOf("script") }
     val lines = remember(kind) { mutableStateListOf<String>() }
     var dropped by remember(kind) { mutableStateOf(0L) }
-    LaunchedEffect(key, kind, state.tabs.active?.api) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(key, kind, state.tabs.active?.api, lifecycle) {
         var next = 0uL
-        while (true) {
-            if (panel.ready) {
-                panel.read(ArmyClientAct.logs(key, kind, next), ClientLog.serializer()) { got ->
-                    lines.addAll(got.lines)
-                    val over = lines.size - LOG_LINES
-                    if (over > 0) {
-                        lines.removeRange(0, over)
-                        dropped += over
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (panel.ready) {
+                    panel.read(ArmyClientAct.logs(key, kind, next), ClientLog.serializer()) { got ->
+                        lines.addAll(got.lines)
+                        val over = lines.size - LOG_LINES
+                        if (over > 0) {
+                            lines.removeRange(0, over)
+                            dropped += over
+                        }
+                        next = got.next
                     }
-                    next = got.next
                 }
+                delay(2000)
             }
-            delay(2000)
         }
     }
     val context = LocalContext.current

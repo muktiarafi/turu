@@ -109,6 +109,7 @@ impl GuiController {
                 Ok((instance, surface, adapter, device, queue))
             })?;
         let adapter_info = adapter.get_info();
+        crate::crash_uploads::set_gpu_info(&adapter_info);
         crate::mugetsu::set_adapter_ids(adapter_info.vendor, adapter_info.device);
         #[cfg(not(windows))]
         crate::mugetsu::set_video_memory_adapter(adapter.clone());

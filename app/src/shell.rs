@@ -788,6 +788,7 @@ fn make_gpu(window: Arc<Window>, preferences: &GlobalPreferences) -> Result<(Gpu
         }
     };
     let info = adapter.get_info();
+    crate::crash_uploads::set_gpu_info(&info);
     crate::mugetsu::note_dx12_fallback(wanted, info.backend);
     crate::mugetsu::set_adapter_ids(info.vendor, info.device);
     tracing::info!(
