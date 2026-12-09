@@ -67,6 +67,11 @@ enum RowAction {
 }
 
 impl HotKeysWindow {
+    /// Whether the user is currently recording a key binding.
+    pub fn is_capturing(&self) -> bool {
+        self.capturing.is_some()
+    }
+
     pub fn show(&mut self, ctx: &Context, open: &mut bool) {
         if !crate::host::host().has_hotkeys() {
             *open = false;

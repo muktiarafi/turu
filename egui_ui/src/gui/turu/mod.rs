@@ -336,9 +336,21 @@ impl TuruUi {
     /// the top, or a rail down the left on a touch screen.
     pub fn show_bar(&mut self, ui: &mut egui::Ui) {
         self.ensure_theme(ui.ctx());
+        let suppress_shortcuts = {
+            let tab = self.active();
+            (tab.windows.hotkeys && tab.hotkeys.is_capturing())
+                || (!crate::models::prompts::native_shown()
+                    && crate::models::prompts::current(&crate::turu::bot()).is_some())
+        };
+        if !suppress_shortcuts {
+            self.tab_strip.handle_shortcuts(ui.ctx());
+        }
         if crate::turu::tab_strip_shown() {
             self.tab_strip.show(ui);
+        } else {
+            self.tab_strip.clear_pending_close();
         }
+        self.tab_strip.show_modal(ui.ctx());
         let tab = self.active();
         tab.nav.show(ui, &mut tab.windows);
     }

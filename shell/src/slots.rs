@@ -12,7 +12,7 @@
 //! shares textures.
 
 use std::collections::BTreeMap;
-use turu_frontend::shell::{ProcessUsage, TabGame, TabInfo, ToClient, ToShell, UsageMinute};
+use turu_frontend::shell::{ProcessUsage, TabActivity, TabGame, TabInfo, ToClient, ToShell, UsageMinute};
 use turu_frontend::slots::{NativeTab, NativeTabs, POOL, RAIL_TOP, SlotRecord, exit_args, open_args, playlist_args};
 
 /// What the shell does, in the activity.
@@ -47,6 +47,7 @@ struct Live {
     label: String,
     busy: bool,
     waits: Option<String>,
+    activity: TabActivity,
     rail_hidden: bool,
     game: TabGame,
     map: Option<String>,
@@ -185,6 +186,7 @@ impl SlotShell {
                 label,
                 busy,
                 waits,
+                activity,
                 rail_hidden,
                 game,
                 map,
@@ -195,9 +197,7 @@ impl SlotShell {
             } => {
                 let mut actions = self.status(
                     slot,
-                    label,
-                    busy,
-                    waits,
+                    (label, busy, waits, activity),
                     rail_hidden,
                     (game, map, script, held),
                     headless_mode,
@@ -370,18 +370,19 @@ impl SlotShell {
     fn status(
         &mut self,
         slot: u32,
-        label: String,
-        busy: bool,
-        waits: Option<String>,
+        (label, busy, waits, activity): (String, bool, Option<String>, TabActivity),
         rail_hidden: bool,
         (game, map, script, held): (TabGame, Option<String>, Option<String>, Option<String>),
         headless_mode: bool,
     ) -> Vec<Action> {
         match self.live.get_mut(&slot) {
-            Some(live) if live.label != label || live.busy != busy || live.waits != waits => {
+            Some(live)
+                if live.label != label || live.busy != busy || live.waits != waits || live.activity != activity =>
+            {
                 live.label = label;
                 live.busy = busy;
                 live.waits = waits;
+                live.activity = activity;
                 live.rail_hidden = rail_hidden;
                 live.headless_mode = headless_mode;
                 (live.game, live.map, live.script, live.held) = (game, map, script, held);
@@ -481,6 +482,8 @@ impl SlotShell {
                     id: slot,
                     label: self.label(slot, record),
                     busy: live.is_some_and(|l| l.busy),
+                    waits: live.and_then(|l| l.waits.clone()),
+                    activity: live.map_or(TabActivity::Idle, |l| l.activity),
                     down: live.is_none().then(|| "starting".into()),
                     api: live.and_then(|l| l.api.clone()),
                     token: live.and_then(|l| l.token.clone()),
@@ -878,6 +881,7 @@ mod tests {
                 label: "Hero".into(),
                 busy: true,
                 waits: Some("a message box".into()),
+                activity: TabActivity::Running,
                 rail_hidden: false,
                 game: TabGame::InGame,
                 map: Some("battleon".into()),
@@ -904,6 +908,7 @@ mod tests {
                 label: "Hero".into(),
                 busy: true,
                 waits: Some("a message box".into()),
+                activity: TabActivity::Running,
                 rail_hidden: true,
                 game: TabGame::InGame,
                 map: Some("battleon".into()),
@@ -922,6 +927,7 @@ mod tests {
                 label: "Hero".into(),
                 busy: true,
                 waits: Some("a message box".into()),
+                activity: TabActivity::Running,
                 rail_hidden: true,
                 game: TabGame::Dropped,
                 map: None,
@@ -943,6 +949,7 @@ mod tests {
                 label: "Hero".into(),
                 busy: true,
                 waits: Some("a message box".into()),
+                activity: TabActivity::Running,
                 rail_hidden: true,
                 game: TabGame::Dropped,
                 map: None,
@@ -983,6 +990,7 @@ mod tests {
             label: label.into(),
             busy: false,
             waits: None,
+            activity: TabActivity::Idle,
             rail_hidden: false,
             game: TabGame::InGame,
             map: None,

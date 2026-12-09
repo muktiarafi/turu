@@ -417,6 +417,9 @@ pub enum ToShell {
         /// message box", "Butler's question"), for the shell's tab list.
         #[serde(default)]
         waits: Option<String>,
+        /// What the tab's automation is doing (running, paused, error, idle), for the tab strip.
+        #[serde(default)]
+        activity: TabActivity,
         /// Whether the tab's rail is hidden (Menu > Hide Side Bar): the shell's Tabs item hides
         /// with it.
         #[serde(default)]
@@ -946,12 +949,32 @@ pub struct Mods {
     pub command: bool,
 }
 
+/// What a tab's automation is doing, for the tab strip (`ToShell::Status` and `TabInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabActivity {
+    #[default]
+    Idle,
+    Running,
+    Paused,
+    Error,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TabInfo {
     pub id: u32,
     pub label: String,
     #[serde(default)]
     pub busy: bool,
+    /// What the tab's script (or Butler) waits for the user to answer ("Script Options", "a
+    /// message box", "Butler's question").
+    #[serde(default)]
+    pub waits: Option<String>,
+    /// What the tab's automation is doing (running, paused, error, idle).
+    #[serde(default)]
+    pub activity: TabActivity,
     /// Its process isn't running: why ("restarting", "closed").
     #[serde(default)]
     pub down: Option<String>,
@@ -1250,6 +1273,8 @@ mod tests {
                     id: 1,
                     label: "Tab 1".into(),
                     busy: true,
+                    waits: Some("Script Options".into()),
+                    activity: TabActivity::Running,
                     down: Some("restarting".into()),
                     api: Some("127.0.0.1:50123".into()),
                     token: Some("a-token".into()),
@@ -1334,6 +1359,7 @@ mod tests {
                 label: "Player One".into(),
                 busy: true,
                 waits: Some("a message box".into()),
+                activity: TabActivity::Paused,
                 rail_hidden: true,
                 game: TabGame::InGame,
                 map: Some("battleon".into()),
@@ -1458,6 +1484,8 @@ mod tests {
                     id: 1,
                     label: "Tab 1".into(),
                     busy: false,
+                    waits: None,
+                    activity: TabActivity::Idle,
                     down: None,
                     api: None,
                     token: None,
@@ -1481,6 +1509,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Unknown `TabActivity` values deserialize as `Unknown`, and older `ToShell::Status` payloads
+    /// without `waits` or `activity` default cleanly.
+    #[test]
+    fn unknown_tab_activity_and_legacy_status_deserialize() {
+        let mut bytes = Vec::new();
+        let newer = serde_json::json!({
+            "type": "tabs",
+            "tabs": [{ "id": 1, "label": "Questwalker", "busy": true, "activity": "future_state" }],
+            "shown": 1
+        });
+        write(&mut bytes, &newer, None).unwrap();
+        let Some(ToClient::Tabs { tabs, .. }) = read::<ToClient>(&mut bytes.as_slice()).unwrap() else {
+            panic!("expected ToClient::Tabs");
+        };
+        assert_eq!(tabs[0].activity, TabActivity::Unknown);
+
+        let mut status_bytes = Vec::new();
+        let older_status = serde_json::json!({
+            "type": "status",
+            "label": "Questwalker",
+            "busy": true
+        });
+        write(&mut status_bytes, &older_status, None).unwrap();
+        let Some(ToShell::Status {
+            label,
+            busy,
+            waits,
+            activity,
+            ..
+        }) = read::<ToShell>(&mut status_bytes.as_slice()).unwrap()
+        else {
+            panic!("expected ToShell::Status");
+        };
+        assert_eq!(label, "Questwalker");
+        assert!(busy);
+        assert_eq!(waits, None);
+        assert_eq!(activity, TabActivity::Idle);
     }
 
     #[test]

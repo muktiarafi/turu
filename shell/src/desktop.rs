@@ -66,8 +66,8 @@ use turu_bot::monitor::hub::PeerSource;
 use turu_frontend::blit::Blit;
 use turu_frontend::gpu_waiter::GpuWaiter;
 use turu_frontend::shell::{
-    self, Answered, Button, Cursor, GridShow, GridTile, Mods, Pace, PointerKind, SHARED_POOL, TabInfo, ToClient,
-    ToShell,
+    self, Answered, Button, Cursor, GridShow, GridTile, Mods, Pace, PointerKind, SHARED_POOL, TabActivity, TabInfo,
+    ToClient, ToShell,
 };
 use turu_frontend::turu;
 
@@ -232,6 +232,8 @@ struct Tab {
     picture: Arc<Mutex<Picture>>,
     label: String,
     busy: bool,
+    waits: Option<String>,
+    activity: TabActivity,
     deaths: Vec<Instant>,
     /// When to start the client again.
     restart_at: Option<Instant>,
@@ -281,6 +283,8 @@ impl Tab {
             picture: Arc::default(),
             label: "Login".into(),
             busy: false,
+            waits: None,
+            activity: TabActivity::Idle,
             deaths: Vec::new(),
             restart_at: None,
             pictures: 0,
@@ -746,6 +750,9 @@ impl<S: SharedSurface> Shell<S> {
 
     /// After a client died at `now`: when to start it again, or give up.
     fn schedule_restart(&self, tab: &mut Tab, now: Instant) {
+        tab.busy = false;
+        tab.waits = None;
+        tab.activity = TabActivity::Idle;
         tab.deaths.retain(|at| now.duration_since(*at) < DEATH_WINDOW);
         tab.deaths.push(now);
         // Never all tabs closed: the window would show nothing that takes input.
@@ -965,6 +972,8 @@ impl<S: SharedSurface> Shell<S> {
                 id: tab.id,
                 label: tab.label.clone(),
                 busy: tab.busy,
+                waits: tab.waits.clone(),
+                activity: tab.activity,
                 down: tab.down(),
                 api: tab.api.map(|api| api.to_string()),
                 token: Some(tab.api_token.clone()),
@@ -1127,12 +1136,20 @@ impl<S: SharedSurface> Shell<S> {
                 args.extend(turu_frontend::slots::headless_args(headless, headless_backend));
                 self.open_tab(args, password);
             }
-            ToShell::Status { label, busy, .. } => {
+            ToShell::Status {
+                label,
+                busy,
+                waits,
+                activity,
+                ..
+            } => {
                 if let Some(tab) = self.tab(id)
-                    && (tab.label != label || tab.busy != busy)
+                    && (tab.label != label || tab.busy != busy || tab.waits != waits || tab.activity != activity)
                 {
                     tab.label = label;
                     tab.busy = busy;
+                    tab.waits = waits;
+                    tab.activity = activity;
                     self.broadcast_tabs();
                 }
             }

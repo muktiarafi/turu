@@ -268,6 +268,11 @@ pub struct ShellTab {
     pub label: String,
     /// Its script or Auto runs (the strip's dot).
     pub busy: bool,
+    /// What its script or Butler waits for the user to answer ("Script Options", "a message box",
+    /// "Butler's question").
+    pub waits: Option<String>,
+    /// What its automation is doing (running, paused, error, idle).
+    pub activity: crate::shell::TabActivity,
     /// Its process isn't running: it's starting again, or gave up ("closed").
     pub down: Option<String>,
     /// Its client's control API and token: this process's monitor hub polls the other tabs there,
@@ -512,10 +517,21 @@ pub fn tab_strip_shown() -> bool {
 /// (Android's); false when the egui window is the one to show.
 /// Turu: this client is the tab the shell shows (a client is one tab's process).
 static TAB_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Bumped each time this client transitions from hidden to shown (`set_tab_shown(true)` after
+/// `false`), so UI chrome like `TabStrip` can re-reveal the active tab when returning to it.
+static TAB_SHOWN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The shell shows (or hides) this client's tab (`client_screen`'s Show and Hide).
 pub fn set_tab_shown(shown: bool) {
-    TAB_SHOWN.store(shown, std::sync::atomic::Ordering::Relaxed);
+    let was_shown = TAB_SHOWN.swap(shown, std::sync::atomic::Ordering::Relaxed);
+    if shown && !was_shown {
+        TAB_SHOWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Monotonic counter bumped whenever this client transitions from hidden to shown.
+pub fn tab_shown_generation() -> u64 {
+    TAB_SHOWN_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the shell shows this client's tab: a window handed to the shell's native screens
@@ -2256,9 +2272,59 @@ pub fn busy(bot: &turu_bot::Bot) -> bool {
     bot.scripts.status().is_active() || bot.scripts.is_snippet_running() || bot.auto.is_running()
 }
 
+/// What the tab's automation is doing, for the tab strip.
+pub fn tab_activity(bot: &turu_bot::Bot) -> crate::shell::TabActivity {
+    tab_activity_for(
+        bot.scripts.status(),
+        bot.scripts.is_snippet_running(),
+        bot.auto.is_running(),
+    )
+}
+
+fn tab_activity_for(
+    status: turu_bot::script::ScriptStatus,
+    snippet_running: bool,
+    auto_running: bool,
+) -> crate::shell::TabActivity {
+    use crate::shell::TabActivity;
+    use turu_bot::script::ScriptStatus;
+    match status {
+        ScriptStatus::Paused => TabActivity::Paused,
+        ScriptStatus::Running | ScriptStatus::Compiling | ScriptStatus::Stopping => TabActivity::Running,
+        ScriptStatus::Error if snippet_running || auto_running => TabActivity::Running,
+        ScriptStatus::Error => TabActivity::Error,
+        ScriptStatus::Empty | ScriptStatus::Loaded => {
+            if snippet_running || auto_running {
+                TabActivity::Running
+            } else {
+                TabActivity::Idle
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_activity_reports_running_when_auto_or_snippet_runs_after_script_error() {
+        use crate::shell::TabActivity;
+        use turu_bot::script::ScriptStatus;
+
+        assert_eq!(tab_activity_for(ScriptStatus::Empty, false, false), TabActivity::Idle);
+        assert_eq!(
+            tab_activity_for(ScriptStatus::Loaded, false, true),
+            TabActivity::Running
+        );
+        assert_eq!(
+            tab_activity_for(ScriptStatus::Paused, false, false),
+            TabActivity::Paused
+        );
+        assert_eq!(tab_activity_for(ScriptStatus::Error, false, false), TabActivity::Error);
+        assert_eq!(tab_activity_for(ScriptStatus::Error, false, true), TabActivity::Running);
+        assert_eq!(tab_activity_for(ScriptStatus::Error, true, false), TabActivity::Running);
+    }
 
     #[test]
     fn headless_mode_follows_the_tab_that_changed_it() {

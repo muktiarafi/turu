@@ -261,3 +261,60 @@ fn open_tab_forwards_headless_and_protocol_args() {
         ]
     );
 }
+
+#[test]
+fn status_updates_waits_and_activity_and_restart_clears_them() {
+    let mut shell = shell();
+    let (tab, mut theirs) = running_tab(1);
+    theirs
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("sets a timeout");
+    shell.tabs.push(tab);
+
+    let make_status = |waits: Option<&str>, activity: TabActivity| ToShell::Status {
+        label: "Questwalker".into(),
+        busy: true,
+        waits: waits.map(str::to_owned),
+        activity,
+        rail_hidden: false,
+        game: turu_frontend::shell::TabGame::InGame,
+        map: Some("battleon".into()),
+        script: Some("Farm".into()),
+        streamer: false,
+        held: None,
+        headless_mode: false,
+    };
+
+    // Initial status sets label, busy, and Running.
+    shell.message(1, make_status(None, TabActivity::Running));
+    let Some(ToClient::Tabs { tabs, .. }) = turu_frontend::shell::read::<ToClient>(&mut theirs).expect("reads tabs")
+    else {
+        panic!("expected ToClient::Tabs");
+    };
+    assert_eq!(tabs[0].waits, None);
+    assert_eq!(tabs[0].activity, TabActivity::Running);
+
+    // Changing *only* `waits` must trigger broadcast_tabs() and forward `waits`.
+    shell.message(1, make_status(Some("Script Options"), TabActivity::Running));
+    let Some(ToClient::Tabs { tabs, .. }) = turu_frontend::shell::read::<ToClient>(&mut theirs).expect("reads tabs")
+    else {
+        panic!("expected ToClient::Tabs after waits change");
+    };
+    assert_eq!(tabs[0].waits.as_deref(), Some("Script Options"));
+    assert_eq!(tabs[0].activity, TabActivity::Running);
+
+    // Changing *only* `activity` must trigger broadcast_tabs() and forward `activity`.
+    shell.message(1, make_status(Some("Script Options"), TabActivity::Paused));
+    let Some(ToClient::Tabs { tabs, .. }) = turu_frontend::shell::read::<ToClient>(&mut theirs).expect("reads tabs")
+    else {
+        panic!("expected ToClient::Tabs after activity change");
+    };
+    assert_eq!(tabs[0].waits.as_deref(), Some("Script Options"));
+    assert_eq!(tabs[0].activity, TabActivity::Paused);
+
+    let mut tab = shell.tabs.remove(0);
+    shell.schedule_restart(&mut tab, Instant::now());
+    assert!(!tab.busy);
+    assert_eq!(tab.waits, None);
+    assert_eq!(tab.activity, TabActivity::Idle);
+}

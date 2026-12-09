@@ -3,7 +3,7 @@
 //! its stdin (`--exit-with-parent`). No player, no window.
 
 use std::io::Read as _;
-use turu_frontend::shell::{self, TabGame, ToShell};
+use turu_frontend::shell::{self, TabActivity, TabGame, ToShell};
 
 fn main() {
     let Some(address) = std::env::args().find_map(|arg| arg.strip_prefix("--client=").map(str::to_owned)) else {
@@ -22,6 +22,7 @@ fn main() {
         label: format!("Fake {}", std::process::id()),
         busy: false,
         waits: None,
+        activity: TabActivity::Idle,
         rail_hidden: false,
         game: TabGame::default(),
         map: None,
