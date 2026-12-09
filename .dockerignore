@@ -6,11 +6,17 @@
 !README.md
 !LICENSE
 !LICENSE-RUFFLE.md
+!air_patch
+!api_types
 !app
 !bot
+!egui_ui
 !frontend
 !host
-!air_patch
+!mcp
+!protocol
+!shell
+!tools/charpic
 # A workspace member: Cargo reads its manifest, the build doesn't compile it.
 !android/Cargo.toml
 !android/src
