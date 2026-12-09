@@ -227,3 +227,37 @@ fn a_resize_tells_the_tab_the_windows_real_focus() {
     }
     assert_eq!(focus, [false, false]);
 }
+
+#[test]
+fn open_tab_forwards_headless_and_protocol_args() {
+    let mut shell = shell();
+    shell.tabs.push(Tab::new(1, Vec::new(), None));
+    shell.message(
+        1,
+        ToShell::OpenTab {
+            username: Some("Questwalker".into()),
+            password: None,
+            server: Some("Yorumi".into()),
+            script: None,
+            run_script: false,
+            playlist: None,
+            run_playlist: false,
+            options_storage: None,
+            exit_on_stop: false,
+            headless: true,
+            headless_backend: turu_bot::startup::HeadlessBackend::Protocol,
+        },
+    );
+    let opened = shell.tabs.last().expect("opened tab");
+    assert_eq!(
+        opened.args,
+        [
+            "--user",
+            "Questwalker",
+            "--server",
+            "Yorumi",
+            "--headless",
+            "--backend=protocol",
+        ]
+    );
+}

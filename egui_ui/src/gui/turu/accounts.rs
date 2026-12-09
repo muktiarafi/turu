@@ -10,7 +10,7 @@ use egui::{Align, Checkbox, ComboBox, Context, Label, Layout, Modal, RichText, S
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use turu_bot::accounts::{self, Account, Accounts, LaunchMode};
+use turu_bot::accounts::{self, Account, Accounts, HeadlessBackend, LaunchMode};
 use turu_bot::army::Launch;
 use turu_bot::startup::Startup;
 
@@ -763,9 +763,17 @@ impl AccountsWindow {
             .filter(|s| !s.is_empty())
             .unwrap_or("Any server");
         let mode = if crate::host::host().launches_processes() {
-            list.mode.label()
+            if list.mode == LaunchMode::Headless {
+                let backend = match list.headless_backend {
+                    HeadlessBackend::Ruffle => "Ruffle",
+                    HeadlessBackend::Protocol => "Protocol",
+                };
+                format!("{} ({backend})", list.mode.label())
+            } else {
+                list.mode.label().to_owned()
+            }
         } else {
-            LaunchMode::Tab.label()
+            LaunchMode::Tab.label().to_owned()
         };
         let mut line = format!("{server} · {mode} · {}", script_name(list.script.as_deref()));
         if list.script.is_some() && list.auto_start {
@@ -827,8 +835,8 @@ impl AccountsWindow {
                     })
                     .response
                     .on_hover_text(
-                        "A tab of this window, or a turu process of its own (with a window, or \
-                         --headless); Army Control steers them all",
+                        "A tab of this window (normal or headless), or a turu window of its own; \
+                         Army Control steers them all",
                     );
                 if self.list.mode != before {
                     self.save();
@@ -839,6 +847,28 @@ impl AccountsWindow {
             server_and_where(ui);
         } else {
             ui.horizontal(|ui| server_and_where(ui));
+        }
+        if crate::host::host().launches_processes() && self.list.mode == LaunchMode::Headless {
+            labeled(ui, "Backend", &mut |ui| {
+                let before = self.list.headless_backend;
+                ComboBox::from_id_salt("turu_accounts_headless_backend")
+                    .selected_text(self.list.headless_backend.label())
+                    .width(combo_width(ui))
+                    .show_ui(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = widgets::target(20.0, 40.0);
+                        for backend in HeadlessBackend::ALL {
+                            ui.selectable_value(&mut self.list.headless_backend, backend, backend.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Ruffle suspends the Flash viewport and lets you show the game again; \
+                         Protocol runs Flashless with the lowest CPU/RAM and requires a saved password",
+                    );
+                if self.list.headless_backend != before {
+                    self.save();
+                }
+            });
         }
         labeled(ui, "Script", &mut |ui| {
             // The buttons on the right; the name gets the width left and is cut there.
@@ -1014,14 +1044,17 @@ impl AccountsWindow {
             return;
         }
         let list = &self.list;
+        let headless = crate::host::host().launches_processes() && list.mode == LaunchMode::Headless;
         let template = Launch {
             server: Some(list.server.trim().to_owned()).filter(|s| !s.is_empty()),
             script: list.script.clone(),
             run_script: list.auto_start,
-            headless: list.mode == LaunchMode::Headless,
+            headless,
+            headless_backend: list.headless_backend,
             ..Default::default()
         };
-        let in_tabs = list.mode == LaunchMode::Tab || !crate::host::host().launches_processes();
+        let in_tabs =
+            matches!(list.mode, LaunchMode::Tab | LaunchMode::Headless) || !crate::host::host().launches_processes();
         {
             let mut launches = lock(&self.launches);
             launches.batch = accounts.iter().map(|a| a.username.clone()).collect();
@@ -1275,9 +1308,18 @@ fn open_tabs(launches: Vec<Launch>, status: &Mutex<Status>, states: &Mutex<Launc
             server: launch.server,
             script: launch.script,
             run_script: launch.run_script,
+            headless: launch.headless,
+            headless_backend: launch.headless_backend,
             ..Default::default()
         };
         let logs_in = startup.logs_in();
+        if startup.headless && startup.headless_backend == HeadlessBackend::Protocol && !logs_in {
+            let failed = "Protocol needs a saved password".to_owned();
+            let text = format!("{}: {failed}", shown_launch(&launch.username));
+            lock(states).set(&launch.username, Launched::Failed(failed));
+            set_error(status, text);
+            continue;
+        }
         if !logs_in {
             crate::turu::bot().logs.debug.push(format!(
                 "{}: no saved password, log in yourself in its tab",

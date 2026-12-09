@@ -51,13 +51,7 @@ static HEADLESS: AtomicBool = AtomicBool::new(false);
 /// `--backend=<ruffle|protocol>`: which `--headless` host to run (0 = Ruffle, 1 = Protocol).
 static HEADLESS_BACKEND: AtomicU8 = AtomicU8::new(0);
 
-/// Which host backend `--headless` uses (`--backend=ruffle` or `--backend=protocol`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum HeadlessBackend {
-    #[default]
-    Ruffle,
-    Protocol,
-}
+pub use turu_bot::startup::HeadlessBackend;
 /// This process is one of a shell's tabs: a desktop client or an Android slot (M3).
 static SHELL_TAB: AtomicBool = AtomicBool::new(false);
 /// `--client=<address>`: the shell this process is a client of (docs/TAB_PROCESSES_PROPOSAL.md).
@@ -1275,8 +1269,11 @@ pub fn configure_startup() {
         }
     }
     // As `add_tab` does: the window shows the Script Options (and `startup::configure` warns
-    // when nothing will).
+    // when nothing will). A desktop headless tab (`--client` + `--headless`) stays interactive.
     bot.scripts.set_interactive(!headless());
+    if headless_tab() && !is_protocol_tab() {
+        bot.options.write().headless_mode = true;
+    }
     turu_bot::startup::configure(&bot, startup);
 }
 
@@ -1808,9 +1805,20 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
-/// `--headless` was given: run without a window.
+/// `--headless` was given without a shell: run truly windowless (no UI, non-interactive).
 pub fn headless() -> bool {
-    HEADLESS.load(Ordering::Relaxed)
+    HEADLESS.load(Ordering::Relaxed) && client_of().is_none()
+}
+
+/// `--client` + `--headless`: a desktop shell tab launched in Headless Mode (interactive UI,
+/// viewport covered; Ruffle or Flashless Protocol).
+pub fn headless_tab() -> bool {
+    HEADLESS.load(Ordering::Relaxed) && client_of().is_some()
+}
+
+/// A desktop shell tab running the Flashless wire-protocol backend (`--client --headless --backend=protocol`).
+pub fn is_protocol_tab() -> bool {
+    headless_tab() && headless_backend() == HeadlessBackend::Protocol
 }
 
 /// Which backend `--headless` uses (`--backend=ruffle` default, or `--backend=protocol`).
@@ -2021,10 +2029,14 @@ pub fn shell() -> bool {
     SHELL.load(Ordering::Relaxed)
 }
 
-/// The active tab's game is in Headless Mode (the option, not `--headless`): the window covers
-/// it with VibeSkua's headless overlay and doesn't draw it.
+/// The active tab's game is in Headless Mode (the option, or a desktop headless tab): the window
+/// covers it with the headless overlay and doesn't draw Flash.
 pub fn headless_mode() -> bool {
-    bot().state.lock().options_applied.headless()
+    if is_protocol_tab() {
+        return true;
+    }
+    let bot = bot();
+    bot.state.lock().options_applied.headless() || (headless_tab() && bot.opts().headless_mode)
 }
 
 /// Turu's flags.

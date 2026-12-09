@@ -174,6 +174,18 @@ pub fn exit_args(exit_on_stop: bool) -> Option<String> {
     exit_on_stop.then(|| "--exit-on-script-stop".to_owned())
 }
 
+/// `--headless` (and `--backend=protocol` for Flashless tabs) for a desktop headless tab.
+pub fn headless_args(headless: bool, backend: turu_bot::startup::HeadlessBackend) -> Vec<String> {
+    if !headless {
+        return Vec::new();
+    }
+    let mut args = vec!["--headless".to_owned()];
+    if backend == turu_bot::startup::HeadlessBackend::Protocol {
+        args.push("--backend=protocol".to_owned());
+    }
+    args
+}
+
 /// The flags for a tab's playlist and Script Options storage (`OpenTab`'s), after
 /// [`open_args`]'.
 pub fn playlist_args(playlist: Option<String>, run_playlist: bool, options_storage: Option<String>) -> Vec<String> {
@@ -383,5 +395,17 @@ mod tests {
         assert_eq!(peers[0].api.port(), 50002);
         SlotAddress::remove(dir.path(), 2);
         assert!(peers_from_files(dir.path(), 1).is_empty());
+    }
+
+    #[test]
+    fn headless_args_emit_expected_flags() {
+        use turu_bot::startup::HeadlessBackend;
+        assert!(headless_args(false, HeadlessBackend::Ruffle).is_empty());
+        assert!(headless_args(false, HeadlessBackend::Protocol).is_empty());
+        assert_eq!(headless_args(true, HeadlessBackend::Ruffle), ["--headless"]);
+        assert_eq!(
+            headless_args(true, HeadlessBackend::Protocol),
+            ["--headless", "--backend=protocol"]
+        );
     }
 }

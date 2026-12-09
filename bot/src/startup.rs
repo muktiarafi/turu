@@ -5,9 +5,39 @@
 use crate::Bot;
 use crate::api::{player, servers};
 use crate::events::Work;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Which backend a headless client or tab uses (`--backend=ruffle` or `--backend=protocol`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HeadlessBackend {
+    /// Ruffle Flash player with its viewport suspended (can be shown again).
+    #[default]
+    Ruffle,
+    /// Flashless wire-protocol client (`turu_protocol`, no Flash viewport).
+    Protocol,
+}
+
+impl HeadlessBackend {
+    pub const ALL: [Self; 2] = [Self::Ruffle, Self::Protocol];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ruffle => "Ruffle",
+            Self::Protocol => "Protocol (Flashless)",
+        }
+    }
+
+    pub fn arg(self) -> &'static str {
+        match self {
+            Self::Ruffle => "ruffle",
+            Self::Protocol => "protocol",
+        }
+    }
+}
 
 /// What to do at startup. VibeSkua's flags: `--user`, `--password`, `--server`, `--run-script`,
 /// `--load-script`; Turu's `--run-playlist`, `--load-playlist`.
@@ -32,6 +62,10 @@ pub struct Startup {
     /// tab: close the tab). The frontend acts on it; here only so a new tab can be asked for
     /// with it (Army Queue's squads).
     pub exit_on_stop: bool,
+    /// Open this tab in Headless Mode (`--headless`, desktop Army tabs).
+    pub headless: bool,
+    /// Which backend a headless tab runs on (`--backend=ruffle` or `--backend=protocol`).
+    pub headless_backend: HeadlessBackend,
 }
 
 impl Startup {

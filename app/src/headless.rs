@@ -113,7 +113,7 @@ pub fn run_protocol() -> Result<(), Error> {
     }
 }
 
-fn log_protocol_memory() {
+pub(crate) fn log_protocol_memory() {
     let mut info = [0usize; 8];
     // SAFETY: plain out-pointers.
     unsafe {

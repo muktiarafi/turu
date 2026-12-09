@@ -666,6 +666,36 @@ pub struct ArmyLauncher {
     pub accounts_file: PathBuf,
 }
 
+/// Builds the [`Launch`] for an Army Queue account, failing fast when Protocol has no password.
+fn build_army_launch(
+    accounts: &crate::accounts::Accounts,
+    account: &crate::accounts::Account,
+    password: Option<String>,
+    script: &str,
+    storage: Option<&str>,
+) -> Result<Launch, String> {
+    let script = script.trim();
+    let headless = accounts.mode == crate::accounts::LaunchMode::Headless;
+    if headless
+        && accounts.headless_backend == crate::accounts::HeadlessBackend::Protocol
+        && password.as_deref().is_none_or(str::is_empty)
+    {
+        return Err("Protocol needs a saved password".into());
+    }
+    Ok(Launch {
+        username: account.username.clone(),
+        label: account.label().to_owned(),
+        password,
+        server: Some(accounts.server.trim().to_owned()).filter(|s| !s.is_empty()),
+        script: (!script.is_empty()).then(|| PathBuf::from(script)),
+        run_script: !script.is_empty(),
+        headless,
+        headless_backend: accounts.headless_backend,
+        options_storage: storage.map(str::to_owned),
+        exit_on_stop: true,
+    })
+}
+
 impl QueueLauncher for ArmyLauncher {
     fn launch(&self, username: &str, script: &str, storage: Option<&str>) -> Launched {
         let accounts = crate::accounts::Accounts::load(&self.accounts_file);
@@ -676,17 +706,9 @@ impl QueueLauncher for ArmyLauncher {
             Ok(password) => password,
             Err(e) => return Launched::Failed(e),
         };
-        let script = script.trim();
-        let launch = Launch {
-            username: account.username.clone(),
-            label: account.label().to_owned(),
-            password,
-            server: Some(accounts.server.trim().to_owned()).filter(|s| !s.is_empty()),
-            script: (!script.is_empty()).then(|| PathBuf::from(script)),
-            run_script: !script.is_empty(),
-            headless: accounts.mode == crate::accounts::LaunchMode::Headless,
-            options_storage: storage.map(str::to_owned),
-            exit_on_stop: true,
+        let launch = match build_army_launch(&accounts, account, password, script, storage) {
+            Ok(launch) => launch,
+            Err(e) => return Launched::Failed(e),
         };
         match self.army.launch(launch) {
             Ok(_) => Launched::Started,
@@ -1035,5 +1057,31 @@ mod tests {
     fn formats_runtimes() {
         assert_eq!(runtime(Duration::from_secs(187)), "3m 07s");
         assert_eq!(runtime(Duration::from_secs(3900)), "1h 05m");
+    }
+
+    #[test]
+    fn protocol_army_launch_requires_saved_password() {
+        let account = crate::accounts::Account {
+            username: "Questwalker".into(),
+            ..Default::default()
+        };
+        let accounts = crate::accounts::Accounts {
+            mode: crate::accounts::LaunchMode::Headless,
+            headless_backend: crate::accounts::HeadlessBackend::Protocol,
+            server: "Yorumi".into(),
+            ..Default::default()
+        };
+        let err = build_army_launch(&accounts, &account, None, "Farm.ts", None).unwrap_err();
+        assert_eq!(err, "Protocol needs a saved password");
+        let err = build_army_launch(&accounts, &account, Some(String::new()), "Farm.ts", None)
+            .unwrap_err();
+        assert_eq!(err, "Protocol needs a saved password");
+        let ok =
+            build_army_launch(&accounts, &account, Some("secret".into()), "Farm.ts", None).unwrap();
+        assert!(ok.headless);
+        assert_eq!(
+            ok.headless_backend,
+            crate::accounts::HeadlessBackend::Protocol
+        );
     }
 }

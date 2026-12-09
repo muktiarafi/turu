@@ -306,6 +306,224 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url, address: &str) -> Res
     Ok(())
 }
 
+/// Runs a Flashless wire-protocol tab (`--client=<address> --headless --backend=protocol`) for
+/// the shell: `turu_protocol::bridge::ProtocolHost` drives the game with no Ruffle player, while
+/// `ClientScreen` draws the egui UI (bar, headless cover, and tool windows) for the shell.
+pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(), Error> {
+    #[cfg(windows)]
+    crate::windows::set_client();
+    let token = std::env::var(shell::TOKEN_ENV).with_context(|| format!("--client needs {}", shell::TOKEN_ENV))?;
+    let (reader, writer) =
+        shell::connect(address, &token).with_context(|| format!("Couldn't reach the shell at {address}"))?;
+    let out = FrameSender::start(writer);
+    let platform = ClientHost { out: out.clone() };
+    if !turu_frontend::host::set(Arc::new(platform)) {
+        tracing::warn!("Another platform was installed first: the client's requests won't reach the shell");
+    }
+
+    let (descriptors, blit) = gpu_descriptors(&preferences)?;
+    let info = descriptors.adapter.get_info();
+    out.send(ToShell::Gpu {
+        adapter: shell::adapter_key(info.backend.to_str(), info.vendor, info.device, &info.name),
+    });
+    let device = descriptors.device.clone();
+    let _ = GPU_DEVICE.set(device.clone());
+
+    let bot = turu::bot();
+    let host = turu_protocol::bridge::ProtocolHost::live(bot.clone())
+        .map_err(|e| anyhow!("couldn't start protocol host: {e}"))?;
+    bot.set_host(Some(host.clone()));
+    bot.state.lock().hidden_tab = true;
+    host.start();
+
+    let dump: Arc<Mutex<Option<String>>> = Arc::default();
+    let sink_dump = dump.clone();
+    let sink_out = out.clone();
+    let mut screen = ClientScreen::new(
+        descriptors,
+        blit,
+        Box::new(move |picture| {
+            match picture {
+                Picture::Pixels { width, height, pixels } => {
+                    if let Some(path) = sink_dump.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        write_png(Path::new(&path), width, height, &pixels);
+                    }
+                    sink_out.frame(width, height, pixels);
+                }
+                Picture::Shared { id, width, height } => sink_out.send(ToShell::Surface { id, width, height }),
+            }
+            crate::mugetsu::frame_presented();
+        }),
+    );
+    #[cfg(target_os = "macos")]
+    if let Ok(name) = std::env::var(shell::SURFACES_ENV)
+        && let Some(sender) = crate::shared_surface::Sender::connect(&name)
+    {
+        tracing::info!("Pictures go to the shell as shared surfaces (IOSurface)");
+        screen.share_surfaces(Box::new(sender));
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Ok(surfaces) = std::env::var(shell::SURFACES_ENV)
+        && let Some(sender) = crate::shared_gpu::Sender::connect(&device, info.backend, &surfaces, &out)
+    {
+        tracing::info!(
+            "Pictures go to the shell as shared surfaces ({})",
+            sender.route().name()
+        );
+        screen.share_surfaces(Box::new(sender));
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    drop(device);
+    screen.set_clipboard(Box::new(SystemClipboard(egui_winit::clipboard::Clipboard::new(None))));
+    let cursor_out = out.clone();
+    screen.set_cursor_sink(Box::new(move |cursor| cursor_out.send(ToShell::Cursor { cursor })));
+    let pace_out = out.clone();
+    screen.set_pace_sink(Box::new(move |pace| pace_out.send(ToShell::Pace { pace })));
+    let ime_out = out.clone();
+    screen.set_ime_sink(
+        false,
+        Box::new(move |allowed, password, area| {
+            ime_out.send(ToShell::Ime {
+                allowed,
+                password,
+                area,
+            })
+        }),
+    );
+
+    turu::start_updates();
+    let update_out = out.clone();
+    turu::set_update_requests(Box::new(move |request| {
+        update_out.send(match request {
+            turu::UpdateRequest::Check => ToShell::CheckUpdates,
+            turu::UpdateRequest::Install { on_quit } => ToShell::InstallUpdate { on_quit },
+        })
+    }));
+    turu_bot::updates::set_installer(Box::new(|| turu::install_update(false)));
+    let army_out = out.clone();
+    turu::set_shell_army(Box::new(move |request| {
+        army_out.send(match request {
+            turu::ShellArmyRequest::Launch(launches) => ToShell::Launch { launches },
+            turu::ShellArmyRequest::Close(username) => ToShell::ArmyClient {
+                username,
+                restart: false,
+            },
+            turu::ShellArmyRequest::Restart(username) => ToShell::ArmyClient {
+                username,
+                restart: true,
+            },
+        })
+    }));
+    let link_out = out.clone();
+    let open_out = out.clone();
+    turu_frontend::client_link::install(Arc::new(move |message| link_out.send(message)), move || {
+        !open_out.is_closed()
+    });
+
+    enum ProtocolEvent {
+        Message(ToClient),
+        Repaint,
+        Quit,
+    }
+    struct ProtocolForward {
+        tx: Sender<ProtocolEvent>,
+        dump: Arc<Mutex<Option<String>>>,
+    }
+    impl ClientEnd for ProtocolForward {
+        fn handle(&mut self, message: ToClient) {
+            match message {
+                ToClient::Dump { path } => *self.dump.lock().unwrap_or_else(|e| e.into_inner()) = Some(path),
+                ToClient::Tabs {
+                    tabs,
+                    shown,
+                    you,
+                    rail_top,
+                    native_rail,
+                } => {
+                    turu_frontend::client_link::set_tabs(tabs, shown, you, rail_top, native_rail);
+                    let _ = self.tx.send(ProtocolEvent::Repaint);
+                }
+                ToClient::HeadlessMode { on } => turu_frontend::client_link::set_headless_mode(on),
+                ToClient::FullScreen { on } => FULL_SCREEN.store(on, Ordering::Relaxed),
+                ToClient::Updates { updates } => {
+                    (*updates).apply();
+                    let _ = self.tx.send(ProtocolEvent::Repaint);
+                }
+                ToClient::ArmyClients { clients } => {
+                    turu_frontend::client_link::set_army_clients(clients);
+                    let _ = self.tx.send(ProtocolEvent::Repaint);
+                }
+                ToClient::Answer { id, answer } => {
+                    turu_frontend::client_link::answered(id, answer);
+                    let _ = self.tx.send(ProtocolEvent::Repaint);
+                }
+                message => {
+                    let _ = self.tx.send(ProtocolEvent::Message(message));
+                }
+            }
+        }
+    }
+
+    let (tx, rx) = channel();
+    let spawned = std::thread::Builder::new().name("Turu Shell In".into()).spawn({
+        let tx = tx.clone();
+        move || {
+            let mut forward = ProtocolForward { tx: tx.clone(), dump };
+            match shell::serve(reader, &mut forward) {
+                Ok(()) => tracing::info!("The shell closed the connection; quitting"),
+                Err(e) => tracing::warn!("Lost the shell ({e}); quitting"),
+            }
+            crate::mugetsu::set_exit_phase(1);
+            let _ = tx.send(ProtocolEvent::Quit);
+            std::thread::sleep(Duration::from_secs(3));
+            exit_now(0);
+        }
+    });
+    spawned.context("Couldn't start reading the shell's messages")?;
+    tracing::info!("Protocol client of the shell at {address}");
+    drop(tx);
+
+    let mut last_collect = std::time::Instant::now();
+    let mut memory_log = turu::perf_log_every().map(|every| (every, std::time::Instant::now()));
+    'run: loop {
+        gpu_check();
+        if last_collect.elapsed() >= Duration::from_secs(60) {
+            last_collect = std::time::Instant::now();
+            crate::release_free_memory();
+        }
+        if let Some((every, last)) = &mut memory_log
+            && last.elapsed() >= *every
+        {
+            *last = std::time::Instant::now();
+            crate::headless::log_protocol_memory();
+        }
+        let next = screen.step_without_player();
+        let wait = next
+            .map(|at| at.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or(Duration::from_millis(100))
+            .min(Duration::from_millis(100));
+        match rx.recv_timeout(wait) {
+            Ok(ProtocolEvent::Message(message)) => screen.handle_without_player(message),
+            Ok(ProtocolEvent::Repaint) => screen.request_repaint(),
+            Ok(ProtocolEvent::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break 'run,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ProtocolEvent::Message(message) => screen.handle_without_player(message),
+                ProtocolEvent::Repaint => screen.request_repaint(),
+                ProtocolEvent::Quit => break 'run,
+            }
+        }
+    }
+    bot.set_host(None);
+    drop(host);
+    crate::mugetsu::release_video_memory_adapter();
+    wgpu_core::aqw_flush_encoder_drops();
+    crate::mugetsu::set_exit_phase(3);
+    exit_now(0);
+}
+
 /// The GPU dropped the device (a driver reset, the GPU out of memory): it can't come back, and
 /// the game's shapes and bitmaps lived on it. Said once (the log, the tab's debug log, Sentry),
 /// then this client ends: the shell starts it again, logged in from its record, while the other
@@ -547,6 +765,15 @@ type Gpu = (Arc<Descriptors>, Arc<Blit>, WgpuRenderBackend<MovieTexture>);
 /// backends in turn, then the others; Options' power), the blit, and the game's renderer at
 /// turu.swf's stage.
 fn gpu(preferences: &GlobalPreferences) -> Result<Gpu, Error> {
+    let (descriptors, blit) = gpu_descriptors(preferences)?;
+    let target = MovieTexture::new(blit.clone(), &descriptors.device, STAGE.0, STAGE.1);
+    let renderer = WgpuRenderBackend::new(descriptors.clone(), target)
+        .map_err(|e| anyhow!("Couldn't make the game's renderer: {e}"))?;
+    Ok((descriptors, blit, renderer))
+}
+
+/// The GPU descriptors and blit without a Ruffle renderer (shared by Ruffle and Protocol tabs).
+fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>, Arc<Blit>), Error> {
     let wanted: wgpu::Backends = preferences.graphics_backends().into();
     // A driver crash from here until shortly after the first picture counts as the graphics API
     // crashing at startup: the crash handler saves it, and the client the shell starts next takes
@@ -628,10 +855,7 @@ fn gpu(preferences: &GlobalPreferences) -> Result<Gpu, Error> {
     tracing::info!("Detailed shapes are tessellated for at least {shape_min_px} px");
     let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
     let blit = Arc::new(Blit::new(&descriptors.device));
-    let target = MovieTexture::new(blit.clone(), &descriptors.device, STAGE.0, STAGE.1);
-    let renderer = WgpuRenderBackend::new(descriptors.clone(), target)
-        .map_err(|e| anyhow!("Couldn't make the game's renderer: {e}"))?;
-    Ok((descriptors, blit, renderer))
+    Ok((descriptors, blit))
 }
 
 /// The backends' names, for the log ("Vulkan and DirectX 12").
@@ -744,6 +968,9 @@ impl Host for ClientHost {
                 tracing::info!(target: "ruffle_aqw_perf", "free memory now: {freed}");
                 crate::memory_split::log_after_free();
             })));
+        } else {
+            // Protocol tab has no Ruffle player: still hand free mimalloc pages back to the OS.
+            crate::release_free_memory();
         }
     }
 

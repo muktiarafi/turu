@@ -50,6 +50,14 @@ impl QueueTabs for ShellTabs {
             Err(e) => return Launched::Failed(e),
         };
         let script = script.trim();
+        let headless =
+            crate::host::host().launches_processes() && accounts.mode == turu_bot::accounts::LaunchMode::Headless;
+        if headless
+            && accounts.headless_backend == turu_bot::accounts::HeadlessBackend::Protocol
+            && password.as_deref().is_none_or(str::is_empty)
+        {
+            return Launched::Failed("Protocol needs a saved password".into());
+        }
         let startup = turu_bot::startup::Startup {
             username: Some(account.username.clone()),
             password,
@@ -58,6 +66,8 @@ impl QueueTabs for ShellTabs {
             run_script: !script.is_empty(),
             options_storage: storage.map(str::to_owned),
             exit_on_stop: true,
+            headless,
+            headless_backend: accounts.headless_backend,
             ..Default::default()
         };
         if super::tab_limit::open_tab(startup) {
@@ -400,7 +410,10 @@ impl ArmyQueueWindow {
     fn start(&mut self) {
         let accounts_file = crate::turu::bot().paths.accounts_file();
         let mode = Accounts::load(&accounts_file).mode;
-        let in_tabs = (mode == turu_bot::accounts::LaunchMode::Tab || !crate::host::host().launches_processes())
+        let in_tabs = (matches!(
+            mode,
+            turu_bot::accounts::LaunchMode::Tab | turu_bot::accounts::LaunchMode::Headless
+        ) || !crate::host::host().launches_processes())
             && crate::turu::shell_tabs().is_some();
         let launcher: Arc<dyn QueueLauncher> = if in_tabs {
             let timeout = Duration::from_secs(self.config.timeout_minutes.max(1) * 60);

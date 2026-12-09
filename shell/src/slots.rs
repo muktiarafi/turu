@@ -162,6 +162,8 @@ impl SlotShell {
                 run_playlist,
                 options_storage,
                 exit_on_stop,
+                headless: _,
+                headless_backend: _,
             } => {
                 let mut args = open_args(username, server, script, run_script);
                 args.extend(playlist_args(playlist, run_playlist, options_storage));
@@ -563,6 +565,8 @@ mod tests {
                 run_playlist: false,
                 options_storage: None,
                 exit_on_stop: false,
+                headless: false,
+                headless_backend: Default::default(),
             },
         );
         assert!(actions.contains(&Action::Record(
@@ -601,6 +605,8 @@ mod tests {
                 run_playlist: false,
                 options_storage: Some("ArmyQueue_A_Farm".into()),
                 exit_on_stop: true,
+                headless: false,
+                headless_backend: Default::default(),
             },
         );
         let args: Vec<String> = [

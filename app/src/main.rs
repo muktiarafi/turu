@@ -577,6 +577,9 @@ fn main() -> Result<(), Error> {
     // Turu: `--client=<address>` runs one tab for a shell, `--shell` the window over such clients
     // (docs/TAB_PROCESSES_PROPOSAL.md, M2).
     if let Some(address) = turu::client_of() {
+        if turu::is_protocol_tab() {
+            return client::run_protocol(preferences, &address);
+        }
         let Some(movie_url) = preferences.cli.movie_url.clone() else {
             return Err(anyhow!("--client needs the host SWF, turu.swf"));
         };

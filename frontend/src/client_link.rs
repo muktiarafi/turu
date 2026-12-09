@@ -76,6 +76,8 @@ pub fn install(send: Sender, open: impl Fn() -> bool + Send + 'static) {
                 run_playlist: startup.run_playlist,
                 options_storage: startup.options_storage,
                 exit_on_stop: startup.exit_on_stop,
+                headless: startup.headless,
+                headless_backend: startup.headless_backend,
             }),
             // The shell lays the tiles out in what Turu's UI leaves of the window.
             turu::TabRequest::Grid(on) => tabs(ToShell::Grid {
@@ -140,8 +142,12 @@ pub fn set_tabs(tabs: Vec<TabInfo>, shown: u32, you: Option<u32>, rail_top: Opti
 static HEADLESS_MODE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 
 /// Another tab turned Headless Mode on or off (the shell's `HeadlessMode`): this process's tabs
-/// take it, and it isn't sent back.
+/// take it, and it isn't sent back. Desktop headless tabs (`--client --headless`) manage their own
+/// headless state independently and ignore shell-wide broadcasts.
 pub fn set_headless_mode(on: bool) {
+    if turu::headless_tab() {
+        return;
+    }
     *HEADLESS_MODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
     for (_, bot) in turu::tabs() {
         if bot.opts().headless_mode != on {
@@ -151,8 +157,12 @@ pub fn set_headless_mode(on: bool) {
 }
 
 /// Headless Mode to the shell when this tab changed it (Game Options, a HotKey, a script, Army
-/// Control, the control API) since it was last sent or got.
+/// Control, the control API) since it was last sent or got. Desktop headless tabs stay independent
+/// so toggling "Show game" on one doesn't affect other tabs.
 fn report_headless_mode(send: &Sender, on: bool) {
+    if turu::headless_tab() {
+        return;
+    }
     let mut seen = HEADLESS_MODE.lock().unwrap_or_else(|e| e.into_inner());
     match *seen {
         Some(last) if last != on => {

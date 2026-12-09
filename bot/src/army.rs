@@ -49,6 +49,7 @@ pub struct Launch {
     /// Start the script once logged in, not only load it.
     pub run_script: bool,
     pub headless: bool,
+    pub headless_backend: crate::startup::HeadlessBackend,
     /// The Script Options storage the script runs with, started without asking
     /// (`--script-options-storage`; Army Queue's squads and accounts).
     pub options_storage: Option<String>,
@@ -365,6 +366,9 @@ impl Army {
         }
         if launch.headless {
             process.arg("--headless");
+            if launch.headless_backend == crate::startup::HeadlessBackend::Protocol {
+                process.arg("--backend=protocol");
+            }
         }
         if let Some(storage) = launch.options_storage.as_deref().filter(|s| !s.is_empty()) {
             process.arg("--script-options-storage").arg(storage);

@@ -631,6 +631,13 @@ fn control(
             .on_disabled_hover_text("Coming soon: Turu doesn't use this yet");
         return false;
     }
+    if entry.label == "Headless Mode" && crate::turu::is_protocol_tab() {
+        let mut always_on = true;
+        ui.add_enabled_ui(false, |ui| widgets::switch(ui, &mut always_on))
+            .inner
+            .on_disabled_hover_text("Protocol tabs have no Flash viewport");
+        return false;
+    }
     let warn = entry.warn_off.is_some().then_some(&mut *ask_off);
     edit(
         ui,

@@ -5,6 +5,7 @@
 
 pub mod ping;
 
+pub use crate::startup::HeadlessBackend;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -53,7 +54,7 @@ pub enum LaunchMode {
     Tab,
     /// A `turu` process with its own window (VibeSkua's "in a separate window").
     Window,
-    /// A `turu --headless` process.
+    /// A headless tab in this window (Ruffle with viewport suspended, or Flashless Protocol).
     Headless,
 }
 
@@ -64,7 +65,7 @@ impl LaunchMode {
         match self {
             Self::Tab => "In a tab",
             Self::Window => "In its own window",
-            Self::Headless => "Without a window",
+            Self::Headless => "Headless in a tab",
         }
     }
 }
@@ -82,6 +83,8 @@ pub struct Accounts {
     /// Start the script once logged in, not only load it.
     pub auto_start: bool,
     pub mode: LaunchMode,
+    /// Backend used when `mode` is [`LaunchMode::Headless`] (`ruffle` or `protocol`).
+    pub headless_backend: HeadlessBackend,
 }
 
 impl Default for Accounts {
@@ -93,6 +96,7 @@ impl Default for Accounts {
             script: None,
             auto_start: false,
             mode: LaunchMode::Tab,
+            headless_backend: HeadlessBackend::Ruffle,
         }
     }
 }
@@ -431,5 +435,23 @@ mod tests {
             ..account("B")
         });
         assert_eq!(accounts.tags(), ["Farm", "main"]);
+    }
+
+    #[test]
+    fn headless_backend_defaults_to_ruffle_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("accounts.json");
+        // Legacy accounts.json with "mode": "headless" and no headlessBackend field.
+        std::fs::write(&file, r#"{"mode":"headless","server":"Yorumi"}"#).unwrap();
+        let loaded = Accounts::load(&file);
+        assert_eq!(loaded.mode, LaunchMode::Headless);
+        assert_eq!(loaded.headless_backend, HeadlessBackend::Ruffle);
+
+        let mut updated = loaded;
+        updated.headless_backend = HeadlessBackend::Protocol;
+        updated.save(&file).unwrap();
+        let reloaded = Accounts::load(&file);
+        assert_eq!(reloaded.mode, LaunchMode::Headless);
+        assert_eq!(reloaded.headless_backend, HeadlessBackend::Protocol);
     }
 }

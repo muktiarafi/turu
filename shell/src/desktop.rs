@@ -1118,10 +1118,13 @@ impl<S: SharedSurface> Shell<S> {
                 run_playlist,
                 options_storage,
                 exit_on_stop,
+                headless,
+                headless_backend,
             } => {
                 let mut args = turu_frontend::slots::open_args(username, server, script, run_script);
                 args.extend(turu_frontend::slots::playlist_args(playlist, run_playlist, options_storage));
                 args.extend(turu_frontend::slots::exit_args(exit_on_stop));
+                args.extend(turu_frontend::slots::headless_args(headless, headless_backend));
                 self.open_tab(args, password);
             }
             ToShell::Status { label, busy, .. } => {

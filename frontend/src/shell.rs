@@ -401,6 +401,12 @@ pub enum ToShell {
         /// (`--exit-on-script-stop`, Army Queue's squads).
         #[serde(default)]
         exit_on_stop: bool,
+        /// Start this tab in Headless Mode (`--headless`, desktop Army tabs).
+        #[serde(default)]
+        headless: bool,
+        /// Which backend a headless tab runs on (`--backend=ruffle` or `--backend=protocol`).
+        #[serde(default)]
+        headless_backend: turu_bot::startup::HeadlessBackend,
     },
     /// The tab's name (the character, once in game) and whether its script or Auto runs, for the
     /// tab strips and the window's title; sent when it changes.
@@ -1316,6 +1322,8 @@ mod tests {
                 run_playlist: true,
                 options_storage: Some("Squad A".into()),
                 exit_on_stop: true,
+                headless: true,
+                headless_backend: turu_bot::startup::HeadlessBackend::Protocol,
             },
             ToShell::CloseTab { id: 3 },
             ToShell::SelectTab { id: 2 },

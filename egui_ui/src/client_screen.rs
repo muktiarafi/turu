@@ -463,7 +463,7 @@ impl ClientScreen {
 
     /// An input method's composition from the shell: Turu's focused text box's, as egui-winit
     /// hands it over in a window, else the game's, as the window's `app.rs` does.
-    fn ime(&mut self, player: &mut Player, ime: ImeInput) {
+    fn ime(&mut self, player: Option<&mut Player>, ime: ImeInput) {
         let to_ui = self.ui_ime.is_some() || self.ui_has_keys();
         match ime {
             ImeInput::Preedit { text, cursor } => {
@@ -479,7 +479,7 @@ impl ClientScreen {
                         text,
                         active_range_chars,
                     }));
-                } else {
+                } else if let Some(player) = player {
                     player.handle_event(PlayerEvent::Ime(ImeEvent::Preedit(text, cursor)));
                 }
             }
@@ -487,7 +487,7 @@ impl ClientScreen {
                 self.composing = false;
                 if to_ui {
                     self.events.push(egui::Event::Ime(egui::ImeEvent::Commit(text)));
-                } else {
+                } else if let Some(player) = player {
                     player.handle_event(PlayerEvent::Ime(ImeEvent::Commit(text)));
                 }
             }
@@ -619,6 +619,15 @@ impl ClientScreen {
 
     /// One of the shell's messages.
     pub fn handle(&mut self, player: &mut Player, message: ToClient) {
+        self.handle_inner(Some(player), message);
+    }
+
+    /// One of the shell's messages for a Flashless (Protocol) tab without a Ruffle player.
+    pub fn handle_without_player(&mut self, message: ToClient) {
+        self.handle_inner(None, message);
+    }
+
+    fn handle_inner(&mut self, mut player: Option<&mut Player>, message: ToClient) {
         match message {
             ToClient::Show {
                 width,
@@ -640,17 +649,21 @@ impl ClientScreen {
                 // Another tab's tile takes no input and runs at the tiles' rate.
                 let tile = grid.as_ref().is_some_and(|grid| !grid.active);
                 if tile {
-                    self.stop_input(player);
+                    self.stop_input(player.as_deref_mut());
                 }
                 // Only the tab on screen is heard (in Grid View, the active one).
-                player.set_volume(if tile { 0.0 } else { self.volume });
-                turu::bot().state.lock().hidden_tab = tile;
+                if let Some(player) = player.as_deref_mut() {
+                    player.set_volume(if tile { 0.0 } else { self.volume });
+                }
+                turu::bot().state.lock().hidden_tab = tile || player.is_none();
                 set_grid(grid.as_ref());
                 self.grid = grid;
-                self.follow_mouse(player);
+                if let Some(player) = player.as_deref_mut() {
+                    self.follow_mouse(player);
+                }
             }
             ToClient::Hide => {
-                self.stop_input(player);
+                self.stop_input(player.as_deref_mut());
                 set_grid(None);
                 self.grid = None;
                 self.shown = None;
@@ -663,11 +676,13 @@ impl ClientScreen {
                 self.drop_shared_readbacks();
                 self.pressed = None;
                 self.pointer_in = false;
-                set_mouse(player, false);
-                player.set_volume(0.0);
+                if let Some(player) = player.as_deref_mut() {
+                    set_mouse(player, false);
+                    player.set_volume(0.0);
+                }
                 turu::bot().state.lock().hidden_tab = true;
             }
-            ToClient::Pointer { kind, button, x, y } => self.pointer(player, kind, button, x, y),
+            ToClient::Pointer { kind, button, x, y } => self.pointer(player.as_deref_mut(), kind, button, x, y),
             ToClient::Wheel { dx, dy, x, y, pixels } => {
                 let pos = self.point(x, y);
                 self.events.push(egui::Event::PointerMoved(pos));
@@ -677,7 +692,9 @@ impl ClientScreen {
                     modifiers: self.modifiers,
                     phase: egui::TouchPhase::Move,
                 });
-                if !self.on_ui(x, y) {
+                if !self.on_ui(x, y)
+                    && let Some(player) = player.as_deref_mut()
+                {
                     // A trackpad's in pixels, as the window gives them (Ruffle makes 100 a line).
                     let delta = if pixels {
                         MouseWheelDelta::Pixels(-f64::from(dy * crate::shell::WHEEL_PIXELS_PER_LINE))
@@ -692,7 +709,7 @@ impl ClientScreen {
                 pressed,
                 mods,
                 game,
-            } => self.key(player, &key, game.as_ref(), pressed, mods),
+            } => self.key(player.as_deref_mut(), &key, game.as_ref(), pressed, mods),
             ToClient::NoSurfaces { reason } => {
                 if self.shared.is_some() {
                     tracing::warn!("The shell can't use shared surfaces ({reason}): sending pixels");
@@ -707,7 +724,9 @@ impl ClientScreen {
             }
             ToClient::Covered { covered } => {
                 self.covered = covered;
-                self.follow_mouse(player);
+                if let Some(player) = player.as_deref_mut() {
+                    self.follow_mouse(player);
+                }
                 // Seen again: a picture at once.
                 if !covered && self.shown.is_some() {
                     self.picture_due = true;
@@ -737,17 +756,21 @@ impl ClientScreen {
                 self.refreshed = Some(now);
                 self.last_refreshed = Some(now);
             }
-            ToClient::Ime { ime } => self.ime(player, ime),
-            ToClient::Gamepad { button, pressed } => match button.parse::<GamepadButton>() {
-                Ok(button) => {
-                    player.handle_event(if pressed {
-                        PlayerEvent::GamepadButtonDown { button }
-                    } else {
-                        PlayerEvent::GamepadButtonUp { button }
-                    });
+            ToClient::Ime { ime } => self.ime(player.as_deref_mut(), ime),
+            ToClient::Gamepad { button, pressed } => {
+                if let Some(player) = player.as_deref_mut() {
+                    match button.parse::<GamepadButton>() {
+                        Ok(button) => {
+                            player.handle_event(if pressed {
+                                PlayerEvent::GamepadButtonDown { button }
+                            } else {
+                                PlayerEvent::GamepadButtonUp { button }
+                            });
+                        }
+                        Err(_) => tracing::info!("A gamepad button I don't know: {button}"),
+                    }
                 }
-                Err(_) => tracing::info!("A gamepad button I don't know: {button}"),
-            },
+            }
             ToClient::Dropped { path } => self.dropped(path),
             ToClient::Text { text } => {
                 let mods = self.modifiers;
@@ -760,7 +783,7 @@ impl ClientScreen {
                     // Turu: the window types the text a Ctrl shortcut gives (none on Windows,
                     // the letter on Linux); not here. With Alt too it's AltGr on Windows
                     // (`@` on a German keyboard), typed as the window types it.
-                } else {
+                } else if let Some(player) = player.as_deref_mut() {
                     for codepoint in text.chars().filter(|c| !c.is_control()) {
                         player.handle_event(PlayerEvent::TextInput { codepoint });
                     }
@@ -783,15 +806,17 @@ impl ClientScreen {
                 // walked on with W. (On Windows Ruffle keeps them, and winit presses again the
                 // keys still down as the focus comes back.)
                 if !focused || cfg!(any(target_os = "linux", target_os = "macos")) {
-                    self.release_keys(player);
+                    self.release_keys(player.as_deref_mut());
                 }
                 self.game_focused = focused;
                 self.events.push(egui::Event::WindowFocused(focused));
-                player.handle_event(if focused {
-                    PlayerEvent::FocusGained
-                } else {
-                    PlayerEvent::FocusLost
-                });
+                if let Some(player) = player.as_deref_mut() {
+                    player.handle_event(if focused {
+                        PlayerEvent::FocusGained
+                    } else {
+                        PlayerEvent::FocusLost
+                    });
+                }
             }
             // The client's own (`app/src/client.rs`), or Android's (its slots): not the screen's.
             ToClient::Tabs { .. }
@@ -819,10 +844,50 @@ impl ClientScreen {
         }
         // Flash's menu goes with the tab's being seen whole (hidden, covered, another tab's tile).
         let tile = self.grid.as_ref().is_some_and(|grid| !grid.active);
-        if self.shown.is_none() || self.covered || tile {
+        if (self.shown.is_none() || self.covered || tile)
+            && let Some(player) = player
+        {
             self.close_menu(player, None);
         }
         self.sync_ime();
+    }
+
+    /// Collects finished readbacks and draws the egui-only picture for a Flashless (Protocol) tab.
+    pub fn step_without_player(&mut self) -> Option<Instant> {
+        /// Periodic UI refresh while idle so async prompts (Script Options, message boxes),
+        /// file-dialog answers, and nav-bar/HUD updates appear without waiting for pointer input.
+        const PROTOCOL_IDLE_REFRESH: Duration = Duration::from_millis(250);
+
+        self.collect();
+        self.pictures.not_shown();
+        let mut next = None;
+        if self.shown.is_some() && !self.covered {
+            let now = Instant::now();
+            let tile = self.grid.as_ref().is_some_and(|grid| !grid.active);
+            let periodic = (!tile).then(|| self.last_draw + PROTOCOL_IDLE_REFRESH);
+            let ui_wanted = self.ui_due.is_some_and(|due| due.max(self.last_draw + UI_FRAME) <= now)
+                || periodic.is_some_and(|at| at <= now);
+            let due = self.picture_due || ui_wanted;
+            if due && self.can_draw() {
+                self.picture_due = false;
+                self.draw_inner(None, false);
+            } else if due && !self.readbacks.is_empty() {
+                next = Some(now + Duration::from_millis(2));
+            }
+            if let Some(due) = self.ui_due {
+                let at = due.max(self.last_draw + UI_FRAME);
+                next = Some(next.map_or(at, |earlier| earlier.min(at)));
+            }
+            if !tile {
+                let at = self.last_draw + PROTOCOL_IDLE_REFRESH;
+                next = Some(next.map_or(at, |earlier| earlier.min(at)));
+            }
+        }
+        if !self.readbacks.is_empty() {
+            let poll = Instant::now() + Duration::from_millis(2);
+            next = Some(next.map_or(poll, |earlier| earlier.min(poll)));
+        }
+        next
     }
 
     /// After a tick or at the time asked: collects a finished readback, and draws when the game
@@ -1162,10 +1227,12 @@ impl ClientScreen {
         egui::pos2(x / ppp, y / ppp)
     }
 
-    /// Whether (`x`, `y`) is on Turu's UI: the rail, the bar above the game, or a window, menu or
-    /// popup (the root covers the picture on egui's background layer, which doesn't count).
+    /// Whether (`x`, `y`) is on Turu's UI: the rail, the bar above the game, the headless cover,
+    /// or a window, menu or popup (the root covers the picture on egui's background layer, which
+    /// doesn't count).
     fn on_ui(&self, x: f32, y: f32) -> bool {
-        !self.on_game(x, y)
+        turu::headless_mode()
+            || !self.on_game(x, y)
             || self
                 .egui
                 .layer_id_at(self.point(x, y))
@@ -1187,7 +1254,7 @@ impl ClientScreen {
         (tile.id != grid.mine && !covered).then_some(tile.id)
     }
 
-    fn pointer(&mut self, player: &mut Player, kind: PointerKind, button: Button, x: f32, y: f32) {
+    fn pointer(&mut self, mut player: Option<&mut Player>, kind: PointerKind, button: Button, x: f32, y: f32) {
         let pos = self.point(x, y);
         self.pointer_at = (!matches!(kind, PointerKind::Leave)).then_some((x, y));
         let (left, top) = self.offsets();
@@ -1210,14 +1277,16 @@ impl ClientScreen {
             PointerKind::Move => {
                 if !self.pointer_in {
                     self.pointer_in = true;
-                    self.follow_mouse(player);
+                    if let Some(player) = player.as_deref_mut() {
+                        self.follow_mouse(player);
+                    }
                 }
                 self.events.push(egui::Event::PointerMoved(pos));
                 let to_game = match self.pressed {
                     Some((_, on_ui)) => !on_ui,
                     None => !self.on_ui(x, y),
                 };
-                if to_game {
+                if to_game && let Some(player) = player {
                     player.handle_event(PlayerEvent::MouseMove { x: game_x, y: game_y });
                 }
             }
@@ -1247,16 +1316,19 @@ impl ClientScreen {
                     // it up only at a click's release (`SurrenderFocusOn::Clicks`), and never for
                     // a long press, which left WASD with the box.
                     self.egui.memory_mut(|memory| memory.stop_text_input());
-                    let handled = player.handle_event(PlayerEvent::MouseDown {
-                        x: game_x,
-                        y: game_y,
-                        button: game_button,
-                        index: None,
-                    });
-                    // A right press the game didn't take opens Flash's menu (when it has items),
-                    // which then takes the release, as the window's does.
-                    if !handled && matches!(button, Button::Right) && self.open_menu(player, pos, (game_x, game_y)) {
-                        self.pressed = Some((button, true));
+                    if let Some(player) = player {
+                        let handled = player.handle_event(PlayerEvent::MouseDown {
+                            x: game_x,
+                            y: game_y,
+                            button: game_button,
+                            index: None,
+                        });
+                        // A right press the game didn't take opens Flash's menu (when it has items),
+                        // which then takes the release, as the window's does.
+                        if !handled && matches!(button, Button::Right) && self.open_menu(player, pos, (game_x, game_y))
+                        {
+                            self.pressed = Some((button, true));
+                        }
                     }
                 }
             }
@@ -1268,7 +1340,7 @@ impl ClientScreen {
                     pressed: false,
                     modifiers: self.modifiers,
                 });
-                if to_game {
+                if to_game && let Some(player) = player {
                     player.handle_event(PlayerEvent::MouseUp {
                         x: game_x,
                         y: game_y,
@@ -1278,9 +1350,11 @@ impl ClientScreen {
             }
             PointerKind::Leave => {
                 self.events.push(egui::Event::PointerGone);
-                player.handle_event(PlayerEvent::MouseLeave);
                 self.pointer_in = false;
-                self.follow_mouse(player);
+                if let Some(player) = player {
+                    player.handle_event(PlayerEvent::MouseLeave);
+                    self.follow_mouse(player);
+                }
             }
         }
     }
@@ -1289,7 +1363,7 @@ impl ClientScreen {
     /// HotKeys', which see the press too). Typed text comes as [`ToClient::Text`]. `game` is the
     /// key for the game as the window makes it, when the shell sent it (a test's `key` line
     /// doesn't: the key is then found from egui's name, as on a US keyboard).
-    fn key(&mut self, player: &mut Player, name: &str, game: Option<&GameKey>, pressed: bool, mods: Mods) {
+    fn key(&mut self, mut player: Option<&mut Player>, name: &str, game: Option<&GameKey>, pressed: bool, mods: Mods) {
         self.modifiers = egui::Modifiers {
             alt: mods.alt,
             ctrl: mods.ctrl,
@@ -1314,7 +1388,7 @@ impl ClientScreen {
         // Turu's text boxes, an input method): Ruffle would keep it down (WASD walking on). egui
         // hears the release too (below).
         if !pressed {
-            self.release_key(player, key);
+            self.release_key(player.as_deref_mut(), key);
         }
         // While an input method composes, its keys are its own (winit doesn't send them on most
         // systems; Enter there must not send the game's chat).
@@ -1323,7 +1397,9 @@ impl ClientScreen {
         }
         // Esc closes Flash's menu, as a click elsewhere does.
         if pressed && name == "Escape" && self.menu.is_some() {
-            self.close_menu(player, None);
+            if let Some(player) = player {
+                self.close_menu(player, None);
+            }
             return;
         }
         // Cut, copy and paste in Turu's text boxes, as egui-winit makes them in a window.
@@ -1366,6 +1442,9 @@ impl ClientScreen {
         {
             return;
         }
+        let Some(player) = player else {
+            return;
+        };
         // Ruffle tells keys held apart by the key on the keyboard, and on macOS and Linux takes
         // the game's `keyCode` from it: the window's key, whole.
         if !self.held_keys.iter().any(|held| same_key(held, &key)) {
@@ -1378,10 +1457,12 @@ impl ClientScreen {
     }
 
     /// Lets go of `key` in the game if it has it down.
-    fn release_key(&mut self, player: &mut Player, key: KeyDescriptor) {
+    fn release_key(&mut self, player: Option<&mut Player>, key: KeyDescriptor) {
         if let Some(index) = self.held_keys.iter().position(|held| same_key(held, &key)) {
             self.held_keys.swap_remove(index);
-            player.handle_event(PlayerEvent::KeyUp { key });
+            if let Some(player) = player {
+                player.handle_event(PlayerEvent::KeyUp { key });
+            }
         }
     }
 
@@ -1391,23 +1472,26 @@ impl ClientScreen {
     }
 
     /// Lets go in the game of every key it has down.
-    fn release_keys(&mut self, player: &mut Player) {
+    fn release_keys(&mut self, player: Option<&mut Player>) {
         let held = std::mem::take(&mut self.held_keys);
         if !held.is_empty() {
             tracing::info!("Let go of {} key(s) in the game", held.len());
         }
-        for key in held {
-            player.handle_event(PlayerEvent::KeyUp { key });
+        if let Some(player) = player {
+            for key in held {
+                player.handle_event(PlayerEvent::KeyUp { key });
+            }
         }
     }
 
     /// The tab stops taking input (hidden, or another tab's tile in Grid View): what the game has
     /// down is let go, as the release would go to the next tab (the character walked on in a
     /// tab left with W held), and the game loses the focus, as when the window does.
-    fn stop_input(&mut self, player: &mut Player) {
-        self.release_keys(player);
+    fn stop_input(&mut self, mut player: Option<&mut Player>) {
+        self.release_keys(player.as_deref_mut());
         if let Some((button, false)) = self.pressed.take()
             && let Some((x, y)) = self.pointer_at
+            && let Some(player) = player.as_deref_mut()
         {
             let (left, top) = self.offsets();
             player.handle_event(PlayerEvent::MouseUp {
@@ -1420,15 +1504,23 @@ impl ClientScreen {
                 },
             });
         }
-        self.close_menu(player, None);
+        if let Some(player) = player.as_deref_mut() {
+            self.close_menu(player, None);
+        }
         self.composing = false;
-        if std::mem::take(&mut self.game_focused) {
+        if std::mem::take(&mut self.game_focused)
+            && let Some(player) = player
+        {
             player.handle_event(PlayerEvent::FocusLost);
         }
     }
 
     /// Draws the picture (the game rendered again with `new_picture`) and starts reading it back.
-    fn draw(&mut self, player: &mut Player, mut new_picture: bool) {
+    fn draw(&mut self, player: &mut Player, new_picture: bool) {
+        self.draw_inner(Some(player), new_picture);
+    }
+
+    fn draw_inner(&mut self, mut player: Option<&mut Player>, mut new_picture: bool) {
         let Some((size, ppp)) = self.shown else {
             return;
         };
@@ -1448,56 +1540,61 @@ impl ClientScreen {
         self.last_draw = Instant::now();
         let (left, top) = self.offsets();
         let movie_size = self.movie_size(size);
-        // Mugetsu 2.0.0's Performance mode: the game drawn with fewer pixels, stretched over its
-        // area by the blit below.
-        let scale = crate::host::host().render_scale();
-        if movie_size != self.movie_size || scale != self.render_scale {
-            self.movie_size = movie_size;
-            self.render_scale = scale;
-            let drawn = |len: u32| {
-                if scale == 1.0 {
-                    len
-                } else {
-                    ((f64::from(len) * scale).round() as u32).max(1)
+        let movie = if let Some(player) = player.as_deref_mut() {
+            // Mugetsu 2.0.0's Performance mode: the game drawn with fewer pixels, stretched over its
+            // area by the blit below.
+            let scale = crate::host::host().render_scale();
+            if movie_size != self.movie_size || scale != self.render_scale {
+                self.movie_size = movie_size;
+                self.render_scale = scale;
+                let drawn = |len: u32| {
+                    if scale == 1.0 {
+                        len
+                    } else {
+                        ((f64::from(len) * scale).round() as u32).max(1)
+                    }
+                };
+                player.set_viewport_dimensions(ViewportDimensions {
+                    width: drawn(movie_size.0),
+                    height: drawn(movie_size.1),
+                    scale_factor: f64::from(ppp) * scale,
+                });
+                new_picture = true;
+            }
+            // Before the picture: behind a render thread nothing is under way now, so a resize's new
+            // texture is read without waiting.
+            let movie = self.movie_bind_group(player);
+            if new_picture && !turu::headless_mode() {
+                use ruffle_render_wgpu::perf_counters::timers;
+                let render_started = Instant::now();
+                let waited_before = timers::snapshot()[timers::RENDER_WAIT];
+                player.render();
+                let mut draw_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+                // Behind a render thread, `render` only walks the stage: the thread makes the GPU
+                // commands meanwhile, on a budget of its own (its last picture's time). What this
+                // thread waited for it isn't this thread's cost (as in Mugetsu's window).
+                if let Some(micros) = render_thread::picture_micros::<MovieTexture>(player.renderer()) {
+                    let waited = timers::snapshot()[timers::RENDER_WAIT].saturating_sub(waited_before);
+                    draw_ms = (draw_ms - waited as f64 / 1000.0).max(0.0);
+                    self.pacing.record_thread(micros as f64 / 1000.0);
                 }
-            };
-            player.set_viewport_dimensions(ViewportDimensions {
-                width: drawn(movie_size.0),
-                height: drawn(movie_size.1),
-                scale_factor: f64::from(ppp) * scale,
-            });
-            new_picture = true;
-        }
-        // Before the picture: behind a render thread nothing is under way now, so a resize's new
-        // texture is read without waiting.
-        let movie = self.movie_bind_group(player);
-        if new_picture && !turu::headless_mode() {
-            use ruffle_render_wgpu::perf_counters::timers;
-            let render_started = Instant::now();
-            let waited_before = timers::snapshot()[timers::RENDER_WAIT];
-            player.render();
-            let mut draw_ms = render_started.elapsed().as_secs_f64() * 1000.0;
-            // Behind a render thread, `render` only walks the stage: the thread makes the GPU
-            // commands meanwhile, on a budget of its own (its last picture's time). What this
-            // thread waited for it isn't this thread's cost (as in Mugetsu's window).
-            if let Some(micros) = render_thread::picture_micros::<MovieTexture>(player.renderer()) {
-                let waited = timers::snapshot()[timers::RENDER_WAIT].saturating_sub(waited_before);
-                draw_ms = (draw_ms - waited as f64 / 1000.0).max(0.0);
-                self.pacing.record_thread(micros as f64 / 1000.0);
+                self.pacing.record_draw(draw_ms);
+                self.pictures.drawn();
+                // Pictures of the game a second, for Show FPS (the window counts its frames shown).
+                self.fps_frames += 1;
+                let elapsed = self.fps_since.elapsed().as_secs_f32();
+                if elapsed >= 1.0 {
+                    self.fps = self.fps_frames as f32 / elapsed;
+                    self.fps_frames = 0;
+                    self.fps_since = Instant::now();
+                }
             }
-            self.pacing.record_draw(draw_ms);
-            self.pictures.drawn();
-            // Pictures of the game a second, for Show FPS (the window counts its frames shown).
-            self.fps_frames += 1;
-            let elapsed = self.fps_since.elapsed().as_secs_f32();
-            if elapsed >= 1.0 {
-                self.fps = self.fps_frames as f32 / elapsed;
-                self.fps_frames = 0;
-                self.fps_since = Instant::now();
-            }
-        }
+            movie
+        } else {
+            None
+        };
 
-        // Another tab's tile: its game alone.
+        // Another tab's tile: its game alone (or headless cover when Headless Mode is active).
         let tile = self.grid.as_ref().is_some_and(|grid| !grid.active);
         let mut raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1514,12 +1611,15 @@ impl ClientScreen {
         }
         let top_points = top / ppp;
         let ui = &mut self.ui;
-        let fps = (crate::host::host().show_fps() == Some(true)).then_some(self.fps);
+        let fps = (crate::host::host().show_fps() == Some(true) && player.is_some()).then_some(self.fps);
         let mut menu = self.menu.as_mut();
         let mut menu_done = None;
         let ui_pressed = std::mem::take(&mut self.ui_pressed);
         let output = self.egui.run_ui(raw_input, |root| {
             if tile {
+                if turu::headless_mode() {
+                    crate::gui::turu::show_headless_tile(root.ctx());
+                }
                 return;
             }
             ui.show_bar(root);
@@ -1527,7 +1627,15 @@ impl ClientScreen {
                 crate::gui::turu::fps_badge(root.ctx(), top_points, fps);
             }
             if turu::headless_mode() {
-                crate::gui::turu::show_headless_screen(root.ctx(), top_points);
+                if self.grid.as_ref().is_some_and(|grid| grid.active) {
+                    let tile_rect = egui::Rect::from_min_size(
+                        egui::pos2(left / ppp, top / ppp),
+                        egui::vec2(movie_size.0 as f32 / ppp, movie_size.1 as f32 / ppp),
+                    );
+                    crate::gui::turu::show_headless_rect(root.ctx(), tile_rect);
+                } else {
+                    crate::gui::turu::show_headless_screen(root.ctx(), top_points);
+                }
             }
             ui.show_windows(root.ctx());
             if let Some(menu) = menu.as_deref_mut() {
@@ -1543,7 +1651,9 @@ impl ClientScreen {
         }
         // Flash's menu: an item picked, or closed by a press elsewhere (after the UI's frame,
         // which has the player's turn now).
-        if let Some(picked) = menu_done {
+        if let Some(picked) = menu_done
+            && let Some(player) = player.as_deref_mut()
+        {
             self.close_menu(player, picked);
         }
         // An input method for Turu's focused text box, as egui-winit allows one in a window.
@@ -1712,7 +1822,11 @@ impl ClientScreen {
             }
             None => finish,
         };
-        render_thread::run_after_picture::<MovieTexture>(player.renderer_mut(), finish);
+        if let Some(player) = player {
+            render_thread::run_after_picture::<MovieTexture>(player.renderer_mut(), finish);
+        } else {
+            finish();
+        }
         self.readbacks.push_back(readback);
     }
 

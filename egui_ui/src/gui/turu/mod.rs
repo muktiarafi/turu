@@ -613,22 +613,49 @@ impl TuruUi {
 }
 
 /// VibeSkua's headless overlay (`HeadlessOverlay`), shown in Headless Mode over the game area
-/// (below the bar, `top` points down, and right of the rail): a dark page, a "monitor off" icon and two lines of text.
-/// It takes the game's clicks, as VibeSkua's hidden host gets none; the tool windows stay over it.
+/// (below the bar, `top` points down, and right of the rail): a dark page, a "monitor off" icon,
+/// two lines of text, and (on Ruffle tabs) a quiet "Show game" button. It takes the game's clicks,
+/// as VibeSkua's hidden host gets none; the tool windows stay over it.
 pub fn show_headless_screen(ctx: &Context, top: f32) {
     let screen = ctx.content_rect();
     let left = screen.left() + crate::gui::left_width() as f32;
     let rect = Rect::from_min_max(pos2(left, screen.top() + top), screen.max);
+    paint_headless_cover(ctx, rect, true);
+}
+
+/// The headless cover drawn inside an explicit rect (the active tile in Grid View).
+pub fn show_headless_rect(ctx: &Context, rect: Rect) {
+    paint_headless_cover(ctx, rect, true);
+}
+
+/// The headless cover drawn on a non-active Grid View tile (no rail offset, no button).
+pub fn show_headless_tile(ctx: &Context) {
+    paint_headless_cover(ctx, ctx.content_rect(), false);
+}
+
+fn paint_headless_cover(ctx: &Context, rect: Rect, interactive: bool) {
+    let protocol = crate::turu::is_protocol_tab();
+    let (title, subtitle) = if protocol {
+        (
+            "Protocol · Flashless",
+            "Running on the wire protocol — no Flash viewport",
+        )
+    } else {
+        (
+            "Headless Mode Active",
+            "Viewport suspended to minimize CPU and GPU usage",
+        )
+    };
     egui::Area::new(egui::Id::new("turu_headless_screen"))
         .order(egui::Order::Background)
         .fixed_pos(rect.min)
         // Exactly where it's drawn: egui moves an area that overflows `content_rect` (here by
         // rounding, 0.2 points on Turu Mas) back in, which put its touch area over the tab strip.
         .constrain(false)
-        .interactable(true)
+        .interactable(interactive)
         .show(ctx, |ui| {
             ui.allocate_rect(rect, egui::Sense::click_and_drag());
-            let painter = ui.painter();
+            let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(rect, 0.0, theme::INSET);
 
             // A monitor (36 px, as VibeSkua's icon) with a slash through it.
@@ -644,17 +671,30 @@ pub fn show_headless_screen(ctx: &Context, top: f32) {
             painter.text(
                 rect.center() + vec2(0.0, 10.0),
                 egui::Align2::CENTER_CENTER,
-                "Headless Mode Active",
+                title,
                 egui::FontId::proportional(18.0),
                 theme::TEXT,
             );
             painter.text(
                 rect.center() + vec2(0.0, 34.0),
                 egui::Align2::CENTER_CENTER,
-                "Viewport suspended to minimize CPU and GPU usage",
+                subtitle,
                 egui::FontId::proportional(12.0),
                 theme::MUTED,
             );
+
+            if interactive && !protocol {
+                let button_size = vec2(104.0, widgets::target(28.0, 40.0));
+                let button_rect = Rect::from_center_size(rect.center() + vec2(0.0, 68.0), button_size);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(button_rect), |ui| {
+                    if widgets::button(ui, "Show game", widgets::Kind::Outline, true, button_size, "")
+                        .on_hover_text("Turn off Headless Mode and show the Flash viewport")
+                        .clicked()
+                    {
+                        crate::turu::bot().options.write().headless_mode = false;
+                    }
+                });
+            }
         });
 }
 
@@ -938,5 +978,92 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Clicking "Show game" on the Ruffle headless cover clears Headless Mode.
+    #[test]
+    fn show_game_button_on_headless_screen_turns_headless_mode_off() {
+        let bot = crate::turu::bot();
+        bot.options.write().headless_mode = true;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 600.0));
+        let top = 30.0;
+        let cover = Rect::from_min_max(pos2(0.0, top), screen.max);
+        let button_center = cover.center() + vec2(0.0, 68.0);
+        // Frame 1: lay out the cover and button.
+        let step = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show_headless_screen(ui.ctx(), top),
+            );
+            out.textures_delta.clear();
+        };
+        step(Vec::new());
+        // Frame 2: hover over "Show game".
+        step(vec![egui::Event::PointerMoved(button_center)]);
+        // Frame 3: press.
+        step(vec![egui::Event::PointerButton {
+            pos: button_center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        // Frame 4: release.
+        step(vec![egui::Event::PointerButton {
+            pos: button_center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(
+            !bot.opts().headless_mode,
+            "Show game button should turn Headless Mode off"
+        );
+    }
+
+    /// Active Grid View headless tile draws only inside its tile rect and its Show game button works.
+    #[test]
+    fn show_headless_rect_stays_in_tile_and_clears_headless_mode() {
+        let bot = crate::turu::bot();
+        bot.options.write().headless_mode = true;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 600.0));
+        let tile = Rect::from_min_size(pos2(480.0, 30.0), vec2(480.0, 570.0));
+        let button_center = tile.center() + vec2(0.0, 68.0);
+        let step = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show_headless_rect(ui.ctx(), tile),
+            );
+            out.textures_delta.clear();
+        };
+        step(Vec::new());
+        step(vec![egui::Event::PointerMoved(button_center)]);
+        step(vec![egui::Event::PointerButton {
+            pos: button_center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        step(vec![egui::Event::PointerButton {
+            pos: button_center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(
+            !bot.opts().headless_mode,
+            "Show game button inside a Grid View tile should turn Headless Mode off"
+        );
     }
 }
