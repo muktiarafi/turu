@@ -279,6 +279,8 @@ fn set_touchable(player: &mut Player, on: bool) {
 /// service started the engine alone), the game stays muted.
 pub(crate) fn attach_surface(player: &mut Player) {
     let Some(window) = lock_window().clone() else {
+        turu::bot().state.lock().hidden_tab = true;
+        turu::set_tab_shown(false);
         set_heard(player, false);
         set_touchable(player, false);
         return;

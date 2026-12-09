@@ -28,10 +28,18 @@ pub fn tab_max() -> i32 {
 }
 
 static SHELL_READ: Mutex<Option<Instant>> = Mutex::new(None);
+/// Set by a native shell (Android's `SlotService`) that always owns prompts from frame 0, so
+/// egui never flashes a duplicate modal before the shell's `PromptsPanel` makes its first read.
+static NATIVE_HOST: AtomicBool = AtomicBool::new(false);
+
+/// Marks that a native shell owns prompts for this process.
+pub fn set_native_host(on: bool) {
+    NATIVE_HOST.store(on, Ordering::Relaxed);
+}
 
 /// A native shell shows the prompts: egui's dialogs step aside.
 pub fn native_shown() -> bool {
-    lock(&SHELL_READ).is_some_and(|at| at.elapsed() < SHELL_FRESH)
+    NATIVE_HOST.load(Ordering::Relaxed) || lock(&SHELL_READ).is_some_and(|at| at.elapsed() < SHELL_FRESH)
 }
 
 // --- the crash notice ------------------------------------------------------------------------

@@ -65,6 +65,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private val messengers = ConcurrentHashMap<Int, Messenger>()
     private val bound = mutableSetOf<Int>()
     private var surfaceValid = false
+    /** True from [renewSurface] until the replacement surface arrives in `surfaceCreated`. */
+    private var renewingSurface = false
 
     /** The slot drawing in the surface; the "starting" overlay shows while it's none (or not up yet). */
     private var attached: Int? = null
@@ -155,6 +157,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 messengers.remove(slot)
                 ready.remove(slot)
                 Log.w(SlotService.TAG, "Shell: slot $slot disconnected (its process died)")
+                if (slot == current) closeFields()
                 if (attached == slot) {
                     attached = null
                     renewSurface()
@@ -187,6 +190,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         view.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 surfaceValid = true
+                renewingSurface = false
                 handOver()
             }
 
@@ -204,6 +208,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     fun stop() {
         stopped = true
+        main.removeCallbacks(hideForRenew)
+        main.removeCallbacks(showRenewedSurface)
         stopThermal()
         for (slot in bound.toList()) {
             runCatching { context.unbindService(connections.getValue(slot)) }
@@ -307,10 +313,16 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             renewSurface()
         }
         if (handingToken != 0 && handingSlot == slot) handingToken = 0
+        ready.remove(slot)
         // Unbound first: a bound service isn't destroyed by stopService.
+        if (current == slot) {
+            runCatching { context.unbindService(important.getValue(slot)) }
+            current = 0
+        }
         if (bound.remove(slot)) runCatching { context.unbindService(connections.getValue(slot)) }
         messengers.remove(slot)
         context.stopService(intent(slot))
+        updateOverlay()
         Log.i(SlotService.TAG, "Shell: slot $slot stopped")
     }
 
@@ -497,7 +509,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             )
             Log.i(SlotService.TAG, "Shell: showing slot $current")
         }
-        if (surfaceValid && attached != current) attach(current)
+        if (surfaceValid && !renewingSurface && attached != current) attach(current)
     }
 
     /** The answer to the let-go [handOver] asked for: on to the target, or (it didn't let go) stay. */
@@ -540,13 +552,23 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         overlay.visibility = if (drawing) View.GONE else View.VISIBLE
     }
 
+    private val showRenewedSurface = Runnable {
+        if (!stopped) view.visibility = View.VISIBLE
+    }
+
+    private val hideForRenew = Runnable {
+        if (stopped) return@Runnable
+        Log.i(SlotService.TAG, "Shell: a new surface for the next slot (the last one's died with it)")
+        view.visibility = View.INVISIBLE
+        // In a later frame: both in one would change nothing.
+        main.postDelayed(showRenewedSurface, 100)
+    }
+
     private fun renewSurface() {
-        main.post {
-            Log.i(SlotService.TAG, "Shell: a new surface for the next slot (the last one's died with it)")
-            view.visibility = View.INVISIBLE
-            // In a later frame: both in one would change nothing.
-            main.postDelayed({ view.visibility = View.VISIBLE }, 100)
-        }
+        renewingSurface = true
+        main.removeCallbacks(hideForRenew)
+        main.removeCallbacks(showRenewedSurface)
+        main.post(hideForRenew)
     }
 
     /** A touch on the activity: to the slot on screen, in window pixels. */

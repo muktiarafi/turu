@@ -153,14 +153,66 @@ pub fn apply(bot: &Bot) -> BotResult<()> {
     result
 }
 
-/// Out of game, once the game has loaded (the login screen): Streamer Mode alone, whose module
-/// masks the login screen's fields there. Turu: VibeSkua's Streamer Mode works only in game.
+/// Out of game, once the game has loaded (the login screen): Streamer Mode (whose module masks the
+/// login screen's fields there; VibeSkua's works only in game) and hidden-tab / Headless Mode FPS
+/// throttling, so a tab that dropped to the login screen while hidden restores its frame rate as
+/// soon as it returns to the foreground instead of staying stuck at 2 FPS until logged in.
 pub fn apply_out_of_game(bot: &Bot) -> BotResult<()> {
-    let on = bot.opts().streamer_mode;
+    let o = bot.opts().clone();
     let mut applied = bot.state.lock().options_applied.clone();
-    let result = switch(bot, "StreamerMode", on, &mut applied.streamer);
+    let result = (|| -> BotResult<()> {
+        switch(bot, "StreamerMode", o.streamer_mode, &mut applied.streamer)?;
+        apply_slow_fps(bot, &o, &mut applied)?;
+        Ok(())
+    })();
     bot.state.lock().options_applied = applied;
-    result.map(|_| ())
+    result
+}
+
+/// VibeSkua `OnHeadlessModeChanged` and the tabbed host's `WM_SKUA_THROTTLE` (a hidden tab,
+/// unless Headless Mode already slows it): 2 FPS. Leaving both restores the rate the game had
+/// (VibeSkua's Headless Mode: Set FPS), unless Set FPS forces a rate. Returns whether the tab is
+/// currently slowed.
+fn apply_slow_fps(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied) -> BotResult<bool> {
+    let slow_fps = if o.headless_mode {
+        Some(2)
+    } else if bot.state.lock().hidden_tab {
+        Some(HIDDEN_TAB_FPS.load(Ordering::Relaxed))
+    } else {
+        None
+    };
+    let slowed = slow_fps.is_some();
+    // As `changed`, but a change of the slowed rate counts too (Grid View in or out), and after a
+    // session reset (`a.slowed == None`) a stale `before_slowed` means the SWF is still at 2 FPS.
+    let slow_changed = match a.slowed {
+        Some(old) => old != slow_fps,
+        None => slowed || bot.state.lock().before_slowed.is_some(),
+    };
+    if slow_changed {
+        if let Some(fps) = slow_fps {
+            let before = if bot.state.lock().before_slowed.is_none() {
+                Some(bot.flash.get::<f64>("stage.frameRate")?.round() as i32)
+            } else {
+                None
+            };
+            bot.flash.set("stage.frameRate", fps)?;
+            if let Some(before) = before {
+                bot.state.lock().before_slowed = Some(before);
+            }
+        } else {
+            let before = bot.state.lock().before_slowed;
+            let fps = match before {
+                _ if o.set_fps > 0 => o.set_fps,
+                Some(fps) if fps > 2 => fps,
+                _ => bot.settings.read().start_rate(),
+            };
+            bot.flash.set("stage.frameRate", fps)?;
+            bot.state.lock().before_slowed = None;
+        }
+        a.set_fps = Some(o.set_fps);
+    }
+    a.slowed = Some(slow_fps);
+    Ok(slowed)
 }
 
 fn apply_with(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied) -> BotResult<()> {
@@ -196,41 +248,9 @@ fn apply_with(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied) -> Bot
     if changed(&mut a.show_fps, o.show_fps) {
         bot.flash.set("ui.mcFPS.visible", o.show_fps)?;
     }
-    // VibeSkua `OnHeadlessModeChanged` and the tabbed host's `WM_SKUA_THROTTLE` (a hidden tab,
-    // unless Headless Mode already slows it): 2 FPS. Leaving both restores the rate the game
-    // had (VibeSkua's Headless Mode: Set FPS), unless Set FPS forces a rate.
+    // VibeSkua `OnHeadlessModeChanged` and the tabbed host's `WM_SKUA_THROTTLE`.
     let headless_changed = changed(&mut a.headless, o.headless_mode);
-    let slow_fps = if o.headless_mode {
-        Some(2)
-    } else if bot.state.lock().hidden_tab {
-        Some(HIDDEN_TAB_FPS.load(Ordering::Relaxed))
-    } else {
-        None
-    };
-    let slowed = slow_fps.is_some();
-    // As `changed`, but a change of the slowed rate counts too (Grid View in or out).
-    let slow_changed = match a.slowed {
-        Some(old) => old != slow_fps,
-        None => slowed,
-    };
-    a.slowed = Some(slow_fps);
-    if slow_changed {
-        if let Some(fps) = slow_fps {
-            if bot.state.lock().before_slowed.is_none() {
-                let fps = bot.flash.get::<f64>("stage.frameRate")?.round() as i32;
-                bot.state.lock().before_slowed = Some(fps);
-            }
-            bot.flash.set("stage.frameRate", fps)?;
-        } else {
-            let fps = match bot.state.lock().before_slowed.take() {
-                _ if o.set_fps > 0 => o.set_fps,
-                Some(fps) if fps > 2 => fps,
-                _ => bot.settings.read().start_rate(),
-            };
-            bot.flash.set("stage.frameRate", fps)?;
-        }
-        a.set_fps = Some(o.set_fps);
-    }
+    let slowed = apply_slow_fps(bot, o, a)?;
     // Headless Mode also drops to LOW quality, as VibeSkua's does. A hidden tab doesn't (unlike
     // VibeSkua's tabbed host, whose hidden clients still draw): Turu doesn't draw it, so LOW
     // would save nothing, and HIGH again re-tessellates every shape, a hitch on every switch.

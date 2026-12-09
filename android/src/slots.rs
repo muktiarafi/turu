@@ -109,6 +109,9 @@ pub(crate) fn args(root: &Path, slot: u32, login: bool) -> Vec<OsString> {
 /// Once the engine runs in a slot: its tab requests and status go to the shell, and its
 /// notification follows the tab.
 pub(crate) fn start_link(root: &Path) {
+    // Android's Compose shell (`PromptsHost`) always owns prompts from frame 0; tell egui before
+    // the first draw so it never flashes a duplicate crash modal while PromptsPanel connects.
+    turu_frontend::models::prompts::set_native_host(true);
     turu_frontend::client_link::install(std::sync::Arc::new(to_shell), || true);
     // The other slots, from their files (each rewritten when its slot starts: the shell's last list
     // goes stale when the shell dies and a slot restarts on a new port), named as the shell's list

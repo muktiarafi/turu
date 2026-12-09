@@ -399,6 +399,25 @@ fn streamer_mode_reaches_the_login_screen() {
 }
 
 #[test]
+fn out_of_game_restores_fps_after_hidden_tab_disconnect() {
+    let game = FakeGame::new();
+    game.set("stage.frameRate", "30");
+    let bot = new_bot(&game);
+
+    // Hidden while in game drops stage.frameRate to 2 FPS.
+    bot.state.lock().hidden_tab = true;
+    options::apply(&bot).unwrap();
+    assert_eq!(frame_rates(&game), vec![2.into()]);
+
+    // Tab drops to login screen and returns to foreground: apply_out_of_game restores 30 FPS,
+    // even if a session reset cleared `options_applied` meanwhile.
+    bot.state.lock().reset_session();
+    bot.state.lock().hidden_tab = false;
+    options::apply_out_of_game(&bot).unwrap();
+    assert_eq!(frame_rates(&game), vec![2.into(), 30.into()]);
+}
+
+#[test]
 fn streamer_mode_is_turu_swfs_module_and_gives_custom_names_back() {
     let game = FakeGame::new();
     let bot = new_bot(&game);
