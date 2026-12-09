@@ -117,26 +117,8 @@ fn log_protocol_memory() {
     let mut info = [0usize; 8];
     // SAFETY: plain out-pointers.
     unsafe {
-        let [
-            elapsed,
-            user,
-            system,
-            rss,
-            peak_rss,
-            commit,
-            peak_commit,
-            faults,
-        ] = &mut info;
-        libmimalloc_sys::mi_process_info(
-            elapsed,
-            user,
-            system,
-            rss,
-            peak_rss,
-            commit,
-            peak_commit,
-            faults,
-        );
+        let [elapsed, user, system, rss, peak_rss, commit, peak_commit, faults] = &mut info;
+        libmimalloc_sys::mi_process_info(elapsed, user, system, rss, peak_rss, commit, peak_commit, faults);
     }
     let [_, _, _, rss, peak_rss, commit, peak_commit, _] = info.map(|bytes| bytes >> 20);
     tracing::info!(
@@ -202,26 +184,8 @@ pub(crate) fn log_memory(player: &mut Player) {
     let mut info = [0usize; 8];
     // SAFETY: plain out-pointers.
     unsafe {
-        let [
-            elapsed,
-            user,
-            system,
-            rss,
-            peak_rss,
-            commit,
-            peak_commit,
-            faults,
-        ] = &mut info;
-        libmimalloc_sys::mi_process_info(
-            elapsed,
-            user,
-            system,
-            rss,
-            peak_rss,
-            commit,
-            peak_commit,
-            faults,
-        );
+        let [elapsed, user, system, rss, peak_rss, commit, peak_commit, faults] = &mut info;
+        libmimalloc_sys::mi_process_info(elapsed, user, system, rss, peak_rss, commit, peak_commit, faults);
     }
     let [_, _, _, rss, peak_rss, commit, peak_commit, _] = info.map(|bytes| bytes >> 20);
     tracing::info!(
@@ -303,8 +267,7 @@ pub(crate) fn build_player(
         },
     )
     .with_http_cache(turu_frontend::game_files::cache());
-    let navigator =
-        crate::capture::CaptureNavigator::new(navigator, Some(turu::bot().capture.clone()));
+    let navigator = crate::capture::CaptureNavigator::new(navigator, Some(turu::bot().capture.clone()));
     let mut builder = PlayerBuilder::new();
     match client {
         Some((ui, notifications)) => {
@@ -354,11 +317,7 @@ pub(crate) fn build_player(
         // 30 FPS, 75% at 2 FPS (updates run for timers and the socket whatever the frame rate).
         locked.set_mouse_in_stage(false);
         crate::player::set_default_fonts(&mut locked);
-        locked.fetch_root_movie(
-            movie_url.to_string(),
-            opt.player.parameters,
-            Box::new(|_| {}),
-        );
+        locked.fetch_root_movie(movie_url.to_string(), opt.player.parameters, Box::new(|_| {}));
     }
     player
 }
