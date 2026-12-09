@@ -1287,3 +1287,223 @@ fn add_items_map_key_itemid_and_bank_toggle_parity() {
     assert_eq!(bank.as_array().unwrap().len(), 1);
     assert_eq!(bank[0]["sName"], "Dragon Runestone");
 }
+
+#[test]
+fn class_points_sync_equipped_item_and_level_up_resets_exp() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": {
+                        "strUsername": "Questwalker",
+                        "intLevel": 1,
+                        "intExp": 0,
+                        "intExpToLevel": 1000,
+                        "strClassName": "Rogue",
+                        "iCP": 0
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "items": [
+                        {"ItemID": 15652, "CharItemID": 9002, "sName": "Rogue", "sType": "Class", "sES": "ar", "bEquip": 1, "iQty": 1, "iStk": 1}
+                    ],
+                    "hitems": [],
+                    "factions": []
+                }
+            }
+        })
+        .to_string(),
+    ));
+
+    // Initial derived CP fields for Rank 1 (0 / 900).
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.objData.iRank".into()])
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCurCP".into()]
+        )
+        .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCPToRank".into()]
+        )
+        .unwrap(),
+        "900"
+    );
+
+    // Gaining XP and CP updates iRank, iCurCP, iCPToRank, and the equipped Class item's iQty.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "addGoldExp",
+                    "intExp": 1250,
+                    "iCP": 1500
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.objData.iRank".into()])
+            .unwrap(),
+        "2"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCurCP".into()]
+        )
+        .unwrap(),
+        "600"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCPToRank".into()]
+        )
+        .unwrap(),
+        "2700"
+    );
+    let inv: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv[0]["iQty"], 1500);
+
+    // levelUp updates intExp from server `xp` when present.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "levelUp",
+                    "xp": 35,
+                    "intLevel": 2,
+                    "intExpToLevel": 2000
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.intExp".into()]
+        )
+        .unwrap(),
+        "35"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.intExpToLevel".into()]
+        )
+        .unwrap(),
+        "2000"
+    );
+
+    // enhanceItemShop sends `ItemIDs` (array) and `EnhPID`; both must update the item.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "enhanceItemShop",
+                    "ItemIDs": [15652],
+                    "EnhID": 3707,
+                    "EnhPID": 9,
+                    "EnhLvl": 10,
+                    "EnhRty": 1,
+                    "EnhDPS": 100,
+                    "EnhRng": 10,
+                    "iCost": 460,
+                    "bSuccess": 1
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let inv_enh: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv_enh[0]["EnhLvl"], 10);
+    assert_eq!(inv_enh[0]["EnhPatternID"], 9);
+    assert_eq!(inv_enh[0]["EnhID"], 3707);
+
+    // Class points cap at 302_500 (Rank 10) with iCurCP = 0, iCPToRank = 0.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 4201,
+                "o": {
+                    "cmd": "addGoldExp",
+                    "iCP": 400_000
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.objData.iRank".into()])
+            .unwrap(),
+        "10"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCurCP".into()]
+        )
+        .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCPToRank".into()]
+        )
+        .unwrap(),
+        "0"
+    );
+    let inv_max: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inv_max[0]["iQty"], 302_500);
+}

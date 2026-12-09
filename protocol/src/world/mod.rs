@@ -887,10 +887,9 @@ impl WorldState {
                         for (k, v) in obj {
                             self.my_obj_data.insert(k.clone(), v.clone());
                         }
-                        if !self.my_obj_data.contains_key("iRank") {
+                        if obj.contains_key("iCP") || !self.my_obj_data.contains_key("iRank") {
                             let cp = val_i64(self.my_obj_data.get("iCP"));
-                            self.my_obj_data
-                                .insert("iRank".into(), json!(inv_cat::rank_from_points(cp)));
+                            self.set_class_points(cp);
                         }
                         self.art_loaded = true;
                         self.connected = true;
@@ -1173,37 +1172,61 @@ impl WorldState {
                     .or_else(|| data.get("bitSuccess"))
                     .is_none_or(|v| val_i64(Some(v)) != 0);
                 if ok {
-                    let target_id = val_i64(data.get("ItemID"));
+                    let mut target_ids: Vec<i64> = data
+                        .get("ItemIDs")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|v| val_i64(Some(v)))
+                                .filter(|&id| id > 0)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let single_id = val_i64(data.get("ItemID"));
+                    if single_id > 0 && !target_ids.contains(&single_id) {
+                        target_ids.push(single_id);
+                    }
                     let enh = data.get("enh").unwrap_or(data);
-                    if target_id > 0
-                        && let Some(item) = self
+                    let mut updated = false;
+                    for target_id in target_ids {
+                        if let Some(item) = self
                             .items
                             .iter_mut()
                             .find(|i| val_i64(i.get("ItemID")) == target_id)
-                        && let Some(obj) = item.as_object_mut()
-                    {
-                        let enh_id = val_i64(enh.get("EnhID").or_else(|| enh.get("ItemID")));
-                        if enh_id > 0 {
-                            obj.insert("EnhID".into(), json!(enh_id));
-                        }
-                        if let Some(lvl) = enh.get("EnhLvl").or_else(|| enh.get("iLvl")) {
-                            obj.insert("EnhLvl".into(), json!(val_i64(Some(lvl))));
-                        }
-                        if let Some(pat) = enh.get("EnhPatternID").or_else(|| enh.get("PatternID"))
+                            && let Some(obj) = item.as_object_mut()
                         {
-                            obj.insert("EnhPatternID".into(), json!(val_i64(Some(pat))));
+                            let enh_id = val_i64(enh.get("EnhID").or_else(|| enh.get("ItemID")));
+                            if enh_id > 0 {
+                                obj.insert("EnhID".into(), json!(enh_id));
+                            }
+                            if let Some(lvl) = enh.get("EnhLvl").or_else(|| enh.get("iLvl")) {
+                                obj.insert("EnhLvl".into(), json!(val_i64(Some(lvl))));
+                            }
+                            if let Some(pat) = enh
+                                .get("EnhPatternID")
+                                .or_else(|| enh.get("EnhPID"))
+                                .or_else(|| enh.get("PatternID"))
+                            {
+                                obj.insert("EnhPatternID".into(), json!(val_i64(Some(pat))));
+                            }
+                            if let Some(dps) = enh.get("EnhDPS").or_else(|| enh.get("iDPS")) {
+                                obj.insert("EnhDPS".into(), json!(val_i64(Some(dps))));
+                            }
+                            if let Some(rty) = enh.get("EnhRty").or_else(|| enh.get("iRty")) {
+                                obj.insert("EnhRty".into(), json!(val_i64(Some(rty))));
+                            }
+                            if let Some(rng) = enh.get("EnhRng") {
+                                obj.insert("EnhRng".into(), json!(val_i64(Some(rng))));
+                            }
+                            let proc_id = val_i64(enh.get("ProcID"));
+                            obj.insert("ProcID".into(), json!(proc_id));
+                            if let Some(meta) = enh.get("sMeta").and_then(Value::as_str) {
+                                obj.insert("sMeta".into(), Value::String(meta.to_owned()));
+                            }
+                            updated = true;
                         }
-                        if let Some(dps) = enh.get("EnhDPS").or_else(|| enh.get("iDPS")) {
-                            obj.insert("EnhDPS".into(), json!(val_i64(Some(dps))));
-                        }
-                        if let Some(rty) = enh.get("EnhRty").or_else(|| enh.get("iRty")) {
-                            obj.insert("EnhRty".into(), json!(val_i64(Some(rty))));
-                        }
-                        let proc_id = val_i64(enh.get("ProcID"));
-                        obj.insert("ProcID".into(), json!(proc_id));
-                        if let Some(meta) = enh.get("sMeta").and_then(Value::as_str) {
-                            obj.insert("sMeta".into(), Value::String(meta.to_owned()));
-                        }
+                    }
+                    if updated {
                         self.rev_items += 1;
                     }
                     let cost = val_i64(data.get("iCost"));
@@ -1451,10 +1474,7 @@ impl WorldState {
                             .insert("strClassName".into(), Value::String(name.to_owned()));
                     }
                     if let Some(cp) = data.get("iCP") {
-                        let cp_val = val_i64(Some(cp));
-                        self.my_obj_data.insert("iCP".into(), json!(cp_val));
-                        self.my_obj_data
-                            .insert("iRank".into(), json!(inv_cat::rank_from_points(cp_val)));
+                        self.set_class_points(val_i64(Some(cp)));
                     }
                     self.rev_items += 1;
                 }
@@ -1473,10 +1493,7 @@ impl WorldState {
                 if let Some(cp) = data.get("iCP") {
                     let add = val_i64(Some(cp));
                     let cur = val_i64(self.my_obj_data.get("iCP"));
-                    let next = cur + add;
-                    self.my_obj_data.insert("iCP".into(), json!(next));
-                    self.my_obj_data
-                        .insert("iRank".into(), json!(inv_cat::rank_from_points(next)));
+                    self.set_class_points(cur + add);
                     self.rev_items += 1;
                 }
                 let fid = val_i64(data.get("FactionID"));
@@ -1497,6 +1514,10 @@ impl WorldState {
             Some("levelUp") => {
                 if let Some(lvl) = data.get("intLevel") {
                     self.my_obj_data.insert("intLevel".into(), lvl.clone());
+                }
+                if let Some(xp) = data.get("xp") {
+                    self.my_obj_data
+                        .insert("intExp".into(), json!(val_i64(Some(xp))));
                 }
                 if let Some(req) = data.get("intExpToLevel") {
                     self.my_obj_data.insert("intExpToLevel".into(), req.clone());
@@ -1892,6 +1913,43 @@ impl WorldState {
             target_vec.push(inserted);
         }
         self.refresh_quest_statuses();
+    }
+
+    fn set_class_points(&mut self, cp: i64) {
+        let thresholds = inv_cat::rank_thresholds();
+        let max_cp = thresholds[thresholds.len() - 1];
+        let clamped = cp.clamp(0, max_cp);
+        let rank = inv_cat::rank_from_points(clamped);
+        let idx = (rank.clamp(1, 10) - 1) as usize;
+        let cur_cp = clamped - thresholds[idx];
+        let cp_to_rank = if rank < 10 {
+            thresholds[idx + 1] - thresholds[idx]
+        } else {
+            0
+        };
+        self.my_obj_data.insert("iCP".into(), json!(clamped));
+        self.my_obj_data.insert("iRank".into(), json!(rank));
+        self.my_obj_data.insert("iCurCP".into(), json!(cur_cp));
+        self.my_obj_data
+            .insert("iCPToRank".into(), json!(cp_to_rank));
+
+        // Keep the equipped Class inventory item's `iQty` synchronized with cumulative CP so
+        // scripts checking non-equipped class ranks via inventory items see earned rank-ups.
+        let class_name = val_str(self.my_obj_data.get("strClassName")).to_owned();
+        let equipped = self
+            .items
+            .iter_mut()
+            .find(|it| inv_cat::is_class(it) && val_i64(it.get("bEquip")) == 1);
+        let target = match equipped {
+            Some(item) => Some(item),
+            None if !class_name.is_empty() => self.items.iter_mut().find(|it| {
+                inv_cat::is_class(it) && val_str(it.get("sName")).eq_ignore_ascii_case(&class_name)
+            }),
+            None => None,
+        };
+        if let Some(obj) = target.and_then(Value::as_object_mut) {
+            obj.insert("iQty".into(), json!(clamped));
+        }
     }
 
     fn apply_turnin_deductions(&mut self, csv: &str) {
