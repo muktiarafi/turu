@@ -815,6 +815,19 @@ impl PacketSink for Arc<LiveDriver> {
 
     fn on_connect_server(&self, server: Value) {
         let generation = self.inner.disconnect_current_async();
+        {
+            let mut w = self.inner.world.write();
+            // Reset per-session world state before opening a fresh TCP session so `moveToArea`
+            // always runs the initial bootstrap (`retrieveInventory`) even when relogin replaces
+            // an active socket without waiting for its disconnect event.
+            if w.inv_loaded || w.connected {
+                let saved_detail_vis = w.conn_detail_visible;
+                let saved_detail_text = w.conn_detail_text.clone();
+                let _ = w.on_disconnected("");
+                w.conn_detail_visible = saved_detail_vis;
+                w.conn_detail_text = saved_detail_text;
+            }
+        }
         let inner = Arc::clone(&self.inner);
         self.inner.rt_handle.spawn(async move {
             let host = inv_cat::val_str(server.get("sIP")).to_owned();

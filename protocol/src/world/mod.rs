@@ -1901,7 +1901,15 @@ impl WorldState {
             && let Some(obj) = existing.as_object_mut()
         {
             let held = val_i64(obj.get("iQty"));
-            let next = inv_cat::stack_after_grant(held, grant, now_qty, cap);
+            // Non-temp `addItems` carries the server's authoritative `iQtyNow`; two drops in
+            // the same server tick can both report the same `iQtyNow` (e.g. 9) when only one
+            // persisted, so overriding it with `held + grant` desyncs inventory and triggers
+            // `Missing Turn In Item` loops. Keep the lagging-`iQtyNow` heuristic for temp items.
+            let next = if is_temp {
+                inv_cat::stack_after_grant(held, grant, now_qty, cap)
+            } else {
+                now_qty.unwrap_or(held + grant)
+            };
             obj.insert("iQty".into(), json!(next));
         } else {
             let mut inserted = item.clone();
