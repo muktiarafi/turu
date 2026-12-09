@@ -1,6 +1,6 @@
-# The headless image builds, and turu-mcp in it answers through Turu's control API
-# (docker/mcp-smoke-test.sh). A whole Turu build: run when the image's own files change, and by
-# hand, not on every pull request.
+# The headless images build (without pushing), and turu-mcp in them answers through Turu's control
+# API (docker/mcp-smoke-test.sh). The slim protocol image runs on pull requests touching Docker or
+# its crates; the full Ruffle image runs on main pushes and manual dispatch.
 name: Docker
 
 on:
@@ -8,9 +8,22 @@ on:
     branches: [main]
     paths:
       - Dockerfile
+      - .dockerignore
       - Cargo.toml
       - Cargo.lock
       - docker/**
+      - protocol/**
+      - mcp/**
+      - api_types/**
+      - .github/workflows/docker.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - docker/**
+      - protocol/**
       - mcp/**
       - api_types/**
       - .github/workflows/docker.yml
@@ -20,8 +33,37 @@ permissions:
   contents: read
 
 jobs:
+  slim:
+    name: Slim protocol image and turu-mcp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # Cargo's root [patch.crates-io] references ruffle/patches/* even for protocol-only builds.
+      - run: git submodule update --init --depth 1 ruffle
+
+      - uses: docker/setup-buildx-action@v3
+
+      # `release` builds faster than the packages' `dist`; what's checked is that they run.
+      - name: Build slim image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: protocol
+          build-args: PROFILE=release
+          tags: turu-headless
+          push: false
+          load: true
+          cache-from: type=gha,scope=docker-protocol
+          cache-to: type=gha,mode=max,scope=docker-protocol
+
+      - name: Ask turu-mcp in slim image
+        run: docker/mcp-smoke-test.sh docker turu-headless
+
   smoke:
-    name: Image and turu-mcp
+    name: Ruffle image and turu-mcp
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -30,9 +72,19 @@ jobs:
       # ruffle/ (ruffle-aqw) holds the Flash player's crates; the image needs no other submodule.
       - run: git submodule update --init --depth 1 ruffle
 
-      # `release` builds faster than the packages' `dist`; what's checked is that they run.
-      - name: Build the image
-        run: docker build --build-arg PROFILE=release -t turu .
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Ask turu-mcp in it
+      # `release` builds faster than the packages' `dist`; what's checked is that they run.
+      - name: Build Ruffle image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-args: PROFILE=release
+          tags: turu
+          push: false
+          load: true
+          cache-from: type=gha,scope=docker-ruffle
+          cache-to: type=gha,mode=max,scope=docker-ruffle
+
+      - name: Ask turu-mcp in Ruffle image
         run: docker/mcp-smoke-test.sh docker turu
