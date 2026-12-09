@@ -462,3 +462,171 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
     bot.set_host(None);
     drop(host);
 }
+
+#[test]
+fn reset_connection_invalidates_inflight_login_and_disconnects_session() {
+    use std::sync::mpsc;
+
+    // 1. Local HTTP auth server that holds the first login request until released, then replies 503.
+    let http_listener = TcpListener::bind("127.0.0.1:0").expect("bind fake auth");
+    let http_addr = http_listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (responded_tx, responded_rx) = mpsc::channel();
+    let http_thread = thread::spawn(move || {
+        // First request: hold until test calls resetConnectionState, then return HTTP 503.
+        let (mut s1, _) = http_listener.accept().expect("accept auth #1");
+        s1.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let mut req_buf = [0u8; 2048];
+        let _ = s1.read(&mut req_buf);
+        let _ = accepted_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        let _ = s1.write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\nUnavailable",
+        );
+        let _ = s1.flush();
+        drop(s1);
+        let _ = responded_tx.send(());
+
+        // Second request: succeed immediately with a valid login JSON response.
+        let (mut s2, _) = http_listener.accept().expect("accept auth #2");
+        s2.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let _ = s2.read(&mut req_buf);
+        let body = r#"{"login":{"bSuccess":1,"sToken":"tok_retry","unm":"Questwalker","userid":1},"servers":[{"sName":"Twig","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":10,"iMax":1000}]}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = s2.write_all(resp.as_bytes());
+        let _ = s2.flush();
+    });
+
+    // 2. Local TCP server to verify `resetConnectionState` closes an active session socket.
+    let sfs_listener = TcpListener::bind("127.0.0.1:0").expect("bind fake sfs");
+    let sfs_addr = sfs_listener.local_addr().unwrap();
+    let (sfs_connected_tx, sfs_connected_rx) = mpsc::channel();
+    let (sfs_eof_tx, sfs_eof_rx) = mpsc::channel();
+    let sfs_thread = thread::spawn(move || {
+        let (mut sock, _) = sfs_listener.accept().expect("accept sfs");
+        sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        let mut frame_buf = Vec::new();
+        let _ = read_frame(&mut sock, &mut frame_buf); // verChk
+        send_frame(
+            &mut sock,
+            "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
+        );
+        let _ = read_frame(&mut sock, &mut frame_buf); // login
+        send_frame(&mut sock, "%xt%loginResponse%-1%true%1%Questwalker%");
+        let _ = sfs_connected_tx.send(());
+        // Wait until the client closes the socket on `resetConnectionState`.
+        let mut buf = [0u8; 256];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match sock.read(&mut buf) {
+                Ok(0) => {
+                    let _ = sfs_eof_tx.send(true);
+                    return;
+                }
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = sfs_eof_tx.send(false);
+    });
+
+    let cfg = LiveConfig {
+        auth_base_url: format!("http://{http_addr}"),
+        maps_base_url: "http://127.0.0.1:1".into(),
+        swf_fetcher: Arc::new(|_| Err("unused".into())),
+        map_hooks: MapHookTable::default(),
+        data_dir: None,
+        vparam_override: Some("5.33".into()),
+        first_join_delay: Duration::from_millis(20),
+    };
+    let bot = Bot::new();
+    let host =
+        ProtocolHost::live_with_config(bot.clone(), cfg, Arc::new(SystemClock)).expect("live host");
+    bot.set_host(Some(host.clone()));
+
+    // Start login #1; wait until the fake HTTP server has received it.
+    host.call(
+        "callGameFunction",
+        vec![
+            FlashArg::String("login".into()),
+            FlashArg::String("Questwalker".into()),
+            FlashArg::String("secret".into()),
+        ],
+    )
+    .unwrap();
+    accepted_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("fake auth should receive login #1");
+
+    // Simulate `wait_for_server_list` timing out and calling `resetConnectionState`.
+    host.call("resetConnectionState", vec![]).unwrap();
+
+    // Release login #1's late 503 response and give the client task time to observe it.
+    let _ = release_tx.send(());
+    responded_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("fake auth should finish login #1");
+    thread::sleep(Duration::from_millis(150));
+    assert!(
+        host.world().read().active_modal_message.is_empty(),
+        "late 503 after resetConnectionState must not write active_modal_message"
+    );
+
+    // Seed a stale modal and verify starting login #2 immediately clears it and succeeds.
+    host.world().write().active_modal_message = "stale error".into();
+    host.call(
+        "callGameFunction",
+        vec![
+            FlashArg::String("login".into()),
+            FlashArg::String("Questwalker".into()),
+            FlashArg::String("secret".into()),
+        ],
+    )
+    .unwrap();
+    assert!(
+        host.world().read().active_modal_message.is_empty(),
+        "on_login_requested must immediately clear stale active_modal_message"
+    );
+    let wait_servers = Instant::now();
+    while host.world().read().servers.is_empty() && wait_servers.elapsed() < Duration::from_secs(3)
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(host.world().read().servers.len(), 1);
+
+    // Connect to the fake SmartFox server, then verify `resetConnectionState` closes the TCP socket.
+    host.world().write().set_login(
+        "Questwalker",
+        "secret",
+        json!({ "unm": "Questwalker", "sToken": "tok_retry" }),
+        vec![
+            json!({ "sName": "Twig", "sIP": sfs_addr.ip().to_string(), "iPort": sfs_addr.port() }),
+        ],
+    );
+    assert_eq!(
+        host.call("clickServer", vec![FlashArg::String("Twig".into())])
+            .unwrap(),
+        "true"
+    );
+    sfs_connected_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("fake sfs should complete loginResponse");
+
+    host.call("resetConnectionState", vec![]).unwrap();
+    let got_eof = sfs_eof_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("fake sfs should observe socket result");
+    assert!(
+        got_eof,
+        "resetConnectionState must disconnect the active TCP session"
+    );
+
+    http_thread.join().expect("http thread finished");
+    sfs_thread.join().expect("sfs thread finished");
+    bot.set_host(None);
+    drop(host);
+}

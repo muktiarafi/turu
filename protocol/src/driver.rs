@@ -779,6 +779,7 @@ impl PacketSink for Arc<LiveDriver> {
             // racing ahead and connecting with an expired or soon-to-be-superseded `sToken`.
             w.servers.clear();
             w.obj_login = Value::Null;
+            w.active_modal_message.clear();
             w.conn_detail_visible = true;
             w.conn_detail_text = "Authenticating Account Info...".into();
             w.bump_all_revs();
@@ -797,12 +798,21 @@ impl PacketSink for Arc<LiveDriver> {
                         .filter_map(|s| serde_json::to_value(s).ok())
                         .collect();
                     let mut w = inner.world.write();
+                    // Re-check under the write lock so `on_reset_connection`,
+                    // `on_logout_requested`, or a newer `on_login_requested` cannot race between
+                    // the pre-lock check above and mutating `WorldState`.
+                    if inner.login_gen.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
                     w.set_login(&info.username, &password, info.raw_login, servers);
                     w.bump_all_revs();
                 }
                 Err(err) => {
                     tracing::warn!("protocol: HTTP login failed: {err}");
                     let mut w = inner.world.write();
+                    if inner.login_gen.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
                     w.conn_detail_visible = true;
                     w.conn_detail_text = err.to_string();
                     w.active_modal_message = err.to_string();
@@ -979,9 +989,18 @@ impl PacketSink for Arc<LiveDriver> {
     }
 
     fn on_logout_requested(&self) {
+        self.inner.login_gen.fetch_add(1, Ordering::SeqCst);
         self.inner.disconnect_current_sync();
         let events = self.inner.world.write().on_disconnected("");
         self.inner.emit_flash_events(&events);
+    }
+
+    fn on_reset_connection(&self) {
+        // Invalidate any still-in-flight HTTP login from a timed-out attempt so its late error
+        // cannot write `active_modal_message` and poison the next retry, and tear down any active
+        // or in-flight TCP session (matching Flash's `Servers.as` `resetConnectionState`).
+        self.inner.login_gen.fetch_add(1, Ordering::SeqCst);
+        self.inner.disconnect_current_async();
     }
 
     fn wait_for_map_meta(&self, file_name: &str, timeout: Duration) {

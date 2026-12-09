@@ -13,6 +13,11 @@ pub const DEFAULT_BASE_URL: &str = "https://game.aq.com";
 const REFERER: &str = "https://game.aq.com/game/gamefiles/";
 const REQUESTED_WITH: &str = "ShockwaveFlash/32.0.0.371";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Shorter than `bot::api::servers::wait_for_server_list`'s default 15 s timeout so a stalled
+/// login HTTP request usually fails inside the current attempt; lower user-configured
+/// `login_timeout` values are additionally protected by `login_gen` invalidation in
+/// `LiveDriver::on_reset_connection`.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(12);
 const SWF_TIMEOUT: Duration = Duration::from_secs(60);
 /// Hard cap on downloaded `Game*.swf` size (32 MiB).
 const MAX_SWF_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
@@ -85,6 +90,7 @@ pub async fn login(
         .post(&url)
         .header("Referer", REFERER)
         .header("X-Requested-With", REQUESTED_WITH)
+        .timeout(LOGIN_TIMEOUT)
         .form(&[("user", username), ("pass", password), ("option", "1")])
         .send()
         .await?;

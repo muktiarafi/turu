@@ -107,6 +107,7 @@ pub trait PacketSink: Send + Sync {
     fn on_login_requested(&self, _username: String, _password: String) {}
     fn on_connect_server(&self, _server: Value) {}
     fn on_logout_requested(&self) {}
+    fn on_reset_connection(&self) {}
     fn on_start(&self) {}
     fn on_load_client(&self) {}
     fn wait_for_map_meta(&self, _file_name: &str, _timeout: Duration) {}
@@ -1136,6 +1137,7 @@ impl FlashHost for ProtocolHost {
                 "null".into()
             }
             "resetConnectionState" => {
+                self.sink.on_reset_connection();
                 let mut w = self.world.write();
                 w.connected = false;
                 w.conn_detail_visible = false;
