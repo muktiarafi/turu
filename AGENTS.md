@@ -16,8 +16,10 @@ branches, setup, testing, pitfalls), `docs/ANDROID_PROPOSAL.md` (plan) and `docs
 windows on Android (Compose pages over view models, branch `native-ui`): `docs/NATIVE_UI_PROPOSAL.md`,
 "L4 and L5b so far" and its "Handover".
 The MCP server that lets an AI agent play AQW through Turu: `docs/AQW_MCP_HANDOVER.md` (start
-here: state, next milestone, how the work and its Gemini review loop are done, traps), and
+here: state, next milestone, how the work is done, traps), and
 `docs/AQW_MCP_PROPOSAL.md` (design, milestones M0 to M7, measurements, review log).
+Running an independent multi-round review loop on a milestone or proposal: `docs/REVIEW_LOOP.md`
+(also the `review-loop` skill).
 The Flashless wire-protocol headless host (`protocol/`, `turu-headless`):
 `docs/PROTOCOL_HOST_PROPOSAL.md`.
 Turu Mas, the Android app on Adobe AIR: `docs/TURU_MAS.md` (build, release,

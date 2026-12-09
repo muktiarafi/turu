@@ -349,50 +349,12 @@ How the pieces fit:
 
 - **Branches.** One per milestone from `main` (`mcp-m3a`, ...). The owner merged M1a, M1b and M2
   by fast-forward to `main`. Commit only when asked; push only when asked.
-- **Review loop with Gemini.** After each milestone builds, Gemini 4 Neon (High) reviews it
-  through `agy` until it says `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4, M4 6, M5 7, M6 3 plus a short final one, M7 2 plus a short final one). Check every
-  finding in the code before acting on it; reject the wrong ones with the evidence, and tell it
-  so in the next round (M2 handed it `answersN.md` beside the diff and its last review).
-  - **The command.** `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --add-dir <scratch
-    folder with the diff and the last review> --print-timeout 1500s`.
-  - **The prompt.** Name the files it may read (never the repository root's logs or txt files),
-    say "edit nothing, run no shell commands", ask for ranked findings with file:line and a last
-    line `VERDICT: CLEAN` or `VERDICT: CHANGES`.
-  - **The diff.** Hand it as a file. List the paths explicitly, since the owner's own work may
-    be uncommitted in the same tree. `git diff` leaves out new files: `git add -N` your own new
-    paths first, and `git reset -q -- <paths>` afterwards.
-  - **After a clean verdict**, edits still go to a short round on just them.
-  - **What to expect of it (M3b to M5).** Its findings are nearly always right, and each comes
-    with file:line and a failure scenario that makes it quick to check. It re-checks each earlier
-    fix and reviews the tests too (tests that pass without the fix, `all()` over an empty list).
-    Its costs:
-    - It finds a class of problem a few at a time over many rounds (M5's hostile-page costs took
-      rounds 3 to 6), at about 10 minutes a round.
-    - It labels hardening as BUG.
-    - It assumes the worst threat model unless told one.
-    - Its suggested code is a starting point.
-  - **To get the same results in fewer rounds:**
-    - **State the threat model in the prompt** (e.g. "wiki text is hostile; parsing must stay
-      O(n) and every string bounded while the lock is held"; "the agent may be talked into a
-      bad call, it doesn't go around the engine").
-    - **Ask for whole classes in one pass:** every unbounded string, every quadratic scan,
-      every lock held across I/O, every path a user's input reaches, not just the first one
-      seen.
-    - **Ask for severity by real impact:** BUG for what a user or agent would hit, RISK for
-      hardening against a hostile input, NIT for the rest.
-    - **Cap the loop at about three rounds plus a short final one,** going further only while
-      a round finds a real BUG; leave RISK and NIT items that are out of the threat model for
-      the owner, and say so.
-  - **Read access.** Since M6 headless `agy` denies `read_file` too: pass `--settings <file>`
-    with `{"permissions":{"allow":["read_file(<repo>/**)","read_file(<scratch>/**)",
-    "list_dir(<repo>/**)","grep_search(<repo>/**)"]}}` (read-only tools only; not
-    `--dangerously-skip-permissions`).
-  - **Hidden folders.** `agy`'s read grants don't match inside `~/.cargo` (a dot folder):
-    copy what it must read (rmcp's source) into the review folder and name that.
-  - **Traps.** `agy -p` can return before its conversation finishes writing: wait until `agy
-    conversations list` shows it idle (its title is "(untitled)" while active). Headless `agy`
-    denies shell commands, file reads outside its workspace (add them with `--add-dir`) and MCP
-    tools (allow one session's with `--settings '{"permissions":{"allow":["mcp(<server>/*)"]}}'`).
+- **Review loop.** Extracted to `docs/REVIEW_LOOP.md` (and the `review-loop` skill in
+  `.agents/skills/review-loop/SKILL.md`), generalized for any reviewer model/CLI. Here each
+  milestone was reviewed until `VERDICT: CLEAN` (M1a took 3 rounds, M1b 7, M2 4, M3a 5, M3b 4,
+  M4 6, M5 7, M6 3 plus a short final one, M7 2 plus a short final one, M8 3). Note for MCP
+  testing with headless `agy`: it denies MCP tools unless allowed for that session with
+  `--settings '{"permissions":{"allow":["mcp(<server>/*)"]}}'`.
 - **Measuring Claude Code.** Run `claude -p` with `env -i HOME="$HOME" PATH="$PATH" USER="$USER"`,
   so the desktop session's variables don't leak in. It uses `~/.claude`'s login, which the owner
   confirmed is their personal account; check `claude auth status` first, and don't use another.
