@@ -288,8 +288,8 @@ pub fn entries() -> Vec<Entry> {
 }
 
 /// Tab Limit's description, and what it says instead while above [`TAB_LIMIT_SAFE`].
-const TAB_LIMIT_ABOUT: &str = "How many tabs (game clients) can be open at once. Ruffle tabs take 200-400 MB each (Protocol tabs use much less): on a phone with less memory, Android may stop Turu with more Ruffle tabs open";
-const TAB_LIMIT_ABOVE_SAFE: &str = "More than 4 tabs: when the phone runs short of memory, Android closes some, and each comes back to log in and start its script again. Ruffle tabs take 200-400 MB each (Protocol tabs use much less). Lower it if tabs keep restarting";
+const TAB_LIMIT_ABOUT: &str = "How many tabs (game clients) can be open at once. Ruffle tabs take 200-400 MB each (Headless Lite tabs use much less): on a phone with less memory, Android may stop Turu with more Ruffle tabs open";
+const TAB_LIMIT_ABOVE_SAFE: &str = "More than 4 tabs: when the phone runs short of memory, Android closes some, and each comes back to log in and start its script again. Ruffle tabs take 200-400 MB each (Headless Lite tabs use much less). Lower it if tabs keep restarting";
 /// The Tab Limit most phones hold (its default): above it, the description warns, and Android's
 /// Options asks first (`AppOptionsPage.kt`).
 pub const TAB_LIMIT_SAFE: i32 = 4;

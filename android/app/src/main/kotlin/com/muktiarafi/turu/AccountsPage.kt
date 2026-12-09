@@ -662,7 +662,7 @@ private fun LaunchRow(list: AccountList, open: () -> Unit) {
                 append(list.server.ifEmpty { "any server" })
                 when (list.mode) {
                     SlotMode.HEADLESS -> append(" · Headless")
-                    SlotMode.PROTOCOL -> append(" · Protocol")
+                    SlotMode.PROTOCOL -> append(" · Headless Lite")
                     SlotMode.NORMAL -> {}
                 }
                 if (script != null) append(if (list.autoStart) " · runs " else " · loads ").append(script)
@@ -758,8 +758,8 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 value = list.mode.name,
                 options = listOf(
                     SlotMode.NORMAL.name to "Normal",
-                    SlotMode.HEADLESS.name to "Headless (Ruffle)",
-                    SlotMode.PROTOCOL.name to "Protocol (Flashless)",
+                    SlotMode.HEADLESS.name to "Headless",
+                    SlotMode.PROTOCOL.name to "Headless Lite",
                 ),
                 loading = false,
             ) { picked ->
@@ -768,9 +768,9 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
             }
             Text(
                 when (list.mode) {
-                    SlotMode.NORMAL -> "Runs the game in Ruffle with the viewport shown."
-                    SlotMode.HEADLESS -> "Suspends the Ruffle viewport to save battery and heat. You can show the game again any time."
-                    SlotMode.PROTOCOL -> "Runs Flashless on the wire protocol with minimal RAM and battery. Requires a saved password."
+                    SlotMode.NORMAL -> "Shows the game screen as usual."
+                    SlotMode.HEADLESS -> "Hides the game to save GPU; tap Show game anytime."
+                    SlotMode.PROTOCOL -> "Runs without Flash for lowest RAM and battery; no game view. Requires a saved password."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,

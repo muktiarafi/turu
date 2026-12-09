@@ -764,11 +764,10 @@ impl AccountsWindow {
             .unwrap_or("Any server");
         let mode = if crate::host::host().launches_processes() {
             if list.mode == LaunchMode::Headless {
-                let backend = match list.headless_backend {
-                    HeadlessBackend::Ruffle => "Ruffle",
-                    HeadlessBackend::Protocol => "Protocol",
-                };
-                format!("{} ({backend})", list.mode.label())
+                match list.headless_backend {
+                    HeadlessBackend::Ruffle => "Headless".to_owned(),
+                    HeadlessBackend::Protocol => "Headless Lite".to_owned(),
+                }
             } else {
                 list.mode.label().to_owned()
             }
@@ -862,8 +861,8 @@ impl AccountsWindow {
                     })
                     .response
                     .on_hover_text(
-                        "Ruffle suspends the Flash viewport and lets you show the game again; \
-                         Protocol runs Flashless with the lowest CPU/RAM and requires a saved password",
+                        "Standard (Ruffle) hides the game to save GPU and lets you show the game again; \
+                         Lite (No Flash) runs without Flash for lowest RAM/CPU and requires a saved password",
                     );
                 if self.list.headless_backend != before {
                     self.save();
@@ -1314,7 +1313,7 @@ fn open_tabs(launches: Vec<Launch>, status: &Mutex<Status>, states: &Mutex<Launc
         };
         let logs_in = startup.logs_in();
         if startup.headless && startup.headless_backend == HeadlessBackend::Protocol && !logs_in {
-            let failed = "Protocol needs a saved password".to_owned();
+            let failed = "Headless Lite needs a saved password".to_owned();
             let text = format!("{}: {failed}", shown_launch(&launch.username));
             lock(states).set(&launch.username, Launched::Failed(failed));
             set_error(status, text);

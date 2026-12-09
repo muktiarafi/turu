@@ -157,7 +157,7 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
     match ask {
         Ask::Start { username } => {
             if slot_mode(&list) == SlotMode::Protocol && !has_password(&username) {
-                return AccountsAnswer::failed("Protocol needs a saved password");
+                return AccountsAnswer::failed("Headless Lite needs a saved password");
             }
             let args = start_args(&list, username);
             AccountsAnswer {
@@ -179,15 +179,15 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
                 }
             }
             if ready.is_empty() && skipped > 0 {
-                return AccountsAnswer::failed("Protocol needs a saved password");
+                return AccountsAnswer::failed("Headless Lite needs a saved password");
             }
             let all: Vec<Vec<String>> = ready.into_iter().map(|u| start_args(&list, u)).collect();
             let error = (skipped > 0).then(|| {
                 if skipped == 1 {
-                    "Skipped 1 account without a saved password (Protocol needs one)".to_owned()
+                    "Skipped 1 account without a saved password (Headless Lite needs one)".to_owned()
                 } else {
                     format!(
-                        "Skipped {skipped} accounts without a saved password (Protocol needs one)"
+                        "Skipped {skipped} accounts without a saved password (Headless Lite needs one)"
                     )
                 }
             });

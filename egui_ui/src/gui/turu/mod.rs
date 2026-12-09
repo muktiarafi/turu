@@ -701,7 +701,7 @@ fn headless_status() -> HeadlessStatus {
     let label = crate::turu::tab_label(&bot);
     let title = if label.is_empty() {
         if protocol {
-            "Protocol (Flashless)".to_owned()
+            "Headless Lite".to_owned()
         } else {
             "Headless Mode".to_owned()
         }
@@ -806,11 +806,11 @@ fn headless_status() -> HeadlessStatus {
         protocol,
         title,
         backend_pill: if protocol {
-            "Protocol · Flashless"
+            "Headless · Lite"
         } else {
-            "Headless · Ruffle"
+            "Headless · Standard"
         },
-        backend_pill_compact: if protocol { "Protocol" } else { "Headless" },
+        backend_pill_compact: if protocol { "Lite" } else { "Headless" },
         status_text,
         status_color,
         detail,

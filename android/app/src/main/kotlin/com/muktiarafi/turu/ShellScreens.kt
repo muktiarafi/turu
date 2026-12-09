@@ -414,7 +414,7 @@ private fun HeadlessCover(
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = tab.label.ifEmpty { if (protocol) "Protocol (Flashless)" else "Headless Mode" },
+                text = tab.label.ifEmpty { if (protocol) "Headless Lite" else "Headless Mode" },
                 style = MaterialTheme.typography.titleMedium,
                 color = Turu.Text,
                 textAlign = TextAlign.Center,
@@ -451,7 +451,7 @@ private fun HeadlessCover(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = if (protocol) "Protocol · Flashless" else "Headless · Ruffle",
+                    text = if (protocol) "Headless · Lite" else "Headless · Standard",
                     style = MaterialTheme.typography.labelMedium,
                     color = Turu.Muted,
                 )

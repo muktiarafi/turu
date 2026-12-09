@@ -432,7 +432,7 @@ fun PageBar(
 private fun statusLine(tab: ShellTab): String {
     val where = tab.map?.let { " · $it" }.orEmpty()
     val mode = when {
-        tab.mode == SlotMode.PROTOCOL -> " · Protocol"
+        tab.mode == SlotMode.PROTOCOL -> " · Lite"
         tab.mode == SlotMode.HEADLESS && tab.headlessMode -> " · Headless"
         else -> ""
     }
