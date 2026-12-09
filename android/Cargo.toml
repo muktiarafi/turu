@@ -15,6 +15,7 @@ workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 turu_bot = { path = "../bot", default-features = false }
+turu_protocol = { path = "../protocol", default-features = false }
 turu_frontend = { path = "../frontend" }
 # The bot windows in egui, drawn over the game.
 turu_egui = { path = "../egui_ui" }

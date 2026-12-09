@@ -54,8 +54,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +79,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.muktiarafi.turu.models.SlotMode
+
+/** Whether the active tab runs the Flashless Protocol backend (no egui / Flash Full window). */
+val LocalProtocolTab = compositionLocalOf { false }
 
 /** What the panel's screens ask of the shell. */
 class TabActions(
@@ -255,6 +261,7 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
     var last by remember { mutableStateOf(state.page) }
     SideEffect { if (state.open) last = state.page }
     val page = if (state.open) state.page else last
+    CompositionLocalProvider(LocalProtocolTab provides (state.tabs.active?.mode == SlotMode.PROTOCOL)) {
     Box(Modifier.fillMaxSize()) {
         // The scrim: the game stays in view, dimmed; a tap closes the panel.
         AnimatedVisibility(
@@ -357,6 +364,7 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
             }
         }
     }
+    }
 }
 
 /**
@@ -364,21 +372,25 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
  * (`adds`, said under it), opened in its picture with the panel out of the way.
  */
 @Composable
-fun FullWindowMenu(adds: String, open: () -> Unit, more: @Composable (close: () -> Unit) -> Unit = {}) {
+fun FullWindowMenu(adds: String, open: () -> Unit, more: (@Composable (close: () -> Unit) -> Unit)? = null) {
+    val protocol = LocalProtocolTab.current
+    if (protocol && more == null) return
     var shown by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { shown = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Turu.Muted) }
         androidx.compose.material3.DropdownMenu(expanded = shown, onDismissRequest = { shown = false }, containerColor = Turu.Card) {
-            more { shown = false }
-            androidx.compose.material3.DropdownMenuItem(
-                text = {
-                    Column {
-                        Text("Full window")
-                        Text(adds, style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
-                    }
-                },
-                onClick = { shown = false; open() },
-            )
+            more?.invoke { shown = false }
+            if (!protocol) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("Full window")
+                            Text(adds, style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                        }
+                    },
+                    onClick = { shown = false; open() },
+                )
+            }
         }
     }
 }
@@ -419,16 +431,26 @@ fun PageBar(
 /** The status line under a tab's name: what it's doing, where, or why it isn't. */
 private fun statusLine(tab: ShellTab): String {
     val where = tab.map?.let { " · $it" }.orEmpty()
-    return when {
+    val mode = when {
+        tab.mode == SlotMode.PROTOCOL -> " · Protocol"
+        tab.mode == SlotMode.HEADLESS && tab.headlessMode -> " · Headless"
+        else -> ""
+    }
+    val base = when {
         tab.down != null -> "Starting…"
         tab.held != null -> "Closed for memory"
         tab.waits != null -> "Waiting for you: ${tab.waits}"
         tab.dropped -> "Disconnected"
         tab.game == "relogging" -> "Logging back in…"
-        tab.game == "logged_out" -> if (tab.account) "Not logged in" else "At the login screen"
+        tab.game == "logged_out" -> when {
+            tab.mode == SlotMode.PROTOCOL -> "Logged out"
+            tab.account -> "Not logged in"
+            else -> "At the login screen"
+        }
         tab.busy -> (tab.script?.let { "Running $it" } ?: "Auto running") + where
         else -> tab.map?.let { "Idle in $it" } ?: "Idle"
     }
+    return base + mode
 }
 
 /** The colour of a tab's state: its dot, and its status line where it needs you. */

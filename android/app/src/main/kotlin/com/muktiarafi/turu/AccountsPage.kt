@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import com.muktiarafi.turu.models.SlotMode
 
 /**
  * An account's row: avatar, its name, the username muted, up to two group or tag chips, and at
@@ -659,6 +660,11 @@ private fun LaunchRow(list: AccountList, open: () -> Unit) {
             buildString {
                 append("Starts on ")
                 append(list.server.ifEmpty { "any server" })
+                when (list.mode) {
+                    SlotMode.HEADLESS -> append(" · Headless")
+                    SlotMode.PROTOCOL -> append(" · Protocol")
+                    SlotMode.NORMAL -> {}
+                }
                 if (script != null) append(if (list.autoStart) " · runs " else " · loads ").append(script)
             },
             style = MaterialTheme.typography.bodyMedium,
@@ -746,14 +752,37 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 options = accounts.servers?.map { it.name to it.line }
                     ?: listOf(list.server to (accounts.serversError?.let { "${list.server} (couldn't load server list)" } ?: list.server)),
                 loading = accounts.servers == null && accounts.serversError == null,
-            ) { accounts.launch(it, list.script, list.autoStart) }
+            ) { accounts.launch(it, list.script, list.autoStart, list.mode) }
+            Picker(
+                label = "Mode",
+                value = list.mode.name,
+                options = listOf(
+                    SlotMode.NORMAL.name to "Normal",
+                    SlotMode.HEADLESS.name to "Headless (Ruffle)",
+                    SlotMode.PROTOCOL.name to "Protocol (Flashless)",
+                ),
+                loading = false,
+            ) { picked ->
+                val mode = SlotMode.entries.firstOrNull { it.name == picked } ?: SlotMode.NORMAL
+                accounts.launch(list.server, list.script, list.autoStart, mode)
+            }
+            Text(
+                when (list.mode) {
+                    SlotMode.NORMAL -> "Runs the game in Ruffle with the viewport shown."
+                    SlotMode.HEADLESS -> "Suspends the Ruffle viewport to save battery and heat. You can show the game again any time."
+                    SlotMode.PROTOCOL -> "Runs Flashless on the wire protocol with minimal RAM and battery. Requires a saved password."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Turu.Muted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
             Picker(
                 label = "Script",
                 value = list.script ?: "",
                 options = listOf("" to "No script") +
                     (list.scripts + listOfNotNull(list.script)).distinct().map { it to it.substringAfterLast('/').removeSuffix(".ts") },
                 loading = false,
-            ) { accounts.launch(list.server, it.ifEmpty { null }, list.autoStart) }
+            ) { accounts.launch(list.server, it.ifEmpty { null }, list.autoStart, list.mode) }
             OutlinedButton(
                 onClick = {
                     state.scriptPick = ScriptPick.Launch
@@ -769,7 +798,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clickable(enabled = list.script != null) { accounts.launch(list.server, list.script, !list.autoStart) }
+                    .clickable(enabled = list.script != null) { accounts.launch(list.server, list.script, !list.autoStart, list.mode) }
                     .padding(horizontal = 4.dp),
             ) {
                 Text(
@@ -781,7 +810,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 Switch(
                     checked = list.autoStart,
                     enabled = list.script != null,
-                    onCheckedChange = { accounts.launch(list.server, list.script, it) },
+                    onCheckedChange = { accounts.launch(list.server, list.script, it, list.mode) },
                 )
             }
         }

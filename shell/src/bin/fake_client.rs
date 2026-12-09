@@ -27,6 +27,7 @@ fn main() {
         map: None,
         script: None,
         streamer: false,
+        headless_mode: false,
         held: None,
     };
     if shell::write(&mut writer, &status, None).is_err() {

@@ -11,6 +11,7 @@ import com.muktiarafi.turu.models.AccountsAsk
 import com.muktiarafi.turu.models.AccountsView
 import com.muktiarafi.turu.models.ServersView
 import com.muktiarafi.turu.models.ShellAction
+import com.muktiarafi.turu.models.SlotMode
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
 import java.util.concurrent.Executors
@@ -88,10 +89,21 @@ class AccountsPanel(private val runActions: (List<ShellAction>) -> Unit) {
     fun startMany(accounts: List<Account>) {
         if (accounts.isEmpty()) return
         val names = accounts.map { it.username }
+        val missingPassword = accounts.filter { !it.password }.map { it.username }
         starting = starting + names
         failed = failed - names.toSet()
-        ask(AccountsAsk.startMany(names), opened = { actions -> if (actions.isEmpty()) fail(names, "No tab slot was available to start it") }) { error ->
-            if (!error.isNullOrEmpty()) fail(names, error)
+        var openedAny = false
+        ask(
+            AccountsAsk.startMany(names),
+            opened = { actions ->
+                openedAny = actions.isNotEmpty()
+                if (actions.isEmpty()) fail(names, "No tab slot was available to start it")
+            },
+        ) { error ->
+            if (!error.isNullOrEmpty()) {
+                val target = if (openedAny && missingPassword.isNotEmpty()) missingPassword else names
+                fail(target, error)
+            }
         }
     }
 
@@ -119,8 +131,8 @@ class AccountsPanel(private val runActions: (List<ShellAction>) -> Unit) {
     fun move(account: Account, by: Int) =
         ask(AccountsAsk.move(account.username, by)) {}
 
-    fun launch(server: String, script: String?, autoStart: Boolean) {
-        ask(AccountsAsk.launch(server, script, autoStart)) {}
+    fun launch(server: String, script: String?, autoStart: Boolean, mode: SlotMode = list.mode) {
+        ask(AccountsAsk.launch(server, script, autoStart, mode)) {}
     }
 
     /** Sends `ask`; the answer's actions are the activity's (and `opened`'s), an error goes to `done`. */
@@ -132,13 +144,13 @@ class AccountsPanel(private val runActions: (List<ShellAction>) -> Unit) {
             }.getOrElse { AccountsAnswer(error = it.message ?: it.toString(), actions = emptyList()) }
             main.post {
                 val error = answer.error
-                if (error != null) {
-                    done(error)
-                } else {
+                if (answer.actions.isNotEmpty()) {
                     runActions(answer.actions)
                     opened(answer.actions)
-                    done(null)
+                } else if (error == null) {
+                    opened(answer.actions)
                 }
+                done(error)
                 reload()
             }
         }

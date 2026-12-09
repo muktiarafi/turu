@@ -444,6 +444,20 @@ fn boot_ms() -> Option<u64> {
     (read == 0).then(|| time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
 }
 
+/// Records one minute of process PSS and CPU time for the shell's Usage view (used by Protocol
+/// slots, which don't run the Ruffle memory watcher).
+pub(crate) fn record_usage_minute() {
+    let Some(at_ms) = boot_ms() else {
+        return;
+    };
+    let usage = process_memory::usage_now();
+    process_memory::record_minute(turu_frontend::shell::UsageMinute {
+        at_ms,
+        pss: usage.pss,
+        cpu_ms: usage.cpu_ms,
+    });
+}
+
 /// Logs the process's memory, keeps it in `crash/memory-<pid>.log` and, every [`DETAIL_EVERY`]
 /// readings, logs the largest mappings and sends the reading to Sentry.
 fn log_memory(log: &mut MemoryLog, now: Instant) {

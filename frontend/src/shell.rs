@@ -438,6 +438,9 @@ pub enum ToShell {
         /// (`memory_kills`: Android closed it for memory too often), until it's started again.
         #[serde(default)]
         held: Option<String>,
+        /// Whether this tab's viewport is covered by Headless Mode (Android's native headless cover).
+        #[serde(default)]
+        headless_mode: bool,
     },
     /// Android: a window the shell has natively (docs/UI.md, "Native shells") was opened in the
     /// tab's egui menus: the shell shows its own instead.
@@ -1337,6 +1340,7 @@ mod tests {
                 script: Some("Example".into()),
                 streamer: true,
                 held: None,
+                headless_mode: true,
             },
             ToShell::OpenScreen {
                 screen: NativeScreen::Scripts,

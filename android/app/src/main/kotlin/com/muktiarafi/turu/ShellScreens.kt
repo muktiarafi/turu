@@ -4,14 +4,37 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.BankAct
 import com.muktiarafi.turu.models.CoolingLevel
 import com.muktiarafi.turu.models.CoolingNoticeView
+import com.muktiarafi.turu.models.GameOptionsAct
 import com.muktiarafi.turu.models.NativeTabs
+import com.muktiarafi.turu.models.OptionValue
 import com.muktiarafi.turu.models.SlotMessage
+import com.muktiarafi.turu.models.SlotMode
 import com.muktiarafi.turu.models.TabRequest
 
 /**
@@ -107,6 +130,28 @@ class ShellScreens(private val activity: TuruActivity) {
         setContent { ShellTheme { RailHandle(state.cutoutLeftDp.let { androidx.compose.ui.unit.Dp(it) }) { railHidden(false) } } }
     }
 
+    private val headlessCover = ComposeView(activity).apply {
+        isFocusable = false
+        visibility = View.GONE
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            ShellTheme {
+                val active = state.tabs.active
+                if (active != null && active.headlessMode) {
+                    val railOffset = if (state.tabs.railHidden) state.cutoutLeftDp.dp else (state.cutoutLeftDp + 64f).dp
+                    HeadlessCover(
+                        protocol = active.mode == SlotMode.PROTOCOL,
+                        canShowGame = active.api != null,
+                        startPadding = railOffset,
+                        onShowGame = {
+                            models.act(Api.gameOptions, GameOptionsAct.set("Headless Mode", OptionValue.switch(false)))
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     private val panel = ComposeView(activity).apply {
         visibility = View.GONE
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -135,6 +180,7 @@ class ShellScreens(private val activity: TuruActivity) {
     fun attach(parent: ViewGroup) {
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         val full = ViewGroup.LayoutParams.MATCH_PARENT
+        parent.addView(headlessCover, FrameLayout.LayoutParams(full, full))
         parent.addView(panel, FrameLayout.LayoutParams(full, full))
         parent.addView(rail, FrameLayout.LayoutParams(wrap, full))
         parent.addView(handle, FrameLayout.LayoutParams(wrap, wrap, Gravity.START or Gravity.CENTER_VERTICAL))
@@ -225,6 +271,11 @@ class ShellScreens(private val activity: TuruActivity) {
 
     /** One of the slot on screen's egui windows (`Windows::open`'s key), the panel out of its way. */
     private fun openWindow(window: String) {
+        val active = state.tabs.active
+        if (active?.mode == SlotMode.PROTOCOL) return
+        if (active?.headlessMode == true) {
+            models.act(Api.gameOptions, GameOptionsAct.set("Headless Mode", OptionValue.switch(false)))
+        }
         activity.shell?.toShown(SlotMessage.open_window(window))
         close()
     }
@@ -246,17 +297,79 @@ class ShellScreens(private val activity: TuruActivity) {
         val hidden = state.tabs.railHidden
         rail.visibility = if (hidden || noTabs) View.GONE else View.VISIBLE
         handle.visibility = if (hidden && !noTabs) View.VISIBLE else View.GONE
+        headlessCover.visibility = if (state.tabs.active?.headlessMode == true) View.VISIBLE else View.GONE
         if (hidden && state.open) state.close()
     }
 
     /** Whether a finger down at window (`x`, `y`) lands on a native screen, not the slot's. */
     fun hits(x: Float, y: Float): Boolean {
-        if (panel.visibility == View.VISIBLE) return true
+        if (panel.visibility == View.VISIBLE || headlessCover.visibility == View.VISIBLE) return true
         return listOf<View>(rail, handle).any { view ->
             if (view.visibility != View.VISIBLE) return@any false
             val at = IntArray(2)
             view.getLocationInWindow(at)
             x >= at[0] && y >= at[1] && x < at[0] + view.width && y < at[1] + view.height
+        }
+    }
+}
+
+/**
+ * Native headless viewport cover shown behind the rail and panel for Protocol (Flashless) slots
+ * and Ruffle headless slots. Keeps tool pages primary and absorbs touches over the suspended stage.
+ */
+@Composable
+private fun HeadlessCover(
+    protocol: Boolean,
+    canShowGame: Boolean,
+    startPadding: androidx.compose.ui.unit.Dp,
+    onShowGame: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Turu.Inset)
+            .padding(start = startPadding + 24.dp, end = 24.dp, top = 24.dp, bottom = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = RailIcons.MonitorOff,
+                contentDescription = null,
+                tint = Turu.Muted,
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = if (protocol) "Protocol (Flashless)" else "Headless Mode Active",
+                style = MaterialTheme.typography.titleMedium,
+                color = Turu.Text,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (protocol) {
+                    "Running on the wire protocol with no Flash viewport"
+                } else {
+                    "Viewport suspended to save battery and memory"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Turu.Muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 280.dp),
+            )
+            if (!protocol) {
+                Spacer(Modifier.height(16.dp))
+                OutlinedButton(
+                    onClick = onShowGame,
+                    enabled = canShowGame,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Show game")
+                }
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.muktiarafi.turu.models.AccountsView
 import com.muktiarafi.turu.models.CoolingNoticeView
 import com.muktiarafi.turu.models.NativeTabs
+import com.muktiarafi.turu.models.SlotMode
 
 /** One tab, as the shell's Rust side lists it (`slots::NativeTab`). */
 @Immutable
@@ -31,6 +32,10 @@ data class ShellTab(
     /** Its control API and token, where its view models are read (null until it says hello). */
     val api: String? = null,
     val token: String? = null,
+    /** How this slot runs (normal Ruffle, headless Ruffle, or Flashless Protocol). */
+    val mode: SlotMode = SlotMode.NORMAL,
+    /** Whether this slot's viewport is currently covered by Headless Mode. */
+    val headlessMode: Boolean = false,
 ) {
     /** It was in game and isn't, with no relogin under way. */
     val dropped: Boolean get() = down == null && game == "dropped"
@@ -80,6 +85,8 @@ data class ShellTabs(
                     account = t.account,
                     api = t.api,
                     token = t.token,
+                    mode = t.mode,
+                    headlessMode = t.headlessMode,
                 )
             },
             shown = tabs.shown.toInt(),
@@ -335,6 +342,8 @@ data class AccountList(
     val server: String = "",
     val script: String? = null,
     val autoStart: Boolean = false,
+    /** How launched accounts run on Android: Normal, Headless (Ruffle), or Protocol (Flashless). */
+    val mode: SlotMode = SlotMode.NORMAL,
     /** Favourite and recent scripts, for the launch options. */
     val scripts: List<String> = emptyList(),
     val keepsPasswords: Boolean = true,
@@ -363,6 +372,7 @@ data class AccountList(
                 server = view.server,
                 script = view.script,
                 autoStart = view.autoStart,
+                mode = view.mode,
                 scripts = view.scripts,
                 keepsPasswords = view.keepsPasswords,
                 streamer = view.streamer,

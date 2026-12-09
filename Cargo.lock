@@ -7840,6 +7840,7 @@ dependencies = [
  "turu_bot",
  "turu_egui",
  "turu_frontend",
+ "turu_protocol",
  "turu_shell",
  "url",
  "wgpu",

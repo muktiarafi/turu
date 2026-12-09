@@ -202,6 +202,11 @@ pub(crate) fn run_on_engine(work: impl FnOnce(&mut Player) + Send + 'static) {
 /// Stops drawing in the window and lets it go; whether the engine did within `limit` (it's busy
 /// while a frame or its startup runs).
 pub(crate) fn detach_surface(limit: Duration) -> bool {
+    if turu::is_protocol_tab() {
+        *lock_window() = None;
+        turu::set_tab_shown(false);
+        return true;
+    }
     let (done, wait) = sync_channel(1);
     run_on_engine(move |player| {
         with_screen(Screen::detach);
@@ -355,7 +360,7 @@ fn init_logging_now() {
                     android_logger::FilterBuilder::new()
                         // The desktop's default (`main.rs`): AQW's trace output and script errors
                         // stay out.
-                        .parse("warn,turu=info,turu_bot=info,turu_frontend=info,turu_android=info,ruffle_aqw_perf=info,ruffle_core::avm2=off,ruffle_core::stub=off,avm_trace=off,symphonia_bundle_mp3=error")
+                        .parse("warn,turu=info,turu_bot=info,turu_frontend=info,turu_android=info,turu_protocol=info,ruffle_aqw_perf=info,ruffle_core::avm2=off,ruffle_core::stub=off,avm_trace=off,symphonia_bundle_mp3=error")
                         .build(),
                 ),
         ))
@@ -645,6 +650,38 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
         unsafe { std::env::set_var("TURU_PERF_LOG", seconds) };
     }
 
+    // Protocol (Flashless) slots skip Rayon, Ruffle's global setup, and the full multi-thread
+    // Tokio runtime; a single worker suffices for the control API alongside `ProtocolHost`'s own
+    // runtime.
+    if turu::is_protocol_tab() {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("Turu Async")
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(e) => {
+                log::error!("Couldn't start the async runtime: {e}");
+                return;
+            }
+        };
+        let _guard = runtime.enter();
+        turu::init_main_thread();
+        turu_frontend::host::set(Arc::new(platform::AndroidHost));
+        tracing::info!(
+            "Turu {} on Android (Protocol); data folder {}",
+            turu::VERSION,
+            root.display()
+        );
+        turu::configure_startup();
+        turu::start_api();
+        restart::start();
+        memory_kills::watch_hold();
+        run_protocol_slot(root, events);
+        return;
+    }
+
     // Rayon's pool (ruffle-aqw finishes command buffers and uploads textures on it) is made by the
     // first thread to use it, this one, and Linux gives new threads their maker's name: its
     // workers were "Turu Engine" too, and the memory log's busiest threads added their CPU to the
@@ -822,6 +859,42 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     for (_, bot) in turu::tabs() {
         bot.set_host(None);
     }
+}
+
+/// Runs a Flashless wire-protocol slot (`--headless --backend=protocol`) on Android without
+/// Ruffle, `turu.swf`, `AAudio`, or `wgpu`/`Screen`. Native Compose pages control it over the
+/// control API and Binder link; `/proc/self` memory minutes are still recorded for Usage.
+fn run_protocol_slot(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
+    // Drop any NativeWindow that `nativeAttach` may have stored before `take_startup_args` ran.
+    *lock_window() = None;
+    let bot = turu::bot();
+    let host = match turu_protocol::bridge::ProtocolHost::live(bot.clone()) {
+        Ok(host) => host,
+        Err(e) => {
+            tracing::error!("Couldn't start protocol host: {e}");
+            return;
+        }
+    };
+    bot.set_host(Some(host.clone()));
+    bot.state.lock().hidden_tab = true;
+    host.start();
+    slots::start_link(root);
+    turu::start_updates();
+    tracing::info!("Protocol slot running (Flashless, no GPU)");
+
+    let mut last_minute = Instant::now();
+    loop {
+        match events.recv_timeout(Duration::from_secs(1)) {
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if last_minute.elapsed() >= Duration::from_secs(60) {
+            last_minute = Instant::now();
+            memory::record_usage_minute();
+        }
+    }
+    bot.set_host(None);
+    drop(host);
 }
 
 /// AQW's Quality, as the graphics tips take it.

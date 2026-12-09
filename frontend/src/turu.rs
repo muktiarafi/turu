@@ -1807,16 +1807,16 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
 
 /// `--headless` was given without a shell: run truly windowless (no UI, non-interactive).
 pub fn headless() -> bool {
-    HEADLESS.load(Ordering::Relaxed) && client_of().is_none()
+    HEADLESS.load(Ordering::Relaxed) && !shell_tab()
 }
 
-/// `--client` + `--headless`: a desktop shell tab launched in Headless Mode (interactive UI,
-/// viewport covered; Ruffle or Flashless Protocol).
+/// `--client` (desktop) or Android slot + `--headless`: a shell tab launched in Headless Mode
+/// (interactive UI, viewport covered; Ruffle or Flashless Protocol).
 pub fn headless_tab() -> bool {
-    HEADLESS.load(Ordering::Relaxed) && client_of().is_some()
+    HEADLESS.load(Ordering::Relaxed) && shell_tab()
 }
 
-/// A desktop shell tab running the Flashless wire-protocol backend (`--client --headless --backend=protocol`).
+/// A shell tab running the Flashless wire-protocol backend (`--headless --backend=protocol`).
 pub fn is_protocol_tab() -> bool {
     headless_tab() && headless_backend() == HeadlessBackend::Protocol
 }

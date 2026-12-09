@@ -437,6 +437,10 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeAttach<'local>(
     unowned_env
         .with_env(|env| -> jni::errors::Result<jint> {
             *DENSITY.lock().unwrap_or_else(|e| e.into_inner()) = density;
+            if turu_frontend::turu::is_protocol_tab() {
+                turu_frontend::turu::set_tab_shown(true);
+                return Ok(1);
+            }
             // SAFETY: a live `android.view.Surface` from the caller, on this thread's env.
             let window = unsafe {
                 NativeWindow::from_surface(env.get_raw().cast(), surface.as_raw().cast())

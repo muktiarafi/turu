@@ -54,6 +54,7 @@ struct Live {
     held: Option<String>,
     api: Option<String>,
     token: Option<String>,
+    headless_mode: bool,
 }
 
 /// The shell's tab list over the slots.
@@ -124,7 +125,14 @@ impl SlotShell {
             ToShell::Hello { api, api_token, .. } => (api.clone(), api_token.clone()),
             _ => (None, None),
         };
-        let live = self.live.entry(slot).or_default();
+        let mode = self
+            .records
+            .get(&slot)
+            .map_or(turu_frontend::slots::SlotMode::Normal, SlotRecord::mode);
+        let live = self.live.entry(slot).or_insert_with(|| Live {
+            headless_mode: mode != turu_frontend::slots::SlotMode::Normal,
+            ..Live::default()
+        });
         live.api = api;
         live.token = token;
         let mut actions = Vec::new();
@@ -132,8 +140,10 @@ impl SlotShell {
             actions.push(Action::Show(slot));
         }
         actions.extend(self.tab_lists());
-        // As the other tabs have it, once one changed it.
-        if let Some(on) = self.headless_mode {
+        // As the other normal tabs have it, once one changed it (headless/Protocol slots stay independent).
+        if mode == turu_frontend::slots::SlotMode::Normal
+            && let Some(on) = self.headless_mode
+        {
             actions.push(Action::Send(slot, ToClient::HeadlessMode { on }));
         }
         actions
@@ -162,12 +172,13 @@ impl SlotShell {
                 run_playlist,
                 options_storage,
                 exit_on_stop,
-                headless: _,
-                headless_backend: _,
+                headless,
+                headless_backend,
             } => {
                 let mut args = open_args(username, server, script, run_script);
                 args.extend(playlist_args(playlist, run_playlist, options_storage));
                 args.extend(exit_args(exit_on_stop));
+                args.extend(turu_frontend::slots::headless_args(headless, headless_backend));
                 self.open(args, password)
             }
             ToShell::Status {
@@ -180,8 +191,17 @@ impl SlotShell {
                 script,
                 streamer,
                 held,
+                headless_mode,
             } => {
-                let mut actions = self.status(slot, label, busy, waits, rail_hidden, (game, map, script, held));
+                let mut actions = self.status(
+                    slot,
+                    label,
+                    busy,
+                    waits,
+                    rail_hidden,
+                    (game, map, script, held),
+                    headless_mode,
+                );
                 if let Some(record) = self.records.get_mut(&slot)
                     && record.streamer != streamer
                 {
@@ -197,15 +217,28 @@ impl SlotShell {
             // A window the activity has natively (Accounts, the Script Loader): its own.
             open @ ToShell::OpenScreen { .. } => vec![Action::Activity(slot, open)],
             hello @ ToShell::Hello { .. } => self.connected(slot, &hello),
-            // Every tab's: to the other slots up.
+            // Every normal tab's: to the other normal slots up (headless/Protocol slots stay independent).
             ToShell::HeadlessMode { on } => {
+                if self
+                    .records
+                    .get(&slot)
+                    .is_some_and(|r| r.mode() != turu_frontend::slots::SlotMode::Normal)
+                {
+                    return Vec::new();
+                }
                 if self.headless_mode == Some(on) {
                     return Vec::new();
                 }
                 self.headless_mode = Some(on);
                 self.live
                     .keys()
-                    .filter(|&&other| other != slot)
+                    .filter(|&&other| {
+                        other != slot
+                            && self
+                                .records
+                                .get(&other)
+                                .is_none_or(|r| r.mode() == turu_frontend::slots::SlotMode::Normal)
+                    })
                     .map(|&other| Action::Send(other, ToClient::HeadlessMode { on }))
                     .collect()
             }
@@ -333,6 +366,7 @@ impl SlotShell {
     }
 
     /// A slot's status: the tab lists again when what they show changed.
+    #[allow(clippy::too_many_arguments)]
     fn status(
         &mut self,
         slot: u32,
@@ -341,6 +375,7 @@ impl SlotShell {
         waits: Option<String>,
         rail_hidden: bool,
         (game, map, script, held): (TabGame, Option<String>, Option<String>, Option<String>),
+        headless_mode: bool,
     ) -> Vec<Action> {
         match self.live.get_mut(&slot) {
             Some(live) if live.label != label || live.busy != busy || live.waits != waits => {
@@ -348,15 +383,18 @@ impl SlotShell {
                 live.busy = busy;
                 live.waits = waits;
                 live.rail_hidden = rail_hidden;
+                live.headless_mode = headless_mode;
                 (live.game, live.map, live.script, live.held) = (game, map, script, held);
                 self.tab_lists()
             }
             // What only the activity's list shows.
             Some(live)
                 if live.rail_hidden != rail_hidden
+                    || live.headless_mode != headless_mode
                     || (live.game, &live.map, &live.script, &live.held) != (game, &map, &script, &held) =>
             {
                 live.rail_hidden = rail_hidden;
+                live.headless_mode = headless_mode;
                 (live.game, live.map, live.script, live.held) = (game, map, script, held);
                 vec![Action::Tabs(self.native_tabs())]
             }
@@ -371,6 +409,12 @@ impl SlotShell {
             .iter()
             .map(|(&slot, record)| {
                 let live = self.live.get(&slot);
+                let mode = record.mode();
+                let headless_mode = match mode {
+                    turu_frontend::slots::SlotMode::Protocol => true,
+                    turu_frontend::slots::SlotMode::Headless => live.is_none_or(|l| l.headless_mode),
+                    turu_frontend::slots::SlotMode::Normal => live.is_some_and(|l| l.headless_mode),
+                };
                 NativeTab {
                     id: slot,
                     label: self.label(slot, record),
@@ -384,6 +428,8 @@ impl SlotShell {
                     account: record.username().is_some(),
                     api: live.and_then(|l| l.api.clone()),
                     token: live.and_then(|l| l.token.clone()),
+                    mode,
+                    headless_mode,
                 }
             })
             .collect();
@@ -838,6 +884,7 @@ mod tests {
                 script: None,
                 streamer: false,
                 held: None,
+                headless_mode: false,
             },
         );
         assert!(actions.iter().any(|a| matches!(
@@ -863,6 +910,7 @@ mod tests {
                 script: None,
                 streamer: false,
                 held: None,
+                headless_mode: false,
             },
         );
         assert_eq!(actions.len(), 1);
@@ -880,6 +928,7 @@ mod tests {
                 script: Some("Farm".into()),
                 streamer: false,
                 held: None,
+                headless_mode: false,
             },
         );
         assert_eq!(actions.len(), 1);
@@ -900,6 +949,7 @@ mod tests {
                 script: Some("Farm".into()),
                 streamer: false,
                 held: Some(turu_frontend::memory_kills::held_text(4)),
+                headless_mode: false,
             },
         );
         assert_eq!(actions.len(), 1);
@@ -939,6 +989,7 @@ mod tests {
             script: None,
             streamer,
             held: None,
+            headless_mode: false,
         };
         assert!(!shell.streamer());
         let actions = shell.message(1, status("Tab 1", true));
@@ -974,6 +1025,67 @@ mod tests {
         assert_eq!(
             (tabs.tabs[0].label.as_str(), tabs.tabs[1].label.as_str()),
             ("Questwalker1", "Questwalker2")
+        );
+    }
+
+    #[test]
+    fn headless_and_protocol_slots_stay_independent_in_slot_shell() {
+        use turu_frontend::slots::SlotMode;
+        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        shell.connected(1, &hello());
+        // Slot 2: Ruffle headless; Slot 3: Protocol Flashless.
+        shell.message(
+            1,
+            ToShell::OpenTab {
+                username: Some("HeadlessAlt".into()),
+                password: None,
+                server: None,
+                script: None,
+                run_script: false,
+                playlist: None,
+                run_playlist: false,
+                options_storage: None,
+                exit_on_stop: false,
+                headless: true,
+                headless_backend: turu_bot::startup::HeadlessBackend::Ruffle,
+            },
+        );
+        shell.message(
+            1,
+            ToShell::OpenTab {
+                username: Some("ProtocolAlt".into()),
+                password: Some("secret".into()),
+                server: None,
+                script: None,
+                run_script: false,
+                playlist: None,
+                run_playlist: false,
+                options_storage: None,
+                exit_on_stop: false,
+                headless: true,
+                headless_backend: turu_bot::startup::HeadlessBackend::Protocol,
+            },
+        );
+        shell.connected(2, &hello());
+        shell.connected(3, &hello());
+        let tabs = shell.native_tabs().tabs;
+        assert_eq!((tabs[0].mode, tabs[0].headless_mode), (SlotMode::Normal, false));
+        assert_eq!((tabs[1].mode, tabs[1].headless_mode), (SlotMode::Headless, true));
+        assert_eq!((tabs[2].mode, tabs[2].headless_mode), (SlotMode::Protocol, true));
+        // Normal slot 1 broadcasts HeadlessMode(false): headless/Protocol slots ignore it.
+        let actions = shell.message(1, ToShell::HeadlessMode { on: false });
+        assert!(
+            actions.is_empty(),
+            "headless and Protocol slots must not receive HeadlessMode broadcast"
+        );
+        // Headless or Protocol slots sending HeadlessMode must not broadcast to normal slots.
+        assert!(
+            shell.message(2, ToShell::HeadlessMode { on: true }).is_empty(),
+            "headless slot must not broadcast HeadlessMode to normal slots"
+        );
+        assert!(
+            shell.message(3, ToShell::HeadlessMode { on: true }).is_empty(),
+            "Protocol slot must not broadcast HeadlessMode to normal slots"
         );
     }
 }

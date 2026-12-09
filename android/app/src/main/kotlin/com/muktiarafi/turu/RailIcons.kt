@@ -138,4 +138,15 @@ object RailIcons {
     val Stop = icon("Stop", filled = true) {
         moveTo(7f, 7f); lineTo(17f, 7f); lineTo(17f, 17f); lineTo(7f, 17f); close()
     }
+
+    /** A monitor with a diagonal slash: headless / Flashless viewport cover. */
+    val MonitorOff = icon("MonitorOff") {
+        // Screen frame (inset 1.5 units from 3..21 x 4..16).
+        moveTo(3.5f, 5.5f); lineTo(20.5f, 5.5f); lineTo(20.5f, 16.5f); lineTo(3.5f, 16.5f); close()
+        // Stand and foot.
+        moveTo(12f, 16.5f); lineTo(12f, 20f)
+        moveTo(8f, 20f); lineTo(16f, 20f)
+        // Diagonal slash across the monitor.
+        moveTo(3f, 3f); lineTo(21f, 21f)
+    }
 }

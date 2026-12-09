@@ -81,6 +81,32 @@ impl SlotRecord {
     pub fn username(&self) -> Option<&str> {
         flag_value(&self.args, "--user")
     }
+
+    /// How this slot runs, from its startup flags (`--headless`, `--backend=protocol`).
+    pub fn mode(&self) -> SlotMode {
+        let headless = self.args.iter().any(|arg| arg.eq_ignore_ascii_case("--headless"));
+        if !headless {
+            return SlotMode::Normal;
+        }
+        if flag_value(&self.args, "--backend").is_some_and(|v| v.eq_ignore_ascii_case("protocol")) {
+            SlotMode::Protocol
+        } else {
+            SlotMode::Headless
+        }
+    }
+}
+
+/// How an Android slot (tab) runs: normal Ruffle, Ruffle with viewport suspended, or Flashless
+/// wire-protocol (`turu_protocol`, no Ruffle or GPU).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+#[repr(C)]
+pub enum SlotMode {
+    #[default]
+    Normal,
+    Headless,
+    Protocol,
 }
 
 /// Where a running slot's control API is (`slots/c<N>.api.json`), written when its engine starts:
@@ -287,6 +313,13 @@ pub struct NativeTab {
     /// its view models there.
     pub api: Option<String>,
     pub token: Option<String>,
+    /// How this slot runs (normal Ruffle, headless Ruffle, or Flashless Protocol).
+    #[serde(default)]
+    pub mode: SlotMode,
+    /// Whether this slot's viewport is currently covered by Headless Mode (always true for
+    /// [`SlotMode::Protocol`]; starts true for [`SlotMode::Headless`] until "Show game").
+    #[serde(default)]
+    pub headless_mode: bool,
 }
 
 #[cfg(test)]

@@ -10,10 +10,37 @@ use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JString};
 use std::path::{Path, PathBuf};
 use turu_bot::accounts::ping::{self, Pings};
-use turu_bot::accounts::{self, Account, Accounts};
+use turu_bot::accounts::{self, Account, Accounts, HeadlessBackend, LaunchMode};
 use turu_frontend::native_shell::{
     AccountRow, AccountsAnswer, AccountsAsk as Ask, AccountsView, ServerRow, ServersView,
 };
+use turu_frontend::slots::SlotMode;
+
+fn slot_mode(list: &Accounts) -> SlotMode {
+    if list.mode != LaunchMode::Headless {
+        return SlotMode::Normal;
+    }
+    match list.headless_backend {
+        HeadlessBackend::Ruffle => SlotMode::Headless,
+        HeadlessBackend::Protocol => SlotMode::Protocol,
+    }
+}
+
+fn apply_slot_mode(list: &mut Accounts, mode: SlotMode) {
+    match mode {
+        SlotMode::Normal => {
+            list.mode = LaunchMode::Tab;
+        }
+        SlotMode::Headless => {
+            list.mode = LaunchMode::Headless;
+            list.headless_backend = HeadlessBackend::Ruffle;
+        }
+        SlotMode::Protocol => {
+            list.mode = LaunchMode::Headless;
+            list.headless_backend = HeadlessBackend::Protocol;
+        }
+    }
+}
 
 fn accounts_file(root: &Path) -> PathBuf {
     turu_bot::paths::Paths {
@@ -87,6 +114,7 @@ pub(crate) fn accounts_view(
             .as_ref()
             .map(|s| s.to_string_lossy().into_owned()),
         auto_start: list.auto_start,
+        mode: slot_mode(&list),
         scripts,
         keeps_passwords: accounts::keeps_passwords(),
         streamer,
@@ -107,15 +135,30 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
             .script
             .as_ref()
             .map(|s| s.to_string_lossy().into_owned());
-        turu_frontend::slots::open_args(
+        let mut args = turu_frontend::slots::open_args(
             Some(username),
             Some(list.server.clone()).filter(|s| !s.trim().is_empty()),
             script,
             list.auto_start,
-        )
+        );
+        let headless = list.mode == LaunchMode::Headless;
+        args.extend(turu_frontend::slots::headless_args(
+            headless,
+            list.headless_backend,
+        ));
+        args
+    };
+    let has_password = |username: &str| {
+        accounts::password(username)
+            .ok()
+            .flatten()
+            .is_some_and(|p| !p.is_empty())
     };
     match ask {
         Ask::Start { username } => {
+            if slot_mode(&list) == SlotMode::Protocol && !has_password(&username) {
+                return AccountsAnswer::failed("Protocol needs a saved password");
+            }
             let args = start_args(&list, username);
             AccountsAnswer {
                 error: None,
@@ -125,12 +168,31 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
         Ask::StartMany { usernames } => {
             // One answer for all: each `open` adds its slot's actions, the last tab shown. A
             // full pool opens nothing more.
-            let all: Vec<Vec<String>> = usernames
-                .into_iter()
-                .map(|u| start_args(&list, u))
-                .collect();
+            let protocol = slot_mode(&list) == SlotMode::Protocol;
+            let mut skipped = 0usize;
+            let mut ready = Vec::with_capacity(usernames.len());
+            for u in usernames {
+                if protocol && !has_password(&u) {
+                    skipped += 1;
+                } else {
+                    ready.push(u);
+                }
+            }
+            if ready.is_empty() && skipped > 0 {
+                return AccountsAnswer::failed("Protocol needs a saved password");
+            }
+            let all: Vec<Vec<String>> = ready.into_iter().map(|u| start_args(&list, u)).collect();
+            let error = (skipped > 0).then(|| {
+                if skipped == 1 {
+                    "Skipped 1 account without a saved password (Protocol needs one)".to_owned()
+                } else {
+                    format!(
+                        "Skipped {skipped} accounts without a saved password (Protocol needs one)"
+                    )
+                }
+            });
             AccountsAnswer {
-                error: None,
+                error,
                 actions: with_shell_actions(|shell| {
                     all.into_iter()
                         .flat_map(|args| shell.open(args, None))
@@ -240,10 +302,12 @@ fn act(root: &Path, ask: Ask) -> AccountsAnswer {
             server,
             script,
             auto_start,
+            mode,
         } => {
             list.server = server;
             list.script = script.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
             list.auto_start = auto_start;
+            apply_slot_mode(&mut list, mode);
             saved(&list)
         }
     }

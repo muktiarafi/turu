@@ -215,6 +215,7 @@ fn report_status(send: Sender, open: impl Fn() -> bool + Send + 'static) {
                     (game, map, script),
                     bot.opts().streamer_mode,
                     HELD.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    turu::headless_mode(),
                 );
                 let resend = std::mem::take(&mut *RESEND.lock().unwrap_or_else(|e| e.into_inner()));
                 if resend || sent.as_ref() != Some(&now) {
@@ -228,6 +229,7 @@ fn report_status(send: Sender, open: impl Fn() -> bool + Send + 'static) {
                         script: now.4.2.clone(),
                         streamer: now.5,
                         held: now.6.clone(),
+                        headless_mode: now.7,
                     });
                     sent = Some(now);
                 }

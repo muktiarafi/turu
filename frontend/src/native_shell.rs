@@ -16,7 +16,7 @@
 //! own messages are snake_case, and so are these.
 
 use crate::shell::{Answered, FieldId, NativeScreen, ProcessUsage, ToShell, UsageMinute};
-use crate::slots::NativeTabs;
+use crate::slots::{NativeTabs, SlotMode};
 use serde::{Deserialize, Serialize};
 
 /// What the activity does, in order.
@@ -295,6 +295,9 @@ pub struct AccountsView {
     pub server: String,
     pub script: Option<String>,
     pub auto_start: bool,
+    /// How launched accounts run on Android: Normal, Headless (Ruffle), or Protocol (Flashless).
+    #[serde(default)]
+    pub mode: SlotMode,
     /// Favourite and recent scripts, for the launch options.
     pub scripts: Vec<String>,
     pub keeps_passwords: bool,
@@ -394,6 +397,8 @@ pub enum AccountsAsk {
         #[serde(rename = "autoStart")]
         #[cfg_attr(feature = "typegen", facet(rename = "autoStart"))]
         auto_start: bool,
+        #[serde(default)]
+        mode: SlotMode,
     },
 }
 
@@ -589,11 +594,12 @@ mod tests {
             }
         );
         assert_eq!(
-            read(json!({ "do": "launch", "server": "Yorumi", "script": null, "autoStart": true })),
+            read(json!({ "do": "launch", "server": "Yorumi", "script": null, "autoStart": true, "mode": "protocol" })),
             AccountsAsk::Launch {
                 server: "Yorumi".into(),
                 script: None,
                 auto_start: true,
+                mode: SlotMode::Protocol,
             }
         );
         assert_eq!(

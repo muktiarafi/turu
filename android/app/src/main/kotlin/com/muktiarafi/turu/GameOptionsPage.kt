@@ -62,6 +62,7 @@ import com.muktiarafi.turu.models.GameOptionsView
 import com.muktiarafi.turu.models.KindView
 import com.muktiarafi.turu.models.OptionValue
 import com.muktiarafi.turu.models.OptionView
+import com.muktiarafi.turu.models.SlotMode
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 
@@ -285,13 +286,24 @@ fun GameOptionsPage(state: ShellState, options: GameOptionsPanel, running: Boole
                         }
                     }
                     group = o.group
+                    val lockedHeadless = state.tabs.active?.mode == SlotMode.PROTOCOL && o.label == "Headless Mode"
+                    val display = if (lockedHeadless) {
+                        o.copy(
+                            value = OptionValue.switch(true),
+                            description = "Protocol tabs have no Flash viewport",
+                            differs = false,
+                        )
+                    } else {
+                        o
+                    }
                     item(key = o.label) {
                         OptionRow(
-                            o,
-                            edited = o.label in options.edited,
+                            display,
+                            edited = !lockedHeadless && o.label in options.edited,
                             inGame = view.inGame,
                             onSet = { options.set(o, it) },
                             onAction = { options.reload(o) },
+                            enabled = !lockedHeadless,
                         )
                     }
                 }

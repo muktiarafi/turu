@@ -233,6 +233,7 @@ val turuTypes = tasks.register<TuruTypes>("turuTypes") {
         rootProject.fileTree("../frontend/src/models"),
         rootProject.file("../frontend/src/native_shell.rs"),
         rootProject.file("../frontend/src/shell.rs"),
+        rootProject.file("../frontend/src/slots.rs"),
         rootProject.file("../frontend/src/bin/turu-typegen.rs"),
     )
     outDir.set(layout.buildDirectory.dir("generated/turu-models"))
