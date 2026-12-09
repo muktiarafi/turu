@@ -275,6 +275,46 @@ jobs:
           cargo ndk -t arm64-v8a clippy --locked -p turu_android --all-targets \
             -- -D warnings -A clippy::redundant_clone
 
+  # Compiles Android's Kotlin (app + shared) and runs its JVM unit tests (including
+  # GeneratedTypesTest, which decodes Rust's sample views into the types turu-typegen generates).
+  # Doesn't run cargoNdk: build.gradle.kts attaches that only to JNI packaging tasks.
+  android-kotlin:
+    name: Android (Kotlin)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: git submodule update --init --depth 1 ruffle android/vendor/rustls-platform-verifier
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # AGP 9 wants JDK 17 or newer. Gradle's downloads are cached as in release.yml.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-android-kotlin
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # turu-typegen builds turu_frontend (which pulls turu_bot's native dependencies).
+      - name: Install Linux dependencies
+        uses: ./.github/actions/linux-deps
+
+      - name: Install Android SDK platforms
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.1" "platforms;android-36" "build-tools;36.0.0"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
+
+      - name: Compile Kotlin and run unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon :app:compileDebugKotlin :shared:compileDebugKotlin :app:testDebugUnitTest :shared:testDebugUnitTest
+
   # bot/assets/turu.swf, Turu's host SWF, is built from host/as3 (turu_host) and committed, so a
   # Rust-only build needs no Java: check it is what the source builds.
   host:
