@@ -2033,6 +2033,9 @@ impl WorldState {
         let Some(skill) = self.active_skills.get(slot).filter(|v| !v.is_null()) else {
             return false;
         };
+        if self.is_player_stunned(now_ms) {
+            return false;
+        }
         let tgt = val_str(skill.get("tgt"));
         if !matches!(tgt, "s" | "f") && !self.has_live_target() {
             return false;
@@ -2044,6 +2047,27 @@ impl WorldState {
             return false;
         }
         self.skill_time_ready(skill, now_ms)
+    }
+
+    /// Whether an active stun/petrify/disable aura (`cat` = `stone`, `stun`, `freeze`, `disabled`)
+    /// is currently locking the player's skills (e.g. Ultra Speaker's `Stasis`).
+    fn is_player_stunned(&self, now_ms: i64) -> bool {
+        let Some(auras) = self.player_auras.get(&self.me_key()) else {
+            return false;
+        };
+        auras.iter().any(|a| {
+            let cat = val_str(a.get("cat"));
+            if !cat.eq_ignore_ascii_case("stone")
+                && !cat.eq_ignore_ascii_case("stun")
+                && !cat.eq_ignore_ascii_case("freeze")
+                && !cat.eq_ignore_ascii_case("disabled")
+            {
+                return false;
+            }
+            let dur = a.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
+            let ts = val_i64(a.get("ts"));
+            dur <= 0.0 || ts <= 0 || ts + (dur * 1000.0) as i64 > now_ms
+        })
     }
 
     fn skill_time_ready(&self, skill: &Value, now_ms: i64) -> bool {
@@ -2633,4 +2657,78 @@ fn quest_string_key_and_offset(slot: i64) -> Option<(String, usize)> {
         format!("strQuests{}", chunk + 1)
     };
     Some((key, offset))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stasis_stone_aura_blocks_can_use_skill_until_expiry_or_removal() {
+        let mut w = WorldState::new();
+        w.username = "Tester".into();
+        w.uid = 42;
+        w.uo_tree.insert(
+            "tester".into(),
+            json!({ "entID": 42, "strUsername": "Tester" }),
+        );
+        w.active_skills = vec![
+            json!({ "ref": "aa", "tgt": "h", "cd": 2000, "ts": 0, "isOK": true }),
+            json!({ "ref": "a1", "tgt": "f", "cd": 4000, "ts": 0, "isOK": true }),
+        ];
+
+        assert!(w.can_use_skill(1, 10_000));
+
+        // Apply Ultra Speaker's 6 s Stasis (`cat: "stone"`).
+        let stasis = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura+",
+                            "tInf": "p:42",
+                            "cInf": "m:1",
+                            "auras": [{ "nam": "Stasis", "dur": 6, "t": "s", "cat": "stone" }]
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&stasis, 10_000);
+
+        // Locked while Stasis is active (and use_skill refuses to stamp cooldown).
+        assert!(!w.can_use_skill(1, 10_500));
+        assert!(w.use_skill(1, 10_500).is_none());
+        assert!(!w.can_use_skill(1, 15_999));
+
+        // Unlocks as soon as Stasis expires at 16_000 ms.
+        assert!(w.can_use_skill(1, 16_000));
+
+        // Re-apply and verify early `aura-` removes the lock immediately.
+        w.on_packet(&stasis, 20_000);
+        assert!(!w.can_use_skill(1, 21_000));
+        let remove = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura-",
+                            "tInf": "p:42",
+                            "aura": { "nam": "Stasis" }
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&remove, 21_500);
+        assert!(w.can_use_skill(1, 21_500));
+    }
 }
