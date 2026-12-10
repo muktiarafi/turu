@@ -319,7 +319,7 @@ the game. Colours, corner radii and fonts come from Mugetsu's menu style
 | `butler.json` | Butler's options, shared by every client (re-read when another client changes it) |
 | `butler_logs/` | Butler's saved debug logs (`export_<account>_<time>.log`) and, with Auto-save logs on, `debug_<account>.log` |
 | `cosmetics/` | Cosmetics' `catalog.json` (VibeSkua's community item sheet, downloaded on first open and by Check Updates), `favorites.json` and `outfits.json`, shared by every client |
-| `daily-tracker.json` | Plugins > Daily Tracker's user customizations (hidden/pinned quest IDs, custom quests, per-quest script overrides, Ultra script family), shared by every client |
+| `daily-tracker.json` | Plugins > Daily Tracker's user customizations (hidden/pinned quest IDs, custom quests, per-quest script overrides), shared by every client |
 | `gear/<username>.json` | each account's wearable items (inventory, and the bank as last loaded, dated `bankAsOf`), written by its client within 5 s of a change (`bot/src/gear.rs`); the Army Control Gear window reads it |
 | `loadouts/<username>.json` | the character's Loadouts Manager sets, VibeSkua's `Loadouts/<username>.json` format (`bot/src/loadouts.rs`), and `LoadoutEnhancerTemp.ts`, the enhancer it writes before running it |
 | `army/<name>.log`, `.barrier`, `.<name>.lock` | `bot.army`'s logs shared by the army scripts of every client (`bot/src/api/army.rs`); each operation holds the log's lock file, a barrier keeps its round and waiting members in `.barrier` |

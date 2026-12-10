@@ -96,27 +96,6 @@ impl Category {
     }
 }
 
-/// Which Ultra Boss script family in `turu-scripts` is mapped by default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum UltraFamily {
-    /// Solo / Lone Wolf scripts (`ultraslw/`).
-    #[default]
-    LoneWolf,
-    /// Army / Ultras v3 individual scripts (`ultrasv3/individualultras/`).
-    UltrasV3,
-}
-
-impl UltraFamily {
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::LoneWolf => "Lone Wolf",
-            Self::UltrasV3 => "Ultras v3",
-        }
-    }
-}
-
 /// Live completion state of one tracked quest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,21 +121,8 @@ pub struct BuiltinQuest {
     pub category: Category,
     pub cadence: Cadence,
     pub member_only: bool,
-    /// Default script path relative to `scripts/` (used for non-ultras and Lone Wolf ultras).
+    /// Default script path relative to `scripts/` (dailies or Lone Wolf ultras).
     pub script: &'static str,
-    /// Alternate Ultras v3 script path for ultra bosses.
-    pub ultras_v3_script: Option<&'static str>,
-}
-
-impl BuiltinQuest {
-    /// Resolved default script for the chosen Ultra family.
-    #[must_use]
-    pub fn default_script(&self, family: UltraFamily) -> &'static str {
-        match family {
-            UltraFamily::LoneWolf => self.script,
-            UltraFamily::UltrasV3 => self.ultras_v3_script.unwrap_or(self.script),
-        }
-    }
 }
 
 const fn builtin(
@@ -174,26 +140,6 @@ const fn builtin(
         cadence,
         member_only,
         script,
-        ultras_v3_script: None,
-    }
-}
-
-const fn ultra(
-    id: i64,
-    name: &'static str,
-    category: Category,
-    cadence: Cadence,
-    lone_wolf: &'static str,
-    ultras_v3: &'static str,
-) -> BuiltinQuest {
-    BuiltinQuest {
-        id,
-        name,
-        category,
-        cadence,
-        member_only: false,
-        script: lone_wolf,
-        ultras_v3_script: Some(ultras_v3),
     }
 }
 
@@ -396,94 +342,94 @@ pub const BUILTIN_QUESTS: &[BuiltinQuest] = &[
         LOO_SCRIPT,
     ),
     // Ultra Bosses (Daily)
-    ultra(
+    builtin(
         8152,
         "Ultra Ezrajal",
         Category::UltraDaily,
         Cadence::Daily,
+        false,
         "ultraslw/dailies/UltraEzrajal_LW.ts",
-        "ultrasv3/individualultras/1UltraEzrajalv3.ts",
     ),
-    ultra(
+    builtin(
         8153,
         "Ultra Warden",
         Category::UltraDaily,
         Cadence::Daily,
+        false,
         "ultraslw/dailies/UltraWarden_LW.ts",
-        "ultrasv3/individualultras/2UltraWardenv3.ts",
     ),
-    ultra(
+    builtin(
         8154,
         "Ultra Engineer",
         Category::UltraDaily,
         Cadence::Daily,
+        false,
         "ultraslw/dailies/UltraEngineer_LW.ts",
-        "ultrasv3/individualultras/3UltraEngineerv3.ts",
     ),
-    ultra(
+    builtin(
         8245,
         "Ultra Tyndarius",
         Category::UltraDaily,
         Cadence::Daily,
+        false,
         "ultraslw/dailies/UltraTyndarius_LW.ts",
-        "ultrasv3/individualultras/4UltraAvatarTyndariusv3.ts",
     ),
     // Ultra Bosses (Weekly)
-    ultra(
+    builtin(
         8300,
         "Champion Drakath",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraDrakath_LW.ts",
-        "ultrasv3/individualultras/5ChampionDrakathv3.ts",
     ),
-    ultra(
+    builtin(
         8397,
         "Ultra Drago",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraDrago_LW.ts",
-        "ultrasv3/individualultras/7UltraDragov3.ts",
     ),
-    ultra(
+    builtin(
         8547,
         "Ultra Dage",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraDage_LW.ts",
-        "ultrasv3/individualultras/9UltraDagev3.ts",
     ),
-    ultra(
+    builtin(
         8692,
         "Ultra Nulgath",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraNulgath_LW.ts",
-        "ultrasv3/individualultras/6UltraNulgathv3.ts",
     ),
-    ultra(
+    builtin(
         8746,
         "Ultra Darkon",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraDarkon_LW.ts",
-        "ultrasv3/individualultras/8UltraDarkonv3.ts",
     ),
-    ultra(
+    builtin(
         9173,
         "Ultra Speaker",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraSpeaker_LW.ts",
-        "ultrasv3/individualultras/10UltraSpeakerv3.ts",
     ),
-    ultra(
+    builtin(
         10301,
         "Ultra Gramiel",
         Category::UltraWeekly,
         Cadence::Weekly,
+        false,
         "ultraslw/UltraGramiel_LW.ts",
-        "ultrasv3/individualultras/11UltraGramielv3.ts",
     ),
 ];
 
@@ -504,7 +450,6 @@ pub struct CustomQuest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
-    pub ultra_family: UltraFamily,
     pub hidden: BTreeSet<i64>,
     pub pinned: BTreeSet<i64>,
     pub script_overrides: BTreeMap<i64, String>,
@@ -571,7 +516,7 @@ impl Config {
             return Some(override_path.clone());
         }
         if let Some(b) = builtin_by_id(id) {
-            return Some(b.default_script(self.ultra_family).to_owned());
+            return Some(b.script.to_owned());
         }
         self.custom
             .iter()
@@ -895,13 +840,6 @@ mod tests {
                 "non-.ts script for quest {}",
                 q.id
             );
-            if q.category.is_ultra() {
-                assert!(
-                    q.ultras_v3_script.is_some_and(|s| s.ends_with(".ts")),
-                    "ultra quest {} missing ultras_v3_script",
-                    q.id
-                );
-            }
         }
         assert_eq!(BUILTIN_QUESTS.len(), 35);
     }
@@ -914,8 +852,6 @@ mod tests {
         let path = dir.join(FILE_NAME);
 
         let mut cfg = Config::default();
-        assert_eq!(cfg.ultra_family, UltraFamily::LoneWolf);
-        cfg.ultra_family = UltraFamily::UltrasV3;
         cfg.toggle_pin(2091);
         cfg.set_hidden(3075, true);
         cfg.set_script_override(8152, Some("custom/MyEzrajal.ts".into()));
@@ -970,7 +906,7 @@ mod tests {
         );
         assert_eq!(
             loaded.script_for(8153).as_deref(),
-            Some("ultrasv3/individualultras/2UltraWardenv3.ts")
+            Some("ultraslw/dailies/UltraWarden_LW.ts")
         );
         assert_eq!(
             loaded.script_for(9999).as_deref(),

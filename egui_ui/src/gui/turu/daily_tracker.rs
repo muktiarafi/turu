@@ -6,7 +6,7 @@ use super::theme::{ACCENT, CARD, DANGER, EDGE, INSET, MUTED, ON_ACCENT, SMALL_RA
 use super::widgets::{self, Kind};
 use crate::models::daily_tracker::{
     self as model, CadenceView, CategoryView, DailyTrackerAct, DailyTrackerView, QuestNameAnswer, QuestStatusView,
-    TrackedQuestView, UltraFamilyView,
+    TrackedQuestView,
 };
 use crate::models::scheduler::Tint;
 use egui::{
@@ -380,25 +380,6 @@ impl DailyTrackerWindow {
                 if ui.add(btn).clicked() {
                     self.filter = tab;
                 }
-            }
-
-            if matches!(self.filter, CadenceFilter::All | CadenceFilter::Ultra) {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut family = view.ultra_family;
-                    ComboBox::from_id_salt("daily_tracker_ultra_family")
-                        .selected_text(match family {
-                            UltraFamilyView::LoneWolf => "Ultras: Lone Wolf",
-                            UltraFamilyView::UltrasV3 => "Ultras: v3",
-                        })
-                        .width(126.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut family, UltraFamilyView::LoneWolf, "Lone Wolf (solo)");
-                            ui.selectable_value(&mut family, UltraFamilyView::UltrasV3, "Ultras v3 (army)");
-                        });
-                    if family != view.ultra_family {
-                        let _ = model::act(bot, DailyTrackerAct::SetUltraFamily { family });
-                    }
-                });
             }
         });
 

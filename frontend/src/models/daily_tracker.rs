@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use turu_bot::Bot;
 use turu_bot::daily_tracker::{
     self, BUILTIN_QUESTS, Cadence, Category, Config, CustomQuest, LOO_FIRST_ID, LOO_LAST_ID, LOO_SCRIPT, QuestStatus,
-    UltraFamily,
 };
 use turu_bot::events::BotEvent;
 
@@ -100,34 +99,6 @@ impl From<CategoryView> for Category {
     }
 }
 
-/// Typed Ultra Boss script family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
-#[serde(rename_all = "camelCase")]
-#[repr(C)]
-pub enum UltraFamilyView {
-    LoneWolf,
-    UltrasV3,
-}
-
-impl From<UltraFamily> for UltraFamilyView {
-    fn from(f: UltraFamily) -> Self {
-        match f {
-            UltraFamily::LoneWolf => Self::LoneWolf,
-            UltraFamily::UltrasV3 => Self::UltrasV3,
-        }
-    }
-}
-
-impl From<UltraFamilyView> for UltraFamily {
-    fn from(f: UltraFamilyView) -> Self {
-        match f {
-            UltraFamilyView::LoneWolf => Self::LoneWolf,
-            UltraFamilyView::UltrasV3 => Self::UltrasV3,
-        }
-    }
-}
-
 /// Typed completion status for one quest row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
@@ -182,7 +153,6 @@ pub struct DailyTrackerView {
     pub refreshing: bool,
     pub checked: bool,
     pub downloading: Option<String>,
-    pub ultra_family: UltraFamilyView,
     pub remaining_count: u32,
     pub completed_count: u32,
     pub hidden_count: u32,
@@ -232,8 +202,6 @@ pub enum DailyTrackerAct {
     /// Downloads (if needed) and appends all remaining runnable scripts (optionally for one
     /// category) to Scheduler, deduplicated.
     QueueRemaining { category: Option<CategoryView> },
-    /// Switches the default Ultra Boss script family (`LoneWolf` or `UltrasV3`).
-    SetUltraFamily { family: UltraFamilyView },
     /// Pins or unpins a quest so it sorts to the top of its category.
     TogglePin { id: i64 },
     /// Hides or unhides a quest.
@@ -523,7 +491,6 @@ impl State {
             refreshing: self.refreshing,
             checked: self.checked_once,
             downloading: self.downloading.clone(),
-            ultra_family: self.config.ultra_family.into(),
             remaining_count,
             completed_count,
             hidden_count,
@@ -1029,12 +996,6 @@ pub fn act(bot: &Arc<Bot>, act: DailyTrackerAct) -> Result<serde_json::Value, St
             };
             spawn_queue_scripts(bot, &state, scripts)?;
         }
-        DailyTrackerAct::SetUltraFamily { family } => {
-            mutate_config(bot, &state, |cfg| {
-                cfg.ultra_family = family.into();
-                Ok(())
-            })?;
-        }
         DailyTrackerAct::TogglePin { id } => {
             mutate_config(bot, &state, |cfg| {
                 cfg.toggle_pin(id);
@@ -1238,16 +1199,8 @@ mod tests {
         )
         .unwrap();
         act(&bot, DailyTrackerAct::TogglePin { id: 9992 }).unwrap();
-        act(
-            &bot,
-            DailyTrackerAct::SetUltraFamily {
-                family: UltraFamilyView::UltrasV3,
-            },
-        )
-        .unwrap();
 
         let v = view(&bot);
-        assert_eq!(v.ultra_family, UltraFamilyView::UltrasV3);
         let custom = v.quests.iter().find(|q| q.id == 9992).unwrap();
         assert!(custom.pinned);
         assert_eq!(custom.script.as_deref(), Some("dailies/CryptoToken.ts"));

@@ -71,7 +71,6 @@ import com.muktiarafi.turu.models.QuestNameAnswer
 import com.muktiarafi.turu.models.QuestStatusView
 import com.muktiarafi.turu.models.Tint
 import com.muktiarafi.turu.models.TrackedQuestView
-import com.muktiarafi.turu.models.UltraFamilyView
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 
@@ -307,23 +306,15 @@ fun DailyTrackerPage(state: ShellState, panel: DailyTrackerPanel, fullWindow: ()
                     leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                     onClick = { close(); panel.addingCustom = true },
                 )
-                if (view != null) {
-                    val nextFamily = if (view.ultraFamily == UltraFamilyView.LONEWOLF) UltraFamilyView.ULTRASV3 else UltraFamilyView.LONEWOLF
-                    val nextLabel = if (nextFamily == UltraFamilyView.LONEWOLF) "Lone Wolf (solo)" else "Ultras v3 (army)"
+                if (view != null && view.hiddenCount > 0u) {
                     DropdownMenuItem(
-                        text = { Text("Switch Ultras to $nextLabel") },
-                        onClick = { close(); panel.act(DailyTrackerAct.set_ultra_family(nextFamily)) },
+                        text = { Text(if (panel.showHidden) "Hide hidden quests" else "Show hidden (${view.hiddenCount})") },
+                        onClick = { close(); panel.showHidden = !panel.showHidden },
                     )
-                    if (view.hiddenCount > 0u) {
-                        DropdownMenuItem(
-                            text = { Text(if (panel.showHidden) "Hide hidden quests" else "Show hidden (${view.hiddenCount})") },
-                            onClick = { close(); panel.showHidden = !panel.showHidden },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Unhide all quests") },
-                            onClick = { close(); panel.showHidden = false; panel.act(DailyTrackerAct.unhide_all) },
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text("Unhide all quests") },
+                        onClick = { close(); panel.showHidden = false; panel.act(DailyTrackerAct.unhide_all) },
+                    )
                 }
                 HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
             }
