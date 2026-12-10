@@ -106,7 +106,7 @@ fn handshake_compressed_packets_and_bot_on_socket() {
     let mut cfg = SessionConfig::new("127.0.0.1", port, "Questwalker", "secret-tok", "5.01");
     cfg.first_join_delay = Duration::from_millis(10);
 
-    let session = Session::connect(bot.clone(), cfg, Some(ev_tx)).expect("connect");
+    let session = Session::connect(bot, cfg, Some(ev_tx)).expect("connect");
 
     // Wait for moveToArea on both SessionEvent and Bot::events (via Bot::on_socket).
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -183,7 +183,7 @@ fn capture_proxy_edits_and_drops_packets() {
     let mut cfg = SessionConfig::new("127.0.0.1", port, "Questwalker", "tok", "5.01");
     cfg.first_join_delay = Duration::from_millis(5);
 
-    let session = Session::connect(bot.clone(), cfg, Some(ev_tx)).expect("connect");
+    let session = Session::connect(bot, cfg, Some(ev_tx)).expect("connect");
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut saw_keep = false;
@@ -297,7 +297,7 @@ fn slow_down_afk_postpone_and_local_client_packet_injection() {
     cfg.first_join_delay = Duration::from_millis(5);
     cfg.slow_send_gap_ms = 20;
 
-    let session = Session::connect(bot.clone(), cfg, Some(ev_tx)).expect("connect");
+    let session = Session::connect(bot, cfg, Some(ev_tx)).expect("connect");
 
     // Local client packet injection reaches Bot::on_socket without hitting TCP.
     session
@@ -369,7 +369,7 @@ fn liveness_probe_disconnects_silent_server() {
     cfg.liveness_probe_ms = 10_000;
 
     let session =
-        Session::connect_with_clock(bot.clone(), cfg, clock.clone(), Some(ev_tx)).expect("connect");
+        Session::connect_with_clock(bot, cfg, clock.clone(), Some(ev_tx)).expect("connect");
     session.send("%xt%zm%loadShop%1%12%").expect("send");
     load_shop_rx
         .recv_timeout(Duration::from_secs(5))
@@ -484,7 +484,7 @@ fn split_and_coalesced_frames_aggro_timer_and_nul_validation() {
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let mut cfg = SessionConfig::new("127.0.0.1", port, "Questwalker", "tok", "5.01");
     cfg.first_join_delay = Duration::from_millis(5);
-    let session = Session::connect(bot.clone(), cfg, Some(ev_tx)).expect("connect");
+    let session = Session::connect(bot, cfg, Some(ev_tx)).expect("connect");
 
     // Reject embedded NUL bytes on both send and inject_client_packet.
     assert!(matches!(

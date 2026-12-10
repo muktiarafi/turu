@@ -870,8 +870,7 @@ mod tests {
             r#"{"maps":{"testmap":{"mtcid":{"9":["Boss","Center"]},"hooks":[{"trigger":"cell_enter","cell":"r3","quest_id":42,"map_item_id":999}]}}}"#,
         )
         .unwrap();
-        let swf_clone = swf_bytes.clone();
-        let fetcher: SwfFetcher = Arc::new(move |_url| Ok(swf_clone.clone()));
+        let fetcher: SwfFetcher = Arc::new(move |_url| Ok(swf_bytes.clone()));
         let loader = Arc::new(MapMetaLoader::with_config(
             "http://localhost/maps/",
             fetcher,
