@@ -257,7 +257,17 @@ fn typed<T: DeserializeOwned + serde::Serialize>(answer: (u16, Value)) -> T {
 
 #[test]
 fn character_reads_the_character_in_two_game_calls() {
-    let (_bot, game, base) = start();
+    let (bot, game, base) = start();
+    // Wait for `background::timer`'s initial login pass (`player_reading` + `on_login`) so its
+    // first `getMany` / `selectArrayObjectsWhere` doesn't race with `GET /character`.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !bot.state.lock().catching_packets && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        bot.state.lock().catching_packets,
+        "background timer didn't finish initial login pass"
+    );
     game.calls.lock().clear();
     let c: turu_api_types::Character = typed(get(&base, "/character"));
     // One read for the values, one filtered read for the equipped items, and not the whole
