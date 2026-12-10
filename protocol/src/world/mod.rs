@@ -1697,11 +1697,12 @@ impl WorldState {
         let mut targets = Vec::new();
         for part in target_spec.split(',') {
             let part = part.trim();
-            if let Some(rest) = part.strip_prefix("p:") {
-                let uid = rest.parse::<i64>().unwrap_or(0);
-                if let Some(name) = self.username_for_uid(uid) {
-                    targets.push(AuraTarget::Player(name));
-                }
+            if let Some(rest) = part.strip_prefix("p:")
+                && let Ok(uid) = rest.parse::<i64>()
+                && uid > 0
+                && let Some(name) = self.username_for_uid(uid)
+            {
+                targets.push(AuraTarget::Player(name));
             } else if let Some(rest) = part.strip_prefix("m:")
                 && let Ok(mid) = rest.parse::<i64>()
             {
@@ -2016,6 +2017,9 @@ impl WorldState {
     }
 
     fn username_for_uid(&self, uid: i64) -> Option<String> {
+        if uid <= 0 {
+            return None;
+        }
         if uid == self.uid && !self.username.is_empty() {
             return Some(self.me_key());
         }
@@ -2816,6 +2820,32 @@ mod tests {
         })];
         assert!(w.use_skill(0, 30_000).is_some());
         assert!(!w.aura_snapshots("Self", -1_000).is_empty());
+    }
+
+    #[test]
+    fn malformed_player_aura_target_does_not_match_uid_zero() {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 0;
+        let bad = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura+",
+                            "tInf": "p:notanumber",
+                            "auras": [{ "nam": "Stasis", "dur": 6, "cat": "stone" }]
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&bad, 1_000);
+        assert!(!w.has_any_active_aura("Self", "Stasis", 1_000));
     }
 
     #[test]
