@@ -34,6 +34,19 @@ pub struct LiveConfig {
     pub first_join_delay: Duration,
 }
 
+impl std::fmt::Debug for LiveConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveConfig")
+            .field("auth_base_url", &self.auth_base_url)
+            .field("maps_base_url", &self.maps_base_url)
+            .field("map_hooks", &self.map_hooks)
+            .field("data_dir", &self.data_dir)
+            .field("vparam_override", &self.vparam_override)
+            .field("first_join_delay", &self.first_join_delay)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for LiveConfig {
     fn default() -> Self {
         let data_dir = turu_bot::paths::Paths::new().root;
@@ -58,6 +71,18 @@ impl Default for LiveConfig {
 pub struct LiveDriver {
     rt: Option<tokio::runtime::Runtime>,
     inner: Arc<LiveDriverInner>,
+}
+
+impl std::fmt::Debug for LiveDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveDriver")
+            .field("auth_base_url", &self.inner.auth_base_url)
+            .field(
+                "session_gen",
+                &self.inner.session_gen.load(Ordering::Relaxed),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for LiveDriver {

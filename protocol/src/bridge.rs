@@ -117,7 +117,7 @@ pub trait PacketSink: Send + Sync {
 }
 
 /// No-op / recording sink for offline tests and tape-replay parity checks.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RecordingSink {
     pub sent: Mutex<Vec<String>>,
     pub injected: Mutex<Vec<String>>,
@@ -153,6 +153,12 @@ pub struct ProtocolHost {
     sink: Arc<dyn PacketSink>,
     cache: Mutex<ReadCache>,
     loaded_swfs: RwLock<BTreeMap<String, Vec<u8>>>,
+}
+
+impl std::fmt::Debug for ProtocolHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProtocolHost").finish_non_exhaustive()
+    }
 }
 
 impl ProtocolHost {

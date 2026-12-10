@@ -292,6 +292,15 @@ pub struct Session {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("socket_id", &self.socket_id)
+            .field("connected", &self.tx.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
     /// Connects to the SmartFoxServer, completes the handshake through `loginResponse`, and
     /// returns a live [`Session`] handle.

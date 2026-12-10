@@ -243,6 +243,15 @@ pub struct MapMetaLoader {
     logged_unhandled: Mutex<HashSet<(String, String)>>,
 }
 
+impl std::fmt::Debug for MapMetaLoader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MapMetaLoader")
+            .field("maps_base_url", &self.maps_base_url)
+            .field("next_gen", &self.next_gen.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
 impl MapMetaLoader {
     /// Creates a loader using `turu_frontend::game_files::fetch` and `<data>/map-hooks.json`.
     pub fn new() -> Self {
