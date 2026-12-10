@@ -455,7 +455,16 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeAttach<'local>(
                 window.width(),
                 window.height()
             );
-            *crate::lock_window() = Some(window);
+            {
+                let mut slot_window = crate::lock_window();
+                if turu_frontend::turu::is_protocol_tab() {
+                    drop(slot_window);
+                    drop(window);
+                    turu_frontend::turu::set_tab_shown(true);
+                    return Ok(1);
+                }
+                *slot_window = Some(window);
+            }
             crate::run_on_engine(crate::attach_surface);
             Ok(1)
         })

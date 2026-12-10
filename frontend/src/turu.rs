@@ -306,7 +306,7 @@ static SHELL_TABS: Mutex<Option<(Vec<ShellTab>, u32)>> = Mutex::new(None);
 static SHELL_ACTIONS: Mutex<Option<ShellActions>> = Mutex::new(None);
 
 /// Where a client's tab strip actions go.
-pub type ShellActions = Box<dyn Fn(ShellTabAction) + Send>;
+pub type ShellActions = Arc<dyn Fn(ShellTabAction) + Send + Sync>;
 
 /// The shell's tabs, from its latest message (a client only).
 pub fn set_shell_tabs(tabs: Vec<ShellTab>, shown: u32) {
@@ -472,7 +472,8 @@ pub fn set_shell_actions(send: ShellActions) {
 
 /// Asks the shell to show or close one of its tabs.
 pub fn shell_tab_action(action: ShellTabAction) {
-    if let Some(send) = SHELL_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    let send = SHELL_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(send) = send {
         send(action);
     }
 }
@@ -516,35 +517,51 @@ pub fn tab_strip_shown() -> bool {
 /// Asks the shell to show its native `screen` in place of the egui window, where it has one
 /// (Android's); false when the egui window is the one to show.
 /// Turu: this client is the tab the shell shows (a client is one tab's process).
-static TAB_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Bumped each time this client transitions from hidden to shown (`set_tab_shown(true)` after
-/// `false`), so UI chrome like `TabStrip` can re-reveal the active tab when returning to it.
-static TAB_SHOWN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Packed as `(generation << 1) | u64::from(shown)` so callers can read `(shown, generation)`
+/// atomically without a torn read across two separate atomics.
+static TAB_SHOWN_STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The shell shows (or hides) this client's tab (`client_screen`'s Show and Hide).
 pub fn set_tab_shown(shown: bool) {
-    let was_shown = TAB_SHOWN.swap(shown, std::sync::atomic::Ordering::Relaxed);
-    if shown && !was_shown {
-        TAB_SHOWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
+    let _ = TAB_SHOWN_STATE.try_update(
+        std::sync::atomic::Ordering::AcqRel,
+        std::sync::atomic::Ordering::Acquire,
+        |state| {
+            let was_shown = (state & 1) != 0;
+            let generation = state >> 1;
+            let next_generation = if shown && !was_shown {
+                generation.wrapping_add(1)
+            } else {
+                generation
+            };
+            Some((next_generation << 1) | u64::from(shown))
+        },
+    );
+}
+
+/// Atomically reads `(tab_shown, tab_shown_generation)`.
+pub fn tab_shown_state() -> (bool, u64) {
+    let state = TAB_SHOWN_STATE.load(std::sync::atomic::Ordering::Acquire);
+    ((state & 1) != 0, state >> 1)
 }
 
 /// Monotonic counter bumped whenever this client transitions from hidden to shown.
 pub fn tab_shown_generation() -> u64 {
-    TAB_SHOWN_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+    tab_shown_state().1
 }
 
 /// Whether the shell shows this client's tab: a window handed to the shell's native screens
 /// (which show the tab on screen) waits in this tab's picture until then.
 pub fn tab_shown() -> bool {
-    TAB_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+    tab_shown_state().0
 }
 
 pub fn open_shell_screen(screen: crate::shell::NativeScreen) -> bool {
     if shell_rail_top().is_none() {
         return false;
     }
-    if let Some(send) = SHELL_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    let send = SHELL_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(send) = send {
         send(ShellTabAction::Open(screen));
         return true;
     }

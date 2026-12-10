@@ -90,7 +90,7 @@ pub fn install(send: Sender, open: impl Fn() -> bool + Send + 'static) {
         true
     }));
     let actions = send.clone();
-    turu::set_shell_actions(Box::new(move |action| {
+    turu::set_shell_actions(Arc::new(move |action| {
         actions(match action {
             turu::ShellTabAction::Select(id) => ToShell::SelectTab { id },
             turu::ShellTabAction::Close(id) => ToShell::CloseTab { id },

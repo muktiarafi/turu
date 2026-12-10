@@ -241,6 +241,81 @@ pub fn hand_over(bot: &Arc<Bot>) {
     s.ensure_draft(bot);
 }
 
+/// Relays a script's waiting options request to the native shell when no egui window runs
+/// (Android's Flashless Protocol slots). Mirrors the request-following path in `egui_ui`'s
+/// `ScriptOptionsWindow::show` and `TuruUi::show_windows` without requiring egui.
+#[derive(Default)]
+pub struct NativeHandover {
+    /// The `(request_id, tab_shown_generation)` already sent to the shell, so leaving the page
+    /// for Logs or Tabs doesn't yank the user back on the next tick, while switching tabs and
+    /// returning (which bumps the generation) or a new request opens it again.
+    sent: Option<(u64, u64)>,
+}
+
+impl NativeHandover {
+    /// Checks `bot.scripts.configure_request()` and asks the shell to open its native Script
+    /// Options screen when this tab is shown and no editor holds the request yet. Returns `true`
+    /// when a screen-open request was sent to the shell.
+    pub fn poll(&mut self, bot: &Arc<Bot>) -> bool {
+        let (shown, shown_generation) = crate::turu::tab_shown_state();
+        self.poll_with(bot, shown, shown_generation, || {
+            crate::turu::open_shell_screen(crate::shell::NativeScreen::ScriptOptions)
+        })
+    }
+
+    fn poll_with(
+        &mut self,
+        bot: &Arc<Bot>,
+        shown: bool,
+        shown_generation: u64,
+        open_screen: impl FnOnce() -> bool,
+    ) -> bool {
+        let pending = {
+            let state = STATE.of(bot);
+            let mut st = lock(&state);
+            match st.follow_request(bot) {
+                Request::Opened => {
+                    self.sent = None;
+                    if st.native {
+                        // The native page is already open; load a fresh draft for the new request.
+                        st.ensure_draft(bot);
+                        if shown && let Some(req) = st.request {
+                            self.sent = Some((req, shown_generation));
+                        }
+                    }
+                }
+                Request::Gone => {
+                    self.sent = None;
+                }
+                Request::None => {}
+            }
+            st.request.filter(|_| !st.native)
+        };
+
+        let Some(request) = pending else {
+            return false;
+        };
+        if !shown {
+            return false;
+        }
+        let key = (request, shown_generation);
+        if self.sent == Some(key) {
+            return false;
+        }
+        if !open_screen() {
+            return false;
+        }
+        let state = STATE.of(bot);
+        let mut st = lock(&state);
+        if st.request == Some(request) {
+            st.native = true;
+            st.ensure_draft(bot);
+        }
+        self.sent = Some(key);
+        true
+    }
+}
+
 // --- what the editor lays out ------------------------------------------------------------
 
 /// What the editor lays out, worked out from the declaration.
@@ -1075,5 +1150,95 @@ export default function main(): void {
         // Cancel with nothing open does nothing, and Save refuses.
         assert!(act(&bot, ScriptOptionsAct::Cancel).is_ok());
         assert!(act(&bot, ScriptOptionsAct::Save).is_err());
+    }
+
+    /// Protocol slots have no egui window: [`NativeHandover`] relays `configure_request` directly
+    /// to the native shell when shown, retries while the shell isn't ready, doesn't fight `Leave`
+    /// on the same tab visit, and re-opens when returning to the tab.
+    #[test]
+    fn native_handover_relays_waiting_script_options_without_egui() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TempDir(std::env::temp_dir().join(format!("turu-script-options-handover-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let script = dir.0.join("handover.ts");
+        std::fs::write(
+            &script,
+            r#"import { bot, defineScriptOptions, option } from "turu";
+export const scriptOptions = defineScriptOptions("QuestwalkerHandover", [option.bool("On", "On", "")], true);
+export default function main(): void {
+    bot.config.configure();
+    bot.log(`done ${bot.config.get("On")}`);
+}
+"#,
+        )
+        .unwrap();
+        let bot = Arc::new(Bot::with_paths(turu_bot::paths::Paths {
+            root: dir.0.join("data"),
+        }));
+        bot.set_host(Some(Arc::new(FakeGame)));
+        bot.scripts.set_interactive(true);
+        bot.scripts.load(&script);
+        let state = STATE.of(&bot);
+        let mut handover = NativeHandover::default();
+
+        // Nothing waiting yet.
+        assert!(!handover.poll_with(&bot, true, 1, || true));
+
+        // Script starts while tab is hidden: stays pending without opening the shell screen.
+        turu_bot::script::start(&bot).unwrap();
+        wait("no request", || bot.scripts.configure_request().is_some());
+        assert!(!handover.poll_with(&bot, false, 0, || true));
+        assert!(!lock(&state).native);
+
+        // Tab becomes shown, but shell isn't ready yet (`open_screen` returns false): retries.
+        assert!(!handover.poll_with(&bot, true, 1, || false));
+        assert!(!lock(&state).native);
+
+        // Shell is ready: opens once, marks native, loads draft with the default `false`.
+        assert!(handover.poll_with(&bot, true, 1, || true));
+        assert!(lock(&state).native);
+        let initial = view(&bot);
+        assert!(initial.waiting && initial.editing);
+        assert!(!initial.groups[0].rows[0].on);
+        // Repeated polls for the same request + generation do not re-send.
+        assert!(!handover.poll_with(&bot, true, 1, || true));
+
+        // User leaves the page (e.g. taps Logs or Tabs) without Save/Cancel: doesn't yank back
+        // on the same tab visit, but re-opens when the user switches away and returns.
+        act(&bot, ScriptOptionsAct::Leave).unwrap();
+        assert!(!lock(&state).native);
+        assert!(!handover.poll_with(&bot, true, 1, || true));
+        assert!(handover.poll_with(&bot, true, 2, || true));
+        assert!(lock(&state).native);
+
+        // Save lets the script continue.
+        act(&bot, set_on(true)).unwrap();
+        act(&bot, ScriptOptionsAct::Save).unwrap();
+        wait("the script didn't go on", || !bot.scripts.is_running());
+        assert!(bot.logs.script.text().contains("done true"));
+        assert!(!handover.poll_with(&bot, true, 2, || true));
+
+        // Native page already open when a second request arrives: reloads draft without
+        // sending a duplicate open_screen.
+        act(&bot, ScriptOptionsAct::Open).unwrap();
+        assert!(lock(&state).native);
+        turu_bot::script::start(&bot).unwrap();
+        wait("no second request", || bot.scripts.configure_request().is_some());
+        assert!(!handover.poll_with(&bot, true, 2, || panic!("should not send duplicate open")));
+        assert!(view(&bot).waiting && view(&bot).editing);
+
+        // Stopping the script while waiting clears the request cleanly.
+        bot.control.request_stop();
+        wait("the script didn't stop", || !bot.scripts.is_running());
+        assert!(!handover.poll_with(&bot, true, 2, || true));
+        assert!(!view(&bot).waiting);
+        assert_eq!(handover.sent, None);
     }
 }

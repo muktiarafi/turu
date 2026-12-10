@@ -224,6 +224,12 @@ pub(crate) fn detach_surface(limit: Duration) -> bool {
     });
     let answered = wait.recv_timeout(limit).is_ok();
     *lock_window() = None;
+    if !answered && turu::is_protocol_tab() {
+        // `detach_surface` raced ahead of `take_startup_args` and `run_protocol_slot` dropped the
+        // queued closure without running it: clear `tab_shown` here.
+        turu::set_tab_shown(false);
+        return true;
+    }
     answered
 }
 
@@ -865,8 +871,11 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
 /// Ruffle, `turu.swf`, `AAudio`, or `wgpu`/`Screen`. Native Compose pages control it over the
 /// control API and Binder link; `/proc/self` memory minutes are still recorded for Usage.
 fn run_protocol_slot(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
-    // Drop any NativeWindow that `nativeAttach` may have stored before `take_startup_args` ran.
-    *lock_window() = None;
+    // Drop any NativeWindow that `nativeAttach` may have stored before `take_startup_args` ran,
+    // preserving the fact that this slot is already the tab on screen.
+    if lock_window().take().is_some() {
+        turu::set_tab_shown(true);
+    }
     let bot = turu::bot();
     let host = match turu_protocol::bridge::ProtocolHost::live(bot.clone()) {
         Ok(host) => host,
@@ -882,9 +891,16 @@ fn run_protocol_slot(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent
     turu::start_updates();
     tracing::info!("Protocol slot running (Flashless, no GPU)");
 
+    let mut script_options = turu_frontend::models::script_options::NativeHandover::default();
     let mut last_minute = Instant::now();
     loop {
-        match events.recv_timeout(Duration::from_secs(1)) {
+        // Drain any NativeWindow stored by a `nativeAttach` that raced ahead of
+        // `take_startup_args`, keeping `tab_shown` accurate without holding the window.
+        if lock_window().take().is_some() {
+            turu::set_tab_shown(true);
+        }
+        script_options.poll(&bot);
+        match events.recv_timeout(Duration::from_millis(250)) {
             Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
