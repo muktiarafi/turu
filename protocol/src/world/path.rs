@@ -446,12 +446,12 @@ fn walk_map(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {
 }
 
 fn walk_value(mut cur: &Value, parts: &[&str]) -> Option<Value> {
-    for &part in parts {
+    for (i, &part) in parts.iter().enumerate() {
         match cur {
             Value::Object(obj) => cur = obj.get(part)?,
             Value::Array(arr) => {
                 if part == "length" {
-                    return Some(json!(arr.len()));
+                    return (i + 1 == parts.len()).then(|| json!(arr.len()));
                 }
                 let idx: usize = part.parse().ok()?;
                 cur = arr.get(idx)?;
@@ -518,4 +518,17 @@ fn loose_name(val: Option<&Value>) -> String {
         .replace("&gt;", ">")
         .replace("&amp;", "&")
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_value_rejects_trailing_segments_after_length() {
+        let arr = json!([10, 20, 30]);
+        assert_eq!(walk_value(&arr, &["length"]), Some(json!(3)));
+        assert_eq!(walk_value(&arr, &["length", "foo"]), None);
+        assert_eq!(walk_value(&arr, &["1"]), Some(json!(20)));
+    }
 }
