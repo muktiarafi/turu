@@ -14,12 +14,12 @@
 //! timeout shorter than `HostError::Timeout`.
 
 use crate::world::WorldState;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 use swf::avm2::read::Reader;
 use swf::avm2::types::{AbcFile, ConstantPool, Multiname, Op};
@@ -234,7 +234,7 @@ pub struct MapMetaLoader {
     next_gen: AtomicU64,
     watch_tx: watch::Sender<MapLoadState>,
     watch_rx: watch::Receiver<MapLoadState>,
-    wait_lock: std::sync::Mutex<MapLoadState>,
+    wait_lock: Mutex<MapLoadState>,
     wait_cv: Condvar,
     cache: Mutex<VecDeque<Arc<MapMeta>>>,
     /// Only the most recently loaded map's uncompressed `FWS` bytes are retained in RAM; older
@@ -268,7 +268,7 @@ impl MapMetaLoader {
             next_gen: AtomicU64::new(1),
             watch_tx,
             watch_rx,
-            wait_lock: std::sync::Mutex::new(MapLoadState::Idle),
+            wait_lock: Mutex::new(MapLoadState::Idle),
             wait_cv: Condvar::new(),
             cache: Mutex::new(VecDeque::with_capacity(MAX_CACHED_MAPS)),
             current_swf: Mutex::new(None),
@@ -386,7 +386,7 @@ impl MapMetaLoader {
             return Some(cached);
         }
         let deadline = Instant::now() + timeout;
-        let mut guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.wait_lock.lock();
         loop {
             match &*guard {
                 MapLoadState::Ready { meta, .. } if meta.file_name.eq_ignore_ascii_case(&clean) => {
@@ -399,11 +399,7 @@ impl MapMetaLoader {
                     if remaining.is_zero() {
                         return None;
                     }
-                    let (next_guard, res) = self
-                        .wait_cv
-                        .wait_timeout(guard, remaining)
-                        .unwrap_or_else(|e| e.into_inner());
-                    guard = next_guard;
+                    let res = self.wait_cv.wait_for(&mut guard, remaining);
                     if res.timed_out() {
                         return match &*guard {
                             MapLoadState::Ready { meta, .. }
@@ -492,7 +488,7 @@ impl MapMetaLoader {
     }
 
     fn publish(&self, generation: u64, state: MapLoadState) {
-        let mut guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.wait_lock.lock();
         if self.next_gen.load(Ordering::SeqCst) != generation + 1 {
             return;
         }
