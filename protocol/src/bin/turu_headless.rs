@@ -142,14 +142,18 @@ fn main() -> Result<()> {
     signal_rt.spawn(quit_on_signal());
     turu::start_updates();
 
-    let mut memory_log = turu::perf_log_every().map(|every| (every, Instant::now()));
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-        if let Some((every, last)) = &mut memory_log
-            && last.elapsed() >= *every
-        {
-            *last = Instant::now();
-            log_memory();
+    if let Some(every) = turu::perf_log_every() {
+        let mut last = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if last.elapsed() >= every {
+                last = Instant::now();
+                log_memory();
+            }
+        }
+    } else {
+        loop {
+            std::thread::park();
         }
     }
 }
