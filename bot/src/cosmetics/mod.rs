@@ -361,7 +361,11 @@ impl Library {
     /// Reads the favorites and saved outfits in `dir`; the catalog waits for
     /// [`Library::ensure_loaded`].
     pub fn new(dir: PathBuf) -> Self {
-        let favorites: Vec<CosmeticItem> = read_json(&dir.join(FAVORITES_FILE)).unwrap_or_default();
+        let mut favorites: Vec<CosmeticItem> =
+            read_json(&dir.join(FAVORITES_FILE)).unwrap_or_default();
+        // Turu: deduplicate by key() so a hand-edited or imported favorites.json never yields
+        // duplicate rows or crashes Compose's LazyColumn.
+        dedup_by_key(&mut favorites);
         let sets: Vec<CosmeticSet> = read_json(&dir.join(SETS_FILE)).unwrap_or_default();
         Self {
             dir,
@@ -435,6 +439,7 @@ impl Library {
         if remote.is_empty() {
             return Err("Invalid catalog format.".into());
         }
+        let remote = sort_and_dedup_catalog(remote);
         let current = self.catalog.read().len();
         let new = remote.len();
         if new <= current && current != 0 {
@@ -443,7 +448,7 @@ impl Library {
                 group_digits(current)
             ));
         }
-        self.replace_catalog(remote);
+        self.replace_catalog_sorted(remote);
         let catalog = self.catalog();
         if let Err(e) = write_json(&self.dir.join(CATALOG_FILE), &*catalog, false) {
             tracing::warn!("Couldn't save the cosmetics catalog: {e}");
@@ -462,8 +467,11 @@ impl Library {
         })
     }
 
-    fn replace_catalog(&self, mut items: Vec<CosmeticItem>) {
-        items.sort_by_key(|item| std::cmp::Reverse(item.id));
+    fn replace_catalog(&self, items: Vec<CosmeticItem>) {
+        self.replace_catalog_sorted(sort_and_dedup_catalog(items));
+    }
+
+    fn replace_catalog_sorted(&self, items: Vec<CosmeticItem>) {
         *self.catalog.write() = Arc::new(items);
         self.loaded.store(true, Ordering::Release);
         self.changed();
@@ -536,6 +544,22 @@ impl Library {
 const CATALOG_FILE: &str = "catalog.json";
 const FAVORITES_FILE: &str = "favorites.json";
 const SETS_FILE: &str = "outfits.json";
+
+/// Keeps the first occurrence of each [`CosmeticItem::key`] in place.
+///
+/// Turu: the community cosmetics sheet can contain duplicate rows with the same `(id, path)`.
+/// Equip and favorite lookups resolve by `key()`, and Compose's `LazyColumn` crashes with
+/// `IllegalArgumentException` if two rows share a key (TURU-ANDROID-18).
+fn dedup_by_key(items: &mut Vec<CosmeticItem>) {
+    let mut seen = HashSet::with_capacity(items.len());
+    items.retain(|item| seen.insert(item.key()));
+}
+
+fn sort_and_dedup_catalog(mut items: Vec<CosmeticItem>) -> Vec<CosmeticItem> {
+    items.sort_by_key(|item| std::cmp::Reverse(item.id));
+    dedup_by_key(&mut items);
+    items
+}
 
 fn fetch_catalog() -> Result<Vec<CosmeticItem>, String> {
     let client = reqwest::blocking::Client::builder()
@@ -691,5 +715,78 @@ mod tests {
         assert!(again.favorites().is_empty());
         again.remove_set(0);
         assert!(Library::new(dir.path().to_owned()).sets().is_empty());
+    }
+
+    #[test]
+    fn catalog_and_favorites_deduplicate_by_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let dup_a = CosmeticItem {
+            id: 105422,
+            name: "Raindancer A".into(),
+            path: "raindancerbf.swf".into(),
+            item_group: "co".into(),
+            category: "Armor".into(),
+            ..Default::default()
+        };
+        let other_same_id = CosmeticItem {
+            id: 105422,
+            name: "Raindancer Other".into(),
+            path: "raindancer_alt.swf".into(),
+            item_group: "co".into(),
+            category: "Armor".into(),
+            ..Default::default()
+        };
+        let dup_b = CosmeticItem {
+            id: 105422,
+            name: "Raindancer Duplicate".into(),
+            path: "  RainDancerBF.SWF ".into(),
+            item_group: "co".into(),
+            category: "Armor".into(),
+            ..Default::default()
+        };
+
+        // Pre-existing catalog.json and favorites.json on disk with duplicates.
+        write_json(
+            &dir.path().join(CATALOG_FILE),
+            &[dup_a.clone(), other_same_id.clone(), dup_b.clone()],
+            false,
+        )
+        .unwrap();
+        write_json(
+            &dir.path().join(FAVORITES_FILE),
+            &[dup_a.clone(), dup_b.clone()],
+            true,
+        )
+        .unwrap();
+
+        let library = Library::new(dir.path().to_owned());
+        assert_eq!(library.favorites().len(), 1);
+        assert_eq!(library.favorites()[0].name, "Raindancer A");
+
+        let msg = library.ensure_loaded().unwrap();
+        assert_eq!(msg, "2 items (Local Machine)");
+        let catalog = library.catalog();
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[0].name, "Raindancer A");
+        assert_eq!(catalog[1].name, "Raindancer Other");
+
+        // Re-fetching the same sheet with duplicates does not report false new items.
+        let up_to_date = library
+            .update_from(vec![dup_a.clone(), other_same_id.clone(), dup_b.clone()])
+            .unwrap();
+        assert_eq!(up_to_date, "Catalog is up to date (2 items).");
+
+        // Adding a genuinely new unique item updates cleanly and persists deduplicated.
+        let updated = library
+            .update_from(vec![
+                dup_a,
+                other_same_id,
+                dup_b,
+                item(105423, "New Helm", "he", "Helm"),
+            ])
+            .unwrap();
+        assert_eq!(updated, "Catalog updated! (+1 new items, Total: 3)");
+        assert_eq!(library.catalog().len(), 3);
+        assert_eq!(library.catalog()[0].id, 105423);
     }
 }

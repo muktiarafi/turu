@@ -343,7 +343,7 @@ private fun CatalogTab(view: CosmeticsView, panel: CosmeticsPanel, modifier: Mod
                     )
                 }
             }
-            items(c.items, key = { it.key }) { ItemRow(it, view.busy, panel) }
+            itemsIndexed(c.items, key = { i, it -> "item:$i:${it.key}" }) { _, item -> ItemRow(item, view.busy, panel) }
         }
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
