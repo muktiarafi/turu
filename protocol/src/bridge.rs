@@ -152,7 +152,7 @@ pub struct ProtocolHost {
     clock: Arc<dyn Clock>,
     sink: Arc<dyn PacketSink>,
     cache: Mutex<ReadCache>,
-    loaded_swfs: RwLock<HashMap<String, Vec<u8>>>,
+    loaded_swfs: RwLock<BTreeMap<String, Vec<u8>>>,
 }
 
 impl ProtocolHost {
@@ -174,7 +174,7 @@ impl ProtocolHost {
             clock,
             sink,
             cache: Mutex::new(ReadCache::default()),
-            loaded_swfs: RwLock::new(HashMap::new()),
+            loaded_swfs: RwLock::new(BTreeMap::new()),
         }
     }
 

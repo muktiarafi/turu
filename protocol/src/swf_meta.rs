@@ -16,7 +16,7 @@
 use crate::world::WorldState;
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar};
@@ -198,7 +198,7 @@ impl MapMeta {
     }
 
     /// Cell -> pads map (lowercased cell name -> pad names).
-    pub fn cell_pads_map(&self) -> HashMap<String, Vec<String>> {
+    pub fn cell_pads_map(&self) -> BTreeMap<String, Vec<String>> {
         self.cells
             .cells
             .iter()
