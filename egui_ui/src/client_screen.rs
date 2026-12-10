@@ -39,15 +39,18 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
+use turu_frontend::gpu_waiter::GpuWaiter;
 
 /// The format of the pictures: what macOS and Windows windows take as they are.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// The shortest time between two pictures of the UI alone (30 a second).
 const UI_FRAME: Duration = Duration::from_millis(33);
-/// How often a readback is looked at while one is under way; while interpolating, every ms (4 ms
-/// is half a refresh at 120 Hz).
+/// How often a readback is looked at while one is under way without a GPU waiter wakeup; while
+/// interpolating, every ms (4 ms is half a refresh at 120 Hz).
 const READBACK_POLL: Duration = Duration::from_millis(4);
 const READBACK_POLL_PACED: Duration = Duration::from_millis(1);
+/// Coarse safety fallback poll when [`GpuWaiter`] wakes the client loop on submission completion.
+const READBACK_FALLBACK_POLL: Duration = Duration::from_millis(50);
 /// Turu: shared pictures under way at once. One at a time, a picture's whole way (its draw, the
 /// GPU's work, the shell's turn: ~30 ms in a crowded room on built-in graphics) was the time
 /// between two, and frame interpolation gave up there; three keep the CPU and the GPU busy at
@@ -188,7 +191,7 @@ pub struct ClientScreen {
     /// Uncapped: at most a new picture every this long (the FPS limit), if there is one.
     uncapped_interval: Option<Duration>,
     /// New pictures due on the shell's refreshes but skipped (the last still under way, or no
-    /// surface free), for the perf log: the pacer doesn't see them.
+    /// surface free), fed to [`Pacing`] and logged in the perf log.
     skipped: u32,
     /// The game's texture as the blit draws it, and the renderer's target state it was read at
     /// (`render_thread::target_state`; None without a render thread, read each time then):
@@ -218,6 +221,12 @@ pub struct ClientScreen {
     /// Mugetsu's present thread, when the game's pictures are finished and submitted there (see
     /// `set_present_thread`): this screen's own picture goes after each, through it.
     present: Option<Arc<ruffle_render_wgpu::present::PresentThread>>,
+    /// Background GPU submission waiter that wakes the client loop when readbacks complete.
+    waiter: Option<GpuWaiter>,
+    /// Wakes the client loop when a GPU submission finishes (`set_readback_wake`).
+    readback_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Recycles CPU pixel-readback buffers (`set_pixel_pool`).
+    pixel_pool: Option<Box<dyn Fn(usize) -> Vec<u8>>>,
 }
 
 /// Flash's right-click menu (`Player::prepare_context_menu`), drawn by Turu's UI as the window's
@@ -251,6 +260,9 @@ impl ClientScreen {
                 predictable_texture_filtering: false,
             },
         );
+        let waiter = GpuWaiter::new(descriptors.device.clone(), "Turu client GPU waiter")
+            .inspect_err(|e| tracing::warn!("Client: couldn't start the GPU waiter ({e}): polling readbacks"))
+            .ok();
         Self {
             descriptors,
             blit,
@@ -309,6 +321,34 @@ impl ClientScreen {
             game_focused: false,
             menu: None,
             present: None,
+            waiter,
+            readback_wake: None,
+            pixel_pool: None,
+        }
+    }
+
+    /// Wakes the client loop when a submitted picture finishes on the GPU so readbacks are
+    /// collected without 1 ms polling.
+    pub fn set_readback_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.readback_wake = Some(wake);
+    }
+
+    /// Reuses CPU pixel-readback buffers (e.g. from [`crate::shell::FrameSender::take_pixel_buffer`]).
+    pub fn set_pixel_pool(&mut self, pool: Box<dyn Fn(usize) -> Vec<u8>>) {
+        self.pixel_pool = Some(pool);
+    }
+
+    /// Drops GPU resources held by this screen and joins the GPU waiter thread so its device
+    /// handle is released while the graphics driver is still loaded (Windows DX12 shutdown).
+    /// Call only after the render and present threads have settled.
+    pub fn shutdown_gpu(&mut self) {
+        self.readbacks.clear();
+        self.pool.clear();
+        self.target = None;
+        self.movie = None;
+        self.present = None;
+        if let Some(mut waiter) = self.waiter.take() {
+            waiter.shutdown();
         }
     }
 
@@ -872,7 +912,12 @@ impl ClientScreen {
                 self.picture_due = false;
                 self.draw_inner(None, false);
             } else if due && !self.readbacks.is_empty() {
-                next = Some(now + Duration::from_millis(2));
+                let wait = if self.waiter.is_some() && self.readback_wake.is_some() {
+                    READBACK_FALLBACK_POLL
+                } else {
+                    Duration::from_millis(2)
+                };
+                next = Some(now + wait);
             }
             if let Some(due) = self.ui_due {
                 let at = due.max(self.last_draw + UI_FRAME);
@@ -884,7 +929,12 @@ impl ClientScreen {
             }
         }
         if !self.readbacks.is_empty() {
-            let poll = Instant::now() + Duration::from_millis(2);
+            let wait = if self.waiter.is_some() && self.readback_wake.is_some() {
+                READBACK_FALLBACK_POLL
+            } else {
+                Duration::from_millis(2)
+            };
+            let poll = Instant::now() + wait;
             next = Some(next.map_or(poll, |earlier| earlier.min(poll)));
         }
         next
@@ -938,13 +988,18 @@ impl ClientScreen {
                                 self.picture_due = false;
                                 let drawn_before = self.last_draw;
                                 self.draw(player, new_picture || wanted);
-                                if new_picture && self.last_draw == drawn_before {
-                                    self.skipped += 1;
+                                if new_picture {
+                                    let skipped = self.last_draw == drawn_before;
+                                    if skipped {
+                                        self.skipped += 1;
+                                    }
+                                    self.pacing.record_picture_slot(skipped);
                                 }
                                 self.picture_due &= wanted;
                             }
                         } else if self.pacing.new_picture_due(at) {
                             self.skipped += 1;
+                            self.pacing.record_picture_slot(true);
                         }
                     }
                 }
@@ -977,11 +1032,16 @@ impl ClientScreen {
                 }
             }
         }
-        // (Every ms also while interpolation is wanted: the pacer times the pictures' way.)
-        let poll = match self.pace {
-            Pace::Refresh | Pace::Uncapped => READBACK_POLL_PACED,
-            _ if self.shared.is_some() && ruffle_core::frame_interpolation::enabled() => READBACK_POLL_PACED,
-            Pace::Frames | Pace::Unknown => READBACK_POLL,
+        // With a GPU waiter + wakeup wired, normal completions wake the client loop directly so
+        // only a coarse safety fallback timer is scheduled; otherwise poll at 1 ms / 4 ms.
+        let poll = if self.waiter.is_some() && self.readback_wake.is_some() {
+            READBACK_FALLBACK_POLL
+        } else {
+            match self.pace {
+                Pace::Refresh | Pace::Uncapped => READBACK_POLL_PACED,
+                _ if self.shared.is_some() && ruffle_core::frame_interpolation::enabled() => READBACK_POLL_PACED,
+                Pace::Frames | Pace::Unknown => READBACK_POLL,
+            }
         };
         let readback = (!self.readbacks.is_empty()).then(|| Instant::now() + poll);
         // Nothing is drawn while hidden: a repaint due from before must not wake the loop (it was
@@ -1040,6 +1100,9 @@ impl ClientScreen {
             }
         );
         self.pace = pace;
+        if pace != Pace::Refresh {
+            self.pacing.clear_skips();
+        }
         self.refreshed = None;
         self.last_refreshed = None;
         if let Some(sink) = &self.pace_sink {
@@ -1080,10 +1143,16 @@ impl ClientScreen {
 
     /// Hands the finished pictures to the sink, oldest first.
     fn collect(&mut self) {
-        if self.readbacks.is_empty() {
+        let Some(front) = self.readbacks.front() else {
             return;
+        };
+        let front_done = match front {
+            Readback::Pixels { mapped, .. } => mapped.load(Ordering::Acquire),
+            Readback::Shared { done, .. } => done.load(Ordering::Acquire),
+        };
+        if !front_done {
+            let _ = self.descriptors.device.poll(wgpu::PollType::Poll);
         }
-        let _ = self.descriptors.device.poll(wgpu::PollType::Poll);
         while let Some(readback) = self.readbacks.front() {
             let done = match readback {
                 Readback::Pixels { mapped, .. } => mapped,
@@ -1100,7 +1169,12 @@ impl ClientScreen {
                     ..
                 } => {
                     let row = width as usize * 4;
-                    let mut pixels = Vec::with_capacity(row * height as usize);
+                    let byte_len = row * height as usize;
+                    let mut pixels = match &self.pixel_pool {
+                        Some(pool) => pool(byte_len),
+                        None => Vec::with_capacity(byte_len),
+                    };
+                    pixels.clear();
                     match buffer.slice(..).get_mapped_range() {
                         Ok(data) => {
                             for y in 0..height as usize {
@@ -1773,6 +1847,7 @@ impl ClientScreen {
         // one), and only then asked to say when it's done: asked here, it would say so for the
         // work before it, and the shell would get a surface not drawn yet.
         let queue = queue.clone();
+        let waiter_and_wake = self.waiter.clone().zip(self.readback_wake.clone());
         let (readback, finish): (Readback, ruffle_render_wgpu::present::Job) = match target {
             None => {
                 let (id, _) = surface.expect("no target without a surface");
@@ -1786,8 +1861,15 @@ impl ClientScreen {
                         drawn: self.last_draw,
                     },
                     Box::new(move || {
-                        queue.submit(buffers);
-                        queue.on_submitted_work_done(move || finished.store(true, Ordering::Release));
+                        let index = queue.submit(buffers);
+                        if let Some((waiter, wake)) = waiter_and_wake {
+                            waiter.after(index, move || {
+                                finished.store(true, Ordering::Release);
+                                wake();
+                            });
+                        } else {
+                            queue.on_submitted_work_done(move || finished.store(true, Ordering::Release));
+                        }
                     }),
                 )
             }
@@ -1803,12 +1885,17 @@ impl ClientScreen {
                         mapped,
                     },
                     Box::new(move || {
-                        queue.submit(buffers);
+                        let index = queue.submit(buffers);
                         buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
                             if result.is_ok() {
                                 done.store(true, Ordering::Release);
                             }
                         });
+                        if let Some((waiter, wake)) = waiter_and_wake {
+                            waiter.after(index, move || {
+                                wake();
+                            });
+                        }
                     }),
                 )
             }

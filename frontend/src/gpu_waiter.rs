@@ -7,7 +7,8 @@
 //! work itself. A wait holds only what a submit shares with it (wgpu-core's snatch lock, read),
 //! so the threads that submit don't wait for it.
 
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// The longest a wait lasts (a lost device, a hung driver): what was asked for runs then anyway.
@@ -15,8 +16,10 @@ const WAIT_AT_MOST: Duration = Duration::from_millis(500);
 
 type Job = (wgpu::SubmissionIndex, Box<dyn FnOnce() + Send>);
 
+#[derive(Clone)]
 pub struct GpuWaiter {
-    jobs: mpsc::Sender<Job>,
+    jobs: Option<mpsc::Sender<Job>>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl GpuWaiter {
@@ -24,7 +27,7 @@ impl GpuWaiter {
     /// last handle to this.
     pub fn new(device: wgpu::Device, name: &str) -> std::io::Result<Self> {
         let (jobs, waiting) = mpsc::channel::<Job>();
-        std::thread::Builder::new().name(name.into()).spawn(move || {
+        let handle = std::thread::Builder::new().name(name.into()).spawn(move || {
             for (index, then) in waiting {
                 let _ = device.poll(wgpu::PollType::Wait {
                     submission_index: Some(index),
@@ -33,12 +36,27 @@ impl GpuWaiter {
                 then();
             }
         })?;
-        Ok(Self { jobs })
+        Ok(Self {
+            jobs: Some(jobs),
+            thread: Arc::new(Mutex::new(Some(handle))),
+        })
     }
 
     /// Runs `then` on the waiter's thread once the GPU has finished submission `index` (and
     /// everything before it).
     pub fn after(&self, index: wgpu::SubmissionIndex, then: impl FnOnce() + Send + 'static) {
-        let _ = self.jobs.send((index, Box::new(then)));
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send((index, Box::new(then)));
+        }
+    }
+
+    /// Drops this handle's sender and joins the waiter thread so its `wgpu::Device` handle is
+    /// released cleanly while the graphics driver is still loaded. Call only once no other clones
+    /// of this handle remain in flight.
+    pub fn shutdown(&mut self) {
+        self.jobs = None;
+        if let Some(handle) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
+        }
     }
 }

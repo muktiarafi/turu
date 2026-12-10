@@ -1103,6 +1103,12 @@ pub fn serve(mut input: impl Read, client: &mut impl ClientEnd) -> io::Result<()
     Ok(())
 }
 
+/// Maximum recycled pixel-readback buffers retained in [`Outbox`].
+const MAX_RECYCLED_BUFFERS: usize = 2;
+/// Largest pixel-readback buffer capacity retained for reuse (64 MiB), so an anomalous giant
+/// resize does not stay pinned in memory.
+const MAX_RECYCLED_CAPACITY: usize = 64 * 1024 * 1024;
+
 /// A frame waiting to go out.
 struct Pending {
     width: u32,
@@ -1113,7 +1119,16 @@ struct Pending {
 struct Outbox {
     frame: Option<Pending>,
     messages: Vec<ToShell>,
+    recycled: Vec<Vec<u8>>,
     closed: bool,
+}
+
+fn recycle_pixels(outbox: &mut Outbox, mut pixels: Vec<u8>) {
+    let cap = pixels.capacity();
+    if cap > 0 && cap <= MAX_RECYCLED_CAPACITY && outbox.recycled.len() < MAX_RECYCLED_BUFFERS {
+        pixels.clear();
+        outbox.recycled.push(pixels);
+    }
 }
 
 /// Sends the client's messages and frames to the shell on a thread of its own, so the engine
@@ -1130,6 +1145,7 @@ impl FrameSender {
             Mutex::new(Outbox {
                 frame: None,
                 messages: Vec::new(),
+                recycled: Vec::new(),
                 closed: false,
             }),
             Condvar::new(),
@@ -1156,7 +1172,7 @@ impl FrameSender {
                         .try_for_each(|message| write(&mut out, message, None))
                         .and_then(|()| {
                             let Some(frame) = frame else {
-                                return Ok(());
+                                return Ok(None);
                             };
                             seq += 1;
                             let header = ToShell::Frame {
@@ -1165,12 +1181,22 @@ impl FrameSender {
                                 seq,
                                 len: frame.pixels.len() as u64,
                             };
-                            write(&mut out, &header, Some(&frame.pixels))
+                            write(&mut out, &header, Some(&frame.pixels))?;
+                            Ok(Some(frame.pixels))
                         });
-                    if let Err(e) = sent {
-                        tracing::info!("The shell went away ({e}): no more frames");
-                        lock.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-                        return;
+                    match sent {
+                        Ok(Some(pixels)) => {
+                            let mut outbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if !outbox.closed {
+                                recycle_pixels(&mut outbox, pixels);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            tracing::info!("The shell went away ({e}): no more frames");
+                            lock.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+                            return;
+                        }
                     }
                 }
             });
@@ -1180,10 +1206,27 @@ impl FrameSender {
         Self { shared }
     }
 
+    /// Returns a cleared buffer with capacity for at least `len` bytes, reusing a previously sent
+    /// or superseded frame's buffer when available.
+    pub fn take_pixel_buffer(&self, len: usize) -> Vec<u8> {
+        let mut outbox = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut buf) = outbox.recycled.pop() {
+            buf.clear();
+            if buf.capacity() < len {
+                buf.reserve(len);
+            }
+            buf
+        } else {
+            Vec::with_capacity(len)
+        }
+    }
+
     /// Queues a frame, replacing one not sent yet.
     pub fn frame(&self, width: u32, height: u32, pixels: Vec<u8>) {
         self.push(|outbox| {
-            outbox.frame = Some(Pending { width, height, pixels });
+            if let Some(replaced) = outbox.frame.replace(Pending { width, height, pixels }) {
+                recycle_pixels(outbox, replaced.pixels);
+            }
         });
     }
 
@@ -1194,7 +1237,11 @@ impl FrameSender {
 
     /// Stops the sending thread.
     pub fn close(&self) {
-        self.push(|outbox| outbox.closed = true);
+        self.push(|outbox| {
+            outbox.closed = true;
+            outbox.frame = None;
+            outbox.recycled.clear();
+        });
     }
 
     /// Whether the shell is gone (a send failed) or [`Self::close`] was called.
@@ -1745,5 +1792,78 @@ mod tests {
         sender.close();
         assert_eq!(urls, 1);
         assert!(frames.len() < 50, "{} frames sent of 51", frames.len());
+    }
+
+    #[test]
+    fn frame_sender_recycles_sent_and_overwritten_pixel_buffers() {
+        struct GatedSink {
+            started: std::sync::mpsc::Sender<()>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+            first_write: bool,
+        }
+        impl Write for GatedSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.first_write {
+                    self.first_write = false;
+                    let _ = self.started.send(());
+                    let (lock, cv) = &*self.release;
+                    let mut go = lock.lock().unwrap();
+                    while !*go {
+                        go = cv.wait(go).unwrap();
+                    }
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let sender = FrameSender::start(GatedSink {
+            started: started_tx,
+            release: release.clone(),
+            first_write: true,
+        });
+
+        let buf_a = vec![1u8; 64];
+        let ptr_a = buf_a.as_ptr();
+        sender.frame(4, 4, buf_a);
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Overwrite queued frame B with frame C while frame A is blocked mid-write.
+        let buf_b = vec![2u8; 64];
+        let ptr_b = buf_b.as_ptr();
+        sender.frame(4, 4, buf_b);
+        let buf_c = vec![3u8; 64];
+        let ptr_c = buf_c.as_ptr();
+        sender.frame(4, 4, buf_c);
+
+        let reused_overwritten = sender.take_pixel_buffer(64);
+        assert_eq!(
+            reused_overwritten.as_ptr(),
+            ptr_b,
+            "overwritten frame buffer was not recycled"
+        );
+        assert!(reused_overwritten.is_empty());
+
+        // Unblock the writer so frame A and frame C finish writing and return to the pool.
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut recycled_sent = false;
+        while std::time::Instant::now() < deadline {
+            let buf = sender.take_pixel_buffer(64);
+            if buf.as_ptr() == ptr_a || buf.as_ptr() == ptr_c {
+                assert!(buf.is_empty());
+                recycled_sent = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        sender.close();
+        assert!(recycled_sent, "sent frame buffer was not recycled");
     }
 }

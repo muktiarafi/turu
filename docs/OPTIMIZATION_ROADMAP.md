@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`5 / 16` items completed).
+Status (2026-12-11): In progress (`8 / 16` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -51,10 +51,10 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[x]|**O4**|A: `bot/`|Packet-woken waits (`COMBAT`, `DROPS`, `QUESTS`, `ITEMS`, `SELF`) (`EVENT_WAITS` Phase 3)|All|Cuts 20–100 ms poll latency per kill/drop/turn-in and lowers multi-tab idle polling|Implemented|
 |[x]|**O5a**|A: `host/` + `bot/`|Slim periodic JSON payloads (`snapshot` target summary & `questStates` summary) + `reset_on_target` snapshot reuse|All (esp. Turu Mas & phones)|Shrinks 10 Hz skill-timer and quest-watcher JSON serialization; eliminates 20/s `getTargetMonster` calls when `reset_on_target` is on|Implemented|
 |[ ]|**O5b**|A: `host/` + UI|Opt-in *Freeze Animations* (`stopAnimations`) setting across desktop + Android UI|All (esp. Turu Mas & phones)|Exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Proposed|
-|[ ]|**O6**|B: `egui_ui/` + `frontend/`|Replace 1 ms `device.poll(Poll)` client loop wakeups with GPU waiter wakeup|Desktop clients|Eliminates up to 1,000 engine-thread wakeups/s while shared pictures are in flight|Proposed|
-|[ ]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Proposed|
+|[x]|**O6**|B: `egui_ui/` + `frontend/`|Replace 1 ms `device.poll(Poll)` client loop wakeups with GPU waiter wakeup|Desktop clients|Eliminates up to 1,000 engine-thread wakeups/s while shared pictures are in flight|Implemented|
+|[x]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Implemented|
 |[ ]|**O8**|B: `app/` + `android/`|Validate & enable `render-thread` where beneficial + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`|Windows, macOS, Linux, Android 13+|Unlocks `850 ms/s` separate render budget and stops untouched mobile CPU/display downclocking|Proposed (`docs/PERF_HINT_PROPOSAL.md`)|
-|[ ]|**O9**|B: `egui_ui/`|Recycle pixel-fallback readback `Vec<u8>` buffers|Desktop fallback path|Eliminates ~115 MB/s heap allocation churn at 1080p30 when shared surfaces are unavailable|Proposed|
+|[x]|**O9**|B: `egui_ui/`|Recycle pixel-fallback readback `Vec<u8>` buffers|Desktop fallback path|Eliminates ~115 MB/s heap allocation churn at 1080p30 when shared surfaces are unavailable|Implemented|
 |[ ]|**O10**|C: `ruffle/patches/`|R1b for OpenGL ES (`CAN_SHARE_RENDER_PASS_COMMAND_BUFFER` in `wgpu-hal/gles`)|Android + Linux (GLES)|Collapses ~2.1 GL command buffers/pass (~3,500/s) to 1 per segment (~15–40/pic), cutting inter-pass `reset_state()`|Proposed|
 |[ ]|**O11**|C: `ruffle/core/`|Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend`|All Ruffle|Extends >90% complex-blend pass reduction to multi-clip outfits where each limb has 1–3 `Overlay`/`HardLight` blends|Proposed|
 |[ ]|**O12**|C: `ruffle/render/wgpu`|Allow `CacheBatch` to pack filtered cached containers with nested blends|All Ruffle|Keeps filtered UI/nameplate/aura clips with inner blends on batched `FilterBatch` atlas pages|Proposed|
@@ -147,33 +147,19 @@ Before implementing or proposing changes, keep in mind what is already landed or
 
 ## Track B: Desktop & Android Frame Pacing / Client Loop
 
-### O6: Replace 1 ms `device.poll(Poll)` client wakeups with a GPU completion wakeup
-- **Files:** `egui_ui/src/client_screen.rs:980-995`, `egui_ui/src/client_screen.rs:1082-1132`,
-  `frontend/src/gpu_waiter.rs`.
-- **Problem:** While `self.readbacks` is non-empty and interpolation is active (or wanted),
-  `ClientScreen::step` returns `Instant::now() + READBACK_POLL_PACED` (`1 ms`), waking the client
-  engine thread up to 1,000 times/second just to call `device.poll(wgpu::PollType::Poll)`.
-- **Design:** Reuse the `gpu_waiter` pattern (already used by `shell/src/desktop.rs` to release
-  shared surfaces) or `queue.on_submitted_work_done` to send an `EngineEvent` wakeup to the client
-  loop when a submission finishes, falling back to polling only if needed.
-- **Verification:** `TURU_PERF_LOG=5` idle/interpolating CPU % and wakeups/sec on macOS Metal +
-  Windows/Linux.
+### O6: Replace 1 ms `device.poll(Poll)` client wakeups with a GPU completion wakeup (Implemented)
+- **Files:** `frontend/src/gpu_waiter.rs`, `egui_ui/src/client_screen.rs`, `app/src/client.rs`.
+- **What changed:**
+  1. Made `GpuWaiter` `Clone` (`jobs: Option<mpsc::Sender<Job>>`, `thread: Arc<Mutex<Option<JoinHandle<()>>>>`) and added `GpuWaiter::shutdown(&mut self)` so the client waiter thread joins cleanly during exit phase 1 (before DX12 driver unload on Windows).
+  2. `ClientScreen` spawns `"Turu client GPU waiter"`, wakes the client loop via `set_readback_wake` on submission completion for both `Readback::Shared` and `Readback::Pixels`, replaces 1 ms / 2 ms / 4 ms polling with a 50 ms safety fallback (`READBACK_FALLBACK_POLL`), and skips `device.poll(Poll)` in `collect()` when the front readback is already done.
+  3. Wired `set_readback_wake` and `shutdown_gpu` in both `app/src/client.rs` `run` (after render/present thread settle) and `run_protocol` (using a dedicated `ProtocolEvent::Readback` variant).
 
-### O7: Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)
-- **Files:** `frontend/src/pacing.rs:179-244`, `egui_ui/src/client_screen.rs:932-950, 1000-1048`.
-- **Problem:** Documented in `docs/STATUS.md` ("Frame interpolation in a tab's client", "Pictures
-  under way together"):
-  1. When GPU-bound with `SHARED_IN_FLIGHT = 3`, due refreshes find all 3 slots or all 5 shared
-     surfaces busy and increment `ClientScreen::skipped`, **but `Pacing` never sees `skipped`**, so
-     it keeps targeting e.g. 83 Hz while delivering an uneven 61–75 Hz instead of stepping to an
-     even divisor.
-  2. Near the `1.5 * frame_rate` boundary (e.g. 55 Hz vs 30 FPS), `plan_pace` can flip between
-     `Pace::Refresh` and `Pace::Frames` within a second without a trial/hold backoff.
-- **Design:** Feed per-window `skipped / due` ratio into `Pacing::plan` to step `draw_divisor` up
-  when GPU backpressure consistently drops due pictures, and add a trial/backoff hold (Mugetsu's
-  `LIMIT_TRIAL`) when stepping `draw_divisor` down or crossing `Frames <-> Refresh`.
-- **Verification:** Unit simulations in `frontend/src/pacing.rs` (`tests`) + crowded Battleon/Yulgar
-  run on a quiet server with `TURU_PERF_LOG=5`.
+### O7: Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`) (Implemented)
+- **Files:** `frontend/src/pacing.rs`, `egui_ui/src/client_screen.rs`.
+- **What changed:**
+  1. Added EWMA `skip_rate` tracking (`record_picture_slot` / `clear_skips`) in `Pacing`; when `in_flight > 1` and `skip_rate > 0.15`, `plan` requires at least `(draw_divisor + 1).min(16)` and resets `skip_rate` on divisor changes.
+  2. Added 5 s step-down trial backoff (`trial_started` / `down_hold_scale`, doubling up to `4x` if a faster divisor steps back up within 5 s and resetting to `1x` once held stably for 5 s).
+  3. Wired `record_picture_slot` on due refresh pictures in `ClientScreen::step` (`Pace::Refresh`) and `clear_skips` when leaving `Pace::Refresh` in `plan_pace`, with unit tests in `frontend/src/pacing.rs`.
 
 ### O8: Finish `render-thread` sign-off + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`
 - **Files:** `app/src/client.rs`, `android/src/platform.rs`, `android/src/screen.rs`,
@@ -187,13 +173,11 @@ Before implementing or proposing changes, keep in mind what is already landed or
 - **Design:** Follow `docs/PERF_HINT_PROPOSAL.md` M0 -> M1 (closing the hint session whenever
   `thermal::cooling()` is active, off screen, or in Headless Mode).
 
-### O9: Pool pixel-fallback readback `Vec<u8>` buffers
-- **Files:** `egui_ui/src/client_screen.rs:1096-1115`, `frontend/src/shell.rs`.
-- **Problem:** On systems without shared surfaces (or after a cross-backend GPU fallback),
-  `collect()` allocates a fresh `Vec::with_capacity(row * height)` (~3.8 MB at 1080p, ~115 MB/s at
-  30 FPS) every picture.
-- **Design:** Keep a small bounded pool (2–3 `Vec<u8>` buffers) recycled by the client frame-writer
-  thread once written to the shell stream.
+### O9: Pool pixel-fallback readback `Vec<u8>` buffers (Implemented)
+- **Files:** `frontend/src/shell.rs`, `egui_ui/src/client_screen.rs`, `app/src/client.rs`.
+- **What changed:**
+  1. Added a bounded recycled-buffer pool (`MAX_RECYCLED_BUFFERS = 2`, capacity capped at 64 MiB) to `FrameSender`'s `Outbox`, recycling both overwritten newest-wins frames and buffers returned after `"Turu Shell Out"` writes them, exposed via `FrameSender::take_pixel_buffer(len)` with a unit test in `frontend/src/shell.rs`.
+  2. Added `ClientScreen::set_pixel_pool` used in `collect()` for `Readback::Pixels`, wired to `out.take_pixel_buffer` in both `app/src/client.rs` `run` and `run_protocol`.
 
 ---
 

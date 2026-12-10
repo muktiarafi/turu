@@ -189,7 +189,14 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url, address: &str) -> Res
             })
         }),
     );
+    let wake_sender = sender.clone();
+    screen.set_readback_wake(Arc::new(move || {
+        let _ = wake_sender.send(EngineEvent::Run(Box::new(|_| {})));
+    }));
+    let pool_out = out.clone();
+    screen.set_pixel_pool(Box::new(move |len| pool_out.take_pixel_buffer(len)));
     SCREEN.set(Some(screen));
+
     turu::start_updates();
     // Turu's updates are the shell's: it checks and installs; Check Now and Download & restart go
     // there, and its state comes back (`ToClient::Updates`).
@@ -263,6 +270,11 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url, address: &str) -> Res
                 if let Some(present) = &present {
                     present.wait_for(present.run(Box::new(|| {})));
                 }
+                SCREEN.with_borrow_mut(|screen| {
+                    if let Some(mut screen) = screen.take() {
+                        screen.shutdown_gpu();
+                    }
+                });
                 let shapes = ruffle_core::shutdown_deferred_shapes();
                 let segments = ruffle_render_wgpu::segments::clear();
                 crate::mugetsu::release_video_memory_adapter();
@@ -391,6 +403,9 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
         }),
     );
 
+    let pool_out = out.clone();
+    screen.set_pixel_pool(Box::new(move |len| pool_out.take_pixel_buffer(len)));
+
     turu::start_updates();
     let update_out = out.clone();
     turu::set_update_requests(Box::new(move |request| {
@@ -423,6 +438,7 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
     enum ProtocolEvent {
         Message(ToClient),
         Repaint,
+        Readback,
         Quit,
     }
     struct ProtocolForward {
@@ -465,6 +481,10 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
     }
 
     let (tx, rx) = channel();
+    let wake_tx = tx.clone();
+    screen.set_readback_wake(Arc::new(move || {
+        let _ = wake_tx.send(ProtocolEvent::Readback);
+    }));
     let spawned = std::thread::Builder::new().name("Turu Shell In".into()).spawn({
         let tx = tx.clone();
         move || {
@@ -505,6 +525,7 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
         match rx.recv_timeout(wait) {
             Ok(ProtocolEvent::Message(message)) => screen.handle_without_player(message),
             Ok(ProtocolEvent::Repaint) => screen.request_repaint(),
+            Ok(ProtocolEvent::Readback) => {}
             Ok(ProtocolEvent::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break 'run,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -512,12 +533,14 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
             match event {
                 ProtocolEvent::Message(message) => screen.handle_without_player(message),
                 ProtocolEvent::Repaint => screen.request_repaint(),
+                ProtocolEvent::Readback => {}
                 ProtocolEvent::Quit => break 'run,
             }
         }
     }
     bot.set_host(None);
     drop(host);
+    screen.shutdown_gpu();
     crate::mugetsu::release_video_memory_adapter();
     wgpu_core::aqw_flush_encoder_drops();
     crate::mugetsu::set_exit_phase(3);

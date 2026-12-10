@@ -23,6 +23,15 @@ use std::time::{Duration, Instant};
 /// a second that thread may spend recording pictures, budgeted apart from the player's thread,
 /// whose share it isn't (Mugetsu's `RENDER_THREAD_BUDGET_MS`).
 const RENDER_THREAD_BUDGET_MS: f64 = 850.0;
+/// EWMA weight for the fraction of due refresh pictures skipped under GPU/surface backpressure.
+const SKIP_ALPHA: f64 = 0.08;
+/// Skip-rate threshold above which a multi-in-flight client steps `draw_divisor` up to an even
+/// rate the GPU can sustain.
+const SKIP_STEP_UP: f64 = 0.15;
+/// How long a faster `draw_divisor` must hold without stepping back up before its trial succeeds.
+const TRIAL_WINDOW: Duration = Duration::from_secs(5);
+/// Maximum backoff multiplier on the step-down hold duration after repeated failed trials.
+const MAX_DOWN_HOLD_SCALE: f64 = 4.0;
 
 pub struct Pacing {
     /// Recent averages of a draw's and a SWF frame's time on the player's thread (ms).
@@ -35,6 +44,8 @@ pub struct Pacing {
     /// (`in_flight`), new ones can't come faster; with more it's only logged (see `plan`).
     pipeline_ms: f64,
     in_flight: u32,
+    /// EWMA fraction of due refresh pictures skipped under GPU/surface backpressure.
+    skip_rate: f64,
     /// Draw a new picture on every n-th refresh of the display.
     draw_divisor: u32,
     /// While interpolating: when the last new picture was due.
@@ -42,6 +53,12 @@ pub struct Pacing {
     /// Since when `draw_divisor` would have gone up / down (it changes only if that lasts).
     divisor_up_since: Option<Instant>,
     divisor_down_since: Option<Instant>,
+    /// When `draw_divisor` recently stepped down; stepping back up within [`TRIAL_WINDOW`] doubles
+    /// `down_hold_scale` to stop boundary oscillation.
+    trial_started: Option<Instant>,
+    /// Multiplier on the step-down hold duration (`1.0` normally, doubled up to
+    /// [`MAX_DOWN_HOLD_SCALE`] on failed trials, reset to `1.0` once a trial lasts [`TRIAL_WINDOW`]).
+    down_hold_scale: f64,
     /// The display's refresh interval.
     refresh_interval: Duration,
     /// The new pictures per second aimed for, while interpolating.
@@ -62,10 +79,13 @@ impl Pacing {
             thread_cost_ms: 0.0,
             pipeline_ms: 0.0,
             in_flight: 1,
+            skip_rate: 0.0,
             draw_divisor: 1,
             picture_due: Instant::now(),
             divisor_up_since: None,
             divisor_down_since: None,
+            trial_started: None,
+            down_hold_scale: 1.0,
             refresh_interval: Duration::from_secs_f64(1.0 / 60.0),
             rate: 0.0,
         }
@@ -157,6 +177,18 @@ impl Pacing {
         self.in_flight = pictures.max(1);
     }
 
+    /// Records whether a due refresh picture was drawn (`false`) or skipped because all in-flight
+    /// slots or shared surfaces were busy (`true`).
+    pub fn record_picture_slot(&mut self, skipped: bool) {
+        let sample = if skipped { 1.0 } else { 0.0 };
+        self.skip_rate += SKIP_ALPHA * (sample - self.skip_rate);
+    }
+
+    /// Clears the tracked refresh-picture skip rate (e.g. when leaving `Pace::Refresh`).
+    pub fn clear_skips(&mut self) {
+        self.skip_rate = 0.0;
+    }
+
     /// While interpolating, for a draw that started at `started`: whether it draws a new
     /// in-between picture. One goes out on the first refresh after it's due, every n refreshes'
     /// time; the refreshes in between show the last one again. Timed, not counted: a long draw
@@ -210,11 +242,21 @@ impl Pacing {
             }
             ((self.pipeline_ms * margin / refresh_ms).ceil() as u32).clamp(1, 16)
         };
+        // A faster rate that held for the full trial window succeeded: reset step-down backoff.
+        if let Some(started) = self.trial_started
+            && now.duration_since(started) >= TRIAL_WINDOW
+        {
+            self.trial_started = None;
+            self.down_hold_scale = 1.0;
+        }
         // (No budget of the GPU's time, as in Mugetsu: what a picture takes the GPU depends on the
         // rate itself, a built-in GPU's clock falling with the load, so a budget drawn from it
         // stepped down and never came back: 10 ms a picture interpolating in battleon, 14 ms in
         // the same room at one picture per frame.)
-        let needed = divisor_for(self.draw_cost_ms, 1.0).max(pipeline_divisor(1.15));
+        let mut needed = divisor_for(self.draw_cost_ms, 1.0).max(pipeline_divisor(1.15));
+        if self.in_flight > 1 && self.skip_rate > SKIP_STEP_UP {
+            needed = needed.max((self.draw_divisor + 1).min(16));
+        }
         let lasted = |since: &mut Option<Instant>, wanted: bool, secs: f64| {
             if !wanted {
                 *since = None;
@@ -225,14 +267,24 @@ impl Pacing {
         let affordable = divisor_for(self.draw_cost_ms * 1.3, 1.3).max(pipeline_divisor(1.4));
         let once_per_frame = (self.refresh_interval * self.draw_divisor).as_secs_f64() * 1.5 > 1.0 / frame_rate;
         let big_step = once_per_frame || affordable * 2 <= self.draw_divisor;
-        if lasted(&mut self.divisor_up_since, needed > self.draw_divisor, 0.5)
-            || lasted(
-                &mut self.divisor_down_since,
-                affordable < self.draw_divisor,
-                if big_step { 1.0 } else { 3.0 },
-            )
-        {
+        let down_hold = if big_step { 1.0 } else { 3.0 } * self.down_hold_scale;
+        let step_up = lasted(&mut self.divisor_up_since, needed > self.draw_divisor, 0.5);
+        let step_down = lasted(
+            &mut self.divisor_down_since,
+            affordable < self.draw_divisor && needed <= self.draw_divisor,
+            down_hold,
+        );
+        if step_up || step_down {
+            let old_divisor = self.draw_divisor;
+            if needed > old_divisor {
+                if self.trial_started.take().is_some() {
+                    self.down_hold_scale = (self.down_hold_scale * 2.0).min(MAX_DOWN_HOLD_SCALE);
+                }
+            } else if needed < old_divisor {
+                self.trial_started = Some(now);
+            }
             self.draw_divisor = needed;
+            self.skip_rate = 0.0;
             self.divisor_up_since = None;
             self.divisor_down_since = None;
         }
@@ -891,5 +943,71 @@ mod tests {
         pacing.plan(start + Duration::from_millis(700), 30.0);
         assert!(pacing.plan(start + Duration::from_millis(1800), 30.0));
         assert_eq!(pacing.draw_divisor, 1);
+    }
+
+    #[test]
+    fn consistent_skipped_pictures_step_divisor_up_to_an_even_rate() {
+        let mut pacing = Pacing::new();
+        pacing.set_refresh_rate(120_000);
+        pacing.set_in_flight(3);
+        for _ in 0..100 {
+            pacing.record_draw(1.0);
+        }
+        // ~33% of due refresh pictures skipped under GPU/surface backpressure.
+        for i in 0..30 {
+            pacing.record_picture_slot(i % 3 == 0);
+        }
+        let start = Instant::now();
+        assert!(pacing.plan(start, 30.0));
+        assert_eq!(pacing.draw_divisor, 1, "must persist for 0.5 s before stepping up");
+        assert!(pacing.plan(start + Duration::from_millis(600), 30.0));
+        assert_eq!(pacing.draw_divisor, 2);
+        assert_eq!(pacing.skip_rate, 0.0);
+    }
+
+    #[test]
+    fn failed_step_down_trial_backs_off_before_trying_again() {
+        let mut pacing = Pacing::new();
+        pacing.set_refresh_rate(60_000);
+        pacing.set_in_flight(3);
+        // Step up from divisor 1 (60 Hz) to 2 (once per frame at 30 FPS).
+        for _ in 0..100 {
+            pacing.record_frame(3.0);
+            pacing.record_draw(12.0);
+        }
+        let start = Instant::now();
+        pacing.plan(start, 30.0);
+        assert!(!pacing.plan(start + Duration::from_millis(600), 30.0));
+        assert_eq!(pacing.draw_divisor, 2);
+
+        // Cheap draws bring it back to divisor 1 after the 1.0 s big-step hold.
+        for _ in 0..100 {
+            pacing.record_draw(1.0);
+        }
+        assert!(!pacing.plan(start + Duration::from_millis(700), 30.0));
+        assert!(pacing.plan(start + Duration::from_millis(1800), 30.0));
+        assert_eq!(pacing.draw_divisor, 1);
+
+        // Failing within 5 s steps back up and doubles the hold scale to 2.0 (2.0 s big-step hold).
+        for _ in 0..100 {
+            pacing.record_draw(12.0);
+        }
+        pacing.plan(start + Duration::from_millis(2500), 30.0);
+        assert!(!pacing.plan(start + Duration::from_millis(3100), 30.0));
+        assert_eq!(pacing.draw_divisor, 2);
+
+        // Cheap again: 1.1 s is no longer enough, 2.1 s steps down.
+        for _ in 0..100 {
+            pacing.record_draw(1.0);
+        }
+        assert!(!pacing.plan(start + Duration::from_millis(3200), 30.0));
+        assert!(!pacing.plan(start + Duration::from_millis(4300), 30.0));
+        assert_eq!(pacing.draw_divisor, 2);
+        assert!(pacing.plan(start + Duration::from_millis(5300), 30.0));
+        assert_eq!(pacing.draw_divisor, 1);
+
+        // Holding stably for >= 5 s resets the backoff scale back to 1.0.
+        assert!(pacing.plan(start + Duration::from_millis(10_400), 30.0));
+        assert_eq!(pacing.down_hold_scale, 1.0);
     }
 }
