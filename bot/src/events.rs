@@ -265,7 +265,7 @@ impl EventBus {
 
 /// Entry point for `ExternalInterface.call(name, rest)` from `turu.swf`.
 /// Drops the reads `player::logged_in` and `player::state` reuse for a moment.
-fn forget_shared_reads(bot: &Bot) {
+pub(crate) fn forget_shared_reads(bot: &Bot) {
     let mut state = bot.state.lock();
     state.logged_in_read = None;
     state.avatar_state_read = None;

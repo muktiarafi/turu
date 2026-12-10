@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`3 / 15` items completed).
+Status (2026-12-11): In progress (`4 / 15` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -48,7 +48,7 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[x]|**O1**|A: `host/`|Deterministic query (or none) on `Game*.swf` load instead of `?ver=Math.random()`|All Ruffle + Turu Mas|Fixes 0% `HttpCache::is_fresh` hit rate on `Game*.swf` (~11 MB) at every tab launch|Implemented|
 |[x]|**O2**|A: `bot/`|Fold Butler class & target checks into existing `getMany`|All|Eliminates 2 s inventory scan (`selectArrayObjectsWhere`) + idle `getTargetMonster` on every tab|Implemented|
 |[x]|**O3**|A: `bot/`|Computed sleep in `wait.forActionCooldown` (`EVENT_WAITS` Phase 1)|All|1–2 Flash calls instead of up to 40 polling calls per cooldown wait|Implemented|
-|[ ]|**O4**|A: `bot/`|Packet-woken waits (`COMBAT`, `DROPS`, `QUESTS`, `ITEMS`, `SELF`) (`EVENT_WAITS` Phase 3)|All|Cuts 20–100 ms poll latency per kill/drop/turn-in and lowers multi-tab idle polling|Proposed|
+|[x]|**O4**|A: `bot/`|Packet-woken waits (`COMBAT`, `DROPS`, `QUESTS`, `ITEMS`, `SELF`) (`EVENT_WAITS` Phase 3)|All|Cuts 20–100 ms poll latency per kill/drop/turn-in and lowers multi-tab idle polling|Implemented|
 |[ ]|**O5**|A: `host/` + `bot/`|Slim periodic JSON payloads (`snapshot` target summary & `questStates` summary) + optional `stopAnimations` setting|All (esp. Turu Mas & phones)|Shrinks 10 Hz skill-timer and quest-watcher JSON serialization; exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Proposed|
 |[ ]|**O6**|B: `egui_ui/` + `frontend/`|Replace 1 ms `device.poll(Poll)` client loop wakeups with GPU waiter wakeup|Desktop clients|Eliminates up to 1,000 engine-thread wakeups/s while shared pictures are in flight|Proposed|
 |[ ]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Proposed|

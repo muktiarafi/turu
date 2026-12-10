@@ -57,8 +57,20 @@ impl Topics {
     pub const SESSION: Self = Self(1 << 5);
     /// turu.swf `kicked`: the login screen's warning (`isKicked`) came up or went.
     pub const KICKED: Self = Self(1 << 6);
+    /// `ct` or `uotls` carrying our own player entry (HP, MP, `intState`).
+    pub const SELF: Self = Self(1 << 7);
+    /// Combat ticks (`ct`, `cb`) and monster kill (`addGoldExp` with `typ == "m"`).
+    pub const COMBAT: Self = Self(1 << 8);
+    /// Monster leaf updates and respawns (`mtls`, `respawnMon`, `spcs`).
+    pub const MONSTERS: Self = Self(1 << 9);
+    /// Drop stack updates (`dropItem`, `getDrop`).
+    pub const DROPS: Self = Self(1 << 10);
+    /// Inventory, equipment, and bank item changes (`addItems`, `equipItem`, `turnIn`, ...).
+    pub const ITEMS: Self = Self(1 << 11);
+    /// Quest tree and progress replies (`getQuests`, `acceptQuest`, `ccqr`, `turnIn`, ...).
+    pub const QUESTS: Self = Self(1 << 12);
 
-    const COUNT: usize = 7;
+    const COUNT: usize = 13;
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

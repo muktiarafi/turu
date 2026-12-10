@@ -140,6 +140,7 @@ fn item_added(bot: &Bot, item_id: i64, quantity_now: i64, fallback: &ItemBase) {
             }),
         },
     }
+    bot.control.fire(Topics::ITEMS);
 }
 
 /// How often the timer checks that you're still in game, and the loading screen while in game,

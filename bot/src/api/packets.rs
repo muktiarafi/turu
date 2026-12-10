@@ -7,6 +7,7 @@
 //! [`GameState`]: crate::state::GameState
 
 use crate::Bot;
+use crate::control::Topics;
 use crate::events::{BotEvent, Work};
 use crate::models::{ItemBase, ShopInfo};
 use crate::state::TurnInSent;
@@ -86,25 +87,39 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 bot.target_auras.on_room(&branch);
             }
             bot.events.emit(BotEvent::MapChanged { map });
+            bot.control.fire(Topics::MAP | Topics::MONSTERS);
         }
         "ct" => on_combat_tick(bot, data),
+        "cb" => bot.control.fire(Topics::COMBAT),
         // A player arriving (their whole entry) or their max HP changing with their gear.
         "uotls" => {
+            let name = data.get("unm").and_then(Value::as_str);
+            let fields = data.get("o").and_then(Value::as_object);
             if bot.vitals.is_active()
-                && let (Some(name), Some(fields)) = (
-                    data.get("unm").and_then(Value::as_str),
-                    data.get("o").and_then(Value::as_object),
-                )
+                && let (Some(name), Some(fields)) = (name, fields)
             {
                 bot.vitals.on_object(name, fields);
             }
             if bot.target_auras.is_active()
-                && let (Some(name), Some(fields)) = (
-                    data.get("unm").and_then(Value::as_str),
-                    data.get("o").and_then(Value::as_object),
-                )
+                && let (Some(name), Some(fields)) = (name, fields)
             {
                 bot.target_auras.on_player(name, fields);
+            }
+            let is_me = name.is_some_and(|n| {
+                bot.state
+                    .lock()
+                    .username
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(n))
+            });
+            if is_me {
+                crate::events::forget_shared_reads(bot);
+                let topics = if fields.is_some_and(|f| f.contains_key("strFrame")) {
+                    Topics::SELF | Topics::CELL
+                } else {
+                    Topics::SELF
+                };
+                bot.control.fire(topics);
             }
         }
         // A monster's HP and max, its respawn (the Target Auras HUD).
@@ -117,6 +132,7 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             {
                 bot.target_auras.on_monster(id, fields);
             }
+            bot.control.fire(Topics::MONSTERS | Topics::COMBAT);
         }
         // An aura change sent alone (`aura*`: a boss's cleanse), not in a `ct`.
         "aura+" | "aura++" | "aura-" | "aura--" | "aura*" => {
@@ -132,7 +148,6 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 // A slot may have freed up: the pickup loop tries refused drops again.
                 state.refused_drops.clear();
             }
-            bot.control.fire(crate::control::Topics::SIGNALS);
             bot.events.emit(BotEvent::ItemSold {
                 char_item_id: num(data.get("CharItemID")).unwrap_or_default(),
                 quantity_sold: num(data.get("iQty")).unwrap_or_default(),
@@ -140,6 +155,7 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 cost: num(data.get("intAmount")).unwrap_or_default(),
                 is_ac: num(data.get("bCoins")) == Some(1),
             });
+            bot.control.fire(Topics::SIGNALS | Topics::ITEMS);
         }
         "buyItem" => {
             if num(data.get("bitSuccess")) == Some(1) {
@@ -148,8 +164,8 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                     state.signals.item_bought = true;
                     state.refused_drops.clear();
                 }
-                bot.control.fire(crate::control::Topics::SIGNALS);
                 bot.events.emit(BotEvent::ItemBought);
+                bot.control.fire(Topics::SIGNALS | Topics::ITEMS);
             }
         }
         "dropItem" => {
@@ -158,6 +174,7 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             };
             bot.state.lock().add_drop(item.clone());
             bot.events.emit(BotEvent::ItemDropped { item });
+            bot.control.fire(Topics::DROPS);
         }
         "addItems" => {
             // The packet only carries the quantities; the item itself is looked up in the
@@ -182,13 +199,15 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 quantity_now,
                 fallback: Box::new(fallback),
             });
+            bot.control.fire(Topics::ITEMS);
         }
         "getDrop" => {
             let item_id = num(data.get("ItemID")).unwrap_or_default();
+            let accepted = num(data.get("bSuccess")) == Some(1);
             {
                 let mut state = bot.state.lock();
                 let free = state.pickups_sent.remove(&item_id);
-                if num(data.get("bSuccess")) == Some(1) {
+                if accepted {
                     let quantity = num(data.get("iQty")).unwrap_or_default();
                     state.stats.gameplay.record_item_pickup(quantity);
                     state.stats.drops += quantity.max(0) as u64;
@@ -206,12 +225,18 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                     quantity_now: num(data.get("iQtyNow")).unwrap_or_default(),
                 });
             }
+            bot.control.fire(if accepted {
+                Topics::DROPS | Topics::ITEMS
+            } else {
+                Topics::DROPS
+            });
         }
         "addGoldExp" => {
             if data.get("typ").and_then(Value::as_str) == Some("m") {
                 let map_id = num(data.get("id")).unwrap_or_default();
                 bot.state.lock().stats.kills += 1;
                 bot.events.emit(BotEvent::MonsterKilled { map_id });
+                bot.control.fire(Topics::COMBAT);
             }
         }
         "ccqr" => {
@@ -247,6 +272,17 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                     "Quest {quest_id}: the server refused the turn-in{after}{apart}. Reply: {reply}"
                 ));
             }
+            bot.control.fire(Topics::QUESTS);
+        }
+        "getQuests" | "getQuests2" | "acceptQuest" | "updateQuest" => {
+            bot.control.fire(Topics::QUESTS);
+        }
+        "turnIn" => {
+            bot.control.fire(Topics::ITEMS | Topics::QUESTS);
+        }
+        "removeItem" | "equipItem" | "unequipItem" | "wearItem" | "unwearItem" | "updateClass"
+        | "loadInventoryBig" | "initInventory" | "bankFromInv" | "bankToInv" | "bankSwapInv" => {
+            bot.control.fire(Topics::ITEMS);
         }
         "loadBank" => {
             {
@@ -254,8 +290,8 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 state.bank_loaded = true;
                 state.signals.bank_loaded = true;
             }
-            bot.control.fire(crate::control::Topics::SIGNALS);
             bot.events.emit(BotEvent::BankLoaded);
+            bot.control.fire(Topics::SIGNALS);
         }
         "loadShop" => {
             let shop = data.get("shopinfo").and_then(ShopInfo::from_packet);
@@ -296,6 +332,7 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
             .find(|(key, _)| key.eq_ignore_ascii_case(&name))
             .map(|(_, v)| v)
     });
+    let has_me = me.is_some();
     if let Some(me) = me
         && me.get("intHP").is_some()
         && num(me.get("intHP")) == Some(0)
@@ -315,32 +352,36 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
             bot.combat.set_stop_attacking(false);
             bot.events.emit(BotEvent::PlayerDeath);
         }
-        return;
-    }
-    if me.is_some() {
-        bot.state.lock().player_dead = false;
-    }
-    let anim_msg = data
-        .get("anims")
-        .and_then(|a| a.get(0))
-        .and_then(|a| a.get("msg"))
-        .and_then(Value::as_str);
-    if anim_msg.is_some_and(|m| m.contains("prepares a counter attack!")) {
-        super::combat::on_counter_attack(bot, false);
-        bot.events.emit(BotEvent::CounterAttack { faded: false });
-        return;
-    }
-    if let Some(auras) = data.get("a").and_then(Value::as_array) {
-        let faded = auras.iter().any(|a| {
-            a.get("aura")
-                .and_then(|aura| aura.get("nam"))
-                .and_then(Value::as_str)
-                == Some("Counter Attack")
-        });
-        if faded {
-            super::combat::on_counter_attack(bot, true);
-            bot.events.emit(BotEvent::CounterAttack { faded: true });
+    } else {
+        if has_me {
+            bot.state.lock().player_dead = false;
         }
+        let anim_msg = data
+            .get("anims")
+            .and_then(|a| a.get(0))
+            .and_then(|a| a.get("msg"))
+            .and_then(Value::as_str);
+        if anim_msg.is_some_and(|m| m.contains("prepares a counter attack!")) {
+            super::combat::on_counter_attack(bot, false);
+            bot.events.emit(BotEvent::CounterAttack { faded: false });
+        } else if let Some(auras) = data.get("a").and_then(Value::as_array) {
+            let faded = auras.iter().any(|a| {
+                a.get("aura")
+                    .and_then(|aura| aura.get("nam"))
+                    .and_then(Value::as_str)
+                    == Some("Counter Attack")
+            });
+            if faded {
+                super::combat::on_counter_attack(bot, true);
+                bot.events.emit(BotEvent::CounterAttack { faded: true });
+            }
+        }
+    }
+    if has_me {
+        crate::events::forget_shared_reads(bot);
+        bot.control.fire(Topics::COMBAT | Topics::SELF);
+    } else {
+        bot.control.fire(Topics::COMBAT);
     }
 }
 
@@ -348,23 +389,34 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
     let field = |i: usize| data.get(i).map(|v| text(Some(v))).unwrap_or_default();
     match field(0).as_str() {
         "uotls" => {
+            let who = field(2);
+            let update = field(3);
             if bot.vitals.is_active() {
-                bot.vitals.on_update(&field(2), &field(3));
+                bot.vitals.on_update(&who, &update);
             }
             let is_me = bot
                 .state
                 .lock()
                 .username
                 .as_deref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(&field(2)));
+                .is_some_and(|u| u.eq_ignore_ascii_case(&who));
             if is_me {
-                let afk = field(3) == "afk:true";
+                let afk = update == "afk:true";
                 bot.state.lock().afk = afk;
                 if afk {
                     bot.events.emit(BotEvent::PlayerAfk);
                 }
+                crate::events::forget_shared_reads(bot);
+                let topics = if update.split(',').any(|p| p.starts_with("strFrame:")) {
+                    Topics::SELF | Topics::CELL
+                } else {
+                    Topics::SELF
+                };
+                bot.control.fire(topics);
             }
         }
+        "mtls" | "respawnMon" | "spcs" => bot.control.fire(Topics::MONSTERS | Topics::COMBAT),
+        "gtc" | "dungeonMTC" => bot.control.fire(Topics::CELL),
         // `exitArea`, -1, the player's ID, their name: they left the room.
         "exitArea" => {
             if bot.vitals.is_active() {
@@ -392,6 +444,8 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
                 options.custom_guild.clear();
             }
             bot.events.emit(BotEvent::Login { username });
+            crate::events::forget_shared_reads(bot);
+            bot.control.fire(Topics::SESSION);
         }
         "popup" => tracing::debug!("popup packet: {data}"),
         // Turu: the server's messages and warnings, which give the reason when it refuses
@@ -454,6 +508,7 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
                 cell: part(4).to_owned(),
                 pad: part(5).to_owned(),
             });
+            bot.control.fire(Topics::CELL);
         }
         "buyItem" => bot.events.emit(BotEvent::TryBuyItem {
             shop_id: part(5).parse().unwrap_or_default(),
@@ -521,6 +576,8 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
                     .push("Server logout command detected. Triggering auto re-login.");
                 crate::api::servers::begin_logout(bot, true);
             }
+            crate::events::forget_shared_reads(bot);
+            bot.control.fire(Topics::SESSION);
         }
         _ => {}
     }

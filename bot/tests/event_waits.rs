@@ -4,10 +4,10 @@
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use turu_bot::api::wait;
+use turu_bot::api::{NameOrId, player, wait};
 use turu_bot::control::{ScriptControl, Topics, mark_script_thread};
 use turu_bot::{Bot, FlashArg, FlashHost, HostError};
 
@@ -18,11 +18,21 @@ struct FakeGame {
     scripted: Mutex<HashMap<String, VecDeque<String>>>,
     reads: Mutex<Vec<String>>,
     delays: Mutex<HashMap<String, Duration>>,
+    quests_in_progress: Mutex<HashSet<i64>>,
 }
 
 impl FakeGame {
     fn set(&self, path: &str, value: &str) {
         self.values.lock().insert(path.into(), value.into());
+    }
+
+    fn set_quest_in_progress(&self, id: i64, active: bool) {
+        let mut quests = self.quests_in_progress.lock();
+        if active {
+            quests.insert(id);
+        } else {
+            quests.remove(&id);
+        }
     }
 
     fn set_delay(&self, path: &str, delay: Duration) {
@@ -73,6 +83,13 @@ impl FlashHost for FakeGame {
         Ok(match name {
             "isLoggedIn" => "true".into(),
             "isNull" => "false".into(),
+            "callGameFunction" if path == "world.isQuestInProgress" => {
+                let id = match args.get(1) {
+                    Some(FlashArg::Number(n)) => *n as i64,
+                    _ => 0,
+                };
+                self.quests_in_progress.lock().contains(&id).to_string()
+            }
             "getGameObject" => get(&path).unwrap_or_else(|| match path.as_str() {
                 "world.myAvatar.dataLeaf.intState" => "1".into(),
                 _ => "null".into(),
@@ -101,6 +118,11 @@ fn later(delay: Duration, then: impl FnOnce() + Send + 'static) -> std::thread::
 
 fn event(bot: &Arc<Bot>, name: &str, data: Value) {
     bot.on_flash_call("event", vec![json!(name), json!(data.to_string())]);
+}
+
+fn pext_json(bot: &Arc<Bot>, data: Value) {
+    let packet = json!({ "params": { "type": "json", "dataObj": data } });
+    bot.on_flash_call("pext", vec![Value::String(packet.to_string())]);
 }
 
 #[test]
@@ -377,4 +399,160 @@ fn for_action_cooldown_does_not_charge_flash_read_latency_against_timeout() {
 
     assert!(wait::for_action_cooldown(&bot, "loadShop", 1).unwrap());
     assert!(game.reads_of("world.lock.loadShop") >= 2);
+}
+
+#[test]
+fn drop_and_pickup_waits_wake_on_packets() {
+    let (bot, _game) = bot();
+
+    let packets = bot.clone();
+    let sent = Arc::new(Mutex::new(None));
+    let at = sent.clone();
+    let drop_task = later(Duration::from_millis(30), move || {
+        *at.lock() = Some(Instant::now());
+        pext_json(
+            &packets,
+            json!({
+                "cmd": "dropItem",
+                "items": {
+                    "42": { "ItemID": 42, "sName": "Mana Golem Drop", "iQty": 1 }
+                }
+            }),
+        );
+    });
+    assert!(wait::for_drop(&bot, NameOrId::Id(42), 20).unwrap());
+    let returned = Instant::now();
+    drop_task.join().unwrap();
+    let late = returned - sent.lock().unwrap();
+    assert!(
+        late < Duration::from_millis(40),
+        "for_drop woke {late:?} after dropItem"
+    );
+
+    let packets = bot.clone();
+    let sent = Arc::new(Mutex::new(None));
+    let at = sent.clone();
+    let pickup_task = later(Duration::from_millis(30), move || {
+        *at.lock() = Some(Instant::now());
+        pext_json(
+            &packets,
+            json!({
+                "cmd": "getDrop",
+                "ItemID": 42,
+                "bSuccess": 1,
+                "iQty": 1
+            }),
+        );
+    });
+    assert!(wait::for_pickup(&bot, NameOrId::Id(42), 20).unwrap());
+    let returned = Instant::now();
+    pickup_task.join().unwrap();
+    let late = returned - sent.lock().unwrap();
+    assert!(
+        late < Duration::from_millis(40),
+        "for_pickup woke {late:?} after getDrop"
+    );
+}
+
+#[test]
+fn for_combat_exit_wakes_on_ct_and_invalidates_shared_read_cache() {
+    let (bot, game) = bot();
+    bot.state.lock().username = Some("Questwalker".into());
+    game.set("world.myAvatar.dataLeaf.intState", "2");
+    // Populate the 100 ms SHARED_READ cache right before waiting.
+    assert!(player::in_combat(&bot).unwrap());
+
+    let (packets, combat_game) = (bot.clone(), game.clone());
+    let sent = Arc::new(Mutex::new(None));
+    let at = sent.clone();
+    let exit_task = later(Duration::from_millis(25), move || {
+        combat_game.set("world.myAvatar.dataLeaf.intState", "1");
+        *at.lock() = Some(Instant::now());
+        pext_json(
+            &packets,
+            json!({
+                "cmd": "ct",
+                "p": {
+                    "Questwalker": { "intState": 1, "intHP": 1000 }
+                }
+            }),
+        );
+    });
+    assert!(wait::for_combat_exit(&bot, 20).unwrap());
+    let returned = Instant::now();
+    exit_task.join().unwrap();
+    let late = returned - sent.lock().unwrap();
+    assert!(
+        late < Duration::from_millis(40),
+        "for_combat_exit woke {late:?} after ct"
+    );
+}
+
+#[test]
+fn quest_and_equip_waits_wake_on_packets() {
+    let (bot, game) = bot();
+
+    // for_quest_accept (50 ms poll fallback) wakes immediately on acceptQuest.
+    let (packets, quest_game) = (bot.clone(), game.clone());
+    let sent = Arc::new(Mutex::new(None));
+    let at = sent.clone();
+    let accept_task = later(Duration::from_millis(15), move || {
+        quest_game.set_quest_in_progress(7001, true);
+        *at.lock() = Some(Instant::now());
+        pext_json(&packets, json!({ "cmd": "acceptQuest", "QuestID": 7001 }));
+    });
+    assert!(wait::for_quest_accept(&bot, 7001, 20).unwrap());
+    let returned = Instant::now();
+    accept_task.join().unwrap();
+    let late = returned - sent.lock().unwrap();
+    assert!(
+        late < Duration::from_millis(25),
+        "for_quest_accept woke {late:?} after acceptQuest"
+    );
+
+    // for_quest_complete (50 ms poll fallback) wakes immediately on ccqr.
+    let (packets, quest_game) = (bot.clone(), game.clone());
+    let sent = Arc::new(Mutex::new(None));
+    let at = sent.clone();
+    let complete_task = later(Duration::from_millis(15), move || {
+        quest_game.set_quest_in_progress(7001, false);
+        *at.lock() = Some(Instant::now());
+        pext_json(
+            &packets,
+            json!({ "cmd": "ccqr", "QuestID": 7001, "bSuccess": 1 }),
+        );
+    });
+    assert!(wait::for_quest_complete(&bot, 7001, 20).unwrap());
+    let returned = Instant::now();
+    complete_task.join().unwrap();
+    let late = returned - sent.lock().unwrap();
+    assert!(
+        late < Duration::from_millis(25),
+        "for_quest_complete woke {late:?} after ccqr"
+    );
+
+    // for_item_equip (100 ms poll fallback) wakes immediately on equipItem.
+    game.set(
+        "world.myAvatar.items",
+        &json!([{ "ItemID": 9001, "sName": "Iron Blade", "bEquip": 0 }]).to_string(),
+    );
+    let (packets, equip_game) = (bot.clone(), game.clone());
+    let sent = Arc::new(Mutex::new(None));
+    let at = sent.clone();
+    let equip_task = later(Duration::from_millis(30), move || {
+        equip_game.set(
+            "world.myAvatar.items",
+            &json!([{ "ItemID": 9001, "sName": "Iron Blade", "bEquip": 1 }]).to_string(),
+        );
+        *at.lock() = Some(Instant::now());
+        pext_json(&packets, json!({ "cmd": "equipItem", "ItemID": 9001 }));
+    });
+    assert!(wait::for_item_equip(&bot, NameOrId::Id(9001), 20).unwrap());
+    let returned = Instant::now();
+    equip_task.join().unwrap();
+    let late = returned - sent.lock().unwrap();
+    assert!(
+        late < Duration::from_millis(25),
+        "for_item_equip woke {late:?} after equipItem"
+    );
 }

@@ -168,8 +168,15 @@ pub fn monster_with(
             wait::for_monster_death(bot, -1)?;
         }
         Some(token) => {
-            wait::until(
+            wait::until_on(
                 bot,
+                crate::control::Topics::COMBAT
+                    | crate::control::Topics::MONSTERS
+                    | crate::control::Topics::DROPS
+                    | crate::control::Topics::ITEMS
+                    | crate::control::Topics::CELL
+                    | crate::control::Topics::SELF
+                    | crate::control::Topics::SESSION,
                 || Ok(token.poll()? || !player::playing(bot)? || !player::has_target(bot)?),
                 -1,
             )?;

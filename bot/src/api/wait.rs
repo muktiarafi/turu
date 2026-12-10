@@ -251,8 +251,9 @@ pub fn for_cell_change(bot: &Bot, cell: &str) -> BotResult<bool> {
 
 pub fn for_combat_exit(bot: &Bot, timeout: i64) -> BotResult<bool> {
     timed(bot, "forCombatExit", || {
-        until(
+        until_on(
             bot,
+            Topics::SELF | Topics::SESSION,
             || Ok(!player::playing(bot)? || !player::in_combat(bot)?),
             timeout,
         )
@@ -263,8 +264,9 @@ pub fn for_combat_exit(bot: &Bot, timeout: i64) -> BotResult<bool> {
 pub fn for_monster_death(bot: &Bot, timeout: i64) -> BotResult<bool> {
     timed(bot, "forMonsterDeath", || {
         let mut untarget = || super::combat::untarget_self(bot);
-        for_true(
+        for_true_on(
             bot,
+            Topics::COMBAT | Topics::MONSTERS | Topics::SELF | Topics::SESSION,
             || Ok(!player::playing(bot)? || !player::has_target(bot)?),
             Some(&mut untarget),
             timeout,
@@ -275,8 +277,9 @@ pub fn for_monster_death(bot: &Bot, timeout: i64) -> BotResult<bool> {
 
 pub fn for_monster_spawn(bot: &Bot, monster: NameOrId, timeout: i64) -> BotResult<bool> {
     timed(bot, "forMonsterSpawn", || {
-        until(
+        until_on(
             bot,
+            Topics::MONSTERS | Topics::MAP | Topics::SESSION,
             || Ok(!player::playing(bot)? || monsters::exists(bot, monster)?),
             timeout,
         )
@@ -285,8 +288,9 @@ pub fn for_monster_spawn(bot: &Bot, monster: NameOrId, timeout: i64) -> BotResul
 
 pub fn for_fully_rested(bot: &Bot, timeout: i64) -> BotResult<bool> {
     timed(bot, "forFullyRested", || {
-        until(
+        until_on(
             bot,
+            Topics::SELF | Topics::SESSION,
             || {
                 Ok(!player::playing(bot)?
                     || (player::health(bot)? >= player::max_health(bot)?
@@ -303,8 +307,9 @@ pub fn for_fully_rested(bot: &Bot, timeout: i64) -> BotResult<bool> {
 /// a drop that's there costs no call to the game.
 pub fn for_drop(bot: &Bot, item: NameOrId, timeout: i64) -> BotResult<bool> {
     timed(bot, "forDrop", || {
-        until(
+        until_on(
             bot,
+            Topics::DROPS | Topics::SESSION,
             || Ok(bot.state.lock().drop_exists(item) || !player::playing(bot)?),
             timeout,
         )
@@ -317,8 +322,9 @@ pub fn for_drop(bot: &Bot, item: NameOrId, timeout: i64) -> BotResult<bool> {
 /// every listed item, dropped or not, which read `Playing` (three calls to the game) for each.
 pub fn for_pickup(bot: &Bot, item: NameOrId, timeout: i64) -> BotResult<bool> {
     timed(bot, "forPickup", || {
-        until(
+        until_on(
             bot,
+            Topics::DROPS | Topics::SESSION,
             || Ok(!bot.state.lock().drop_exists(item) || !player::playing(bot)?),
             timeout,
         )
@@ -328,8 +334,9 @@ pub fn for_pickup(bot: &Bot, item: NameOrId, timeout: i64) -> BotResult<bool> {
 /// VibeSkua `ForItemEquip`: by ID, until it's equipped; by name, until it's equipped or gone.
 pub fn for_item_equip(bot: &Bot, item: NameOrId, timeout: i64) -> BotResult<bool> {
     timed(bot, "forItemEquip", || {
-        until(
+        until_on(
             bot,
+            Topics::ITEMS | Topics::SESSION,
             || {
                 if !player::playing(bot)? {
                     return Ok(true);
@@ -400,8 +407,9 @@ pub fn for_bank_load(bot: &Bot, timeout: i64) -> BotResult<bool> {
 
 pub fn for_quest_accept(bot: &Bot, id: i64, timeout: i64) -> BotResult<bool> {
     timed(bot, "forQuestAccept", || {
-        for_true(
+        for_true_on(
             bot,
+            Topics::QUESTS | Topics::SESSION,
             || Ok(!player::playing(bot)? || quests::is_in_progress(bot, id)?),
             None,
             timeout,
@@ -412,8 +420,9 @@ pub fn for_quest_accept(bot: &Bot, id: i64, timeout: i64) -> BotResult<bool> {
 
 pub fn for_quest_complete(bot: &Bot, id: i64, timeout: i64) -> BotResult<bool> {
     timed(bot, "forQuestComplete", || {
-        for_true(
+        for_true_on(
             bot,
+            Topics::QUESTS | Topics::SESSION,
             || Ok(!player::playing(bot)? || !quests::is_in_progress(bot, id)?),
             None,
             timeout,
