@@ -153,16 +153,36 @@ pub struct SlotCaps {
     pub house: i64,
 }
 
-/// Whether the character has room for `qty` of `item` (with optional `outgoing` bank-swap item).
-pub fn has_space_for(
-    bag_items: &[Value],
-    house_items: &[Value],
-    item: &Value,
-    qty: i64,
-    purchase: bool,
-    outgoing: Option<&Value>,
-    caps: SlotCaps,
-) -> bool {
+/// Whether a space check accounts for turn-in/token slots freed by a shop purchase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceMode {
+    /// Adding an item directly (drop, quest reward, bank transfer).
+    Direct,
+    /// Buying from a shop (materials/tokens fully consumed free slots in the same pool).
+    Purchase,
+}
+
+/// Inputs to [`has_space_for`].
+#[derive(Debug, Clone, Copy)]
+pub struct SpaceCheck<'a> {
+    pub item: &'a Value,
+    pub qty: i64,
+    pub mode: SpaceMode,
+    pub outgoing: Option<&'a Value>,
+    pub caps: SlotCaps,
+}
+
+/// Whether the character has room for `check.qty` of `check.item` (with optional `outgoing`
+/// bank-swap item).
+#[must_use]
+pub fn has_space_for(bag_items: &[Value], house_items: &[Value], check: SpaceCheck<'_>) -> bool {
+    let SpaceCheck {
+        item,
+        qty,
+        mode,
+        outgoing,
+        caps,
+    } = check;
     if is_class(item) {
         return true;
     }
@@ -181,10 +201,9 @@ pub fn has_space_for(
     {
         return true;
     }
-    let mut freed = if purchase {
-        freed_by(bag_items, item, qty)
-    } else {
-        0
+    let mut freed = match mode {
+        SpaceMode::Purchase => freed_by(bag_items, item, qty),
+        SpaceMode::Direct => 0,
     };
     if let Some(out) = outgoing
         && pool_of(out) == pool_of(item)
@@ -201,17 +220,18 @@ pub fn has_space_for(
 }
 
 /// Returns unmet purchase requirements for a shop item (matching `turu.swf` `Items.as`).
+#[must_use]
 pub fn unmet_purchase_requirements(
     shop_items: &[Value],
     bag_items: &[Value],
     str_quests: &str,
     item_id: i64,
-    shop_item_id: i64,
+    shop_item_id: Option<i64>,
     quantity: i64,
 ) -> Vec<String> {
     let Some(item) = shop_items.iter().find(|it| {
         val_i64(it.get("ItemID")) == item_id
-            && (shop_item_id == -1 || val_i64(it.get("ShopItemID")) == shop_item_id)
+            && shop_item_id.is_none_or(|sid| val_i64(it.get("ShopItemID")) == sid)
     }) else {
         return vec!["The shop doesn't sell this item.".into()];
     };
@@ -392,5 +412,35 @@ mod tests {
         assert_eq!(quest_value("90azZ", -1), 0);
         assert_eq!(quest_value("90azZ", 1i64 << 32), 0);
         assert_eq!(quest_value("90azZ", i64::MAX), 0);
+
+        let bag = vec![json!({"ItemID": 1, "sType": "Sword", "iQty": 1, "iStk": 1})];
+        let new_sword = json!({"ItemID": 2, "sType": "Sword", "iQty": 1, "iStk": 1});
+        let caps = SlotCaps {
+            bag: 1,
+            misc: 10,
+            house: 10,
+        };
+        assert!(!has_space_for(
+            &bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: None,
+                caps,
+            }
+        ));
+        assert!(has_space_for(
+            &bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&bag[0]),
+                caps,
+            }
+        ));
     }
 }

@@ -108,9 +108,18 @@ impl SessionConfig {
     }
 }
 
+/// Origin of a packet delivered to [`PacketHook`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketSource {
+    /// Received over the live SmartFoxServer TCP stream.
+    Network,
+    /// Injected locally via [`Session::inject_client_packet`].
+    Injected,
+}
+
 /// Synchronous hook invoked for each inbound (or client-injected) packet **before**
 /// `Bot::on_socket` fires, so `WorldState` is always up to date when `turu_bot` wakes scripts.
-pub type PacketHook = Arc<dyn Fn(&Packet, bool) + Send + Sync>;
+pub type PacketHook = Arc<dyn Fn(&Packet, PacketSource) + Send + Sync>;
 
 /// Lifecycle and packet events emitted by the session actor (for M2's `WorldState` and tests).
 #[derive(Debug, Clone)]
@@ -690,7 +699,7 @@ async fn run_actor(
                             if raw.is_empty() {
                                 continue;
                             }
-                            match handle_inbound_frame(&mut state, raw, true) {
+                            match handle_inbound_frame(&mut state, raw, PacketSource::Network) {
                                 FrameAction::Continue => {}
                                 FrameAction::SendXml(xml) => {
                                     if let Err(e) = state.write_wire(&mut stream, &xml, WRITE_TIMEOUT).await {
@@ -758,7 +767,11 @@ async fn run_actor(
                         }
                     }
                     Some(Command::InjectClient(pkt)) => {
-                        let _ = handle_inbound_frame(&mut state, pkt.as_bytes(), false);
+                        let _ = handle_inbound_frame(
+                            &mut state,
+                            pkt.as_bytes(),
+                            PacketSource::Injected,
+                        );
                     }
                     Some(Command::SetAggroTargets(ids)) => {
                         state.aggro_targets = ids;
@@ -810,7 +823,8 @@ async fn run_actor(
     state.emit(SessionEvent::Disconnected(disconnect_reason));
 }
 
-fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], from_network: bool) -> FrameAction {
+fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], source: PacketSource) -> FrameAction {
+    let from_network = source == PacketSource::Network;
     let now = state.clock.now_ms();
     if from_network {
         state.last_inbound_ms = now;
@@ -936,7 +950,7 @@ fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], from_network: bool) 
     // Update WorldState synchronously BEFORE forwarding to `Bot::on_socket` so wakes never see
     // stale state (Section 5 ordering contract).
     if let Some(ref hook) = state.on_packet {
-        hook(&packet, from_network);
+        hook(&packet, source);
     }
 
     // Forward raw bytes with trailing `\0` restored to `Bot::on_socket` synchronously in order.

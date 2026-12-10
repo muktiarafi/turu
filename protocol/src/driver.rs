@@ -908,7 +908,7 @@ impl PacketSink for Arc<LiveDriver> {
             // Synchronous PacketHook runs on the Session thread BEFORE `Bot::on_socket` so
             // `WorldState` is always up to date when `turu_bot` wakes scripts or `Work` handlers.
             let hook_inner = Arc::clone(&inner);
-            let on_packet: PacketHook = Arc::new(move |pkt, _from_network| {
+            let on_packet: PacketHook = Arc::new(move |pkt, _source| {
                 if hook_inner.session_gen.load(Ordering::SeqCst) == generation {
                     hook_inner.handle_inbound_packet(pkt);
                 }

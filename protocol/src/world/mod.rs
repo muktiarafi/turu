@@ -2307,7 +2307,7 @@ impl WorldState {
         self.monsters.iter().map(|m| self.monster_json(m)).collect()
     }
 
-    pub fn get_target_monster(&mut self) -> Value {
+    pub fn target_monster(&mut self) -> Value {
         let Some(mid) = self.target_mon_map_id else {
             return json!({});
         };
@@ -2388,8 +2388,24 @@ impl WorldState {
         true
     }
 
-    /// `Combat.as` `snapshot(withTarget)`.
-    pub fn snapshot(&mut self, with_target: bool) -> Value {
+    /// `Combat.as` `snapshot(false)` (read-only).
+    #[must_use]
+    pub fn snapshot(&self) -> Value {
+        self.snapshot_inner(Value::Null)
+    }
+
+    /// `Combat.as` `snapshot(true)` (clears dead monster target, matching Flash `getTargetMonster`).
+    pub fn snapshot_with_target(&mut self) -> Value {
+        let t = self.target_monster();
+        let target = if t.as_object().is_some_and(|o| o.is_empty()) {
+            Value::Null
+        } else {
+            t
+        };
+        self.snapshot_inner(target)
+    }
+
+    fn snapshot_inner(&self, target: Value) -> Value {
         let my_leaf = self.uo_tree.get(&self.me_key());
         let state = my_leaf.map_or(0, |l| val_i64(l.get("intState")));
         let loaded = !self.items.is_empty() && !self.map_load_in_progress && self.art_loaded;
@@ -2398,16 +2414,6 @@ impl WorldState {
             .get("iRank")
             .cloned()
             .unwrap_or(Value::Null);
-        let target = if with_target {
-            let t = self.get_target_monster();
-            if t.as_object().is_some_and(|o| o.is_empty()) {
-                Value::Null
-            } else {
-                t
-            }
-        } else {
-            Value::Null
-        };
         json!({
             "loggedIn": self.connected,
             "world": self.connected || !self.str_map_name.is_empty(),
@@ -2490,7 +2496,8 @@ impl WorldState {
         }
     }
 
-    pub fn get_quest_value(&self, slot: i64) -> i64 {
+    #[must_use]
+    pub fn quest_value(&self, slot: i64) -> i64 {
         let Some((key, offset)) = quest_string_key_and_offset(slot) else {
             return 0;
         };

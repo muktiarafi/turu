@@ -296,7 +296,7 @@ impl ProtocolHost {
             }
             "world.getQuestValue" => {
                 let slot = arg_i64(args, 0);
-                return self.world.read().get_quest_value(slot).to_string();
+                return self.world.read().quest_value(slot).to_string();
             }
             "world.maximumQuestTurnIns" => {
                 let id = arg_i64(args, 0);
@@ -848,12 +848,15 @@ impl FlashHost for ProtocolHost {
             }
             // Combat.as
             "snapshot" => {
-                let with_target = arg_bool(&args, 0);
-                self.world.write().snapshot(with_target).to_string()
+                if arg_bool(&args, 0) {
+                    self.world.write().snapshot_with_target().to_string()
+                } else {
+                    self.world.read().snapshot().to_string()
+                }
             }
             "availableMonsters" => Value::Array(self.world.read().available_monsters()).to_string(),
             "getMonsters" => Value::Array(self.world.read().all_monsters()).to_string(),
-            "getTargetMonster" => self.world.write().get_target_monster().to_string(),
+            "getTargetMonster" => self.world.write().target_monster().to_string(),
             "canUseSkill" => {
                 let slot = usize::try_from(arg_i64(&args, 0)).unwrap_or(usize::MAX);
                 self.world.read().can_use_skill(slot, now).to_string()
@@ -947,21 +950,27 @@ impl FlashHost for ProtocolHost {
             "inventoryHasSpaceFor" => {
                 let item = parse_json_arg(&args, 0);
                 let qty = arg_i64_or(&args, 1, 1);
-                let purchase = arg_bool(&args, 2);
+                let mode = if arg_bool(&args, 2) {
+                    inv_cat::SpaceMode::Purchase
+                } else {
+                    inv_cat::SpaceMode::Direct
+                };
                 let outgoing = parse_json_arg(&args, 3);
                 let w = self.world.read();
                 let ok = item.is_some_and(|it| {
                     inv_cat::has_space_for(
                         &w.items,
                         &w.house_items,
-                        &it,
-                        qty,
-                        purchase,
-                        outgoing.as_ref(),
-                        inv_cat::SlotCaps {
-                            bag: inv_cat::val_i64(w.my_obj_data.get("iBagSlots")),
-                            misc: w.misc_slots,
-                            house: inv_cat::val_i64(w.my_obj_data.get("iHouseSlots")),
+                        inv_cat::SpaceCheck {
+                            item: &it,
+                            qty,
+                            mode,
+                            outgoing: outgoing.as_ref(),
+                            caps: inv_cat::SlotCaps {
+                                bag: inv_cat::val_i64(w.my_obj_data.get("iBagSlots")),
+                                misc: w.misc_slots,
+                                house: inv_cat::val_i64(w.my_obj_data.get("iHouseSlots")),
+                            },
                         },
                     )
                 });
@@ -970,7 +979,8 @@ impl FlashHost for ProtocolHost {
             "isFavoriteItem" => "false".into(),
             "getUnmetPurchaseRequirements" => {
                 let id = arg_i64(&args, 0);
-                let shop_item_id = arg_i64_or(&args, 1, -1);
+                let raw_shop_item_id = arg_i64_or(&args, 1, -1);
+                let shop_item_id = (raw_shop_item_id != -1).then_some(raw_shop_item_id);
                 let qty = arg_i64_or(&args, 2, -1);
                 let w = self.world.read();
                 let shop_items = w
@@ -1382,9 +1392,7 @@ fn pick_pad(pads: &[String], cell: &str, wanted: &str) -> String {
     if let Some(left) = pads.iter().find(|p| p.eq_ignore_ascii_case("Left")) {
         return left.clone();
     }
-    pads.first()
-        .cloned()
-        .unwrap_or_else(|| "Spawn".to_owned())
+    pads.first().cloned().unwrap_or_else(|| "Spawn".to_owned())
 }
 
 fn parse_json_arg(args: &[FlashArg], idx: usize) -> Option<Value> {
