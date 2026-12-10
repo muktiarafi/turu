@@ -161,6 +161,9 @@ sealed interface Page {
     /** Plugins > Cosmetics. */
     data object Cosmetics : Page
 
+    /** Plugins > Daily Tracker. */
+    data object DailyTracker : Page
+
     /** Combat > Runtime. */
     data object Runtime : Page
 
@@ -239,6 +242,19 @@ sealed interface ScriptPick {
         override val bar get() = "Pick the script launched accounts run"
         override val button get() = "Use"
     }
+
+    /** Daily Tracker: override the script for one quest (or Lord of Order). */
+    @Immutable
+    data class DailyTrackerQuest(val questId: Long, val questName: String) : ScriptPick {
+        override val bar get() = "Pick a script for $questName"
+        override val button get() = "Use"
+    }
+
+    /** Daily Tracker: pick a script for the Add Custom Quest form. */
+    data object DailyTrackerCustom : ScriptPick {
+        override val bar get() = "Pick a script for the custom quest"
+        override val button get() = "Use"
+    }
 }
 
 /** The shell's screens' state, read by Compose and changed on the main thread. */
@@ -252,6 +268,9 @@ class ShellState {
 
     /** Search Scripts picks a script for another page while this is set ([ScriptPick]). */
     var scriptPick by mutableStateOf<ScriptPick?>(null)
+
+    /** Script picked from Search Scripts for Daily Tracker's Add Custom Quest form. */
+    var dailyCustomScript by mutableStateOf<String?>(null)
 
     /** The display cutout on the rail's side, in dp: the item grows by it, as egui's rail does. */
     var cutoutLeftDp by mutableStateOf(0f)

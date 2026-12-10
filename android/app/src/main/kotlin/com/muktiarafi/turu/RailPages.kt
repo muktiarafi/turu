@@ -456,6 +456,7 @@ private fun nativePage(window: String): Page? = when (window) {
     "fast_travel" -> Page.FastTravel
     "butler" -> Page.Butler
     "cosmetics" -> Page.Cosmetics
+    "daily_tracker" -> Page.DailyTracker
     "runtime" -> Page.Runtime
     "notify_drop" -> Page.NotifyDrop
     "loader" -> Page.Loader
@@ -501,6 +502,7 @@ private val ABOUT = mapOf(
     "interceptor" to "Inspect and modify game packets",
     "butler" to "Have accounts follow and help each other",
     "cosmetics" to "Copy looks and change your outfit",
+    "daily_tracker" to "Track daily, weekly, and ultra quests and queue their scripts",
     "accounts" to "Manage saved accounts and launch them in tabs",
     "army" to "Control multiple tabs and accounts at once",
     "army_queue" to "Group accounts into squads to run scripts in order",

@@ -17,6 +17,7 @@ mod console;
 mod core_bots;
 mod cosmetics;
 mod current_drops;
+mod daily_tracker;
 mod fast_travel;
 mod files;
 mod game_options;
@@ -92,6 +93,7 @@ pub struct Windows {
     pub army_queue: bool,
     pub butler: bool,
     pub cosmetics: bool,
+    pub daily_tracker: bool,
     /// Diagnostics > Notification Center.
     pub notifications: bool,
     /// The nav bar's "Update" notice: a newer Turu (`client_update`).
@@ -134,6 +136,7 @@ impl Windows {
             "army_queue" => ("army_queue", &mut self.army_queue),
             "butler" => ("butler", &mut self.butler),
             "cosmetics" => ("cosmetics", &mut self.cosmetics),
+            "daily_tracker" => ("daily_tracker", &mut self.daily_tracker),
             "notifications" => ("notifications", &mut self.notifications),
             "client_update" => ("client_update", &mut self.client_update),
             "new_tab" => {
@@ -282,6 +285,7 @@ struct TabUi {
     loadouts: loadouts::LoadoutsWindow,
     butler: butler::ButlerWindow,
     cosmetics: cosmetics::CosmeticsWindow,
+    daily_tracker: daily_tracker::DailyTrackerWindow,
     notifications: notifications::NotificationCenterWindow,
 }
 
@@ -405,6 +409,7 @@ impl TuruUi {
             ("fast_travel", w.fast_travel),
             ("butler", w.butler),
             ("cosmetics", w.cosmetics),
+            ("daily_tracker", w.daily_tracker),
             ("runtime", w.runtime),
             ("notify_drop", w.notify_drop),
             ("loader", w.loader),
@@ -475,6 +480,9 @@ impl TuruUi {
         }
         if w.cosmetics && !kept(w, "cosmetics") && crate::turu::open_shell_screen(NativeScreen::Cosmetics) {
             w.cosmetics = false;
+        }
+        if w.daily_tracker && !kept(w, "daily_tracker") && crate::turu::open_shell_screen(NativeScreen::DailyTracker) {
+            w.daily_tracker = false;
         }
         if w.runtime && !kept(w, "runtime") && crate::turu::open_shell_screen(NativeScreen::Runtime) {
             w.runtime = false;
@@ -562,6 +570,14 @@ impl TuruUi {
         tab.interceptor.files(ctx);
         tab.butler.show(ctx, &mut w.butler);
         tab.cosmetics.show(ctx, &mut w.cosmetics);
+        tab.daily_tracker.show(ctx, &mut w.daily_tracker);
+        if let Some(answer) = tab.daily_tracker.take_script_search() {
+            tab.script_repo.pick("Daily Tracker", answer);
+            w.script_repo = true;
+            let id = egui::Id::new(("turu_window", "Search Scripts"));
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+            ctx.request_repaint();
+        }
         client_update::show(ctx, &mut w.client_update);
         stop_auto_while_following();
         let (accounts, army) = (std::mem::take(&mut w.accounts), std::mem::take(&mut w.army));
@@ -1194,6 +1210,10 @@ mod tests {
             (
                 "Cosmetics & Outfits",
                 boxed(cosmetics::CosmeticsWindow::default(), |w, c, o| w.show(c, o)),
+            ),
+            (
+                "Daily Tracker",
+                boxed(daily_tracker::DailyTrackerWindow::default(), |w, c, o| w.show(c, o)),
             ),
         ]
     }

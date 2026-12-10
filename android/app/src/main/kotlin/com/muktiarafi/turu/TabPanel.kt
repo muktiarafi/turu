@@ -116,6 +116,7 @@ class TabActions(
     val fastTravel: FastTravelPanel,
     val butler: ButlerPanel,
     val cosmetics: CosmeticsPanel,
+    val dailyTracker: DailyTrackerPanel,
     val runtime: RuntimePanel,
     val notifyDrop: NotifyDropPanel,
     val update: UpdatePanel,
@@ -135,7 +136,7 @@ class TabActions(
 private val PanelWidth = 320.dp
 
 /** Pages whose rows need more room than a list of tabs. */
-private val widePages = setOf(Page.More, Page.Search, Page.GameOptions, Page.AppOptions, Page.CoreBots, Page.Scheduler, Page.Army, Page.Notifications, Page.Stats, Page.CurrentDrops, Page.Skills, Page.Loadouts, Page.FastTravel, Page.Butler, Page.Cosmetics, Page.Runtime, Page.NotifyDrop, Page.Loader, Page.Grabber, Page.JunkItems, Page.Console, Page.PacketLogger, Page.Spammer, Page.Interceptor, Page.ArmyTravel, Page.ScriptOptions, Page.Usage)
+private val widePages = setOf(Page.More, Page.Search, Page.GameOptions, Page.AppOptions, Page.CoreBots, Page.Scheduler, Page.Army, Page.Notifications, Page.Stats, Page.CurrentDrops, Page.Skills, Page.Loadouts, Page.FastTravel, Page.Butler, Page.Cosmetics, Page.DailyTracker, Page.Runtime, Page.NotifyDrop, Page.Loader, Page.Grabber, Page.JunkItems, Page.Console, Page.PacketLogger, Page.Spammer, Page.Interceptor, Page.ArmyTravel, Page.ScriptOptions, Page.Usage)
 
 /**
  * The Tabs item at the top of the rail (64 x 52 dp, plus the cutout's inset): the tab on screen's
@@ -339,6 +340,7 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
                         Page.FastTravel -> FastTravelPage(state, actions.fastTravel) { actions.window("fast_travel") }
                         Page.Butler -> ButlerPage(state, actions.butler) { actions.window("butler") }
                         Page.Cosmetics -> CosmeticsPage(state, actions.cosmetics) { actions.window("cosmetics") }
+                        Page.DailyTracker -> DailyTrackerPage(state, actions.dailyTracker) { actions.window("daily_tracker") }
                         Page.Runtime -> RuntimePage(state, actions.runtime, notifyDrop = { state.push(Page.NotifyDrop) }) { actions.window("runtime") }
                         Page.NotifyDrop -> NotifyDropPage(state, actions.notifyDrop) { actions.window("notify_drop") }
                         Page.Update -> UpdatePage(state, actions.update) { actions.window("client_update") }

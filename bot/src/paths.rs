@@ -177,6 +177,11 @@ impl Paths {
         self.root.join("FastTravels.json")
     }
 
+    /// Plugins > Daily Tracker's user customizations (`daily-tracker.json`).
+    pub fn daily_tracker_file(&self) -> PathBuf {
+        self.root.join(crate::daily_tracker::FILE_NAME)
+    }
+
     /// Options > HotKeys' bindings (VibeSkua keeps them in its settings, `HotKeys`, as
     /// `"Action|Gesture"` strings; so does this file, as a JSON array).
     pub fn hotkeys_file(&self) -> PathBuf {

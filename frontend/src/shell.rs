@@ -596,6 +596,8 @@ pub enum NativeScreen {
     Butler,
     /// Plugins > Cosmetics.
     Cosmetics,
+    /// Plugins > Daily Tracker.
+    DailyTracker,
     /// Combat > Runtime.
     Runtime,
     /// Combat > Runtime > Notifications.

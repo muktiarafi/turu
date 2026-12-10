@@ -736,6 +736,10 @@ fn menu_contents(ui: &mut Ui, windows: &mut Windows, menu: Menu) {
             if item(ui, "Cosmetics") {
                 windows.cosmetics = true;
             }
+            // Turu: Daily & Weekly Tracker plugin, built in.
+            if item(ui, "Daily Tracker") {
+                windows.daily_tracker = true;
+            }
         }
         Menu::Army => {
             if item(ui, "Accounts") {

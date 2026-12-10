@@ -174,6 +174,7 @@ pub fn menus(bot: &Bot) -> Vec<MenuView> {
             items: [
                 platform.has_army().then(|| item("Butler", "butler")),
                 Some(item("Cosmetics", "cosmetics")),
+                Some(item("Daily Tracker", "daily_tracker")),
             ]
             .into_iter()
             .flatten()

@@ -57,7 +57,7 @@ drawn with egui's painter at 18 px), then VibeSkua's menus in its order: **Scrip
 Loader, Search Scripts, Edit Script Options, Scheduler), **Options** (Game, Application, CoreBots,
 HotKeys; no Application Themes: Turu keeps Mugetsu's palette), **Tools & Helpers** (Loader, Grabber, Current Drops, Junk Items,
 Loadouts Manager, Fast Travel), **Combat** (Skills, Stats, Runtime, and the Player HUD switch: the HP and MP of the players in your cell in a panel on the game's left under its portrait of you, which can be dragged (a double-click puts it back), `player_hud.rs`, and the Target Auras switch: the auras on the monster you attack and who cast each one, with a Focus line on top (who cast it, its time left, how long it has been off), in a panel on the game's right, dragged the same way, `target_auras.rs`; both are drawn at Options > Application > HUD Size, 60 to 150 %, 70 % on Android, where a phone has about 400 points of game height and the panels at 100 % cover half of it), **Diagnostics** (Notification Center, Logs,
-Console, Spammer, Packet Logger, Interceptor), **Plugins** (Butler, Cosmetics; no View Plugins:
+Console, Spammer, Packet Logger, Interceptor), **Plugins** (Butler, Cosmetics, Daily Tracker; no View Plugins:
 Turu builds its plugins in), **Army** (Accounts, Army Control, Army Queue, New Tab; Turu's: VibeSkua has them
 in its Manager app and its tabbed host). Android has them too (its tabs run in one engine
 thread; Butler and Army Control are full-screen sheets with finger-sized buttons there, and the
@@ -1042,7 +1042,7 @@ Screens open as panes beside it. The egui rail's icons move to Material Symbols 
 | Feature | Android |
 |---|---|
 | Tabs, Accounts | native (L5a) |
-| Script Loader, Search Scripts, Scheduler, Logs, Options (Game, Application, CoreBots), Army Control, Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console, Packet Logger, Spammer, Interceptor | native (L5b) |
+| Script Loader, Search Scripts, Scheduler, Logs, Options (Game, Application, CoreBots), Army Control, Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Daily Tracker, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console, Packet Logger, Spammer, Interceptor | native (L5b) |
 | Army Queue | none (its squads run as processes of their own, which Android can't start) |
 | HotKeys | egui, from More (unused without a keyboard); its model is shell-neutral (`/models/hotkeys`) |
 | Grid View | none (a phone has no Grid View) |

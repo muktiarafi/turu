@@ -28,6 +28,7 @@ pub mod console;
 pub mod core_bots;
 pub mod cosmetics;
 pub mod crashes;
+pub mod daily_tracker;
 pub mod drops;
 pub mod fast_travel;
 pub mod form;
@@ -139,6 +140,7 @@ pub enum Model {
     ScriptOptions,
     Cosmetics,
     Butler,
+    DailyTracker,
     Grabber,
     Console,
     PacketLogger,
@@ -157,7 +159,7 @@ pub enum Model {
 }
 
 impl Model {
-    pub const ALL: [Model; 36] = [
+    pub const ALL: [Model; 37] = [
         Model::Scripts,
         Model::Logs,
         Model::Crashes,
@@ -179,6 +181,7 @@ impl Model {
         Model::ScriptOptions,
         Model::Cosmetics,
         Model::Butler,
+        Model::DailyTracker,
         Model::Grabber,
         Model::Console,
         Model::PacketLogger,
@@ -220,6 +223,7 @@ impl Model {
             Model::ScriptOptions => "script-options",
             Model::Cosmetics => "cosmetics",
             Model::Butler => "butler",
+            Model::DailyTracker => "daily-tracker",
             Model::Grabber => "grabber",
             Model::Console => "console",
             Model::PacketLogger => "packet-logger",
@@ -285,6 +289,7 @@ model_types! {
     ScriptOptions: script_options::ScriptOptionsView, script_options::ScriptOptionsAct;
     Cosmetics: cosmetics::CosmeticsView, cosmetics::CosmeticsAct;
     Butler: butler::ButlerView, butler::ButlerAct;
+    DailyTracker: daily_tracker::DailyTrackerView, daily_tracker::DailyTrackerAct;
     Grabber: grabber::GrabberView, grabber::GrabberAct;
     Console: console::ConsoleView, console::ConsoleAct;
     PacketLogger: packets::PacketLoggerView, packets::PacketLoggerAct;
@@ -399,6 +404,8 @@ pub fn register() {
     acts(|bot, act| cosmetics::act(bot, act).and_then(|()| done()));
     view(butler::view);
     acts(butler::act);
+    view(daily_tracker::view);
+    acts(daily_tracker::act);
     view(grabber::view);
     acts(grabber::act);
     view(console::view);
@@ -525,6 +532,14 @@ mod tests {
         assert_eq!(
             json(&opened),
             json!({ "window": "", "open": "crashes", "report": "exit-1.txt" })
+        );
+        let quest_name = super::daily_tracker::QuestNameAnswer {
+            id: 8653,
+            name: Some("The Encroaching Shadows".into()),
+        };
+        assert_eq!(
+            json(&quest_name),
+            json!({ "id": 8653, "name": "The Encroaching Shadows" })
         );
     }
 

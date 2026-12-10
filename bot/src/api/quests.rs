@@ -714,12 +714,17 @@ pub(crate) fn daily_complete(bot: &Bot, quest: &Quest) -> BotResult<bool> {
     )? > 0)
 }
 
+/// The quest chain's value at `slot` (`world.getQuestValue`).
+pub(crate) fn quest_value(bot: &Bot, slot: i64) -> BotResult<i64> {
+    game_int(bot, "world.getQuestValue", vec![slot.into()])
+}
+
 /// The quest chain's value at `quest`'s slot (`world.getQuestValue`); `None` without a slot.
 pub(crate) fn chain_value(bot: &Bot, quest: &Quest) -> BotResult<Option<i64>> {
     if quest.slot < 0 {
         return Ok(None);
     }
-    game_int(bot, "world.getQuestValue", vec![quest.slot.into()]).map(Some)
+    quest_value(bot, quest.slot).map(Some)
 }
 
 /// VibeSkua `IsUnlocked`: the chain value reached `value - 1` (or the quest has no slot).

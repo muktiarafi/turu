@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.ArmyAct
 import com.muktiarafi.turu.models.ArmyCommand
+import com.muktiarafi.turu.models.DailyTrackerAct
 import com.muktiarafi.turu.models.LaunchScript
 import com.muktiarafi.turu.models.RepoAct
 import com.muktiarafi.turu.models.RepoQuery
@@ -125,8 +126,13 @@ class SearchPanel {
      * `done` gets the error (or null) and whether it's done now; false while the repository's task
      * downloads it (the launch script is set when that ends).
      */
-    fun pick(path: String, pick: ScriptPick, done: (String?, Boolean) -> Unit) {
+    fun pick(path: String, pick: ScriptPick, onCustom: (String) -> Unit = {}, done: (String?, Boolean) -> Unit) {
         error = null
+        if (pick is ScriptPick.DailyTrackerCustom) {
+            onCustom(path)
+            done(null, true)
+            return
+        }
         val client = client ?: return done("This tab is still starting up", false)
         var ready = true
         val finish = { failed: String? ->
@@ -136,6 +142,7 @@ class SearchPanel {
         when (pick) {
             is ScriptPick.Army -> client.act(Api.army, ArmyAct.send(pick.keys, ArmyCommand.script(path)), finish)
             ScriptPick.Launch -> client.act(Api.repo, RepoAct.launch(path), LaunchScript.serializer(), { ready = it.ready }, finish)
+            is ScriptPick.DailyTrackerQuest -> client.act(Api.dailyTracker, DailyTrackerAct.set_script_override(pick.questId, path), finish)
         }
     }
 }
@@ -259,7 +266,7 @@ fun SearchPage(state: ShellState, search: SearchPanel, fullWindow: () -> Unit) {
             items(view.rows, key = { it.path }) { row ->
                 if (pick != null) {
                     PickRow(row, topHit = row.path == top, pick = pick) {
-                        search.pick(row.path, pick) { failed, ready ->
+                        search.pick(row.path, pick, onCustom = { state.dailyCustomScript = it }) { failed, ready ->
                             when {
                                 failed != null -> {}
                                 ready -> state.back()

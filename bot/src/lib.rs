@@ -15,6 +15,7 @@ pub mod chat;
 pub mod control;
 pub mod control_api;
 pub mod cosmetics;
+pub mod daily_tracker;
 pub mod error;
 pub mod events;
 pub mod flash;

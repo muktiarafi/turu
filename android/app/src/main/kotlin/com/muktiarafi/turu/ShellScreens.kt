@@ -108,6 +108,7 @@ class ShellScreens(private val activity: TuruActivity) {
         fastTravel = FastTravelPanel(),
         butler = ButlerPanel(),
         cosmetics = CosmeticsPanel(),
+        dailyTracker = DailyTrackerPanel(),
         runtime = RuntimePanel(),
         notifyDrop = NotifyDropPanel(),
         update = UpdatePanel(),
@@ -287,6 +288,7 @@ class ShellScreens(private val activity: TuruActivity) {
             "fast_travel" -> open(Page.FastTravel)
             "butler" -> open(Page.Butler)
             "cosmetics" -> open(Page.Cosmetics)
+            "daily_tracker" -> open(Page.DailyTracker)
             "runtime" -> open(Page.Runtime)
             "notify_drop" -> open(Page.NotifyDrop)
             "client_update" -> open(Page.Update)

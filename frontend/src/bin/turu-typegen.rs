@@ -28,6 +28,7 @@ use turu_frontend::models::{
     core_bots::{CoreBotsAct, CoreBotsView},
     cosmetics::{CosmeticsAct, CosmeticsView},
     crashes::{CrashText, CrashesAct, CrashesView},
+    daily_tracker::{DailyTrackerAct, DailyTrackerView, QuestNameAnswer},
     drops::{DropsAct, DropsView},
     fast_travel::{FastTravelAct, FastTravelView},
     game_options::{GameOptionsAct, GameOptionsView},
@@ -224,6 +225,7 @@ fn main() -> Result<()> {
     .model::<FastTravelView, FastTravelAct>()?
     .model::<ButlerView, ButlerAct>()?
     .model::<CosmeticsView, CosmeticsAct>()?
+    .model::<DailyTrackerView, DailyTrackerAct>()?
     .model::<ScriptOptionsView, ScriptOptionsAct>()?
     .model::<RuntimeView, RuntimeAct>()?
     .model::<NotifyDropView, NotifyDropAct>()?
@@ -242,6 +244,7 @@ fn main() -> Result<()> {
     .add::<LaunchScript>()?
     .add::<KeyMoved>()?
     .add::<PromptAnswer>()?
+    .add::<QuestNameAnswer>()?
     // What the shell's activity and its Rust say over JNI (`native_shell`).
     .add::<ShellAction>()?
     .add::<SlotMessage>()?
