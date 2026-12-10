@@ -187,8 +187,13 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     );
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
-    // Server "Please slow down" refunds the skill cooldown immediately.
+    // Server "Please slow down" refunds skill 1's 2800 ms per-skill cooldown while backing off
+    // GCD (1050 ms at 30% haste) so the client doesn't immediately re-spam and get kicked.
     host.apply_packet(&wire::parse("%xt%warning%-1%Please slow down.%"));
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+    clock.advance(1049);
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+    clock.advance(1);
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "true");
 
     // Cast scroll (slot 5) -> i1>m:1.

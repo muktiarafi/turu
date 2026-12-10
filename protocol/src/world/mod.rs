@@ -376,6 +376,9 @@ impl WorldState {
         self.mon_hud_auras.clear();
         self.active_skills.clear();
         self.passive_skills.clear();
+        self.gcd_ts = 0;
+        self.last_skill_slot = None;
+        self.last_skill_prev_ts = None;
         self.quest_tree.clear();
         self.shop_info = None;
         self.target_mon_map_id = None;
@@ -678,7 +681,7 @@ impl WorldState {
             "server" | "warning" => {
                 let text = args.join(" ");
                 if wire::is_slow_down(&text) {
-                    self.refund_last_skill();
+                    self.refund_last_skill(now_ms);
                 }
             }
             "pa" => {
@@ -1634,6 +1637,10 @@ impl WorldState {
                 let prev_ts = if same_skill {
                     val_i64(prev.get("ts"))
                 } else {
+                    if self.last_skill_slot == Some(slot) {
+                        self.last_skill_slot = None;
+                        self.last_skill_prev_ts = None;
+                    }
                     0
                 };
                 let mut next = skill.clone();
@@ -2102,9 +2109,13 @@ impl WorldState {
         })
     }
 
+    fn is_auto_skill(skill: &Value) -> bool {
+        val_str(skill.get("ref")) == "aa"
+            || skill.get("auto").and_then(Value::as_bool) == Some(true)
+    }
+
     fn skill_time_ready(&self, skill: &Value, now_ms: i64) -> bool {
-        let is_auto = val_str(skill.get("ref")) == "aa"
-            || skill.get("auto").and_then(Value::as_bool) == Some(true);
+        let is_auto = Self::is_auto_skill(skill);
         let haste = self.haste_multiplier();
         if !is_auto {
             let eff_gcd = ((self.gcd_ms as f64) * haste).round() as i64;
@@ -2220,11 +2231,7 @@ impl WorldState {
         if slot <= 4 && !matches!(tgt, "s" | "f") {
             self.auto_attacking = true;
         }
-        let is_auto = skill_ref == "aa"
-            || self.active_skills[slot]
-                .get("auto")
-                .and_then(Value::as_bool)
-                == Some(true);
+        let is_auto = Self::is_auto_skill(&self.active_skills[slot]);
         let prev_ts = val_i64(self.active_skills[slot].get("ts"));
         if let Some(obj) = self.active_skills[slot].as_object_mut() {
             obj.insert("ts".into(), json!(now_ms));
@@ -2232,9 +2239,9 @@ impl WorldState {
         }
         if !is_auto {
             self.gcd_ts = now_ms;
+            self.last_skill_slot = Some(slot);
+            self.last_skill_prev_ts = Some(prev_ts);
         }
-        self.last_skill_slot = Some(slot);
-        self.last_skill_prev_ts = Some(prev_ts);
         self.action_id = if self.action_id >= 250 {
             1
         } else {
@@ -2254,17 +2261,31 @@ impl WorldState {
         Some(wire::xt("gar", &[act_s.as_str(), spec.as_str(), "wvz"], 1))
     }
 
-    /// Refunds the most recent skill cooldown when the server replies `"Please slow down"`.
-    pub fn refund_last_skill(&mut self) {
+    /// Handles a server `"Please slow down"` rate-limit warning at `now_ms`.
+    ///
+    /// Refunds the most recent non-auto skill's per-skill cooldown so a rejected long-cooldown
+    /// skill isn't locked out, while advancing `gcd_ts` and any auto-attack's `ts` to at least
+    /// `now_ms` so the client backs off for a full cooldown instead of immediately re-spamming
+    /// the server and triggering a `logoutWarning` spam kick. Advancing `gcd_ts` even when no
+    /// recent skill was recorded is intentional: AQW's slow-down bucket is shared across actions,
+    /// so casting into a fresh non-skill slow-down warning can still trigger a spam kick.
+    pub fn refund_last_skill(&mut self, now_ms: i64) {
+        self.gcd_ts = self.gcd_ts.max(now_ms);
         if let (Some(slot), Some(prev_ts)) =
             (self.last_skill_slot.take(), self.last_skill_prev_ts.take())
-            && let Some(obj) = self
-                .active_skills
-                .get_mut(slot)
-                .and_then(Value::as_object_mut)
+            && let Some(skill) = self.active_skills.get_mut(slot)
+            && !Self::is_auto_skill(skill)
+            && let Some(obj) = skill.as_object_mut()
         {
             obj.insert("ts".into(), json!(prev_ts));
-            self.gcd_ts = 0;
+        }
+        for skill in &mut self.active_skills {
+            if Self::is_auto_skill(skill)
+                && let Some(obj) = skill.as_object_mut()
+            {
+                let ts = val_i64(obj.get("ts"));
+                obj.insert("ts".into(), json!(ts.max(now_ms)));
+            }
         }
     }
 
@@ -2877,5 +2898,81 @@ mod tests {
         assert!(!dbg.contains("hunter2-secret"));
         assert!(!dbg.contains("tok-secret-123"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn slow_down_backs_off_gcd_and_auto_attack_while_refunding_skill_cd() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.uid = 42;
+        w.target_mon_map_id = Some(28);
+        w.mon_tree
+            .insert(28, json!({ "intHP": 1000, "intState": 2 }));
+        w.active_skills = vec![
+            json!({ "ref": "aa", "auto": true, "tgt": "h", "cd": 2000, "ts": 0, "isOK": true }),
+            json!({ "ref": "a1", "tgt": "h", "cd": 6000, "ts": 0, "isOK": true }),
+        ];
+
+        assert!(w.use_skill(0, 10_000).is_some());
+        assert!(w.use_skill(1, 10_500).is_some());
+        assert!(!w.can_use_skill(1, 10_600));
+
+        // Server warns "Please slow down" 500 ms later: GCD and auto-attack must back off from
+        // the warning timestamp (11_000) instead of clearing GCD to 0 and immediately re-spamming.
+        let warn = wire::parse("%xt%warning%-1%Please slow down. Last action was too soon!%");
+        w.on_packet(&warn, 11_000);
+
+        // 85 ms later (the next Skill Timer tick): still blocked by GCD from 11_000 (1500 ms).
+        assert!(!w.can_use_skill(1, 11_085));
+        assert!(!w.can_use_skill(1, 12_499));
+        // Once the full GCD from 11_000 elapses, slot 1 is ready (its 6000 ms cd was refunded).
+        assert!(w.can_use_skill(1, 12_500));
+
+        // Auto-attack also backs off for its full 2000 ms swing from 11_000.
+        assert!(!w.can_use_skill(0, 12_999));
+        assert!(w.can_use_skill(0, 13_000));
+
+        // A second slow-down with no new skill cast still backs off GCD and any auto-attack slot.
+        w.active_skills.push(json!({
+            "ref": "aa", "auto": true, "tgt": "h", "cd": 2000, "ts": 0, "isOK": true
+        }));
+        w.on_packet(&warn, 14_000);
+        assert!(!w.can_use_skill(1, 15_499));
+        assert!(w.can_use_skill(1, 15_500));
+        assert!(!w.can_use_skill(2, 15_999));
+        assert!(w.can_use_skill(2, 16_000));
+
+        // Class swap (`sAct`) between a cast and a late slow-down must not stamp the old skill's
+        // `prev_ts` onto the new class's skill in that slot.
+        assert!(w.use_skill(1, 20_000).is_some());
+        let sact = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": 1,
+                    "o": {
+                        "cmd": "sAct",
+                        "actions": {
+                            "active": [
+                                {"ref": "aa", "nam": "Auto Attack", "tgt": "h", "cd": 2000, "isOK": true},
+                                {"ref": "a1", "nam": "New Class Skill", "tgt": "h", "cd": 6000, "isOK": true}
+                            ],
+                            "passive": []
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&sact, 20_100);
+        assert_eq!(val_i64(w.active_skills[1].get("ts")), 0);
+        w.on_packet(&warn, 20_200);
+        assert_eq!(val_i64(w.active_skills[1].get("ts")), 0);
+
+        // Disconnect clears GCD and last-skill bookkeeping so a reconnect never inherits stale ts.
+        w.on_disconnected("closed");
+        assert_eq!(w.gcd_ts, 0);
+        assert_eq!(w.last_skill_slot, None);
+        assert_eq!(w.last_skill_prev_ts, None);
     }
 }
