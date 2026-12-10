@@ -1376,7 +1376,9 @@ fn pick_pad(pads: &[String], cell: &str, wanted: &str) -> String {
     if let Some(left) = pads.iter().find(|p| p.eq_ignore_ascii_case("Left")) {
         return left.clone();
     }
-    pads[0].clone()
+    pads.first()
+        .cloned()
+        .unwrap_or_else(|| "Spawn".to_owned())
 }
 
 fn parse_json_arg(args: &[FlashArg], idx: usize) -> Option<Value> {
@@ -1452,5 +1454,6 @@ mod tests {
             ),
             vec![1]
         );
+        assert_eq!(pick_pad(&[], "Enter", ""), "Spawn");
     }
 }
