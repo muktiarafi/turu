@@ -41,7 +41,7 @@ const LIVENESS_TICK_MS: u64 = 1_000;
 static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Configuration for a [`Session`] connection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SessionConfig {
     pub host: String,
     pub port: u16,
@@ -62,6 +62,25 @@ pub struct SessionConfig {
     pub liveness_await_ms: i64,
     /// How long to wait for any inbound packet after a liveness probe (default 10 s).
     pub liveness_probe_ms: i64,
+}
+
+impl std::fmt::Debug for SessionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("token", &"<redacted>")
+            .field("client_version", &self.client_version)
+            .field("first_join_delay", &self.first_join_delay)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("normal_send_gap_ms", &self.normal_send_gap_ms)
+            .field("slow_send_gap_ms", &self.slow_send_gap_ms)
+            .field("slow_hold_ms", &self.slow_hold_ms)
+            .field("liveness_await_ms", &self.liveness_await_ms)
+            .field("liveness_probe_ms", &self.liveness_probe_ms)
+            .finish()
+    }
 }
 
 impl SessionConfig {
@@ -1004,5 +1023,13 @@ mod tests {
             outbox.pop_ready(31_000).as_deref(),
             Some("%xt%zm%gar%1%1%a1>m:1%wvz%")
         );
+    }
+
+    #[test]
+    fn session_config_debug_redacts_token() {
+        let cfg = SessionConfig::new("127.0.0.1", 5588, "Questwalker", "secret-tok", "5.01");
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("secret-tok"));
+        assert!(dbg.contains("<redacted>"));
     }
 }

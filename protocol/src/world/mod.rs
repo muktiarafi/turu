@@ -71,7 +71,6 @@ const DEFAULT_LOCKS: &[(&str, i64)] = &[
 ];
 
 /// Full in-memory model of AQW's Flash client state for one character.
-#[derive(Debug)]
 pub struct WorldState {
     // Session & login
     pub connected: bool,
@@ -176,6 +175,27 @@ pub struct WorldState {
     pub rev_quests: u64,
     pub rev_shop: u64,
     pub rev_map: u64,
+}
+
+impl std::fmt::Debug for WorldState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorldState")
+            .field("connected", &self.connected)
+            .field("uid", &self.uid)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("server_ip", &self.server_ip)
+            .field("server_name", &self.server_name)
+            .field("login_info", &"<redacted>")
+            .field("obj_login", &"<redacted>")
+            .field("str_map_name", &self.str_map_name)
+            .field("cur_room", &self.cur_room)
+            .field("str_frame", &self.str_frame)
+            .field("str_pad", &self.str_pad)
+            .field("inv_loaded", &self.inv_loaded)
+            .field("bank_loaded", &self.bank_loaded)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for WorldState {
@@ -2796,5 +2816,20 @@ mod tests {
         })];
         assert!(w.use_skill(0, 30_000).is_some());
         assert!(!w.aura_snapshots("Self", -1_000).is_empty());
+    }
+
+    #[test]
+    fn debug_redacts_password_and_login_tokens() {
+        let mut w = WorldState::new();
+        w.set_login(
+            "Questwalker",
+            "hunter2-secret",
+            json!({ "sToken": "tok-secret-123", "unm": "Questwalker" }),
+            Vec::new(),
+        );
+        let dbg = format!("{w:?}");
+        assert!(!dbg.contains("hunter2-secret"));
+        assert!(!dbg.contains("tok-secret-123"));
+        assert!(dbg.contains("<redacted>"));
     }
 }

@@ -48,7 +48,7 @@ pub struct ServerEntry {
 }
 
 /// Successful response from `POST /game/api/login/now`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LoginInfo {
     pub token: String,
     pub username: String,
@@ -58,6 +58,20 @@ pub struct LoginInfo {
     pub servers: Vec<ServerEntry>,
     /// Raw JSON `login` object for `objLogin` / `loginInfo` projection.
     pub raw_login: Value,
+}
+
+impl std::fmt::Debug for LoginInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginInfo")
+            .field("token", &"<redacted>")
+            .field("username", &self.username)
+            .field("user_id", &self.user_id)
+            .field("level", &self.level)
+            .field("upgrade_days", &self.upgrade_days)
+            .field("servers", &self.servers)
+            .field("raw_login", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Cached `vParam` version saved in `<data>/protocol-version.json`.
@@ -734,5 +748,21 @@ mod tests {
         )
         .unwrap();
         assert!(load_cached_vparam(dir.path()).is_none());
+    }
+
+    #[test]
+    fn login_info_debug_redacts_token_and_raw_login() {
+        let info = LoginInfo {
+            token: "super-secret-token".into(),
+            username: "Questwalker".into(),
+            user_id: 1,
+            level: 100,
+            upgrade_days: 0,
+            servers: Vec::new(),
+            raw_login: serde_json::json!({ "sToken": "super-secret-token" }),
+        };
+        let dbg = format!("{info:?}");
+        assert!(!dbg.contains("super-secret-token"));
+        assert!(dbg.contains("<redacted>"));
     }
 }
