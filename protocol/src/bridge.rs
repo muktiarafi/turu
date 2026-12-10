@@ -7,6 +7,7 @@ use crate::world::{WorldEvent, WorldState, inv_cat, path};
 use crate::{Clock, SystemClock};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -263,7 +264,8 @@ impl ProtocolHost {
             self.maybe_wait_for_map_meta();
         }
         let w = self.world.read();
-        if let Some(rev) = Self::rev_for_path(&w, path_str) {
+        let rev = Self::rev_for_path(&w, path_str);
+        if let Some(rev) = rev {
             let cache = self.cache.lock();
             if let Some((cached_rev, cached_json)) = cache.entries.get(path_str)
                 && *cached_rev == rev
@@ -275,7 +277,7 @@ impl ProtocolHost {
             Some(v) => v.to_string(),
             None => "null".into(),
         };
-        if let Some(rev) = Self::rev_for_path(&w, path_str) {
+        if let Some(rev) = rev {
             self.cache
                 .lock()
                 .entries
@@ -304,7 +306,7 @@ impl ProtocolHost {
             }
             "loaderInfo.applicationDomain.hasDefinition" => {
                 let name = arg_str(args, 0);
-                let has = matches!(name.as_str(), "InvCat" | "liteAssets.draw.FavStore");
+                let has = matches!(name.as_ref(), "InvCat" | "liteAssets.draw.FavStore");
                 return has.to_string();
             }
             "loaderInfo.applicationDomain.getDefinition" => {
@@ -323,7 +325,7 @@ impl ProtocolHost {
                 let pkt = arg_str(args, 0);
                 if !pkt.is_empty() {
                     self.world.write().on_outgoing(&pkt, now);
-                    self.sink.send_packet(pkt);
+                    self.sink.send_packet(pkt.into_owned());
                 }
                 return "null".into();
             }
@@ -332,7 +334,7 @@ impl ProtocolHost {
                 let pad = arg_str_or(args, 1, "Spawn");
                 let (pkt, events) = {
                     let mut w = self.world.write();
-                    let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], w.cur_room);
+                    let pkt = wire::xt("moveToCell", &[cell.as_ref(), pad.as_ref()], w.cur_room);
                     let changed = w.str_frame != cell;
                     w.on_outgoing(&pkt, now);
                     let events = if changed {
@@ -352,7 +354,7 @@ impl ProtocolHost {
                 let target = arg_str(args, 0);
                 let pkt = {
                     let mut w = self.world.write();
-                    let pkt = wire::xt("cmd", &["goto", target.as_str()], w.cur_room);
+                    let pkt = wire::xt("cmd", &["goto", target.as_ref()], w.cur_room);
                     w.on_outgoing(&pkt, now);
                     pkt
                 };
@@ -522,15 +524,15 @@ impl ProtocolHost {
                 return "null".into();
             }
             "world.sendLoadBankRequest" => {
-                let room = {
+                let pkt = {
                     let mut w = self.world.write();
                     if w.popup_label.is_empty() {
                         w.popup_label = "Init".into();
                     }
-                    w.cur_room
+                    let pkt = wire::xt("loadBank", &["All"], w.cur_room);
+                    w.on_outgoing(&pkt, now);
+                    pkt
                 };
-                let pkt = wire::xt("loadBank", &["All"], room);
-                self.world.write().on_outgoing(&pkt, now);
                 self.sink.send_packet(pkt);
                 return "null".into();
             }
@@ -644,10 +646,10 @@ impl ProtocolHost {
                 let pad = arg_str(args, 1);
                 let mut w = self.world.write();
                 if !cell.is_empty() {
-                    w.str_frame = cell;
+                    w.str_frame = cell.into_owned();
                 }
                 if !pad.is_empty() {
-                    w.str_pad = pad;
+                    w.str_pad = pad.into_owned();
                 }
                 return "null".into();
             }
@@ -664,7 +666,8 @@ impl ProtocolHost {
             "login" => {
                 let user = arg_str(args, 0);
                 let pass = arg_str(args, 1);
-                self.sink.on_login_requested(user, pass);
+                self.sink
+                    .on_login_requested(user.into_owned(), pass.into_owned());
                 return "null".into();
             }
             "logout" => {
@@ -901,12 +904,7 @@ impl FlashHost for ProtocolHost {
                 "null".into()
             }
             "infiniteRange" => {
-                let mut w = self.world.write();
-                for skill in &mut w.active_skills {
-                    if let Some(obj) = skill.as_object_mut() {
-                        obj.insert("range".into(), json!(20000));
-                    }
-                }
+                self.apply_infinite_range();
                 "null".into()
             }
             "magnetize" => "null".into(),
@@ -1090,9 +1088,9 @@ impl FlashHost for ProtocolHost {
                     } else if wanted_pad.is_empty() {
                         "Spawn".to_owned()
                     } else {
-                        wanted_pad
+                        wanted_pad.into_owned()
                     };
-                    let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], w.cur_room);
+                    let pkt = wire::xt("moveToCell", &[cell.as_ref(), pad.as_str()], w.cur_room);
                     let changed = w.str_frame != cell;
                     w.on_outgoing(&pkt, now);
                     (pkt, changed)
@@ -1109,7 +1107,7 @@ impl FlashHost for ProtocolHost {
                 let pkt = arg_str(&args, 0);
                 let kind = arg_str_or(&args, 1, "str");
                 if !pkt.is_empty() && !kind.eq_ignore_ascii_case("xml") {
-                    let applied_by_sink = self.sink.inject_client_packet(pkt.clone());
+                    let applied_by_sink = self.sink.inject_client_packet(pkt.as_ref().to_owned());
                     if !applied_by_sink {
                         self.apply_packet(&wire::parse(&pkt));
                     }
@@ -1167,36 +1165,17 @@ impl FlashHost for ProtocolHost {
             // Options.as
             "modEnable" => {
                 let module = arg_str(&args, 0);
-                match module.as_str() {
+                match module.as_ref() {
                     "AggroMonsters" => {
-                        let ids: Vec<i64> = self
-                            .world
-                            .read()
-                            .available_monsters()
-                            .iter()
-                            .map(|m| inv_cat::val_i64(m.get("MonMapID")))
-                            .filter(|&id| id > 0)
-                            .collect();
+                        let ids = monster_map_ids(&self.world.read().available_monsters());
                         self.sink.set_aggro_targets(ids);
                     }
                     "AggroAllMonsters" => {
-                        let ids: Vec<i64> = self
-                            .world
-                            .read()
-                            .all_monsters()
-                            .iter()
-                            .map(|m| inv_cat::val_i64(m.get("MonMapID")))
-                            .filter(|&id| id > 0)
-                            .collect();
+                        let ids = monster_map_ids(&self.world.read().all_monsters());
                         self.sink.set_aggro_targets(ids);
                     }
                     "InfiniteRange" => {
-                        let mut w = self.world.write();
-                        for skill in &mut w.active_skills {
-                            if let Some(obj) = skill.as_object_mut() {
-                                obj.insert("range".into(), json!(20000));
-                            }
-                        }
+                        self.apply_infinite_range();
                     }
                     "UntargetLite" => {
                         let mut w = self.world.write();
@@ -1211,7 +1190,7 @@ impl FlashHost for ProtocolHost {
             }
             "modDisable" => {
                 let module = arg_str(&args, 0);
-                if matches!(module.as_str(), "AggroMonsters" | "AggroAllMonsters") {
+                if matches!(module.as_ref(), "AggroMonsters" | "AggroAllMonsters") {
                     self.sink.set_aggro_targets(Vec::new());
                 }
                 "null".into()
@@ -1259,6 +1238,16 @@ impl FlashHost for ProtocolHost {
 }
 
 impl ProtocolHost {
+    fn apply_infinite_range(&self) {
+        const INFINITE_RANGE: i64 = 20_000;
+        let mut w = self.world.write();
+        for skill in &mut w.active_skills {
+            if let Some(obj) = skill.as_object_mut() {
+                obj.insert("range".into(), json!(INFINITE_RANGE));
+            }
+        }
+    }
+
     fn send_buy_matching<F: Fn(&Value) -> bool>(&self, matcher: F, qty: i64, now_ms: i64) {
         let (room, shop_id, item_id, shop_item_id) = {
             let w = self.world.read();
@@ -1302,6 +1291,14 @@ impl ProtocolHost {
     }
 }
 
+fn monster_map_ids(monsters: &[Value]) -> Vec<i64> {
+    monsters
+        .iter()
+        .map(|m| inv_cat::val_i64(m.get("MonMapID")))
+        .filter(|&id| id > 0)
+        .collect()
+}
+
 /// Whether `n` is a finite integral `f64` strictly representable as `i64`
 /// (`i64::MAX as f64` rounds up to `2^63`, so the upper bound must be strict `<`).
 fn is_exact_i64(n: f64) -> bool {
@@ -1329,24 +1326,28 @@ fn flash_arg_to_json(arg: &FlashArg) -> Value {
     }
 }
 
-fn arg_str(args: &[FlashArg], idx: usize) -> String {
+fn arg_str(args: &[FlashArg], idx: usize) -> Cow<'_, str> {
     match args.get(idx) {
-        Some(FlashArg::String(s)) => s.clone(),
+        Some(FlashArg::String(s)) => Cow::Borrowed(s.as_str()),
         Some(FlashArg::Number(n)) => {
             if is_exact_i64(*n) {
-                (*n as i64).to_string()
+                Cow::Owned((*n as i64).to_string())
             } else {
-                n.to_string()
+                Cow::Owned(n.to_string())
             }
         }
-        Some(FlashArg::Bool(b)) => b.to_string(),
-        _ => String::new(),
+        Some(FlashArg::Bool(b)) => Cow::Borrowed(if *b { "true" } else { "false" }),
+        _ => Cow::Borrowed(""),
     }
 }
 
-fn arg_str_or(args: &[FlashArg], idx: usize, default: &str) -> String {
+fn arg_str_or<'a>(args: &'a [FlashArg], idx: usize, default: &'a str) -> Cow<'a, str> {
     let s = arg_str(args, idx);
-    if s.is_empty() { default.to_owned() } else { s }
+    if s.is_empty() {
+        Cow::Borrowed(default)
+    } else {
+        s
+    }
 }
 
 fn arg_i64(args: &[FlashArg], idx: usize) -> i64 {
@@ -1371,7 +1372,6 @@ fn arg_bool_or(args: &[FlashArg], idx: usize, default: bool) -> bool {
         Some(FlashArg::Bool(b)) => *b,
         Some(FlashArg::Number(n)) => !n.is_nan() && *n != 0.0,
         Some(FlashArg::String(s)) => s == "1" || s.eq_ignore_ascii_case("true"),
-        Some(FlashArg::Null) | None => default,
         _ => default,
     }
 }

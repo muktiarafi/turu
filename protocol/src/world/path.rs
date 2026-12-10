@@ -43,6 +43,16 @@ pub fn resolve_key(state: &WorldState, path: &str, key: &str) -> Option<Value> {
     if key.is_empty() {
         return None;
     }
+    // Fast paths avoid cloning large map objects just to look up a single key.
+    match path {
+        "world.questTree" => return state.quest_tree.get(key).cloned(),
+        "world.uoTree" => return state.uo_tree.get(key).cloned(),
+        "world.myAvatar.objData" => return state.my_obj_data.get(key).cloned(),
+        "litePreference.data" => return state.lite_pref.get(key).cloned(),
+        "userPreference.data" => return state.user_pref.get(key).cloned(),
+        "uoPref" => return state.uo_pref.get(key).cloned(),
+        _ => {}
+    }
     let parent = resolve_path(state, path)?;
     match parent {
         Value::Object(mut obj) => obj.remove(key),
@@ -203,12 +213,12 @@ pub fn get_many(state: &WorldState, entries: &BTreeMap<String, String>) -> Value
 }
 
 fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
-    if rest.is_empty() {
+    let Some((&head, tail)) = rest.split_first() else {
         return state
             .connected
             .then(|| json!({ "strMapName": state.str_map_name }));
-    }
-    match rest[0] {
+    };
+    match head {
         "strMapName" => Some(Value::String(state.str_map_name.clone())),
         "strAreaName" => Some(Value::String(state.str_area_name.clone())),
         "strMapFileName" => Some(Value::String(state.str_map_file_name.clone())),
@@ -229,27 +239,27 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
                 .collect();
             Some(Value::Array(users))
         }
-        "myAvatar" => resolve_my_avatar(state, &rest[1..]),
-        "uoTree" => resolve_btree(&state.uo_tree, &rest[1..]),
-        "monTree" => resolve_i64_btree(&state.mon_tree, &rest[1..]),
-        "avatars" => resolve_i64_btree(&state.avatars, &rest[1..]),
-        "monsters" => resolve_slice(&state.monsters, &rest[1..]),
-        "questTree" => resolve_btree(&state.quest_tree, &rest[1..]),
-        "shopinfo" => walk_value(state.shop_info.as_ref()?, &rest[1..]),
-        "hairshopinfo" => walk_value(state.hair_shop_info.as_ref()?, &rest[1..]),
-        "bankinfo" => match &rest[1..] {
+        "myAvatar" => resolve_my_avatar(state, tail),
+        "uoTree" => resolve_btree(&state.uo_tree, tail),
+        "monTree" => resolve_i64_btree(&state.mon_tree, tail),
+        "avatars" => resolve_i64_btree(&state.avatars, tail),
+        "monsters" => resolve_slice(&state.monsters, tail),
+        "questTree" => resolve_btree(&state.quest_tree, tail),
+        "shopinfo" => walk_value(state.shop_info.as_ref()?, tail),
+        "hairshopinfo" => walk_value(state.hair_shop_info.as_ref()?, tail),
+        "bankinfo" => match tail {
             [] => Some(json!({ "items": state.bank_items })),
-            ["items", tail @ ..] => resolve_slice(&state.bank_items, tail),
+            ["items", sub @ ..] => resolve_slice(&state.bank_items, sub),
             ["Count"] => Some(json!(state.bank_items.len())),
             _ => None,
         },
-        "actions" => match &rest[1..] {
-            ["active", tail @ ..] => resolve_slice(&state.active_skills, tail),
-            ["passive", tail @ ..] => resolve_slice(&state.passive_skills, tail),
+        "actions" => match tail {
+            ["active", sub @ ..] => resolve_slice(&state.active_skills, sub),
+            ["passive", sub @ ..] => resolve_slice(&state.passive_skills, sub),
             [] => Some(json!({ "active": state.active_skills, "passive": state.passive_skills })),
             _ => None,
         },
-        "map" => match &rest[1..] {
+        "map" => match tail {
             ["currentLabel"] => Some(Value::String(state.str_frame.clone())),
             ["currentScene", "labels"] => {
                 let labels: Vec<Value> = state
@@ -261,7 +271,7 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
             }
             _ => None,
         },
-        "lock" => resolve_locks(state, &rest[1..]),
+        "lock" => resolve_locks(state, tail),
         _ => None,
     }
 }
@@ -270,21 +280,21 @@ fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {
     if !state.connected && state.my_obj_data.is_empty() && state.items.is_empty() {
         return None;
     }
-    if rest.is_empty() {
+    let Some((&head, tail)) = rest.split_first() else {
         return Some(json!({ "uid": state.uid, "pnm": state.me_key() }));
-    }
-    match rest[0] {
+    };
+    match head {
         "uid" => Some(json!(state.uid)),
         "pnm" => Some(Value::String(state.me_key())),
-        "objData" => walk_map(&state.my_obj_data, &rest[1..]),
+        "objData" => walk_map(&state.my_obj_data, tail),
         "dataLeaf" => {
             let leaf = state.uo_tree.get(&state.me_key())?;
-            walk_value(leaf, &rest[1..])
+            walk_value(leaf, tail)
         }
-        "items" => resolve_slice(&state.items, &rest[1..]),
-        "tempitems" => resolve_slice(&state.temp_items, &rest[1..]),
-        "houseitems" => resolve_slice(&state.house_items, &rest[1..]),
-        "factions" => resolve_slice(&state.factions, &rest[1..]),
+        "items" => resolve_slice(&state.items, tail),
+        "tempitems" => resolve_slice(&state.temp_items, tail),
+        "houseitems" => resolve_slice(&state.house_items, tail),
+        "factions" => resolve_slice(&state.factions, tail),
         "iBankCount" => Some(json!(state.bank_items.len())),
         "invLoaded" => Some(Value::Bool(state.inv_loaded)),
         "target" => {
@@ -297,9 +307,9 @@ fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {
                 "objData": mon,
                 "dataLeaf": state.mon_tree.get(&mid).cloned().unwrap_or(Value::Null),
             });
-            walk_value(&target_val, &rest[1..])
+            walk_value(&target_val, tail)
         }
-        "pMC" => match &rest[1..] {
+        "pMC" => match tail {
             ["x"] => Some(json!(state.avatar_x)),
             ["y"] => Some(json!(state.avatar_y)),
             ["pname", "tg", "text"] => Some(Value::String(
@@ -402,47 +412,47 @@ fn resolve_pref(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {
 }
 
 fn resolve_btree(map: &BTreeMap<String, Value>, rest: &[&str]) -> Option<Value> {
-    if rest.is_empty() {
+    let Some((&head, tail)) = rest.split_first() else {
         let mut obj = Map::new();
         for (k, v) in map {
             obj.insert(k.clone(), v.clone());
         }
         return Some(Value::Object(obj));
-    }
-    let val = map.get(rest[0])?;
-    walk_value(val, &rest[1..])
+    };
+    let val = map.get(head)?;
+    walk_value(val, tail)
 }
 
 fn resolve_i64_btree(map: &BTreeMap<i64, Value>, rest: &[&str]) -> Option<Value> {
-    if rest.is_empty() {
+    let Some((&head, tail)) = rest.split_first() else {
         let mut obj = Map::new();
         for (k, v) in map {
             obj.insert(k.to_string(), v.clone());
         }
         return Some(Value::Object(obj));
-    }
-    let id: i64 = rest[0].parse().ok()?;
+    };
+    let id: i64 = head.parse().ok()?;
     let val = map.get(&id)?;
-    walk_value(val, &rest[1..])
+    walk_value(val, tail)
 }
 
 fn resolve_slice(slice: &[Value], rest: &[&str]) -> Option<Value> {
-    if rest.is_empty() {
+    let Some((&head, tail)) = rest.split_first() else {
         return Some(Value::Array(slice.to_vec()));
-    }
-    if rest == ["length"] {
+    };
+    if head == "length" && tail.is_empty() {
         return Some(json!(slice.len()));
     }
-    let idx: usize = rest[0].parse().ok()?;
-    walk_value(slice.get(idx)?, &rest[1..])
+    let idx: usize = head.parse().ok()?;
+    walk_value(slice.get(idx)?, tail)
 }
 
 fn walk_map(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {
-    if rest.is_empty() {
+    let Some((&head, tail)) = rest.split_first() else {
         return Some(Value::Object(map.clone()));
-    }
-    let val = map.get(rest[0])?;
-    walk_value(val, &rest[1..])
+    };
+    let val = map.get(head)?;
+    walk_value(val, tail)
 }
 
 fn walk_value(mut cur: &Value, parts: &[&str]) -> Option<Value> {
@@ -530,5 +540,18 @@ mod tests {
         assert_eq!(walk_value(&arr, &["length"]), Some(json!(3)));
         assert_eq!(walk_value(&arr, &["length", "foo"]), None);
         assert_eq!(walk_value(&arr, &["1"]), Some(json!(20)));
+    }
+
+    #[test]
+    fn resolve_key_fast_paths_match_maps() {
+        let mut state = WorldState::new();
+        state
+            .quest_tree
+            .insert("123".into(), json!({ "QuestID": 123, "sName": "Demo" }));
+        assert_eq!(
+            resolve_key(&state, "world.questTree", "123"),
+            Some(json!({ "QuestID": 123, "sName": "Demo" }))
+        );
+        assert_eq!(resolve_key(&state, "world.questTree", ""), None);
     }
 }

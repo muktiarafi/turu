@@ -1290,22 +1290,19 @@ impl WorldState {
                         })
                         .cloned();
                     if let Some(mut entry) = shop_entry {
-                        if let Some(turnins) =
-                            entry.get("turnin").and_then(Value::as_array).cloned()
-                        {
+                        if let Some(turnins) = entry.get("turnin").and_then(Value::as_array) {
                             let bundle = val_i64(entry.get("iQty")).max(1);
                             let bundles = (bought_qty / bundle).max(1);
-                            let csv: Vec<String> = turnins
+                            let pairs: Vec<(i64, i64)> = turnins
                                 .iter()
                                 .map(|m| {
-                                    format!(
-                                        "{}:{}",
+                                    (
                                         val_i64(m.get("ItemID")),
-                                        val_i64(m.get("iQty")) * bundles
+                                        val_i64(m.get("iQty")).saturating_mul(bundles),
                                     )
                                 })
                                 .collect();
-                            self.apply_turnin_deductions(&csv.join(","));
+                            self.apply_turnin_pairs(pairs);
                         }
                         if let Some(obj) = entry.as_object_mut() {
                             if let Some(cid) = data.get("CharItemID") {
@@ -1973,10 +1970,10 @@ impl WorldState {
         // scripts checking non-equipped class ranks via inventory items see earned rank-ups.
         // Match `strClassName` first because AQW sends `updateClass` ~180 ms BEFORE `equipItem`,
         // while `bEquip == 1` still points at the previously equipped class.
-        let class_name = val_str(self.my_obj_data.get("strClassName")).to_owned();
+        let class_name = val_str(self.my_obj_data.get("strClassName"));
         let by_name = (!class_name.is_empty()).then(|| {
             self.items.iter_mut().find(|it| {
-                inv_cat::is_class(it) && val_str(it.get("sName")).eq_ignore_ascii_case(&class_name)
+                inv_cat::is_class(it) && val_str(it.get("sName")).eq_ignore_ascii_case(class_name)
             })
         });
         let target = match by_name.flatten() {
@@ -1993,16 +1990,21 @@ impl WorldState {
 
     fn apply_turnin_deductions(&mut self, csv: &str) {
         // Format: "ItemID:qty,ItemID:qty"
-        for pair in csv.split(',') {
-            let Some((id_s, qty_s)) = pair.split_once(':') else {
-                continue;
-            };
-            let Ok(id) = id_s.trim().parse::<i64>() else {
-                continue;
-            };
-            let Ok(used) = qty_s.trim().parse::<i64>() else {
-                continue;
-            };
+        let pairs: Vec<(i64, i64)> = csv
+            .split(',')
+            .filter_map(|pair| {
+                let (id_s, qty_s) = pair.split_once(':')?;
+                Some((
+                    id_s.trim().parse::<i64>().ok()?,
+                    qty_s.trim().parse::<i64>().ok()?,
+                ))
+            })
+            .collect();
+        self.apply_turnin_pairs(pairs);
+    }
+
+    fn apply_turnin_pairs(&mut self, pairs: impl IntoIterator<Item = (i64, i64)>) {
+        for (id, used) in pairs {
             for bag in [&mut self.items, &mut self.temp_items] {
                 if let Some(pos) = bag.iter().position(|x| val_i64(x.get("ItemID")) == id) {
                     let left = val_i64(bag[pos].get("iQty")).saturating_sub(used);
@@ -2345,7 +2347,7 @@ impl WorldState {
 
     /// Selects best matching monster in current cell: alive first, lowest HP, lowest `MonMapID`.
     pub fn attack_monster<F: Fn(&Value) -> bool>(&mut self, matcher: F) -> bool {
-        let mut candidates: Vec<(bool, i64, i64)> = self
+        let best = self
             .monsters
             .iter()
             .filter(|m| {
@@ -2359,14 +2361,13 @@ impl WorldState {
                     .map_or(0, |l| val_i64(l.get("intHP")));
                 (hp > 0, hp, mid)
             })
-            .collect();
-        if candidates.is_empty() {
+            .min_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let Some((alive, _hp, mid)) = best else {
             return false;
-        }
-        candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-        self.target_mon_map_id = Some(candidates[0].2);
+        };
+        self.target_mon_map_id = Some(mid);
         self.target_player_uid = None;
-        self.auto_attacking = candidates[0].0;
+        self.auto_attacking = alive;
         true
     }
 
@@ -2601,10 +2602,10 @@ impl WorldState {
     }
 
     /// `Auras.as` `GetAurasValue(subject, name)`.
+    #[must_use]
     pub fn aura_value(&self, subject: &str, name: &str, now_ms: i64) -> f64 {
-        let list = self.subject_auras_live(subject, now_ms);
-        for aura in list {
-            if val_str(aura.get("nam")).eq_ignore_ascii_case(name) {
+        for aura in self.subject_auras_slice(subject) {
+            if is_aura_live(aura, now_ms) && val_str(aura.get("nam")).eq_ignore_ascii_case(name) {
                 return val_f64(aura.get("val")).unwrap_or(1.0);
             }
         }
@@ -2612,31 +2613,37 @@ impl WorldState {
     }
 
     /// `Auras.as` `HasAnyActiveAura(subject, names_csv)`.
+    #[must_use]
     pub fn has_any_active_aura(&self, subject: &str, names_csv: &str, now_ms: i64) -> bool {
-        let wanted: Vec<String> = names_csv
+        let wanted: Vec<&str> = names_csv
             .split(',')
-            .map(|s| s.trim().to_ascii_lowercase())
+            .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
         if wanted.is_empty() {
             return false;
         }
-        self.subject_auras_live(subject, now_ms)
-            .iter()
-            .any(|a| wanted.contains(&val_str(a.get("nam")).to_ascii_lowercase()))
+        self.subject_auras_slice(subject).iter().any(|a| {
+            is_aura_live(a, now_ms) && {
+                let nam = val_str(a.get("nam"));
+                wanted.iter().any(|w| nam.eq_ignore_ascii_case(w))
+            }
+        })
     }
 
-    fn subject_auras_live(&self, subject: &str, now_ms: i64) -> Vec<Value> {
+    fn subject_auras_slice(&self, subject: &str) -> &[Value] {
         if subject.eq_ignore_ascii_case("Self") {
-            self.player_auras_live(&self.me_key(), now_ms)
+            self.player_auras
+                .get(&self.me_key())
+                .map_or(&[], Vec::as_slice)
         } else if let Some(mid) = self.target_mon_map_id {
-            self.monster_auras_by_id(mid, now_ms)
+            self.mon_auras.get(&mid).map_or(&[], Vec::as_slice)
         } else if let Some(uid) = self.target_player_uid {
             self.username_for_uid(uid)
-                .map(|k| self.player_auras_live(&k, now_ms))
-                .unwrap_or_default()
+                .and_then(|k| self.player_auras.get(&k))
+                .map_or(&[], Vec::as_slice)
         } else {
-            Vec::new()
+            &[]
         }
     }
 }
@@ -2646,18 +2653,20 @@ enum AuraTarget {
     Monster(i64),
 }
 
+fn is_aura_live(aura: &Value, now_ms: i64) -> bool {
+    let dur = aura.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
+    let ts = val_i64(aura.get("ts"));
+    if dur <= 0.0 || ts <= 0 {
+        return true;
+    }
+    ts.saturating_add((dur * 1000.0) as i64)
+        .saturating_add(2000)
+        >= now_ms
+}
+
 fn filter_live_auras(list: &[Value], now_ms: i64) -> Vec<Value> {
     list.iter()
-        .filter(|a| {
-            let dur = a.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
-            let ts = val_i64(a.get("ts"));
-            if dur <= 0.0 || ts <= 0 {
-                return true;
-            }
-            ts.saturating_add((dur * 1000.0) as i64)
-                .saturating_add(2000)
-                >= now_ms
-        })
+        .filter(|a| is_aura_live(a, now_ms))
         .cloned()
         .collect()
 }
