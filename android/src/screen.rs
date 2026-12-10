@@ -150,6 +150,8 @@ pub struct Screen {
     ticked_at: Instant,
     /// When the UI wants drawing again (egui's repaint delay after the last draw), if it does.
     ui_due: Option<Instant>,
+    /// Whether a newly created or attached surface still needs its first paint.
+    surface_dirty: bool,
     /// Whether the surface's last `configure` worked, and when to try again if it didn't
     /// ([`Screen::configure`]).
     configured: bool,
@@ -313,7 +315,8 @@ impl Screen {
             picture_started: Instant::now(),
             draw_cost: Duration::ZERO,
             ticked_at: Instant::now(),
-            ui_due: None,
+            ui_due: Some(Instant::now()),
+            surface_dirty: true,
             configured: false,
             retry_configure: Instant::now(),
             asked_refresh: None,
@@ -395,6 +398,8 @@ impl Screen {
                 self.asked_refresh = None;
                 self.size = crate::window_size(window);
                 self.configure();
+                self.surface_dirty = true;
+                self.request_repaint();
             }
             Err(e) => tracing::error!("Couldn't draw in the new window: {e}"),
         }
@@ -416,6 +421,7 @@ impl Screen {
         wait_for_paints(&self.paints);
         self.surface = None;
         self.window = None;
+        self.surface_dirty = false;
         self.keyboard_shown = false;
     }
 
@@ -611,12 +617,17 @@ impl Screen {
     /// (presenting waits for vsync), with a new in-between picture when [`Pacing`] says one is
     /// due; ticks only plan (as the desktop's `pace_interpolation`).
     pub fn step(&mut self, player: &mut Player, step: Step) -> Option<Instant> {
-        if let Step::Ticked { frame_ms, took } = step {
-            self.ticked_at = Instant::now()
-                .checked_sub(took)
-                .unwrap_or_else(Instant::now);
-            if let Some(frame_ms) = frame_ms {
-                self.pacing.record_frame(frame_ms);
+        if let Step::Ticked {
+            frame_ms,
+            frames,
+            started,
+        } = step
+        {
+            self.ticked_at = started;
+            if let Some(tick_ms) = frame_ms
+                && frames > 0
+            {
+                self.pacing.record_frame(tick_ms / frames as f64);
             }
         }
         // The graphics tips count only windows in which the game's pictures were drawn all along,
@@ -642,7 +653,21 @@ impl Screen {
                 self.pacing.plan(Instant::now(), player.frame_rate())
             };
         match (step, interpolating) {
-            (Step::Ticked { .. }, false) => {
+            (Step::Ticked { frames, .. }, false) => {
+                // An AS3 timer-only tick with nothing new to render: don't run a wasted egui +
+                // swapchain pass or overwrite `picture_started` (which would skip a real frame
+                // arriving less than 0.75 refreshes later), unless a newly attached surface or a
+                // due UI repaint is waiting (otherwise rapid timers would starve `Step::Due`).
+                if !player.needs_render() {
+                    if self.surface_dirty
+                        || self.ui_due.is_some_and(|due| {
+                            due.max(self.draw_started + UI_FRAME) <= Instant::now()
+                        })
+                    {
+                        self.draw_picture(player, false);
+                    }
+                    return self.next_ui_draw();
+                }
                 // Faster than the display (Set FPS above its refresh rate): presenting each tick
                 // would wait for vsync and hold the game back to the display's rate. The game
                 // ticks at its rate and the screen shows the newest picture once a refresh.
@@ -651,17 +676,17 @@ impl Screen {
                 if self.picture_started.elapsed() < refresh.mul_f32(0.75) {
                     return self.next_ui_draw();
                 }
-                let new_picture = player.needs_render();
                 if self.behind(player) {
-                    // Counted only when there was a picture to draw: a tick for an AS3 timer
-                    // alone runs no frame.
-                    if new_picture {
+                    // Counted only when an actual SWF frame ran on this tick: when a previous
+                    // frame's draw was skipped, `needs_render()` stays true across subsequent
+                    // timer-only ticks.
+                    if frames > 0 {
                         crate::frame_perf::skipped();
                     }
                     return self.next_ui_draw();
                 }
                 self.picture_started = Instant::now();
-                self.draw_picture(player, new_picture);
+                self.draw_picture(player, true);
                 self.next_ui_draw()
             }
             // Turu: the UI is drawn on its own between the game's frames when it asks (a touch,
@@ -670,7 +695,7 @@ impl Screen {
             // A game frame not drawn yet (its tick came too soon after the last picture, above) is
             // drawn with it, unless the game is behind.
             (Step::Due, false) => {
-                if self.ui_due.is_some_and(|due| due <= Instant::now()) {
+                if self.surface_dirty || self.ui_due.is_some_and(|due| due <= Instant::now()) {
                     let new_picture = player.needs_render() && !self.behind(player);
                     if new_picture {
                         self.picture_started = Instant::now();
@@ -679,7 +704,16 @@ impl Screen {
                 }
                 self.next_ui_draw()
             }
-            (Step::Event, false) => self.next_ui_draw(),
+            (Step::Event, false) => {
+                if self.surface_dirty {
+                    let new_picture = player.needs_render() && !self.behind(player);
+                    if new_picture {
+                        self.picture_started = Instant::now();
+                    }
+                    self.draw_picture(player, new_picture);
+                }
+                self.next_ui_draw()
+            }
             (Step::Ticked { .. } | Step::Event, true) => {
                 Some(self.draw_started + self.pacing.refresh_interval() / 2)
             }
@@ -710,6 +744,13 @@ impl Screen {
         if ruffle_render_wgpu::device_lost().is_some() {
             return None;
         }
+        if self.surface_dirty {
+            return Some(if self.configured {
+                Instant::now()
+            } else {
+                self.retry_configure
+            });
+        }
         if !self.events.is_empty() {
             self.ui_due = Some(Instant::now());
         }
@@ -726,7 +767,10 @@ impl Screen {
             self.draw_cost = if self.draw_cost.is_zero() {
                 took
             } else {
-                (self.draw_cost * 3 + took) / 4
+                // One-off slow draws (e.g. room-join shape tessellation) count at most 3x the
+                // running average, matching `Pacing::record_draw`.
+                let clamped = took.min(self.draw_cost.saturating_mul(3));
+                (self.draw_cost * 3 + clamped) / 4
             };
         }
     }
@@ -754,12 +798,16 @@ impl Screen {
     /// frame as of the tick's start, so the time since then ([`Screen::ticked_at`]) is taken off.
     fn behind(&self, player: &Player) -> bool {
         let frame = Duration::from_secs_f64(1.0 / player.frame_rate().max(1.0));
-        let time_left = player
-            .time_til_next_movie_frame()
-            .saturating_sub(self.ticked_at.elapsed());
         player.is_playing()
             && self.picture_started.elapsed() < MAX_DRAW_GAP
-            && pacing::skip_draw(time_left, self.draw_cost, frame, self.pacing.frame_cost())
+            && pacing::skip_draw(
+                player.time_til_next_movie_frame(),
+                self.ticked_at.elapsed(),
+                self.draw_cost,
+                frame,
+                self.pacing.frame_cost(),
+                player.max_frames_per_tick(),
+            )
     }
 
     /// A game running faster than 60 FPS (Options > Game > Set FPS) asks the activity for a display
@@ -948,6 +996,7 @@ impl Screen {
                 ],
             )
         });
+        self.surface_dirty = false;
         let paint = Paint {
             descriptors: descriptors.clone(),
             surface,

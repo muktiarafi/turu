@@ -71,6 +71,7 @@ impl Pacing {
         }
     }
 
+    #[must_use]
     pub fn refresh_interval(&self) -> Duration {
         self.refresh_interval
     }
@@ -85,6 +86,7 @@ impl Pacing {
     }
 
     /// The new pictures per second aimed for, while interpolating (for the perf log).
+    #[must_use]
     pub fn rate(&self) -> f64 {
         self.rate
     }
@@ -98,6 +100,7 @@ impl Pacing {
     }
 
     /// What a tick's SWF frames recently took ([`Pacing::record_frame`]).
+    #[must_use]
     pub fn frame_cost(&self) -> Duration {
         Duration::from_secs_f64(self.frame_cost_ms.max(0.0) / 1000.0)
     }
@@ -110,6 +113,7 @@ impl Pacing {
     }
 
     /// The recent average of a draw's time on the player's thread (ms; see `record_draw`).
+    #[must_use]
     pub fn draw_cost_ms(&self) -> f64 {
         self.draw_cost_ms
     }
@@ -126,11 +130,13 @@ impl Pacing {
     }
 
     /// See `thread_cost_ms` (0 without a render thread).
+    #[must_use]
     pub fn thread_cost_ms(&self) -> f64 {
         self.thread_cost_ms
     }
 
     /// See `pipeline_ms` (0 where nothing records it).
+    #[must_use]
     pub fn pipeline_ms(&self) -> f64 {
         self.pipeline_ms
     }
@@ -255,6 +261,7 @@ impl Pacing {
     }
 
     /// Uncapped with an FPS limit of one picture every `interval`: when the next is due.
+    #[must_use]
     pub fn next_uncapped_picture(&self, interval: Duration) -> Instant {
         self.picture_due + interval
     }
@@ -264,6 +271,7 @@ impl Pacing {
 /// none, 1: the display's rate, else that many) and the display's refresh interval. "The
 /// display's rate" is three under it: at the rate itself a variable-refresh monitor stops
 /// following.
+#[must_use]
 pub fn fps_limit(setting: u32, refresh_interval: Duration) -> Option<f64> {
     let refresh_hz = 1.0 / refresh_interval.as_secs_f64();
     match setting {
@@ -273,36 +281,66 @@ pub fn fps_limit(setting: u32, refresh_interval: Duration) -> Option<f64> {
     }
 }
 
-/// Of a frame: what a draw that never fits before the next frame leaves to spare before it would
-/// cost the game time ([`skip_draw`]), for a draw longer than its average.
+/// Of a frame: the minimum headroom a draw that never fits before the next frame leaves before
+/// `Player::tick` would start dropping game time ([`skip_draw`]).
 const DEAR_DRAW_MARGIN: f64 = 0.25;
 
+/// Headroom as a share of `draw_cost` for draws longer than their average (e.g. 20% jitter in a
+/// busy room, plus EWMA lag), so multi-frame catch-up doesn't under-reserve when a draw spans 2+
+/// frames.
+const DEAR_DRAW_JITTER: f64 = 0.22;
+
 /// Android's screen without frame interpolation (`Screen::behind`): whether to skip drawing the
-/// game's new picture after a tick, so the game isn't made late. `time_left` is the time to the
-/// movie's next frame as of now (the player counts it as of the tick's start: less the time since
-/// then), `draw_cost` how long a new picture recently held the engine thread, `frame` the movie's
-/// frame time and `frame_cost` what a tick's frames recently took ([`Pacing::frame_cost`]).
+/// game's new picture after a tick, so the game isn't made late. `time_til_next` is the player's
+/// time to the movie's next frame as of the tick's start (`time_til_next_movie_frame`),
+/// `elapsed_since_tick` the wall time since that tick began, `draw_cost` how long a new picture
+/// recently held the engine thread, `frame` the movie's frame time, `frame_cost` what a single
+/// SWF frame recently took ([`Pacing::frame_cost`]), and `max_frames` how many SWF frames
+/// `Player::tick` may run on a catch-up tick (`Player::max_frames_per_tick`).
+///
+/// Passing `time_til_next` and `elapsed_since_tick` separately avoids prematurely saturating
+/// `time_til_next - elapsed_since_tick` to zero when a tick is already overdue, so any overdue
+/// debt is charged accurately against the catch-up budget.
 ///
 /// A draw that fits in what a tick on time leaves of a frame (`frame - frame_cost`) is skipped
 /// until it fits before the next frame (0.4.0-beta.5's rule: fewer hitches in a crowded room than
 /// "half a frame left"). A dearer one never fits, so skipping it only waits: it's drawn, making
-/// the next frame late, unless that would leave the game unable to catch up. After a draw the
-/// next tick runs the frame it owes and drops what's still owed past a frame (`Player::tick`), so
-/// a draw is skipped when it would make the next frame late by more than `1 - DEAR_DRAW_MARGIN`
-/// of a frame, the margin for a draw longer than its average. Draws that cost about
-/// `2 - DEAR_DRAW_MARGIN` frames less `frame_cost` or more are all skipped (the screen's forced
-/// draws are left). With the render thread the tick may run two frames (its renders are short):
-/// this then skips more than it must, never less.
+/// the next frame late, unless that would leave the game unable to catch up. With
+/// `Player::set_skip_late_renders(true)` the next non-rendering tick may run up to `max_frames`
+/// frames before `Player::tick` drops game time, so `skip_draw` picks the smallest catch-up frame
+/// count `k` in `1..=max_frames.max(1)` that lets an on-time tick draw `draw_cost + headroom`
+/// (with a `0.1 * frame` cushion for tick variance) — keeping 1-frame catch-up when 1 frame
+/// suffices instead of accumulating multi-frame debt — and skips when
+/// `time_til_next + k * frame < elapsed_since_tick + draw_cost + headroom`, where
+/// `headroom = max(DEAR_DRAW_MARGIN * frame, DEAR_DRAW_JITTER * draw_cost)`.
 ///
 /// Turu: 0.4.0-beta.5 skipped every draw that didn't fit, and a draw dearer than a frame never
 /// does: only the screen's forced draws were left, 4 pictures a second in a crowded room with the
 /// game at 30 (on the emulator in battleon-1 without the render thread, or with Safe Drawing; a
 /// draw cost ~48 ms when rare and ~20 ms when drawn every frame, so it stayed there for minutes).
-pub fn skip_draw(time_left: Duration, draw_cost: Duration, frame: Duration, frame_cost: Duration) -> bool {
+#[must_use]
+pub fn skip_draw(
+    time_til_next: Duration,
+    elapsed_since_tick: Duration,
+    draw_cost: Duration,
+    frame: Duration,
+    frame_cost: Duration,
+    max_frames: u32,
+) -> bool {
     if draw_cost <= frame.saturating_sub(frame_cost) {
-        time_left < draw_cost
+        time_til_next < elapsed_since_tick.saturating_add(draw_cost)
     } else {
-        time_left + frame.mul_f64(1.0 - DEAR_DRAW_MARGIN) < draw_cost
+        let max_frames = max_frames.max(1);
+        let headroom = frame.mul_f64(DEAR_DRAW_MARGIN).max(draw_cost.mul_f64(DEAR_DRAW_JITTER));
+        let needed = draw_cost.saturating_add(headroom);
+        let on_time_spare = frame.saturating_sub(frame_cost);
+        let over = needed.saturating_add(frame.mul_f64(0.1)).saturating_sub(on_time_spare);
+        let catchup_frames = if frame.is_zero() {
+            1
+        } else {
+            ((over.as_secs_f64() / frame.as_secs_f64()).ceil() as u32).clamp(1, max_frames)
+        };
+        time_til_next.saturating_add(frame.saturating_mul(catchup_frames)) < elapsed_since_tick.saturating_add(needed)
     }
 }
 
@@ -310,26 +348,42 @@ pub fn skip_draw(time_left: Duration, draw_cost: Duration, frame: Duration, fram
 mod tests {
     use super::*;
 
-    /// A game at 30 FPS on Android's engine thread, as `run_loop_paced` and `Player::tick` run
-    /// it (one frame of `run` ms a tick, two when the draws leave time; what's owed past a frame
-    /// after the tick dropped), drawn as `Screen` draws it (at least every 250 ms) with `skip`
-    /// deciding. `cost` gives a draw's cost (ms) from the time since the last picture started.
-    /// Returns pictures and game frames a second, and the game time dropped (ms a second).
-    fn simulate(
-        skip: impl Fn(Duration, Duration, Duration, Duration) -> bool,
+    struct SimStats {
+        pictures: f64,
+        frames: f64,
+        dropped: f64,
+        peak_frames_per_tick: u32,
+        settled_max_frames_per_tick: u32,
+        settled_hitches_per_10s: f64,
+    }
+
+    /// A game at `fps` on Android's engine thread, as `run_loop_paced` and `Player::tick` (with
+    /// `set_skip_late_renders(true)`) run it: up to `ruffle_core::skip_render_max_frames` frames
+    /// of `run` ms a tick, dropping what's still owed past a frame after the tick, drawn as
+    /// `Screen` draws it (at least every 250 ms) with `skip` deciding. Drives a real [`Pacing`]
+    /// instance with per-SWF-frame cost (`(ran * run) / ran`) so [`Pacing::record_frame`] is
+    /// exercised too.
+    fn simulate_stats(
+        fps: f64,
+        skip: impl Fn(Duration, Duration, Duration, Duration, Duration, u32) -> bool,
         cost: impl Fn(f64) -> f64,
         start_cost: f64,
         run: f64,
-    ) -> (f64, f64, f64) {
+    ) -> SimStats {
         const SECONDS: f64 = 60.0;
-        let frame = 1000.0 / 30.0;
+        const SETTLE_MS: f64 = 30_000.0;
+        let frame = 1000.0 / fps;
         let ms = |ms: f64| Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        let mut pacing = Pacing::new();
         let (mut now, mut tick_at, mut owed, mut cost_avg) = (0.0, 0.0, 0.0, start_cost);
         let (mut picture_at, mut pictures, mut frames, mut dropped) = (0.0, 0, 0, 0.0);
+        let (mut peak_frames_per_tick, mut settled_max_frames_per_tick, mut settled_hitches) = (0u32, 0u32, 0u32);
+        let mut last_frame_tick_at: Option<f64> = None;
         while now < SECONDS * 1000.0 {
             owed += now - tick_at;
             tick_at = now;
-            let most = if cost_avg + run > frame { 1 } else { 2 };
+            let most = ruffle_core::skip_render_max_frames(frame, Some(run), 1);
+            let mut ran = 0u32;
             for _ in 0..most {
                 // A hair under a frame from rounding: the frame is due.
                 if owed + 1e-6 < frame {
@@ -338,24 +392,67 @@ mod tests {
                 owed -= frame;
                 now += run;
                 frames += 1;
+                ran += 1;
+            }
+            if ran > 0 {
+                if let Some(prev) = last_frame_tick_at.replace(now)
+                    && now >= SETTLE_MS
+                    && now - prev >= 1.5 * frame
+                {
+                    settled_hitches += 1;
+                }
+                let tick_ms = f64::from(ran) * run;
+                pacing.record_frame(tick_ms / f64::from(ran));
+                peak_frames_per_tick = peak_frames_per_tick.max(ran);
+                if now >= SETTLE_MS {
+                    settled_max_frames_per_tick = settled_max_frames_per_tick.max(ran);
+                }
             }
             if owed + 1e-6 >= frame {
                 dropped += owed;
                 owed = 0.0;
             }
             let til = if owed <= 0.0 { frame } else { frame - owed };
-            let time_left = til - (now - tick_at);
+            let elapsed = now - tick_at;
             let gap = now - picture_at;
-            if gap >= 250.0 || !skip(ms(time_left), ms(cost_avg), ms(frame), ms(run)) {
+            if gap >= 250.0 || !skip(ms(til), ms(elapsed), ms(cost_avg), ms(frame), pacing.frame_cost(), most) {
                 let took = cost(gap);
                 picture_at = now;
                 now += took;
-                cost_avg = (cost_avg * 3.0 + took) / 4.0;
+                let clamped = took.min(cost_avg * 3.0);
+                cost_avg = (cost_avg * 3.0 + clamped) / 4.0;
                 pictures += 1;
             }
             now = now.max(tick_at + til);
         }
-        (pictures as f64 / SECONDS, frames as f64 / SECONDS, dropped / SECONDS)
+        SimStats {
+            pictures: pictures as f64 / SECONDS,
+            frames: frames as f64 / SECONDS,
+            dropped: dropped / SECONDS,
+            peak_frames_per_tick,
+            settled_max_frames_per_tick,
+            settled_hitches_per_10s: f64::from(settled_hitches) / ((SECONDS * 1000.0 - SETTLE_MS) / 10_000.0),
+        }
+    }
+
+    fn simulate_at(
+        fps: f64,
+        skip: impl Fn(Duration, Duration, Duration, Duration, Duration, u32) -> bool,
+        cost: impl Fn(f64) -> f64,
+        start_cost: f64,
+        run: f64,
+    ) -> (f64, f64, f64) {
+        let stats = simulate_stats(fps, skip, cost, start_cost, run);
+        (stats.pictures, stats.frames, stats.dropped)
+    }
+
+    fn simulate(
+        skip: impl Fn(Duration, Duration, Duration, Duration, Duration, u32) -> bool,
+        cost: impl Fn(f64) -> f64,
+        start_cost: f64,
+        run: f64,
+    ) -> (f64, f64, f64) {
+        simulate_at(30.0, skip, cost, start_cost, run)
     }
 
     /// battleon-1 on the emulator without the render thread: a draw is dearer the longer since
@@ -374,9 +471,25 @@ mod tests {
         points[3].1
     }
 
+    /// A slower real phone in a crowded room: ~62 ms when rare (250 ms gap) down to ~30 ms at
+    /// 30 pictures a second.
+    fn slow_phone_crowded(gap: f64) -> f64 {
+        let points = [(33.3, 30.0), (50.0, 42.0), (100.0, 54.0), (250.0, 62.0)];
+        if gap <= points[0].0 {
+            return points[0].1;
+        }
+        for pair in points.windows(2) {
+            let ((g0, c0), (g1, c1)) = (pair[0], pair[1]);
+            if gap <= g1 {
+                return c0 + (c1 - c0) * (gap - g0) / (g1 - g0);
+            }
+        }
+        points[3].1
+    }
+
     /// beta.5's rule, for comparison.
-    fn beta5(left: Duration, cost: Duration, _: Duration, _: Duration) -> bool {
-        left < cost
+    fn beta5(til: Duration, elapsed: Duration, cost: Duration, _: Duration, _: Duration, _: u32) -> bool {
+        til.saturating_sub(elapsed) < cost
     }
 
     /// The game's frames: ~1 ms on the emulator in battleon-1, ~3 ms with Safe Drawing, more on
@@ -398,12 +511,107 @@ mod tests {
     }
 
     #[test]
+    fn crowded_room_escapes_floor_at_24_30_and_60_fps() {
+        for fps in [24.0, 30.0] {
+            for run in RUNS {
+                let (pictures, frames, dropped) = simulate_at(fps, skip_draw, crowded, 48.0, run);
+                assert!(pictures > 15.0, "fps {fps}, run {run}: {pictures} pictures/s");
+                assert!(frames > fps - 0.5, "fps {fps}, run {run}: {frames} frames/s");
+                assert!(dropped < 1.0, "fps {fps}, run {run}: {dropped} ms/s dropped");
+            }
+        }
+        // Set FPS = 60: fast/medium run_frame (1-3 ms) gets 4 catch-up frames (66.7 ms window)
+        // and escapes start_cost = 48 ms without dropping game time.
+        for run in [1.0, 3.0] {
+            let (pictures, frames, dropped) = simulate_at(60.0, skip_draw, crowded, 48.0, run);
+            assert!(pictures > 15.0, "fps 60, run {run}: {pictures} pictures/s");
+            assert!(frames > 59.5, "fps 60, run {run}: {frames} frames/s");
+            assert!(dropped < 1.0, "fps 60, run {run}: {dropped} ms/s dropped");
+        }
+    }
+
+    #[test]
+    fn catchup_frames_stays_minimal_when_one_frame_suffices() {
+        // 35-44 ms constant draws at 30 FPS (run = 2 ms) only need k = 1 catch-up frame, so ticks
+        // stay at 1 frame per tick instead of accumulating multi-frame debt.
+        for cost in [35.0, 40.0, 44.0] {
+            let stats = simulate_stats(30.0, skip_draw, |_| cost, cost, 2.0);
+            assert_eq!(
+                stats.settled_max_frames_per_tick, 1,
+                "{cost} ms at 30 FPS should stay at 1 frame/tick"
+            );
+            assert_eq!(
+                stats.settled_hitches_per_10s, 0.0,
+                "{cost} ms at 30 FPS should have no settled hitches"
+            );
+            assert!(stats.frames > 29.5, "{cost} ms: {} frames/s", stats.frames);
+            assert!(stats.dropped < 1.0, "{cost} ms: {} ms/s dropped", stats.dropped);
+        }
+        // Crowded curve at 30 FPS settles to 20 ms draws: 1 frame/tick and near-zero hitches.
+        let crowded_30 = simulate_stats(30.0, skip_draw, crowded, 48.0, 2.0);
+        assert_eq!(crowded_30.settled_max_frames_per_tick, 1);
+        assert!(
+            crowded_30.settled_hitches_per_10s < 0.5,
+            "crowded at 30 FPS had {} hitches/10s",
+            crowded_30.settled_hitches_per_10s
+        );
+        // 55-75 ms constant draws at 30 FPS smoothly step up to k = 2 catch-up frames.
+        for cost in [55.0, 65.0, 75.0] {
+            let stats = simulate_stats(30.0, skip_draw, |_| cost, cost, 2.0);
+            assert_eq!(
+                stats.settled_max_frames_per_tick, 2,
+                "{cost} ms at 30 FPS should step up to 2 frames/tick"
+            );
+            assert!(stats.pictures >= 9.5, "{cost} ms: {} pictures/s", stats.pictures);
+            assert!(stats.frames > 29.5, "{cost} ms: {} frames/s", stats.frames);
+            assert!(stats.dropped < 1.0, "{cost} ms: {} ms/s dropped", stats.dropped);
+        }
+        // 60 FPS crowded escapes 48 ms with k = 3..4 and drops back to k = 1 once settled at 20 ms.
+        let crowded_60 = simulate_stats(60.0, skip_draw, crowded, 48.0, 1.0);
+        assert!(
+            crowded_60.peak_frames_per_tick >= 2,
+            "60 FPS crowded should use multi-frame catch-up to escape 48 ms (peak {})",
+            crowded_60.peak_frames_per_tick
+        );
+        assert_eq!(
+            crowded_60.settled_max_frames_per_tick, 1,
+            "60 FPS crowded should drop back to 1 frame/tick once settled at 20 ms"
+        );
+        assert!(
+            crowded_60.pictures > 25.0,
+            "60 FPS crowded: {} pictures/s",
+            crowded_60.pictures
+        );
+        assert!(
+            crowded_60.frames > 59.5,
+            "60 FPS crowded: {} frames/s",
+            crowded_60.frames
+        );
+        assert!(
+            crowded_60.dropped < 1.0,
+            "60 FPS crowded: {} ms/s dropped",
+            crowded_60.dropped
+        );
+    }
+
+    #[test]
+    fn slower_phone_crowded_curve_escapes_floor() {
+        for run in [1.0, 3.0, 8.0] {
+            let (pictures, frames, dropped) = simulate(skip_draw, slow_phone_crowded, 62.0, run);
+            assert!(pictures > 15.0, "run {run}: {pictures} pictures/s");
+            assert!(frames > 29.5, "run {run}: {frames} frames/s");
+            assert!(dropped < 1.0, "run {run}: {dropped} ms/s dropped");
+        }
+    }
+
+    #[test]
     fn draws_dearer_than_a_frame_keep_the_game_at_full_speed() {
         for run in RUNS {
-            // Up to where the dearest draws (20% over), with the frame, would cost the game time.
-            for cost in [20.0, 30.0, 34.0, 40.0, 45.0]
+            // Up to where the dearest draws (20% over), with the frame, fit inside 2-frame
+            // catch-up (3 * 33.33 = 100 ms) with headroom for EWMA lag.
+            for cost in [20.0, 30.0, 34.0, 40.0, 45.0, 50.0, 60.0, 75.0]
                 .into_iter()
-                .filter(|cost| cost * 1.2 + run < 58.0)
+                .filter(|cost| cost * 1.2 + run < 92.0)
             {
                 // Each draw within 20% of its average, as a busy room's are.
                 let draw = std::cell::Cell::new(0u32);
@@ -420,14 +628,88 @@ mod tests {
     }
 
     #[test]
-    fn draws_of_two_frames_fall_to_the_floor() {
-        // Every draw would cost the game time: only the screen's forced ones, as before.
-        let (pictures, _, _) = simulate(skip_draw, |_| 70.0, 70.0, 1.0);
-        let (before, _, _) = simulate(beta5, |_| 70.0, 70.0, 1.0);
+    fn constant_draws_in_catchup_band_stay_above_floor() {
+        for run in [1.0, 3.0, 8.0] {
+            for cost in [50.0, 60.0, 75.0] {
+                let (pictures, frames, dropped) = simulate(skip_draw, |_| cost, cost, run);
+                assert!(pictures >= 9.5, "run {run}, {cost} ms: {pictures} pictures/s");
+                assert!(frames > 29.5, "run {run}, {cost} ms: {frames} frames/s");
+                assert!(dropped < 1.0, "run {run}, {cost} ms: {dropped} ms/s dropped");
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_draws_beyond_catchup_cap_fall_to_the_floor() {
+        // 110 ms draws exceed the 2-frame catch-up window at 30 FPS (100 ms): only the screen's
+        // forced draws every 250 ms remain.
+        let (pictures, _, _) = simulate(skip_draw, |_| 110.0, 110.0, 1.0);
+        let (before, _, _) = simulate(beta5, |_| 110.0, 110.0, 1.0);
         assert!(
             (pictures - before).abs() < 0.1 && pictures < 4.5,
             "{pictures} against {before}"
         );
+    }
+
+    #[test]
+    fn overdue_tick_elapsed_is_not_undercounted() {
+        let frame = Duration::from_secs_f64(1.0 / 30.0); // 33.33 ms
+        let frame_cost = Duration::from_millis(8);
+        let draw_cost = Duration::from_millis(55); // headroom = 12.1 ms -> draw + headroom = 67.1 ms
+        // time_til_next = 6.7 ms, elapsed = 12 ms (overdue by 5.3 ms), max_frames = 2 (k = 2):
+        // LHS = 6.7 + 66.67 = 73.37 ms; RHS = 12 + 67.1 = 79.1 ms -> must skip.
+        // Premature saturating_sub(6.7, 12) = 0 would have checked 0 + 66.67 < 67.1 -> close,
+        // and with elapsed = 12 ms vs 2 ms the difference is clear.
+        assert!(skip_draw(
+            Duration::from_micros(6_700),
+            Duration::from_millis(12),
+            draw_cost,
+            frame,
+            frame_cost,
+            2,
+        ));
+        // Same parameters but tick was on time (elapsed = 2 ms):
+        // LHS = 6.7 + 66.67 = 73.37 ms; RHS = 2 + 67.1 = 69.1 ms -> draws.
+        assert!(!skip_draw(
+            Duration::from_micros(6_700),
+            Duration::from_millis(2),
+            draw_cost,
+            frame,
+            frame_cost,
+            2,
+        ));
+    }
+
+    #[test]
+    fn skip_draw_is_monotonic_in_elapsed_time() {
+        for fps in [24.0, 30.0, 60.0] {
+            let frame = Duration::from_secs_f64(1.0 / fps);
+            for frame_cost_ms in [1, 2, 5, 10] {
+                let frame_cost = Duration::from_millis(frame_cost_ms);
+                for draw_cost_ms in [5, 15, 25, 35, 45, 60, 80] {
+                    let draw_cost = Duration::from_millis(draw_cost_ms);
+                    for til_ms in [0, 5, 10, 20, 33] {
+                        let til = Duration::from_millis(til_ms);
+                        for max_frames in 1..=4 {
+                            let mut skipped = false;
+                            for elapsed_ms in 0..=80 {
+                                let elapsed = Duration::from_millis(elapsed_ms);
+                                let now_skips = skip_draw(til, elapsed, draw_cost, frame, frame_cost, max_frames);
+                                if skipped {
+                                    assert!(
+                                        now_skips,
+                                        "skip_draw flipped true -> false at elapsed={elapsed_ms} ms \
+                                         (fps={fps}, til={til_ms} ms, draw_cost={draw_cost_ms} ms, \
+                                         frame_cost={frame_cost_ms} ms, max_frames={max_frames})"
+                                    );
+                                }
+                                skipped |= now_skips;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

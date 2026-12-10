@@ -808,21 +808,21 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     bot.set_host(Some(Arc::new(engine::flash_host(sender.clone(), tab))));
     tracing::info!("Engine running");
     memory::init();
-    // Frames the player had run at its last tick, for `--perf-log`'s frame count.
-    let frames_seen = Cell::new(players.get().map_or(0, |player| player.frames_run()));
     engine::run_loop_paced(
         &mut players,
         events,
         |player, step| {
-            if let engine::Step::Ticked { frame_ms, .. } = step {
+            if let engine::Step::Ticked {
+                frame_ms, frames, ..
+            } = step
+            {
                 if let Some(frame_ms) = frame_ms {
                     frame_perf::frames(
-                        player.frames_run().saturating_sub(frames_seen.get()),
+                        frames,
                         Duration::from_secs_f64(frame_ms / 1000.0),
                         Duration::from_secs_f64(1.0 / player.frame_rate().max(1.0)),
                     );
                 }
-                frames_seen.set(player.frames_run());
                 if test_gpu_loss.is_some_and(|at| Instant::now() >= at) {
                     test_gpu_loss = None;
                     tracing::warn!("--test-gpu-loss: destroying the GPU device");
@@ -1220,6 +1220,9 @@ fn build_player(
     let player = builder.build();
     {
         let mut player = player.lock().expect("the player was just built");
+        // Turu: `Screen::behind` skips rendering on catch-up ticks, so
+        // `Player::max_frames_per_tick` can budget catch-up frames without subtracting render time.
+        player.set_skip_late_renders(true);
         player.set_viewport_dimensions(ViewportDimensions {
             width: engine::STAGE.0,
             height: engine::STAGE.1,

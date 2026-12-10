@@ -374,14 +374,22 @@ Drawing it drew 3.8 pictures a second, the game at 30, for minutes at a time (a 
 when rare and ~20 ms when drawn every frame, so it stays there). Now
 `turu_frontend::pacing::skip_draw` decides. A draw that fits in what a tick on time leaves of a
 frame (the frame less the game's frames' recent cost) waits until it fits, as before. A dearer
-one never fits, so waiting gains nothing: it's drawn unless it would make the next frame more
-than 3/4 of a frame late (at a whole frame the next tick couldn't catch the game up:
-`Player::tick` drops what's still owed past a frame; the quarter is for a draw slower than its
-average). The time since the tick started comes off the player's count. Without the render
-thread, the same room: 29.4 pictures a second, the game at 30, 0.4 hitches per 10 s (beta.5:
-3.8, 26). With Safe Drawing (~800 render passes, a draw 50-90 ms) every draw would cost the game
-time, so it stays at the forced draws: 5.0 pictures a second against 3.8, the game at ~25 either
-way. Also, cacheAsBitmap textures freed by objects that changed size are reused
+one never fits, so waiting gains nothing: Android opts into `Player::set_skip_late_renders(true)`
+so non-rendering catch-up ticks budget against the full frame time without subtracting render time
+and scale their catch-up cap to a ~66 ms window (2 frames at 24/30 FPS, 4 at 60 FPS, 8 at 120 FPS),
+and `skip_draw` picks the smallest catch-up frame count (up to `Player::max_frames_per_tick()`)
+needed to fit the draw plus headroom (at least a quarter of a frame or 22% of `draw_cost` for
+uneven draws, accounting for overdue tick elapsed time without saturating to zero) so 1-frame
+catch-up is kept whenever it suffices. One-off slow draws (such as room-join tessellation) are
+clamped to 3x the running `draw_cost` average, and AS3 timer-only ticks with
+`!player.needs_render()` no longer run a wasted draw or reset `picture_started` (while still
+serving due UI repaints and painting newly attached surfaces immediately). Without the render
+thread, the same room
+(0.4.0-beta.6): 29.4 pictures a second, the game at 30, 0.4 hitches per 10 s (beta.5: 3.8, 26);
+with `set_skip_late_renders`, 50-75 ms draws at 30 FPS (Safe Drawing or slower phones) and crowded
+rooms at `Set FPS = 60` also stay above the forced-draw floor at full game speed, while draws past
+the catch-up window (~100+ ms at 30 FPS) still fall cleanly to the 250 ms forced draws. Also,
+cacheAsBitmap textures freed by objects that changed size are reused
 at the same size for ~1 s (ruffle-aqw `TextureRecycler`): ~4.5 new textures a frame, ~1 ms each on
 the emulator's Vulkan, of which ~25% are now reused (`texture_create` 6-9 -> ~3 ms a render). A
 phone's balance between the CPU's command recording and the GPU's drawing (`gpu_wait`) isn't
