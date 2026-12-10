@@ -64,9 +64,13 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private val main = Handler(Looper.getMainLooper())
     private val messengers = ConcurrentHashMap<Int, Messenger>()
     private val bound = mutableSetOf<Int>()
+    /** Whether the activity is started (between [TuruActivity.onStart] and [TuruActivity.onStop]). */
+    private var activityStarted = false
     private var surfaceValid = false
     /** True from [renewSurface] until the replacement surface arrives in `surfaceCreated`. */
     private var renewingSurface = false
+    /** Sync [detach] requests that timed out waiting (token -> slot); a late reply clears [attached]. */
+    private val timedOutDetaches = mutableMapOf<Int, Int>()
 
     /** The slot drawing in the surface; the "starting" overlay shows while it's none (or not up yet). */
     private var attached: Int? = null
@@ -156,6 +160,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             override fun onServiceDisconnected(name: ComponentName) {
                 messengers.remove(slot)
                 ready.remove(slot)
+                timedOutDetaches.values.removeAll { it == slot }
                 Log.w(SlotService.TAG, "Shell: slot $slot disconnected (its process died)")
                 if (slot == current) closeFields()
                 if (attached == slot) {
@@ -208,6 +213,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     fun stop() {
         stopped = true
+        activityStarted = false
+        timedOutDetaches.clear()
         main.removeCallbacks(hideForRenew)
         main.removeCallbacks(showRenewedSurface)
         stopThermal()
@@ -313,6 +320,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             renewSurface()
         }
         if (handingToken != 0 && handingSlot == slot) handingToken = 0
+        timedOutDetaches.values.removeAll { it == slot }
         ready.remove(slot)
         // Unbound first: a bound service isn't destroyed by stopService.
         if (current == slot) {
@@ -480,6 +488,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private fun handOver() {
         if (handingToken != 0 || target == 0) return
         val from = attached
+        if (from != null && timedOutDetaches.containsValue(from)) return
         if (from != null && from != target && surfaceValid) {
             val messenger = messengers[from]
             if (messenger != null) {
@@ -509,11 +518,22 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             )
             Log.i(SlotService.TAG, "Shell: showing slot $current")
         }
-        if (surfaceValid && !renewingSurface && attached != current) attach(current)
+        if (activityStarted && surfaceValid && !renewingSurface && attached != current) attach(current)
     }
 
-    /** The answer to the let-go [handOver] asked for: on to the target, or (it didn't let go) stay. */
+    /** The answer to the let-go [handOver] asked for, or a late reply to a timed-out sync [detach]. */
     private fun detached(token: Int, answer: Int) {
+        val timedOutSlot = timedOutDetaches.remove(token)
+        if (timedOutSlot != null) {
+            Log.i(SlotService.TAG, "Shell: slot $timedOutSlot let go late (answer=$answer)")
+            if (attached == timedOutSlot) {
+                attached = null
+                if (answer != 1 && messengers[timedOutSlot] != null && surfaceValid) renewSurface()
+            }
+            if (handingToken != 0 && handingSlot == timedOutSlot) handingToken = 0
+            handOver()
+            return
+        }
         if (token != handingToken) return
         val from = handingSlot
         handingToken = 0
@@ -598,7 +618,10 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             putFloat("density", density)
         }
         val answer = request(slot, SlotService.MSG_ATTACH, data = data)
-        if (answer == 1) attached = slot
+        if (answer == 1) {
+            attached = slot
+            timedOutDetaches.values.removeAll { it == slot }
+        }
         Log.i(SlotService.TAG, "Shell: surface to slot $slot: ${if (answer == 1) "taken" else "not taken ($answer)"}")
         // The tab coming on screen draws at the cooling level at once, not at the next poll.
         if (answer == 1) pollThermal()
@@ -606,22 +629,33 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     /**
      * Takes the surface back from the slot that has it, waiting (at most 3 s): only where it must be
-     * gone before returning (the surface destroyed, the slot stopped). True once it let go (or none
-     * had it).
+     * gone before returning (the activity stopping, the surface destroyed, the slot stopped). True
+     * once it let go (or none had it). If the wait times out while the slot's detach is still in
+     * flight, the token is recorded so its late reply still clears [attached] and re-triggers
+     * [handOver] (avoiding a stuck blank surface and avoiding a second 3 s wait in `surfaceDestroyed`).
      */
     private fun detach(): Boolean {
         val slot = attached ?: return true
+        if (timedOutDetaches.containsValue(slot) || (handingToken != 0 && handingSlot == slot)) {
+            Log.i(SlotService.TAG, "Shell: slot $slot already detaching; not waiting again")
+            return false
+        }
         val started = SystemClock.elapsedRealtime()
-        val answer = request(slot, SlotService.MSG_DETACH)
+        val token = tokens.incrementAndGet()
+        val answer = request(slot, SlotService.MSG_DETACH, token = token)
         Log.i(SlotService.TAG, "Shell: slot $slot let go: ${answer == 1} (${SystemClock.elapsedRealtime() - started} ms)")
-        if (answer == 1 || messengers[slot] == null) attached = null
+        if (answer == 1 || messengers[slot] == null) {
+            attached = null
+            if (handingToken != 0 && handingSlot == slot) handingToken = 0
+        } else if (answer == -2) {
+            timedOutDetaches[token] = slot
+        }
         return attached == null
     }
 
-    /** Sends and waits for the answer (at most 3 s); -2 when there's none. */
-    private fun request(slot: Int, what: Int, data: Bundle? = null): Int {
-        val messenger = messengers[slot] ?: return -2
-        val token = tokens.incrementAndGet()
+    /** Sends and waits for the answer (at most 3 s); -2 on timeout, -3 when unreachable. */
+    private fun request(slot: Int, what: Int, data: Bundle? = null, token: Int = tokens.incrementAndGet()): Int {
+        val messenger = messengers[slot] ?: return -3
         val latch = CountDownLatch(1)
         val answer = intArrayOf(-2)
         waiting[token] = latch to answer
@@ -634,10 +668,13 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         } catch (e: Exception) {
             waiting.remove(token)
             Log.w(SlotService.TAG, "Shell: couldn't reach slot $slot: $e")
-            return -2
+            return -3
         }
-        latch.await(3, TimeUnit.SECONDS)
-        waiting.remove(token)
+        val completed = latch.await(3, TimeUnit.SECONDS)
+        if (!completed && waiting.remove(token) == null) {
+            // `replyTo` already claimed the entry and is about to write `answer[0]` and countDown().
+            latch.await()
+        }
         return answer[0]
     }
 
@@ -648,6 +685,22 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             data?.let { setData(it) }
         }
         runCatching { messengers[slot]?.send(message) }
+    }
+
+    /**
+     * The activity became visible or went to the background (`onStart`/`onStop`). Detaching on
+     * stop backs up `surfaceDestroyed`: on OEM lock screens or multi-window layouts where Android
+     * keeps the `SurfaceView` alive across `onStop`, the slot would otherwise stay at 30 FPS with
+     * active GPU rendering and audio while off screen.
+     */
+    fun foreground(on: Boolean) {
+        if (stopped || activityStarted == on) return
+        activityStarted = on
+        if (on) {
+            handOver()
+        } else {
+            detach()
+        }
     }
 
     /** Whether the activity is on screen, for the slots' alerts ([onScreen]). */

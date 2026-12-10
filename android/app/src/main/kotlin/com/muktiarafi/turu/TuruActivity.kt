@@ -371,12 +371,14 @@ class TuruActivity : GameActivity() {
         ModelClient.setShown(true)
         // Usage reads every 2 s only while it's seen (the shell's screens exist only with the shell).
         if (shell != null) screens.usage.foreground(true)
+        shell?.foreground(true)
     }
 
     override fun onStop() {
         // Off screen, the pages read nothing from the tabs (see ModelClient).
         ModelClient.setShown(false)
         if (shell != null) screens.usage.foreground(false)
+        shell?.foreground(false)
         super.onStop()
     }
 
