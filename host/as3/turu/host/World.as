@@ -66,17 +66,28 @@ public class World {
 
     /**
      * The registered-quest loop's read, once a pass rather than twice a quest: for each quest ID,
-     * whether the game has it in progress (`world.isQuestInProgress`) and its `world.questTree`
-     * entry (null when it isn't loaded), as `{"<id>": {"inProgress": bool, "quest": entry}}`.
+     * whether the game has it in progress (`world.isQuestInProgress`) and a 5-field summary of its
+     * `world.questTree` entry (`QuestID`, `sName`, `status`, `bOnce`, `sField`; null when it isn't
+     * loaded), as `{"<id>": {"inProgress": bool, "quest": summary}}`.
      */
     private function questStates(ids:*):String {
         var w:* = world;
         var out:Object = {};
         for each (var id:* in ids) {
             var quest:* = w.questTree != null ? w.questTree[String(id)] : null;
+            var summary:Object = null;
+            if (quest != null && quest !== undefined) {
+                summary = {
+                    QuestID: quest.QuestID != null ? quest.QuestID : int(id),
+                    sName: quest.sName,
+                    status: quest.status,
+                    bOnce: quest.bOnce,
+                    sField: quest.sField
+                };
+            }
             out[String(id)] = {
                 inProgress: w.isQuestInProgress(int(id)) == true,
-                quest: quest === undefined ? null : quest
+                quest: summary
             };
         }
         return JSON.stringify(out);

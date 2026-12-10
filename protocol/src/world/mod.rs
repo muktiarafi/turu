@@ -2416,14 +2416,10 @@ impl WorldState {
         self.snapshot_inner(Value::Null)
     }
 
-    /// `Combat.as` `snapshot(true)` (clears dead monster target, matching Flash `getTargetMonster`).
+    /// `Combat.as` `snapshot(true)` (clears dead monster target, matching Flash `getTargetMonster`,
+    /// and projects `target` to `Monster`'s 9 summary fields).
     pub fn snapshot_with_target(&mut self) -> Value {
-        let t = self.target_monster();
-        let target = if t.as_object().is_some_and(|o| o.is_empty()) {
-            Value::Null
-        } else {
-            t
-        };
+        let target = project_target_summary(&self.target_monster());
         self.snapshot_inner(target)
     }
 
@@ -2447,12 +2443,15 @@ impl WorldState {
         })
     }
 
-    /// `World.as` `questStates(ids)`.
+    /// `World.as` `questStates(ids)` (projects each loaded quest to its 5-field summary).
     pub fn quest_states(&self, ids: &[i64]) -> Value {
         let mut out = Map::new();
         for &id in ids {
             let key = id.to_string();
-            let quest = self.quest_tree.get(&key).cloned().unwrap_or(Value::Null);
+            let quest = self
+                .quest_tree
+                .get(&key)
+                .map_or(Value::Null, |q| project_quest_summary(id, q));
             let in_progress = self.is_quest_in_progress(id);
             out.insert(
                 key,
@@ -2667,6 +2666,54 @@ impl WorldState {
             &[]
         }
     }
+}
+
+const TARGET_SUMMARY_KEYS: [&str; 9] = [
+    "MonID",
+    "MonMapID",
+    "strMonName",
+    "sRace",
+    "strFrame",
+    "intHP",
+    "intHPMax",
+    "intState",
+    "iLvl",
+];
+
+fn project_target_summary(value: &Value) -> Value {
+    let Some(obj) = value.as_object().filter(|o| !o.is_empty()) else {
+        return Value::Null;
+    };
+    let mut out = Map::new();
+    for key in TARGET_SUMMARY_KEYS {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    if out.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(out)
+    }
+}
+
+fn project_quest_summary(id: i64, value: &Value) -> Value {
+    let Some(obj) = value.as_object() else {
+        return Value::Null;
+    };
+    let mut out = Map::new();
+    let quest_id = obj
+        .get("QuestID")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| json!(id));
+    out.insert("QuestID".to_owned(), quest_id);
+    for key in ["sName", "status", "bOnce", "sField"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    Value::Object(out)
 }
 
 enum AuraTarget {

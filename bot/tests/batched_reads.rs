@@ -4,7 +4,7 @@
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 use turu_bot::{Bot, FlashArg, FlashHost, HostError};
 
@@ -15,6 +15,14 @@ struct FakeGame {
     calls: Mutex<Vec<String>>,
     /// The target is dead.
     target_dead: AtomicBool,
+    /// Override `MonMapID` for the targeted monster (0 uses default 9).
+    target_map_id: AtomicI64,
+    /// Skill slots passed to `useSkill`.
+    used_skills: Mutex<Vec<i64>>,
+    /// Whether quest 555 is currently in progress.
+    quest_in_progress: AtomicBool,
+    /// Packets sent via `sfc.sendString`.
+    sent_packets: Mutex<Vec<String>>,
 }
 
 impl FlashHost for FakeGame {
@@ -24,6 +32,11 @@ impl FlashHost for FakeGame {
             Some(FlashArg::Bool(b)) => b.to_string(),
             _ => String::new(),
         };
+        if name == "useSkill"
+            && let Some(FlashArg::Number(slot)) = args.first()
+        {
+            self.used_skills.lock().push(*slot as i64);
+        }
         self.calls
             .lock()
             .push(format!("{name} {first}").trim().to_owned());
@@ -49,9 +62,51 @@ impl FakeGame {
                 } else {
                     10
                 };
-                json!({ "MonID": 1, "MonMapID": 9, "strMonName": "Frogzard", "intHP": hp, "intState": 1 })
-                    .to_string()
+                let map_id = match self.target_map_id.load(Ordering::SeqCst) {
+                    0 => 9,
+                    id => id,
+                };
+                json!({
+                    "MonID": 1,
+                    "MonMapID": map_id,
+                    "strMonName": "Frogzard",
+                    "intHP": hp,
+                    "intState": 1,
+                    "sFile": "frogzard.swf",
+                    "iDPS": 99
+                })
+                .to_string()
             }
+            ("callGameFunction", "world.isQuestInProgress") => {
+                self.quest_in_progress.load(Ordering::SeqCst).to_string()
+            }
+            ("callGameFunction", "world.maximumQuestTurnIns") => "1".into(),
+            ("callGameFunction", "sfc.sendString") => {
+                if let Some(FlashArg::String(pkt)) = args.get(1) {
+                    if pkt.contains("%tryQuestComplete%") {
+                        self.quest_in_progress.store(false, Ordering::SeqCst);
+                    }
+                    self.sent_packets.lock().push(pkt.clone());
+                }
+                "null".into()
+            }
+            ("getGameObject", "world.questTree.555") => json!({
+                "QuestID": 555,
+                "sName": "  Slim Summary Quest  ",
+                "status": "c",
+                "bOnce": false,
+                "sField": "",
+                "sDesc": "A very long quest description that should not cross questStates.",
+                "sEndText": "A very long completion dialogue.",
+                "oItems": { "101": { "ItemID": 101, "sName": "Temp Drop", "iQty": 5 } },
+                "oRewards": { "itemsS": { "202": { "ItemID": 202, "sName": "Reward", "iQty": 1 } } }
+            })
+            .to_string(),
+            ("getGameObject", "world.lock.tryQuestComplete") => {
+                json!({ "ts": 0, "cd": 0 }).to_string()
+            }
+            ("getGameObject", "world.curRoom") => "42".into(),
+            ("getGameObject", "litePreference.data.bReaccept") => "true".into(),
             ("getGameObject", "world.myAvatar.dataLeaf.intState") => "2".into(),
             ("getGameObject", "world.myAvatar.dataLeaf.intHP") => "800".into(),
             ("getGameObject", "world.myAvatar.dataLeaf.intHPMax") => "1000".into(),
@@ -236,5 +291,119 @@ fn item_checks_send_a_filter_and_check_its_answer() {
             .filter(|c| !c.starts_with("snapshot"))
             .all(|c| c == "selectArrayObjectsWhere world.myAvatar.items"),
         "{calls:?}"
+    );
+}
+
+#[test]
+fn reset_on_target_reuses_snapshot_without_calling_get_target_monster() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = turu_bot::paths::Paths {
+        root: dir.path().to_owned(),
+    };
+    let game = Arc::new(FakeGame::default());
+    let bot = Bot::with_paths(paths);
+    bot.set_host(Some(game.clone()));
+
+    // Verify `snapshot(true)` projects `target` to `Monster`'s 9 fields, omitting extra `objData`.
+    let raw_snap = turu_bot::testing::batched("snapshot", &[FlashArg::Bool(true)], |n, a| {
+        game.single(n, a)
+    })
+    .unwrap();
+    let snap_json: Value = serde_json::from_str(&raw_snap).unwrap();
+    let target_obj = snap_json["target"].as_object().unwrap();
+    assert_eq!(target_obj.get("MonMapID"), Some(&json!(9)));
+    assert!(!target_obj.contains_key("sFile"));
+    assert!(!target_obj.contains_key("iDPS"));
+
+    let set = turu_bot::skills::AdvancedSkill {
+        class_name: "ResetClass".into(),
+        mode: "Base".into(),
+        skills: "1 | 2 | 3 | 4 | 5".into(),
+        skill_timeout: 10,
+        skill_use_mode: turu_bot::skills::SkillUseMode::UseIfAvailable,
+        reset_on_target: true,
+    };
+    turu_bot::skills::save_advanced_skills(&bot.paths, &[set]).unwrap();
+    bot.skills
+        .start_advanced(&bot, Some("ResetClass"), false, "Base")
+        .unwrap();
+
+    // Wait for at least two casts on target 9 (slots 1, 2).
+    let mut waited = 0;
+    while game.used_skills.lock().len() < 2 && waited < 1000 {
+        std::thread::sleep(Duration::from_millis(20));
+        waited += 20;
+    }
+    let at_switch = game.used_skills.lock().len();
+    assert!(at_switch >= 2, "used_skills: {:?}", game.used_skills.lock());
+
+    // Switch target to MonMapID 10 and wait for two more casts; combo must reset to slot 1.
+    game.target_map_id.store(10, Ordering::SeqCst);
+    waited = 0;
+    while game.used_skills.lock().len() < at_switch + 2 && waited < 1000 {
+        std::thread::sleep(Duration::from_millis(20));
+        waited += 20;
+    }
+    bot.skills.stop();
+
+    assert_eq!(
+        game.count("getTargetMonster"),
+        0,
+        "reset_on_target must reuse snapshot(true): {:?}",
+        game.calls.lock()
+    );
+    assert!(game.count("snapshot true") > 0);
+    let used = game.used_skills.lock().clone();
+    assert!(
+        used[at_switch..].contains(&1),
+        "expected combo reset to slot 1 after target switch: {used:?} (switch at {at_switch})"
+    );
+}
+
+#[test]
+fn quest_states_projects_slim_summary_and_turns_in_registered_quest() {
+    let (bot, game) = bot();
+    game.quest_in_progress.store(true, Ordering::SeqCst);
+
+    // Verify `testing::batched("questStates", ...)` projects down to the 5 summary keys.
+    let raw = turu_bot::testing::batched(
+        "questStates",
+        &[FlashArg::List(vec![555i64.into()])],
+        |n, a| game.single(n, a),
+    )
+    .unwrap();
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let entry = &parsed["555"];
+    assert_eq!(entry["inProgress"], json!(true));
+    let summary = entry["quest"].as_object().unwrap();
+    assert_eq!(summary.get("QuestID"), Some(&json!(555)));
+    assert_eq!(summary.get("sName"), Some(&json!("  Slim Summary Quest  ")));
+    assert_eq!(summary.get("status"), Some(&json!("c")));
+    assert_eq!(summary.get("bOnce"), Some(&json!(false)));
+    assert_eq!(summary.get("sField"), Some(&json!("")));
+    for omitted in ["sDesc", "sEndText", "oItems", "oRewards"] {
+        assert!(
+            !summary.contains_key(omitted),
+            "unexpected heavy field {omitted} in {summary:?}"
+        );
+    }
+
+    // Register quest 555 and verify the Quest Thread turns it in cleanly via the slim summary.
+    bot.quests.register(&bot, &[(555, -1)]);
+    let mut waited = 0;
+    while game.sent_packets.lock().is_empty() && waited < 2000 {
+        std::thread::sleep(Duration::from_millis(20));
+        waited += 20;
+    }
+    bot.quests.unregister_all();
+    bot.drops.stop();
+
+    assert!(game.count("questStates") > 0, "{:?}", game.calls.lock());
+    let packets = game.sent_packets.lock().clone();
+    assert!(
+        packets
+            .iter()
+            .any(|p| p == "%xt%zm%tryQuestComplete%42%555%-1%false%1%wvz%"),
+        "expected tryQuestComplete packet, got {packets:?}"
     );
 }

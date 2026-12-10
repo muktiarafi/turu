@@ -234,15 +234,49 @@ fn wait_cancellable(
     wait::safe(predicate())
 }
 
+/// Slim quest fields read by the registered-quest loop (`questStates`).
+/// Deserializes from both the 5-field summary JSON and older full-quest JSON on recorded tapes.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+struct QuestSummary {
+    #[serde(rename = "QuestID", deserialize_with = "crate::models::lenient_i64")]
+    id: i64,
+    #[serde(rename = "sName", deserialize_with = "crate::models::lenient_string")]
+    name: String,
+    status: Value,
+    #[serde(rename = "bOnce", deserialize_with = "crate::models::lenient_bool")]
+    once: bool,
+    #[serde(rename = "sField", deserialize_with = "crate::models::lenient_string")]
+    field: String,
+}
+
+impl QuestSummary {
+    fn completable(&self) -> bool {
+        self.status.as_str() == Some("c")
+    }
+}
+
+impl From<Quest> for QuestSummary {
+    fn from(quest: Quest) -> Self {
+        Self {
+            id: quest.id,
+            name: quest.name,
+            status: quest.status.map_or(Value::Null, Value::String),
+            once: quest.once,
+            field: quest.field,
+        }
+    }
+}
+
 /// What a pass of the registered-quest loop read of a quest when it began.
 struct QuestState {
     in_progress: bool,
-    quest: Option<Quest>,
+    quest: Option<QuestSummary>,
 }
 
-/// turu.swf's `questStates`: whether each quest is in progress and its `world.questTree` entry,
-/// in one call rather than two reads a quest (docs/HOST_SWF_PROPOSAL.md, "After M7"). `None`
-/// when the answer can't be read: the pass then reads each quest itself.
+/// turu.swf's `questStates`: whether each quest is in progress and its 5-field `world.questTree`
+/// summary, in one call rather than two reads a quest (docs/HOST_SWF_PROPOSAL.md, "After M7").
+/// `None` when the answer can't be read: the pass then reads each quest itself.
 fn quest_states(bot: &Bot, ids: &[i64]) -> BotResult<Option<HashMap<i64, QuestState>>> {
     let ids_arg = crate::FlashArg::List(ids.iter().map(|&id| id.into()).collect());
     let raw = bot.flash.call("questStates", vec![ids_arg])?;
@@ -254,11 +288,17 @@ fn quest_states(bot: &Bot, ids: &[i64]) -> BotResult<Option<HashMap<i64, QuestSt
         let Some(entry) = answer.get(&id.to_string()) else {
             continue;
         };
-        let quest = entry.get("quest").filter(|q| !q.is_null()).and_then(|q| {
-            Quest::tree_from(serde_json::json!({ id.to_string(): q }))
-                .into_iter()
-                .find(|q| q.id == id)
-        });
+        let quest = entry
+            .get("quest")
+            .filter(|q| q.is_object())
+            .and_then(|q| serde_json::from_value::<QuestSummary>(q.clone()).ok())
+            .map(|mut q| {
+                if q.id == 0 {
+                    q.id = id;
+                }
+                q
+            })
+            .filter(|q| q.id == id);
         let in_progress = entry.get("inProgress").and_then(Value::as_bool) == Some(true);
         states.insert(id, QuestState { in_progress, quest });
     }
@@ -339,9 +379,9 @@ fn complete_registered(
 
         let data = match state {
             Some(state) => state.quest,
-            None => get(bot, quest)?,
+            None => get(bot, quest)?.map(QuestSummary::from),
         };
-        let Some(data) = data.filter(Quest::completable) else {
+        let Some(data) = data.filter(QuestSummary::completable) else {
             continue;
         };
         let turn_ins = if data.once || !data.field.is_empty() {
@@ -378,7 +418,7 @@ fn complete_registered(
             .insert(quest, bot.control.now());
         tracing::debug!(
             "Quest Thread: turning in quest {quest} ({}) with reward {reward}, {turn_ins} turn-in(s)",
-            data.name
+            data.name.trim()
         );
         let left = wait_cancellable(bot, 20, cancel, || Ok(!is_in_progress(bot, quest)?))?;
         if left {

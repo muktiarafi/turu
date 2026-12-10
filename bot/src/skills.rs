@@ -1200,17 +1200,14 @@ impl SkillProvider {
     }
 
     /// VibeSkua `OnTargetReset`: with `reset_on_target`, restarts the sequence when the
-    /// target changes or is lost.
-    fn on_target_reset(&mut self, bot: &Bot) -> BotResult<bool> {
+    /// target changes or is lost. Pure (no Flash calls): callers pass the target already read.
+    fn on_target_reset(&mut self, target: Option<&Monster>) -> bool {
         if !self.reset_on_target {
-            return Ok(false);
+            return false;
         }
-        let key = if player::has_target(bot)? {
-            player::target(bot)?
-                .map(|t: Monster| format!("{}:{}:{}:{}", t.map_id, t.id, t.cell, t.name))
-        } else {
-            None
-        };
+        let key = target
+            .filter(|t| t.alive())
+            .map(|t| format!("{}:{}:{}:{}", t.map_id, t.id, t.cell, t.name));
         let changed = match (&self.last_target_key, &key) {
             (Some(_), None) => true,
             (Some(last), Some(now)) => last != now,
@@ -1220,7 +1217,7 @@ impl SkillProvider {
         if changed {
             self.reset();
         }
-        Ok(changed)
+        changed
     }
 
     /// VibeSkua `ShouldUse`: `Some(true)` use it, `Some(false)` don't, `None` skip to the
@@ -1723,6 +1720,14 @@ fn skill_timer(weak: &Weak<Bot>, shared: &SkillShared, cancel: &AtomicBool) {
             if !snap.alive() {
                 provider.lock().on_player_death();
             }
+            if provider.lock().reset_on_target {
+                let target = if without_target {
+                    player::target(&bot)?
+                } else {
+                    snap.target()
+                };
+                provider.lock().on_target_reset(target.as_ref());
+            }
             let attack = (without_target || snap.has_target()) && snap.loaded && snap.playing();
             if let Some(note) = idle.update(Instant::now(), attack) {
                 note_idle(&bot, note);
@@ -1738,7 +1743,6 @@ fn skill_timer(weak: &Weak<Bot>, shared: &SkillShared, cancel: &AtomicBool) {
                 last_rank = snap.rank;
                 poll(&bot, shared, &provider, use_mode, &cache, cancel)?;
             }
-            provider.lock().on_target_reset(&bot)?;
             nap(&bot, SKILL_INTERVAL, cancel)
         })();
         match result {

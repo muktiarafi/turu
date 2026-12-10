@@ -59,6 +59,30 @@ public class Combat {
         return out;
     }
 
+    /**
+     * Slim monster summary for `snapshot(true)`: only the 9 fields `turu_bot::models::Monster`
+     * reads, avoiding a `for..in` walk over every dynamic property on `objData`.
+     */
+    private static function targetSummaryJson(monster:*):Object {
+        var out:Object = {};
+        var data:* = monster.objData;
+        if (data != null) {
+            out.MonID = data.MonID;
+            out.MonMapID = data.MonMapID;
+            out.strMonName = data.strMonName;
+            out.sRace = data.sRace;
+            out.strFrame = data.strFrame;
+            out.iLvl = data.iLvl;
+        }
+        var leaf:* = monster.dataLeaf;
+        if (leaf != null) {
+            out.intHP = leaf.intHP;
+            out.intHPMax = leaf.intHPMax;
+            out.intState = leaf.intState;
+        }
+        return out;
+    }
+
     private static function listJson(monsters:*):String {
         var out:Array = [];
         for each (var monster:* in monsters) {
@@ -92,8 +116,9 @@ public class Combat {
      * `{loggedIn, world, avatar, state, loaded, rank, target}`. `state` is the avatar's
      * `intState` (0 dead or no avatar); `loaded` means items loaded, no map load in progress
      * and the avatar's art loaded; `rank` the class rank (null without one). With
-     * `withTarget`, `target` is `getTargetMonster`'s answer, dropping a dead or missing target
-     * as it does; otherwise null and the target is left alone.
+     * `withTarget`, `target` carries `Monster`'s 9 summary fields (rather than all of `objData`),
+     * dropping a dead or missing target as `getTargetMonster` does; otherwise null and the target
+     * is left alone.
      */
     private function snapshot(withTarget:*):String {
         var out:Object = {loggedIn: false, world: false, avatar: false, state: 0, loaded: false, rank: null,
@@ -126,7 +151,7 @@ public class Combat {
             if (target == null || target.dataLeaf == null || target.dataLeaf.intHP <= 0) {
                 world.cancelTarget();
             } else {
-                out.target = monsterJson(target);
+                out.target = targetSummaryJson(target);
             }
         }
         return JSON.stringify(out);

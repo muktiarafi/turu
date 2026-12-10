@@ -39,7 +39,7 @@ pub fn batched(
                     vec!["world.myAvatar.pMC.artLoaded".into()],
                 )) == Value::Bool(true);
             let target = if with_target {
-                parse(&single("getTargetMonster", vec![]))
+                project_target_summary(&parse(&single("getTargetMonster", vec![])))
             } else {
                 Value::Null
             };
@@ -82,7 +82,7 @@ pub fn batched(
                         "callGameFunction",
                         vec!["world.isQuestInProgress".into(), id.into()],
                     ));
-                    let quest = get(&format!("world.questTree.{id}"));
+                    let quest = project_quest_summary(id, &get(&format!("world.questTree.{id}")));
                     (
                         id.to_string(),
                         json!({ "inProgress": in_progress, "quest": quest }),
@@ -116,6 +116,54 @@ pub fn batched(
 
 fn parse(raw: &str) -> Value {
     serde_json::from_str(raw.trim()).unwrap_or(Value::Null)
+}
+
+const TARGET_SUMMARY_KEYS: [&str; 9] = [
+    "MonID",
+    "MonMapID",
+    "strMonName",
+    "sRace",
+    "strFrame",
+    "intHP",
+    "intHPMax",
+    "intState",
+    "iLvl",
+];
+
+fn project_target_summary(value: &Value) -> Value {
+    let Some(obj) = value.as_object().filter(|o| !o.is_empty()) else {
+        return Value::Null;
+    };
+    let mut out = Map::new();
+    for key in TARGET_SUMMARY_KEYS {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    if out.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(out)
+    }
+}
+
+fn project_quest_summary(id: i64, value: &Value) -> Value {
+    let Some(obj) = value.as_object() else {
+        return Value::Null;
+    };
+    let mut out = Map::new();
+    let quest_id = obj
+        .get("QuestID")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| json!(id));
+    out.insert("QuestID".to_owned(), quest_id);
+    for key in ["sName", "status", "bOnce", "sField"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    Value::Object(out)
 }
 
 /// turu.swf's matching: strings trimmed and ignoring case, numbers by value, the game's

@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`4 / 15` items completed).
+Status (2026-12-11): In progress (`5 / 16` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -49,7 +49,8 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[x]|**O2**|A: `bot/`|Fold Butler class & target checks into existing `getMany`|All|Eliminates 2 s inventory scan (`selectArrayObjectsWhere`) + idle `getTargetMonster` on every tab|Implemented|
 |[x]|**O3**|A: `bot/`|Computed sleep in `wait.forActionCooldown` (`EVENT_WAITS` Phase 1)|All|1–2 Flash calls instead of up to 40 polling calls per cooldown wait|Implemented|
 |[x]|**O4**|A: `bot/`|Packet-woken waits (`COMBAT`, `DROPS`, `QUESTS`, `ITEMS`, `SELF`) (`EVENT_WAITS` Phase 3)|All|Cuts 20–100 ms poll latency per kill/drop/turn-in and lowers multi-tab idle polling|Implemented|
-|[ ]|**O5**|A: `host/` + `bot/`|Slim periodic JSON payloads (`snapshot` target summary & `questStates` summary) + optional `stopAnimations` setting|All (esp. Turu Mas & phones)|Shrinks 10 Hz skill-timer and quest-watcher JSON serialization; exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Proposed|
+|[x]|**O5a**|A: `host/` + `bot/`|Slim periodic JSON payloads (`snapshot` target summary & `questStates` summary) + `reset_on_target` snapshot reuse|All (esp. Turu Mas & phones)|Shrinks 10 Hz skill-timer and quest-watcher JSON serialization; eliminates 20/s `getTargetMonster` calls when `reset_on_target` is on|Implemented|
+|[ ]|**O5b**|A: `host/` + UI|Opt-in *Freeze Animations* (`stopAnimations`) setting across desktop + Android UI|All (esp. Turu Mas & phones)|Exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Proposed|
 |[ ]|**O6**|B: `egui_ui/` + `frontend/`|Replace 1 ms `device.poll(Poll)` client loop wakeups with GPU waiter wakeup|Desktop clients|Eliminates up to 1,000 engine-thread wakeups/s while shared pictures are in flight|Proposed|
 |[ ]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Proposed|
 |[ ]|**O8**|B: `app/` + `android/`|Validate & enable `render-thread` where beneficial + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`|Windows, macOS, Linux, Android 13+|Unlocks `850 ms/s` separate render budget and stops untouched mobile CPU/display downclocking|Proposed (`docs/PERF_HINT_PROPOSAL.md`)|
@@ -119,23 +120,28 @@ Before implementing or proposing changes, keep in mind what is already landed or
 - **Verification:** Fake-game latency & call-count tests + a quiet-server `farmrun` checking that
   `"Please slow down"` server warnings do not increase.
 
-### O5: Slim periodic JSON payloads in `turu.swf` + optional `stopAnimations` setting
-- **Files:** `host/as3/turu/host/Combat.as:47-133`, `host/as3/turu/host/World.as:72-83`,
-  `host/as3/turu/host/Animations.as`, `bot/src/skills.rs`, `bot/src/api/quests.rs`.
-- **Problem:**
-  1. `snapshot(true)` runs every 100 ms in `SkillRunner` and copies + stringifies every property of
-     `target.objData` (`monsterJson`), though the skill loop only uses `MonMapID`, `strMonName`,
-     `intHP`, `intHPMax`, and `intState`.
-  2. `questStates(ids)` runs on every registered-quest watcher pass and serializes full
-     `world.questTree[id]` entries (multi-KB descriptions, dialogue text, reward tables).
-  3. `Animations.as` (`stopAnimations`: `"others"` / `"all"`) cut crowded-room game logic from
-     `0.67 -> 0.26 ms/frame` in M7a (and keeps clips settled for `lean_render` / `LayerCache`),
-     but is only reachable via `TURU_LEVER_AB`.
-- **Design:**
-  - Keep existing callback shapes untouched for backward compatibility, or add slim fields/callbacks
-    (`snapshot`'s `targetLite` or `questProgress(ids)`) once a quest's definition is cached in Rust.
-  - Expose *Freeze Animations* (`Off` / `Other Players` / `Other Players & Map`) as an opt-in
-    performance setting (off by default, automatically restored when turned off).
+### O5a: Slim periodic JSON payloads in `turu.swf` & `reset_on_target` snapshot reuse (Implemented)
+- **Files:** `host/as3/turu/host/Combat.as:47-155`, `host/as3/turu/host/World.as:67-93`,
+  `bot/src/api/quests.rs`, `bot/src/skills.rs`, `bot/src/testing.rs`, `protocol/src/world/mod.rs`,
+  `bot/tests/batched_reads.rs`.
+- **What changed:**
+  1. `Combat.as` `snapshot(true)` now uses `targetSummaryJson(target)` (copying only the 9 fields
+     `turu_bot::models::Monster` deserializes, with no `for..in` walk over `objData`), mirrored in
+     `protocol/src/world/mod.rs` and `bot/src/testing.rs`.
+  2. `World.as` `questStates(ids)` now emits a 5-field quest summary (`QuestID`, `sName`, `status`,
+     `bOnce`, `sField`), mirrored in `protocol/src/world/mod.rs` and `bot/src/testing.rs`;
+     `bot/src/api/quests.rs` deserializes directly into `QuestSummary` instead of `RawQuest -> Quest`.
+  3. `SkillProvider::on_target_reset` is now pure (`Option<&Monster> -> bool`) and runs before `poll`
+     reusing `snap.target()`, eliminating 20/s `getTargetMonster` Flash calls and the lock-across-Flash
+     when `reset_on_target` is enabled.
+
+### O5b: Optional *Freeze Animations* (`stopAnimations`) UI setting
+- **Files:** `host/as3/turu/host/Animations.as`, `bot/src/options.rs`, desktop + Android UI.
+- **Problem:** `Animations.as` (`stopAnimations`: `"others"` / `"all"`) cut crowded-room game logic
+  from `0.67 -> 0.26 ms/frame` in M7a (and keeps clips settled for `lean_render` / `LayerCache`),
+  but is only reachable via `TURU_LEVER_AB`.
+- **Design:** Expose *Freeze Animations* (`Off` / `Other Players` / `Other Players & Map`) as an
+  opt-in performance setting (off by default, automatically restored when turned off).
 
 ---
 
