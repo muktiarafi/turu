@@ -420,25 +420,27 @@ impl Session {
         self.send_cmd(Command::SetAggroTargets(mon_map_ids))
     }
 
-    fn stop_actor(&mut self) {
+    fn signal_shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
         self.tx.take();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
     }
 
     /// Cleanly sends logout, closes the TCP stream, and waits for the actor thread to exit.
     pub fn disconnect(mut self) {
-        self.stop_actor();
+        self.signal_shutdown();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.stop_actor();
+        // Signal the actor to shut down without blocking the dropping thread on `JoinHandle::join`;
+        // callers that want synchronous logout flush call `Session::disconnect`.
+        self.signal_shutdown();
     }
 }
 
