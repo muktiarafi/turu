@@ -434,13 +434,15 @@ impl ProtocolHost {
                 let ids: Vec<String> = args
                     .iter()
                     .filter_map(|a| match a {
-                        FlashArg::Number(n) => Some((*n as i64).to_string()),
+                        FlashArg::Number(n) if n.is_finite() => Some((*n as i64).to_string()),
                         FlashArg::String(s) if !s.is_empty() => Some(s.clone()),
                         FlashArg::List(list) => {
                             let joined: Vec<String> = list
                                 .iter()
                                 .filter_map(|x| match x {
-                                    FlashArg::Number(n) => Some((*n as i64).to_string()),
+                                    FlashArg::Number(n) if n.is_finite() => {
+                                        Some((*n as i64).to_string())
+                                    }
                                     FlashArg::String(s) => Some(s.clone()),
                                     _ => None,
                                 })
@@ -1200,6 +1202,7 @@ impl FlashHost for ProtocolHost {
             }
             "keepWalkSpeed" => {
                 if let Some(FlashArg::Number(sp)) = args.first()
+                    && sp.is_finite()
                     && *sp > 0.0
                 {
                     self.world.write().walk_speed = *sp;
@@ -1283,12 +1286,18 @@ impl ProtocolHost {
     }
 }
 
+/// Whether `n` is a finite integral `f64` strictly representable as `i64`
+/// (`i64::MAX as f64` rounds up to `2^63`, so the upper bound must be strict `<`).
+fn is_exact_i64(n: f64) -> bool {
+    n.is_finite() && n.fract() == 0.0 && n >= i64::MIN as f64 && n < i64::MAX as f64
+}
+
 fn flash_arg_to_json(arg: &FlashArg) -> Value {
     match arg {
         FlashArg::Null => Value::Null,
         FlashArg::Bool(b) => Value::Bool(*b),
         FlashArg::Number(n) => {
-            if n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 {
+            if is_exact_i64(*n) {
                 json!(*n as i64)
             } else {
                 json!(*n)
@@ -1308,7 +1317,7 @@ fn arg_str(args: &[FlashArg], idx: usize) -> String {
     match args.get(idx) {
         Some(FlashArg::String(s)) => s.clone(),
         Some(FlashArg::Number(n)) => {
-            if n.fract() == 0.0 {
+            if is_exact_i64(*n) {
                 (*n as i64).to_string()
             } else {
                 n.to_string()
@@ -1330,7 +1339,7 @@ fn arg_i64(args: &[FlashArg], idx: usize) -> i64 {
 
 fn arg_i64_or(args: &[FlashArg], idx: usize, default: i64) -> i64 {
     match args.get(idx) {
-        Some(FlashArg::Number(n)) => *n as i64,
+        Some(FlashArg::Number(n)) if n.is_finite() => *n as i64,
         Some(FlashArg::String(s)) => s.trim().parse::<i64>().unwrap_or(default),
         Some(FlashArg::Bool(b)) => i64::from(*b),
         _ => default,
@@ -1344,7 +1353,7 @@ fn arg_bool(args: &[FlashArg], idx: usize) -> bool {
 fn arg_bool_or(args: &[FlashArg], idx: usize, default: bool) -> bool {
     match args.get(idx) {
         Some(FlashArg::Bool(b)) => *b,
-        Some(FlashArg::Number(n)) => *n != 0.0,
+        Some(FlashArg::Number(n)) => !n.is_nan() && *n != 0.0,
         Some(FlashArg::String(s)) => s == "1" || s.eq_ignore_ascii_case("true"),
         Some(FlashArg::Null) | None => default,
         _ => default,
@@ -1406,11 +1415,42 @@ fn arg_i64_list(args: &[FlashArg], idx: usize) -> Vec<i64> {
         Some(FlashArg::List(items)) => items
             .iter()
             .filter_map(|v| match v {
-                FlashArg::Number(n) => Some(*n as i64),
+                FlashArg::Number(n) if n.is_finite() => Some(*n as i64),
                 FlashArg::String(s) => s.trim().parse::<i64>().ok(),
                 _ => None,
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_i64_and_non_finite_flash_args_are_handled_safely() {
+        assert!(is_exact_i64(42.0));
+        assert!(is_exact_i64(i64::MIN as f64));
+        assert!(!is_exact_i64(i64::MAX as f64)); // 2^63 is out of i64 range
+        assert!(!is_exact_i64(1e20));
+        assert!(!is_exact_i64(f64::NAN));
+        assert!(!is_exact_i64(f64::INFINITY));
+
+        assert_eq!(arg_i64_or(&[FlashArg::Number(f64::NAN)], 0, 7), 7);
+        assert_eq!(arg_i64_or(&[FlashArg::Number(f64::INFINITY)], 0, 7), 7);
+        assert!(!arg_bool_or(&[FlashArg::Number(f64::NAN)], 0, true));
+        assert!(arg_bool_or(&[FlashArg::Number(1.0)], 0, false));
+        assert_eq!(
+            arg_i64_list(
+                &[FlashArg::List(vec![
+                    FlashArg::Number(1.0),
+                    FlashArg::Number(f64::NAN),
+                    FlashArg::Number(f64::INFINITY),
+                ])],
+                0,
+            ),
+            vec![1]
+        );
     }
 }

@@ -170,7 +170,7 @@ impl Outbox {
         if wire::is_aggro(&msg) {
             if let Some((ref prev, at)) = self.last_aggro
                 && prev == &msg
-                && now_ms - at < AGGRO_REPEAT_MS
+                && now_ms.saturating_sub(at) < AGGRO_REPEAT_MS
             {
                 return;
             }
@@ -201,7 +201,7 @@ impl Outbox {
         }
         if dropped_now > 0 {
             self.dropped += dropped_now;
-            if now_ms - self.last_drop_log_ms >= DROP_LOG_INTERVAL_MS {
+            if now_ms.saturating_sub(self.last_drop_log_ms) >= DROP_LOG_INTERVAL_MS {
                 self.last_drop_log_ms = now_ms;
                 tracing::warn!(
                     "protocol: outbound queue over {}: dropped {} packet(s) ({} total)",
@@ -220,7 +220,7 @@ impl Outbox {
         }
         let gap = self.send_gap_ms(now_ms);
         let wait = match self.last_write_ms {
-            Some(last) => (last.saturating_add(gap) - now_ms).max(0),
+            Some(last) => last.saturating_add(gap).saturating_sub(now_ms).max(0),
             None => 0,
         };
         Some(u64::try_from(wait).unwrap_or(0))
@@ -478,7 +478,7 @@ impl ActorState {
     }
 
     fn maybe_postpone_afk(&mut self, now_ms: i64) {
-        if !self.is_afk || now_ms - self.last_afk_clear_ms < AFK_THROTTLE_MS {
+        if !self.is_afk || now_ms.saturating_sub(self.last_afk_clear_ms) < AFK_THROTTLE_MS {
             return;
         }
         self.last_afk_clear_ms = now_ms;
@@ -755,13 +755,13 @@ async fn run_actor(
             _ = liveness_tick.tick(), if state.logged_in => {
                 let now = state.clock.now_ms();
                 if let Some(probe_at) = state.probe_at_ms {
-                    if now - probe_at >= state.config.liveness_probe_ms {
+                    if now.saturating_sub(probe_at) >= state.config.liveness_probe_ms {
                         disconnect_reason = "liveness probe timed out".into();
                         break;
                     }
                 } else if let Some(await_since) = state.await_since_ms
-                    && now - await_since >= state.config.liveness_await_ms
-                    && now - state.last_inbound_ms >= state.config.liveness_await_ms
+                    && now.saturating_sub(await_since) >= state.config.liveness_await_ms
+                    && now.saturating_sub(state.last_inbound_ms) >= state.config.liveness_await_ms
                 {
                     state.probe_at_ms = Some(now);
                     let uid = state.uid.to_string();

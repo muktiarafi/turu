@@ -1239,7 +1239,7 @@ impl WorldState {
                         };
                         let cur = val_i64(self.my_obj_data.get(key));
                         self.my_obj_data
-                            .insert(key.into(), json!((cur - cost).max(0)));
+                            .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
                     }
                 }
             }
@@ -1251,7 +1251,7 @@ impl WorldState {
                         let key = if is_ac { "intCoins" } else { "intGold" };
                         let cur = val_i64(self.my_obj_data.get(key));
                         self.my_obj_data
-                            .insert(key.into(), json!((cur - cost).max(0)));
+                            .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
                     }
                     let bought_id = val_i64(data.get("ItemID"));
                     let bought_qty = val_i64(data.get("iQty")).max(1);
@@ -1307,7 +1307,8 @@ impl WorldState {
                 if cost > 0 {
                     let key = if is_ac { "intCoins" } else { "intGold" };
                     let cur = val_i64(self.my_obj_data.get(key));
-                    self.my_obj_data.insert(key.into(), json!(cur + cost));
+                    self.my_obj_data
+                        .insert(key.into(), json!(cur.saturating_add(cost)));
                 }
                 if char_item_id > 0 {
                     if qty_now <= 0 {
@@ -1483,18 +1484,22 @@ impl WorldState {
             Some("addGoldExp") => {
                 if let Some(gold) = data.get("intGold") {
                     let cur = val_i64(self.my_obj_data.get("intGold"));
-                    self.my_obj_data
-                        .insert("intGold".into(), json!(cur + val_i64(Some(gold))));
+                    self.my_obj_data.insert(
+                        "intGold".into(),
+                        json!(cur.saturating_add(val_i64(Some(gold)))),
+                    );
                 }
                 if let Some(exp) = data.get("intExp") {
                     let cur = val_i64(self.my_obj_data.get("intExp"));
-                    self.my_obj_data
-                        .insert("intExp".into(), json!(cur + val_i64(Some(exp))));
+                    self.my_obj_data.insert(
+                        "intExp".into(),
+                        json!(cur.saturating_add(val_i64(Some(exp)))),
+                    );
                 }
                 if let Some(cp) = data.get("iCP") {
                     let add = val_i64(Some(cp));
                     let cur = val_i64(self.my_obj_data.get("iCP"));
-                    self.set_class_points(cur + add);
+                    self.set_class_points(cur.saturating_add(add));
                     self.rev_items += 1;
                 }
                 let fid = val_i64(data.get("FactionID"));
@@ -1503,7 +1508,7 @@ impl WorldState {
                     for f in &mut self.factions {
                         if val_i64(f.get("FactionID")) == fid {
                             if let Some(obj) = f.as_object_mut() {
-                                let next = val_i64(obj.get("iRep")) + add_rep;
+                                let next = val_i64(obj.get("iRep")).saturating_add(add_rep);
                                 obj.insert("iRep".into(), json!(next));
                             }
                             inv_cat::init_faction(f);
@@ -1752,8 +1757,9 @@ impl WorldState {
         {
             let prev_dur = val_f64(existing.get("dur")).unwrap_or(0.0);
             let prev_ts = val_i64(existing.get("ts"));
-            let expired =
-                prev_dur > 0.0 && prev_ts > 0 && prev_ts + ((prev_dur * 1000.0) as i64) < now_ms;
+            let expired = prev_dur > 0.0
+                && prev_ts > 0
+                && prev_ts.saturating_add((prev_dur * 1000.0) as i64) < now_ms;
             if is_stack && !expired {
                 let prev_val = val_f64(existing.get("val")).unwrap_or(1.0);
                 if let Some(obj) = stored.as_object_mut() {
@@ -1768,7 +1774,7 @@ impl WorldState {
         // Update AQW 5.0 `hudAuras` stack model (keyed by lowercase name).
         let seq = self.next_aura_seq;
         self.next_aura_seq += 1;
-        let end_ms = now_ms + (dur_sec * 1000.0) as i64;
+        let end_ms = now_ms.saturating_add((dur_sec * 1000.0) as i64);
         let persist = dur_sec <= 0.0;
         let icon = val_str(aura.get("icon")).to_owned();
         let desc = val_str(aura.get("desc")).to_owned();
@@ -1909,7 +1915,7 @@ impl WorldState {
             let next = if is_temp {
                 inv_cat::stack_after_grant(held, grant, now_qty, cap)
             } else {
-                now_qty.unwrap_or(held + grant)
+                now_qty.unwrap_or_else(|| held.saturating_add(grant))
             };
             obj.insert("iQty".into(), json!(next));
         } else {
@@ -1978,7 +1984,7 @@ impl WorldState {
             };
             for bag in [&mut self.items, &mut self.temp_items] {
                 if let Some(pos) = bag.iter().position(|x| val_i64(x.get("ItemID")) == id) {
-                    let left = val_i64(bag[pos].get("iQty")) - used;
+                    let left = val_i64(bag[pos].get("iQty")).saturating_sub(used);
                     if left <= 0 && id != inv_cat::KEPT_AT_ZERO {
                         bag.remove(pos);
                     } else if let Some(obj) = bag[pos].as_object_mut() {
@@ -2066,7 +2072,7 @@ impl WorldState {
             }
             let dur = a.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
             let ts = val_i64(a.get("ts"));
-            dur <= 0.0 || ts <= 0 || ts + (dur * 1000.0) as i64 > now_ms
+            dur <= 0.0 || ts <= 0 || ts.saturating_add((dur * 1000.0) as i64) > now_ms
         })
     }
 
@@ -2076,7 +2082,7 @@ impl WorldState {
         let haste = self.haste_multiplier();
         if !is_auto {
             let eff_gcd = ((self.gcd_ms as f64) * haste).round() as i64;
-            if now_ms - self.gcd_ts < eff_gcd {
+            if now_ms.saturating_sub(self.gcd_ts) < eff_gcd {
                 return false;
             }
         }
@@ -2087,7 +2093,7 @@ impl WorldState {
             .unwrap_or(0);
         let eff_cd = ((base_cd as f64) * haste).round() as i64;
         let ts = val_i64(skill.get("ts"));
-        now_ms - ts >= eff_cd
+        now_ms.saturating_sub(ts) >= eff_cd
     }
 
     /// Attempts to cast skill `slot`, returning the `%xt%zm%gar%...%` packet if ready.
@@ -2541,7 +2547,7 @@ impl WorldState {
                 let remaining = if a.persist {
                     0.0
                 } else {
-                    ((a.end_ms - now_ms).max(0) as f64) / 1000.0
+                    (a.end_ms.saturating_sub(now_ms).max(0) as f64) / 1000.0
                 };
                 json!({
                     "dur": a.dur,
@@ -2611,7 +2617,9 @@ fn filter_live_auras(list: &[Value], now_ms: i64) -> Vec<Value> {
             if dur <= 0.0 || ts <= 0 {
                 return true;
             }
-            ts + (dur * 1000.0) as i64 + 2000 >= now_ms
+            ts.saturating_add((dur * 1000.0) as i64)
+                .saturating_add(2000)
+                >= now_ms
         })
         .cloned()
         .collect()
@@ -2623,6 +2631,7 @@ fn val_f64(v: Option<&Value>) -> Option<f64> {
         Value::String(s) => s.trim().parse::<f64>().ok(),
         _ => None,
     }
+    .filter(|f| f.is_finite())
 }
 
 fn parse_scalar(v: &str) -> Value {

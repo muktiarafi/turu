@@ -119,10 +119,10 @@ pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
     if let Some(turnins) = item.get("turnin").and_then(Value::as_array) {
         for mat in turnins {
             let mat_id = val_i64(mat.get("ItemID"));
-            let mut need = val_i64(mat.get("iQty")) * bundles;
+            let mut need = val_i64(mat.get("iQty")).saturating_mul(bundles);
             if is_token && mat_id == tok_id {
                 token_seen = true;
-                need += tok_qty * bundles;
+                need = need.saturating_add(tok_qty.saturating_mul(bundles));
             }
             if let Some(have) = owned(items, mat_id)
                 && mat_id != KEPT_AT_ZERO
@@ -138,7 +138,7 @@ pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
         && tok_id != KEPT_AT_ZERO
         && let Some(have) = owned(items, tok_id)
         && pool_of(have) == pool
-        && val_i64(have.get("iQty")) <= tok_qty * bundles
+        && val_i64(have.get("iQty")) <= tok_qty.saturating_mul(bundles)
     {
         freed += 1;
     }
@@ -228,10 +228,10 @@ pub fn unmet_purchase_requirements(
     if let Some(turnins) = item.get("turnin").and_then(Value::as_array) {
         for mat in turnins {
             let id = val_i64(mat.get("ItemID"));
-            let req = val_i64(mat.get("iQty")) * qty;
+            let req = val_i64(mat.get("iQty")).saturating_mul(qty);
             let name = val_str(mat.get("sName")).to_owned();
             let entry = need.entry(id).or_insert((0, name));
-            entry.0 += req;
+            entry.0 = entry.0.saturating_add(req);
         }
     }
     for (id, (required, mat_name)) in need {
@@ -245,13 +245,16 @@ pub fn unmet_purchase_requirements(
             } else {
                 format!("Item #{id}")
             };
-            unmet.push(format!("Missing {label} x{}.", required - have));
+            unmet.push(format!(
+                "Missing {label} x{}.",
+                required.saturating_sub(have)
+            ));
         }
     }
     let tok_id = val_i64(item.get("TokID"));
     let tok_qty = val_i64(item.get("TokQty"));
     if tok_id > 0 && tok_qty > 0 {
-        let cost = tok_qty * qty;
+        let cost = tok_qty.saturating_mul(qty);
         let tokens = owned(bag_items, tok_id).map_or(0, |o| val_i64(o.get("iQty")));
         if tokens < cost {
             let tok_name = item
@@ -269,10 +272,10 @@ pub fn unmet_purchase_requirements(
 /// when multiple grants of the same item land together.
 pub fn stack_after_grant(held: i64, grant: i64, now: Option<i64>, cap: i64) -> i64 {
     let Some(mut q) = now else {
-        return held + grant;
+        return held.saturating_add(grant);
     };
-    if grant > 0 && q <= held && held - q < grant {
-        q = held + grant;
+    if grant > 0 && q <= held && held.saturating_sub(q) < grant {
+        q = held.saturating_add(grant);
         if cap > 0 {
             q = q.min(cap);
         }
