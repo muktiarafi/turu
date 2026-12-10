@@ -276,7 +276,15 @@ fn timer(weak: Weak<Bot>) {
             check_stuck_loading(&bot, &mut load);
         }
         // Advanced Stats track connected gameplay whether or not a script runs.
-        if last_gameplay.elapsed() >= GAMEPLAY_STATS_EVERY {
+        // Hidden/headless tabs sample less often to save Flash calls and AS3 inventory scans;
+        // login/logout transitions still sample immediately so session clocks start/stop on time.
+        let hidden = bot.state.lock().hidden_tab;
+        let gameplay_every = if in_game && (hidden || bot.opts().headless_mode) {
+            GAMEPLAY_STATS_HIDDEN_EVERY
+        } else {
+            GAMEPLAY_STATS_EVERY
+        };
+        if in_game != was_in_game || last_gameplay.elapsed() >= gameplay_every {
             last_gameplay = Instant::now();
             let reading = in_game.then(|| player_reading(&bot));
             bot.state
@@ -342,7 +350,8 @@ fn timer(weak: Weak<Bot>) {
 
         let rest_due =
             bot.opts().rest_packets && last_rest.elapsed() >= Duration::from_millis(1200);
-        let options_due = last_options.elapsed() >= Duration::from_millis(250);
+        let options_due = last_options.elapsed() >= Duration::from_millis(250)
+            && crate::api::options::needs_apply(&bot);
         if !rest_due && !options_due {
             continue;
         }
@@ -364,6 +373,9 @@ fn timer(weak: Weak<Bot>) {
 
 /// How often the gameplay rates are sampled (VibeSkua's `gameplayStats` limit).
 const GAMEPLAY_STATS_EVERY: Duration = Duration::from_millis(1000);
+/// Reduced gameplay sampling interval while hidden or in Headless Mode (delta/rate math is
+/// elapsed-time based, so XP/gold/kill rates stay accurate with 5x fewer Flash calls).
+const GAMEPLAY_STATS_HIDDEN_EVERY: Duration = Duration::from_secs(5);
 
 /// What VibeSkua's `ScriptTimer` hands `Stats.UpdateGameplaySnapshot` (read before taking the
 /// state lock; a failed read is 0, as its bindings' defaults).

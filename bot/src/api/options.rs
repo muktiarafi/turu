@@ -65,13 +65,18 @@ impl Applied {
     }
 }
 
+/// True when a toggle would be sent by [`changed`].
+fn would_change(applied: Option<bool>, value: bool) -> bool {
+    match applied {
+        Some(old) => old != value,
+        None => value,
+    }
+}
+
 /// True when a toggle must be sent: it changed, and "off" isn't sent before anything was
 /// turned on (the game starts with everything off).
 fn changed(applied: &mut Option<bool>, value: bool) -> bool {
-    let send = match *applied {
-        Some(old) => old != value,
-        None => value,
-    };
+    let send = would_change(*applied, value);
     *applied = Some(value);
     send
 }
@@ -86,6 +91,17 @@ fn module(bot: &Bot, name: &'static str, enable: bool) -> BotResult<()> {
         state.swf_modules.remove(name);
     }
     Ok(())
+}
+
+/// True when a turu.swf module would be sent by [`switch`].
+fn would_switch(
+    applied: Option<bool>,
+    value: bool,
+    swf_modules: &std::collections::BTreeSet<&'static str>,
+    name: &'static str,
+) -> bool {
+    let stale = applied.is_none() && !value && swf_modules.contains(name);
+    would_change(applied, value) || stale
 }
 
 /// A turu.swf module switched as [`changed`] says, and also off at the first pass of a login
@@ -142,9 +158,87 @@ fn apply_custom_names(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied
     Ok(())
 }
 
+/// The frame rate a slowed client should run at, or `None` when not slowed.
+fn desired_slow_fps(o: &crate::options::BotOptions, hidden_tab: bool) -> Option<i32> {
+    if o.headless_mode {
+        Some(2)
+    } else if hidden_tab {
+        Some(HIDDEN_TAB_FPS.load(Ordering::Relaxed))
+    } else {
+        None
+    }
+}
+
+/// True when [`apply_slow_fps`] would push a frame-rate change into the game.
+fn slow_fps_changed(
+    applied: Option<Option<i32>>,
+    slow_fps: Option<i32>,
+    has_before_slowed: bool,
+) -> bool {
+    match applied {
+        Some(old) => old != slow_fps,
+        None => slow_fps.is_some() || has_before_slowed,
+    }
+}
+
+/// True when [`apply`] has at least one option change (or first-pass setup) to push into the
+/// game. Lets `background::timer` and [`apply`] skip `player::alive` / `player::playing` Flash
+/// calls on steady-state 250 ms ticks when nothing changed.
+pub fn needs_apply(bot: &Bot) -> bool {
+    let o = bot.opts();
+    let state = bot.state.lock();
+    let a = &state.options_applied;
+    let mods = &state.swf_modules;
+    let slow_fps = desired_slow_fps(&o, state.hidden_tab);
+    let slowed = slow_fps.is_some();
+
+    would_switch(a.lag_killer, o.lag_killer, mods, "LagKiller")
+        || would_switch(
+            a.hide_players,
+            o.hide_players || o.streamer_mode,
+            mods,
+            "HidePlayers",
+        )
+        || would_switch(a.disable_fx, o.disable_fx, mods, "DisableFX")
+        || would_switch(
+            a.disable_collisions,
+            o.disable_collisions,
+            mods,
+            "DisableCollisions",
+        )
+        || would_change(a.disable_death_ads, o.disable_death_ads)
+        || would_change(a.show_fps, o.show_fps)
+        || would_change(a.headless, o.headless_mode)
+        || slow_fps_changed(a.slowed, slow_fps, state.before_slowed.is_some())
+        || would_change(a.low_quality, o.headless_mode)
+        || (!slowed && a.set_fps != Some(o.set_fps))
+        || would_switch(a.streamer, o.streamer_mode, mods, "StreamerMode")
+        || (!o.streamer_mode
+            && (a.custom_name.as_deref() != Some(o.custom_name.as_str())
+                || a.custom_guild.as_deref() != Some(o.custom_guild.as_str())))
+        || would_switch(a.magnetise, o.magnetise, mods, "Magnetise")
+        || would_switch(a.aggro_monsters, o.aggro_monsters, mods, "AggroMonsters")
+        || would_switch(
+            a.aggro_all_monsters,
+            o.aggro_all_monsters,
+            mods,
+            "AggroAllMonsters",
+        )
+        || would_switch(a.infinite_range, o.infinite_range, mods, "InfiniteRange")
+        || would_switch(a.skip_cutscenes, o.skip_cutscenes, mods, "SkipCutscenes")
+        || match a.walk_speed {
+            Some(old) => old != o.walk_speed,
+            None => o.walk_speed != 8 || state.swf_walk_speed != 0,
+        }
+        || would_switch(a.untarget_lite, true, mods, "UntargetLite")
+}
+
 /// Runs every 250 ms while playing (VibeSkua `ScriptInterface.CheckOptions` and the
-/// options' setters).
+/// options' setters). Skips all Flash calls when nothing changed since the last pass.
 pub fn apply(bot: &Bot) -> BotResult<()> {
+    if !needs_apply(bot) {
+        return Ok(());
+    }
     // Copies: neither lock may be held across Flash calls.
     let o = bot.opts().clone();
     let mut applied = bot.state.lock().options_applied.clone();
@@ -158,6 +252,21 @@ pub fn apply(bot: &Bot) -> BotResult<()> {
 /// throttling, so a tab that dropped to the login screen while hidden restores its frame rate as
 /// soon as it returns to the foreground instead of staying stuck at 2 FPS until logged in.
 pub fn apply_out_of_game(bot: &Bot) -> BotResult<()> {
+    {
+        let o = bot.opts();
+        let state = bot.state.lock();
+        let a = &state.options_applied;
+        let slow_fps = desired_slow_fps(&o, state.hidden_tab);
+        if !would_switch(
+            a.streamer,
+            o.streamer_mode,
+            &state.swf_modules,
+            "StreamerMode",
+        ) && !slow_fps_changed(a.slowed, slow_fps, state.before_slowed.is_some())
+        {
+            return Ok(());
+        }
+    }
     let o = bot.opts().clone();
     let mut applied = bot.state.lock().options_applied.clone();
     let result = (|| -> BotResult<()> {
@@ -174,20 +283,12 @@ pub fn apply_out_of_game(bot: &Bot) -> BotResult<()> {
 /// (VibeSkua's Headless Mode: Set FPS), unless Set FPS forces a rate. Returns whether the tab is
 /// currently slowed.
 fn apply_slow_fps(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied) -> BotResult<bool> {
-    let slow_fps = if o.headless_mode {
-        Some(2)
-    } else if bot.state.lock().hidden_tab {
-        Some(HIDDEN_TAB_FPS.load(Ordering::Relaxed))
-    } else {
-        None
-    };
+    let slow_fps = desired_slow_fps(o, bot.state.lock().hidden_tab);
     let slowed = slow_fps.is_some();
     // As `changed`, but a change of the slowed rate counts too (Grid View in or out), and after a
     // session reset (`a.slowed == None`) a stale `before_slowed` means the SWF is still at 2 FPS.
-    let slow_changed = match a.slowed {
-        Some(old) => old != slow_fps,
-        None => slowed || bot.state.lock().before_slowed.is_some(),
-    };
+    let slow_changed =
+        slow_fps_changed(a.slowed, slow_fps, bot.state.lock().before_slowed.is_some());
     if slow_changed {
         if let Some(fps) = slow_fps {
             let before = if bot.state.lock().before_slowed.is_none() {

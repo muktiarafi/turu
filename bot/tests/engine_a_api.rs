@@ -605,3 +605,101 @@ fn qualities(game: &FakeGame) -> Vec<String> {
         .map(|a| arg(&a, 1))
         .collect()
 }
+
+#[test]
+fn options_skip_flash_calls_when_unchanged() {
+    let game = FakeGame::new();
+    game.set("stage.frameRate", "24");
+    let bot = new_bot(&game);
+
+    // First pass needs to run (UntargetLite + initial fields).
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+
+    // Steady-state second pass must make zero Flash calls (not even player::playing).
+    let calls_before = game.calls.lock().len();
+    options::apply(&bot).unwrap();
+    assert_eq!(game.calls.lock().len(), calls_before);
+
+    // Streamer Mode on: custom_name/custom_guild stay unapplied while masked, so steady-state
+    // must still settle to needs_apply == false even if custom_name/custom_guild change.
+    bot.options.write().streamer_mode = true;
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+    {
+        let mut o = bot.options.write();
+        o.custom_name = "Questwalker".into();
+        o.custom_guild = "Turu".into();
+    }
+    assert!(!options::needs_apply(&bot));
+    let calls_before = game.calls.lock().len();
+    options::apply(&bot).unwrap();
+    assert_eq!(game.calls.lock().len(), calls_before);
+
+    // Turning Streamer Mode off restores custom names and settles again.
+    bot.options.write().streamer_mode = false;
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+    assert!(
+        game.calls_to("setGameObject")
+            .iter()
+            .any(|a| arg(a, 0) == "world.myAvatar.pMC.pname.tg.text" && arg(a, 1) == "Turu")
+    );
+
+    // Headless Mode on: settles to needs_apply == false with zero Flash calls on repeat.
+    bot.options.write().headless_mode = true;
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+    let calls_before = game.calls.lock().len();
+    options::apply(&bot).unwrap();
+    assert_eq!(game.calls.lock().len(), calls_before);
+    bot.options.write().headless_mode = false;
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+
+    // Changing hidden_tab, set_fps, walk_speed, or restore_world wakes needs_apply.
+    bot.state.lock().hidden_tab = true;
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+
+    bot.state.lock().hidden_tab = false;
+    bot.options.write().set_fps = 60;
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+
+    bot.options.write().walk_speed = 12;
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+
+    bot.state.lock().options_applied.restore_world();
+    assert!(options::needs_apply(&bot));
+    options::apply(&bot).unwrap();
+    assert!(!options::needs_apply(&bot));
+
+    // Fresh login while not yet playing (!alive): early return must leave needs_apply == true so
+    // the next pass retries once playing.
+    let loading_game = FakeGame::new();
+    loading_game.set("world.myAvatar.dataLeaf.intState", "0");
+    let loading_bot = new_bot(&loading_game);
+    assert!(options::needs_apply(&loading_bot));
+    options::apply(&loading_bot).unwrap();
+    assert!(loading_game.calls_to("modEnable").is_empty());
+    assert!(options::needs_apply(&loading_bot));
+    loading_game.set("world.myAvatar.dataLeaf.intState", "1");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    options::apply(&loading_bot).unwrap();
+    assert!(!options::needs_apply(&loading_bot));
+
+    // Out-of-game steady state makes zero Flash calls.
+    bot.state.lock().reset_session();
+    let calls_before = game.calls.lock().len();
+    options::apply_out_of_game(&bot).unwrap();
+    assert_eq!(game.calls.lock().len(), calls_before);
+}
