@@ -230,7 +230,14 @@ public class Main extends MovieClip {
             loading = false;
             return;
         }
-        loader = host.load(GAME_URL + "gamefiles/" + vars.sFile + "?ver=" + Math.random());
+        // Deterministic URL so HttpCache can serve Game*.swf fresh from disk:
+        // HttpCache::Meta::is_fresh keys on matching query strings, and
+        // api/data/gameversion already returns the current sFile / sVersion.
+        var clientUrl:String = GAME_URL + "gamefiles/" + vars.sFile;
+        if (vars.sVersion != null && String(vars.sVersion) != "") {
+            clientUrl += (clientUrl.indexOf("?") >= 0 ? "&ver=" : "?ver=") + encodeURIComponent(String(vars.sVersion));
+        }
+        loader = host.load(clientUrl);
         loader.contentLoaderInfo.addEventListener(Event.INIT, onClientInit);
         loader.contentLoaderInfo.addEventListener(Event.COMPLETE, onClientLoaded);
         loader.contentLoaderInfo.addEventListener(IOErrorEvent.IO_ERROR, onClientFailed);

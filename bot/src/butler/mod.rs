@@ -562,6 +562,8 @@ fn broadcast(bot: &Bot) -> crate::BotResult<()> {
         ("pad", "world.strPad"),
         ("server", "objServerInfo.sName"),
         ("goto", "uoPref.bGoto"),
+        ("class", "world.myAvatar.objData.strClassName"),
+        ("targetHp", "world.myAvatar.target.dataLeaf.intHP"),
     ])?;
     let text = |key: &str| {
         read.get(key)
@@ -592,7 +594,7 @@ fn broadcast(bot: &Bot) -> crate::BotResult<()> {
         return Ok(());
     }
 
-    let raw_attacking = player::in_combat(bot)? || player::has_target(bot)?;
+    let raw_attacking = player::in_combat(bot)? || has_live_target(read.get("targetHp"));
     let server = server_name_from(bot, &text("server"));
     let off_goto = read.get("goto").and_then(Value::as_bool).map(|on| !on);
     let full_name = map::area_of_title(&text("title")).unwrap_or_else(|| text("map"));
@@ -609,9 +611,16 @@ fn broadcast(bot: &Bot) -> crate::BotResult<()> {
         b.class_checked
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
     };
-    // The class scans the inventory: every 2 s is enough for the roster.
     let class = if check_class {
-        inventory::current_class(bot).ok().flatten()
+        let from_obj = text("class");
+        let trimmed = from_obj.trim();
+        if !trimmed.is_empty() {
+            Some(trimmed.to_owned())
+        } else {
+            // Fallback when `strClassName` is absent (e.g. fake-game tests that only populate
+            // `world.myAvatar.items`): scan the inventory.
+            inventory::current_class(bot).ok().flatten()
+        }
     } else {
         None
     };
@@ -697,6 +706,19 @@ fn broadcast(bot: &Bot) -> crate::BotResult<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a JSON `world.myAvatar.target.dataLeaf.intHP` value represents a live target (`> 0`),
+/// matching `Combat.as`'s `target.dataLeaf.intHP > 0`.
+fn has_live_target(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v > 0.0),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v > 0.0),
+        _ => false,
+    }
 }
 
 /// Writes the file when the state changed or the heartbeat is due; whether the file now holds

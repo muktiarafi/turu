@@ -249,6 +249,8 @@ pub struct ReplayHost {
     options: ReplayOptions,
     /// Each read's (and noise's) recorded answers by [`key`]: the lines' indexes, in order.
     answers: HashMap<String, Vec<usize>>,
+    /// Each `getMany` path's recorded `(result_key, line_index)` pairs, in tape order.
+    many_paths: HashMap<String, Vec<(String, usize)>>,
     /// The script thread's sends, the lines' indexes.
     script_sends: Vec<usize>,
     /// Every other thread's sends.
@@ -324,6 +326,7 @@ impl ReplayHost {
             ));
         }
         let mut answers: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut many_paths: HashMap<String, Vec<(String, usize)>> = HashMap::new();
         let mut script_sends = Vec::new();
         let mut thread_sends: HashMap<String, Vec<usize>> = HashMap::new();
         let mut socket = false;
@@ -333,7 +336,21 @@ impl ReplayHost {
                 Line::Call {
                     thread, name, args, ..
                 } => match Self::kind_of(&options, name, args) {
-                    Kind::Read | Kind::Noise => answers.entry(key(name, args)).or_default().push(i),
+                    Kind::Read | Kind::Noise => {
+                        if name == "getMany"
+                            && let Some(Value::Object(paths)) = args.first()
+                        {
+                            for (field, path) in paths {
+                                if let Some(path) = path.as_str() {
+                                    many_paths
+                                        .entry(path.to_owned())
+                                        .or_default()
+                                        .push((field.clone(), i));
+                                }
+                            }
+                        }
+                        answers.entry(key(name, args)).or_default().push(i);
+                    }
                     Kind::Send => {
                         let thread = thread.as_deref().unwrap_or_default();
                         if options.unchecked_threads.iter().any(|t| t == thread) {
@@ -381,6 +398,7 @@ impl ReplayHost {
             tape,
             options,
             answers,
+            many_paths,
             script_sends,
             thread_sends,
             unchecked,
@@ -784,20 +802,135 @@ impl ReplayHost {
         Some(Value::Object(out).to_string())
     }
 
-    /// `path`'s value from the recorded read of it or of an object holding it. A field the object
-    /// doesn't have, or a holder that wasn't an object then, is `null`, as `getMany` answers.
+    /// `path`'s value from the recorded read of it or of an object holding it (via `getGameObject`
+    /// or `getMany`). A field the object doesn't have, or a holder that wasn't an object then, is
+    /// `null`, as `getMany` answers.
     fn derived_path(&self, path: &str, at: usize) -> Option<Value> {
         let parts: Vec<&str> = path.split('.').collect();
-        (1..=parts.len()).rev().find_map(|n| {
-            let holder = Value::from(parts[..n].join("."));
-            let lines = self.answers.get(&key("getGameObject", &[holder]))?;
-            let answer = answer_of(&self.tape.lines[latest(lines, at)]).ok()?;
-            let mut value = serde_json::from_str::<Value>(&answer).ok()?;
+        if let Some(value) = (1..=parts.len()).rev().find_map(|n| {
+            let holder = parts[..n].join(".");
+            let mut value = self.recorded_holder(&holder, at)?;
             for part in &parts[n..] {
                 value = value.get(part).cloned().unwrap_or(Value::Null);
             }
             Some(value)
-        })
+        }) {
+            return Some(value);
+        }
+        self.derived_compat_path(path, at)
+    }
+
+    /// The latest recorded value of `holder` at position `at`, from `getGameObject` or `getMany`.
+    fn recorded_holder(&self, holder: &str, at: usize) -> Option<Value> {
+        let from_obj = self
+            .answers
+            .get(&key("getGameObject", &[Value::from(holder)]))
+            .map(|lines| latest(lines, at));
+        let from_many = self.many_paths.get(holder).map(|entries| {
+            let before = entries.partition_point(|&(_, i)| i < at);
+            &entries[before.saturating_sub(1)]
+        });
+        let read_obj = |idx: usize| -> Option<Value> {
+            let answer = answer_of(&self.tape.lines[idx]).ok()?;
+            serde_json::from_str::<Value>(&answer).ok()
+        };
+        let read_many = |(field, idx): &(String, usize)| -> Option<Value> {
+            let answer = answer_of(&self.tape.lines[*idx]).ok()?;
+            let obj = serde_json::from_str::<Value>(&answer).ok()?;
+            Some(obj.get(field).cloned().unwrap_or(Value::Null))
+        };
+        match (from_obj, from_many) {
+            (Some(obj_idx), Some(many_entry)) => {
+                if closer_to(obj_idx, many_entry.1, at) {
+                    read_obj(obj_idx).or_else(|| read_many(many_entry))
+                } else {
+                    read_many(many_entry).or_else(|| read_obj(obj_idx))
+                }
+            }
+            (Some(obj_idx), None) => read_obj(obj_idx),
+            (None, Some(many_entry)) => read_many(many_entry),
+            (None, None) => None,
+        }
+    }
+
+    /// Compatibility fallbacks for paths folded into `getMany` after older tapes were recorded
+    /// (e.g. Butler's `targetHp` and `class`).
+    fn derived_compat_path(&self, path: &str, at: usize) -> Option<Value> {
+        if let Some(field) = path
+            .strip_prefix("world.myAvatar.target.dataLeaf.")
+            .or_else(|| path.strip_prefix("world.myAvatar.target.objData."))
+            .or_else(|| path.strip_prefix("world.myAvatar.target."))
+            && !field.contains('.')
+        {
+            let target_idx = self
+                .answers
+                .get(&key("getTargetMonster", &[]))
+                .map(|lines| latest(lines, at));
+            let snap_idx = self
+                .answers
+                .get(&key("snapshot", &[Value::Bool(true)]))
+                .map(|lines| latest(lines, at));
+            let from_target = |idx: usize| -> Option<Value> {
+                let answer = answer_of(&self.tape.lines[idx]).ok()?;
+                let val = serde_json::from_str::<Value>(&answer).ok()?;
+                Some(val.get(field).cloned().unwrap_or(Value::Null))
+            };
+            let from_snap = |idx: usize| -> Option<Value> {
+                let answer = answer_of(&self.tape.lines[idx]).ok()?;
+                let val = serde_json::from_str::<Value>(&answer).ok()?;
+                Some(
+                    val.get("target")
+                        .and_then(|t| t.get(field))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )
+            };
+            let resolved = match (target_idx, snap_idx) {
+                (Some(t), Some(s)) => {
+                    if closer_to(t, s, at) {
+                        from_target(t).or_else(|| from_snap(s))
+                    } else {
+                        from_snap(s).or_else(|| from_target(t))
+                    }
+                }
+                (Some(t), None) => from_target(t),
+                (None, Some(s)) => from_snap(s),
+                (None, None) => None,
+            };
+            if resolved.is_some() {
+                return resolved;
+            }
+            if path == "world.myAvatar.target.dataLeaf.intHP" && self.has_butler_many() {
+                return Some(Value::Null);
+            }
+        }
+        if path == "world.myAvatar.objData.strClassName" {
+            let class_filter = serde_json::json!({ "bEquip": true, "sType": "Class" });
+            if let Some(lines) = self.answers.get(&key(
+                "selectArrayObjectsWhere",
+                &[Value::from("world.myAvatar.items"), class_filter],
+            )) && let Ok(answer) = answer_of(&self.tape.lines[latest(lines, at)])
+                && let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&answer)
+            {
+                return Some(
+                    items
+                        .first()
+                        .and_then(|item| item.get("sName"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                );
+            }
+            if self.has_butler_many() {
+                return Some(Value::Null);
+            }
+        }
+        None
+    }
+
+    /// Whether the tape recorded Butler's `getMany` broadcast (e.g. an older 8-key tape).
+    fn has_butler_many(&self) -> bool {
+        self.many_paths.contains_key("world.strMapName")
+            && self.many_paths.contains_key("uoPref.bGoto")
     }
 
     /// The script's answer from its own reads in the current segment: between two of its sends
@@ -978,10 +1111,10 @@ fn key(name: &str, args: &[Value]) -> String {
     format!("{name}{}", Value::from(canonical(args)))
 }
 
-/// `args` with each argument that is JSON text (an item handed to `inventoryHasSpaceFor`)
-/// written again in one key order. The app is built with `serde_json`'s `preserve_order`
-/// (Ruffle's dependencies turn it on) and the engine's tests without, so the engine writes the
-/// same object with its keys in another order in each.
+/// `args` with each `Value::Object` argument and each argument that is JSON text (an item handed
+/// to `inventoryHasSpaceFor`) written again in one key order. The app is built with `serde_json`'s
+/// `preserve_order` (Ruffle's dependencies turn it on) and the engine's tests without, so the
+/// engine writes the same object with its keys in another order in each.
 fn canonical(args: &[Value]) -> Vec<Value> {
     args.iter()
         .map(|arg| match arg {
@@ -991,7 +1124,7 @@ fn canonical(args: &[Value]) -> Vec<Value> {
                     Err(_) => arg.clone(),
                 }
             }
-            other => other.clone(),
+            other => sorted(other),
         })
         .collect()
 }
@@ -1028,6 +1161,16 @@ fn line_t(line: &Line) -> u64 {
 fn latest(lines: &[usize], at: usize) -> usize {
     let before = lines.partition_point(|&i| i < at);
     lines[before.saturating_sub(1)]
+}
+
+/// Whether line `a` is preferred over line `b` at position `at` (same rule as [`latest`]).
+fn closer_to(a: usize, b: usize, at: usize) -> bool {
+    match (a < at, b < at) {
+        (true, true) => a >= b,
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => a <= b,
+    }
 }
 
 fn answer_of(line: &Line) -> Result<String, HostError> {
@@ -1221,6 +1364,84 @@ mod tests {
                 .unwrap()
                 .contains("a read the tape never answered")
         );
+    }
+
+    #[test]
+    fn an_expanded_butler_get_many_replays_on_an_older_eight_key_tape() {
+        let call = |n: u64, name: &str, args: Vec<Value>, answer: &str| Line::Call {
+            n,
+            t: n,
+            thread: Some("Butler".into()),
+            name: name.into(),
+            args,
+            answer: Some(answer.into()),
+            error: None,
+            run_ms: None,
+        };
+        let lines = vec![
+            call(
+                0,
+                "getMany",
+                vec![json!({
+                    "map": "world.strMapName",
+                    "loading": "world.mapLoadInProgress",
+                    "screen": "mcConnDetail.stage.frameRate",
+                    "title": "ui.mcInterface.areaList.title.t1.text",
+                    "cell": "world.strFrame",
+                    "pad": "world.strPad",
+                    "server": "objServerInfo.sName",
+                    "goto": "uoPref.bGoto",
+                })],
+                r#"{"map":"battleon","loading":false,"screen":null,"title":"Area: battleon-1","cell":"Enter","pad":"Spawn","server":"Twilly","goto":true}"#,
+            ),
+            call(1, "getTargetMonster", vec![], r#"{"intHP":450}"#),
+            call(
+                2,
+                "selectArrayObjectsWhere",
+                vec![
+                    json!("world.myAvatar.items"),
+                    json!({"bEquip": true, "sType": "Class"}),
+                ],
+                r#"[{"sName":"Void Highlord"}]"#,
+            ),
+        ];
+        let tape = Tape {
+            header: super::super::Header {
+                format: super::super::FORMAT,
+                turu: String::new(),
+                started_unix_ms: 0,
+                from_world: true,
+                options: Value::Null,
+                scrubbed: true,
+            },
+            end: Some(super::super::End {
+                t: lines.len() as u64,
+                lines: lines.len() as u64,
+                dropped: 0,
+                unanswered: Vec::new(),
+            }),
+            lines,
+            missing: Vec::new(),
+            truncated: false,
+        };
+        let host = ReplayHost::new(tape, ReplayOptions::default()).unwrap();
+        let ten_keys = json!({
+            "map": "world.strMapName",
+            "loading": "world.mapLoadInProgress",
+            "screen": "mcConnDetail.stage.frameRate",
+            "title": "ui.mcInterface.areaList.title.t1.text",
+            "cell": "world.strFrame",
+            "pad": "world.strPad",
+            "server": "objServerInfo.sName",
+            "goto": "uoPref.bGoto",
+            "class": "world.myAvatar.objData.strClassName",
+            "targetHp": "world.myAvatar.target.dataLeaf.intHP",
+        });
+        let raw = host.read("getMany", &[ten_keys]).unwrap();
+        let got: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(got["map"], json!("battleon"));
+        assert_eq!(got["class"], json!("Void Highlord"));
+        assert_eq!(got["targetHp"], json!(450));
     }
 
     #[test]

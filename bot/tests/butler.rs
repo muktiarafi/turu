@@ -106,6 +106,7 @@ fn sync_dir_lists_online_accounts_but_self() {
 struct FakeGame {
     values: Mutex<HashMap<String, String>>,
     calls: Mutex<Vec<(String, Vec<FlashArg>)>>,
+    raw_calls: Mutex<Vec<(String, String)>>,
     /// The other account's game, for goto and `world.uoTree`.
     other: Mutex<Option<(String, Arc<FakeGame>)>>,
     /// While set, reading the cell waits for `release` (a game call the UI thread must
@@ -120,6 +121,7 @@ impl FakeGame {
         let game = Self {
             values: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
+            raw_calls: Mutex::new(Vec::new()),
             other: Mutex::new(None),
             hold_cell: AtomicBool::new(false),
             cell_held: AtomicBool::new(false),
@@ -186,6 +188,22 @@ impl FakeGame {
             .collect()
     }
 
+    fn raw_calls_of(&self, name: &str) -> usize {
+        self.raw_calls
+            .lock()
+            .iter()
+            .filter(|(_, c)| c == name)
+            .count()
+    }
+
+    fn raw_calls_from(&self, thread: &str, name: &str) -> usize {
+        self.raw_calls
+            .lock()
+            .iter()
+            .filter(|(t, c)| t == thread && c == name)
+            .count()
+    }
+
     fn game_function_calls(&self, function: &str) -> Vec<Vec<FlashArg>> {
         self.calls_to("callGameFunction")
             .into_iter()
@@ -247,6 +265,10 @@ fn arg(args: &[FlashArg], i: usize) -> String {
 
 impl FlashHost for FakeGame {
     fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
+        self.raw_calls.lock().push((
+            std::thread::current().name().unwrap_or_default().to_owned(),
+            name.to_owned(),
+        ));
         if let Some(answer) =
             turu_bot::testing::batched(name, &args, |n, a| self.call(n, a).unwrap_or_default())
         {
@@ -1217,4 +1239,62 @@ fn a_butler_registers_its_masters_quests_while_following() {
     tag.quests.unregister_all();
     lead.quests.unregister_all();
     tag.butler.set_settings(defaults).unwrap();
+}
+
+#[test]
+fn broadcast_reads_class_and_target_from_get_many_without_extra_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = FakeGame::new("Questwalker", "battleon", "3", "Enter");
+    game.set("world.myAvatar.objData.strClassName", r#""Void Highlord""#);
+    game.set("world.myAvatar.target.dataLeaf.intHP", "500");
+    let bot = client_in(dir.path(), &game);
+
+    until(
+        "the broadcast with class and target",
+        Duration::from_secs(5),
+        || {
+            bot.butler
+                .dir
+                .read_user("Questwalker")
+                .is_some_and(|d| d.class_name == "Void Highlord" && d.attacking)
+        },
+    );
+    assert_eq!(
+        game.raw_calls_from("Butler Broadcast", "selectArrayObjectsWhere"),
+        0,
+        "class comes from getMany's strClassName"
+    );
+    assert_eq!(
+        game.raw_calls_from("Butler Broadcast", "getTargetMonster"),
+        0,
+        "target comes from getMany's targetHp"
+    );
+
+    // Fallback: when strClassName is absent, Butler falls back to scanning inventory items.
+    let fallback_game = FakeGame::new("Alt1", "battleon", "3", "Enter");
+    fallback_game.set(
+        "world.myAvatar.items",
+        r#"[{"ItemID":1,"sName":"ArchPaladin","sType":"Class","bEquip":1}]"#,
+    );
+    let fallback_bot = client_in(dir.path(), &fallback_game);
+    until(
+        "the fallback class broadcast",
+        Duration::from_secs(5),
+        || {
+            fallback_bot
+                .butler
+                .dir
+                .read_user("Alt1")
+                .is_some_and(|d| d.class_name == "ArchPaladin" && !d.attacking)
+        },
+    );
+    assert!(
+        fallback_game.raw_calls_from("Butler Broadcast", "selectArrayObjectsWhere") >= 1,
+        "fallback scans inventory when strClassName is empty"
+    );
+    assert_eq!(
+        fallback_game.raw_calls_of("getTargetMonster"),
+        0,
+        "target still comes from getMany's targetHp"
+    );
 }

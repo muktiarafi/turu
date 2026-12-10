@@ -128,30 +128,90 @@ pub(crate) fn swallow<T>(result: BotResult<T>) -> BotResult<()> {
     }
 }
 
+/// `world.lock.<action>` entry (VibeSkua `IsActionAvailable` / `ForActionCooldown`).
+#[derive(serde::Deserialize)]
+struct ActionLock {
+    #[serde(default, deserialize_with = "crate::models::lenient_i64")]
+    ts: i64,
+    #[serde(default, deserialize_with = "crate::models::lenient_i64")]
+    cd: i64,
+}
+
+/// Current Unix epoch time in milliseconds, honouring the bot's virtual clock in tests.
+fn now_unix_ms(bot: &Bot) -> i64 {
+    if bot.control.is_virtual() {
+        bot.control.unix_ms() as i64
+    } else {
+        chrono::Utc::now().timestamp_millis()
+    }
+}
+
+/// Reads `world.lock.<action>` when the player is playing; `None` when not playing or absent.
+fn read_action_lock(bot: &Bot, action: &str) -> BotResult<Option<ActionLock>> {
+    if !player::playing(bot)? {
+        return Ok(None);
+    }
+    bot.flash
+        .get_opt::<ActionLock>(&format!("world.lock.{action}"))
+}
+
 /// `world.lock.<action>` allows the action now: `now - ts >= cd` (VibeSkua `IsActionAvailable`).
 pub fn is_action_available(bot: &Bot, action: &str) -> BotResult<bool> {
-    if !player::playing(bot)? {
-        return Ok(false);
-    }
-    #[derive(serde::Deserialize)]
-    struct Lock {
-        #[serde(default, deserialize_with = "crate::models::lenient_i64")]
-        ts: i64,
-        #[serde(default, deserialize_with = "crate::models::lenient_i64")]
-        cd: i64,
-    }
-    let Some(lock) = bot.flash.get_opt::<Lock>(&format!("world.lock.{action}"))? else {
+    let Some(lock) = read_action_lock(bot, action)? else {
         return Ok(false);
     };
-    let now = chrono::Utc::now().timestamp_millis();
-    Ok(now - lock.ts >= lock.cd)
+    let now = now_unix_ms(bot);
+    Ok(lock.cd <= 0 || now.saturating_sub(lock.ts) >= lock.cd)
 }
 
 /// VibeSkua `ForActionCooldown(action, 40)`. Lock names: `loadShop`, `equipItem`, `buyItem`,
 /// `sellItem`, `getMapItem`, `tryQuestComplete`, `acceptQuest`, `rest`, `tfer`, ...
+///
+/// Sleeps for the remaining cooldown (`ts + cd - now`) instead of polling every 100 ms, then
+/// re-reads `world.lock.<action>` at wake to confirm (e.g. if the game reset `ts`).
 pub fn for_action_cooldown(bot: &Bot, action: &str, timeout: i64) -> BotResult<bool> {
     timed(bot, "forActionCooldown", || {
-        until(bot, || is_action_available(bot, action), timeout)
+        let budget_ms = (timeout > 0).then(|| (timeout as u64).saturating_mul(WAIT_SLEEP));
+        let mut slept_ms: u64 = 0;
+        loop {
+            bot.control.check()?;
+            let lock = match read_action_lock(bot, action) {
+                Ok(lock) => lock,
+                Err(BotError::Stopped) => return Err(BotError::Stopped),
+                Err(e) => {
+                    tracing::trace!("wait forActionCooldown read failed: {e}");
+                    None
+                }
+            };
+            if bot.should_exit() {
+                return Ok(true);
+            }
+            let remaining_ms = if let Some(lock) = lock {
+                let now_ms = now_unix_ms(bot);
+                if lock.cd <= 0 || now_ms.saturating_sub(lock.ts) >= lock.cd {
+                    return Ok(true);
+                }
+                let rem = lock.ts.saturating_add(lock.cd).saturating_sub(now_ms);
+                if rem <= 0 {
+                    return Ok(true);
+                }
+                Some(rem as u64)
+            } else {
+                None
+            };
+            let sleep_ms = match budget_ms {
+                Some(budget) => {
+                    if slept_ms >= budget {
+                        return Ok(false);
+                    }
+                    let budget_left = budget - slept_ms;
+                    remaining_ms.unwrap_or(WAIT_SLEEP).min(budget_left).max(1)
+                }
+                None => remaining_ms.unwrap_or(WAIT_SLEEP).max(1),
+            };
+            bot.sleep(sleep_ms)?;
+            slept_ms = slept_ms.saturating_add(sleep_ms);
+        }
     })
 }
 

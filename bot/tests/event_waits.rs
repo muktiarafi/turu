@@ -4,7 +4,7 @@
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use turu_bot::api::wait;
@@ -15,11 +15,30 @@ use turu_bot::{Bot, FlashArg, FlashHost, HostError};
 #[derive(Default)]
 struct FakeGame {
     values: Mutex<HashMap<String, String>>,
+    scripted: Mutex<HashMap<String, VecDeque<String>>>,
+    reads: Mutex<Vec<String>>,
+    delays: Mutex<HashMap<String, Duration>>,
 }
 
 impl FakeGame {
     fn set(&self, path: &str, value: &str) {
         self.values.lock().insert(path.into(), value.into());
+    }
+
+    fn set_delay(&self, path: &str, delay: Duration) {
+        self.delays.lock().insert(path.into(), delay);
+    }
+
+    fn queue(&self, path: &str, values: &[String]) {
+        self.scripted
+            .lock()
+            .entry(path.into())
+            .or_default()
+            .extend(values.iter().cloned());
+    }
+
+    fn reads_of(&self, path: &str) -> usize {
+        self.reads.lock().iter().filter(|p| *p == path).count()
     }
 }
 
@@ -34,7 +53,23 @@ impl FlashHost for FakeGame {
             Some(FlashArg::String(s)) => s.clone(),
             _ => String::new(),
         };
-        let get = |path: &str| self.values.lock().get(path).cloned();
+        if name == "getGameObject" {
+            self.reads.lock().push(path.clone());
+            if let Some(delay) = self.delays.lock().get(&path).copied() {
+                std::thread::sleep(delay);
+            }
+        }
+        let get = |path: &str| {
+            if let Some(next) = self
+                .scripted
+                .lock()
+                .get_mut(path)
+                .and_then(VecDeque::pop_front)
+            {
+                return Some(next);
+            }
+            self.values.lock().get(path).cloned()
+        };
         Ok(match name {
             "isLoggedIn" => "true".into(),
             "isNull" => "false".into(),
@@ -211,4 +246,135 @@ fn the_perf_log_says_how_waits_went() {
         report.contains("forItemBuy 1x") && report.contains("(1 timed out)"),
         "{report}"
     );
+}
+
+#[test]
+fn for_action_cooldown_returns_immediately_when_already_expired() {
+    let (bot, game) = bot();
+    bot.control.set_virtual();
+    let _participant = bot.control.participate();
+    let now = bot.control.unix_ms() as i64;
+    game.set(
+        "world.lock.rest",
+        &json!({ "ts": now - 1000, "cd": 800 }).to_string(),
+    );
+
+    let started = bot.control.now();
+    assert!(wait::for_action_cooldown(&bot, "rest", 40).unwrap());
+    assert_eq!(game.reads_of("world.lock.rest"), 1);
+    assert!(bot.control.now().since(started) < Duration::from_millis(50));
+}
+
+#[test]
+fn for_action_cooldown_sleeps_remaining_duration_in_two_reads() {
+    let (bot, game) = bot();
+    bot.control.set_virtual();
+    let _participant = bot.control.participate();
+    let now = bot.control.unix_ms() as i64;
+    game.set(
+        "world.lock.rest",
+        &json!({ "ts": now - 450, "cd": 800 }).to_string(),
+    );
+
+    let started = bot.control.now();
+    assert!(wait::for_action_cooldown(&bot, "rest", 40).unwrap());
+    let elapsed = bot.control.now().since(started);
+    assert_eq!(
+        game.reads_of("world.lock.rest"),
+        2,
+        "computed sleep checks once before sleeping and once at wake"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(345) && elapsed < Duration::from_millis(400),
+        "elapsed {elapsed:?}"
+    );
+}
+
+#[test]
+fn for_action_cooldown_handles_mid_wait_reset_and_timeout() {
+    // Mid-wait reset: game pushes `ts` forward before wake; wait re-reads and finishes cleanly.
+    {
+        let (bot, game) = bot();
+        bot.control.set_virtual();
+        let _participant = bot.control.participate();
+        let now = bot.control.unix_ms() as i64;
+        let reset_lock = json!({ "ts": now + 200, "cd": 500 }).to_string();
+        game.queue(
+            "world.lock.equipItem",
+            &[
+                json!({ "ts": now - 500, "cd": 800 }).to_string(),
+                reset_lock.clone(),
+            ],
+        );
+        game.set("world.lock.equipItem", &reset_lock);
+
+        let started = bot.control.now();
+        assert!(wait::for_action_cooldown(&bot, "equipItem", 40).unwrap());
+        let elapsed = bot.control.now().since(started);
+        assert_eq!(game.reads_of("world.lock.equipItem"), 3);
+        assert!(
+            elapsed >= Duration::from_millis(695) && elapsed < Duration::from_millis(750),
+            "elapsed {elapsed:?}"
+        );
+    }
+
+    // Timeout: cooldown exceeds budget -> waits out timeout * 100 ms and returns Ok(false).
+    {
+        let (bot, game) = bot();
+        bot.control.set_virtual();
+        let _participant = bot.control.participate();
+        let now = bot.control.unix_ms() as i64;
+        game.set(
+            "world.lock.tfer",
+            &json!({ "ts": now, "cd": 5000 }).to_string(),
+        );
+
+        let started = bot.control.now();
+        assert!(!wait::for_action_cooldown(&bot, "tfer", 5).unwrap());
+        let elapsed = bot.control.now().since(started);
+        assert_eq!(game.reads_of("world.lock.tfer"), 2);
+        assert!(
+            elapsed >= Duration::from_millis(500) && elapsed < Duration::from_millis(550),
+            "elapsed {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+fn stop_interrupts_for_action_cooldown_immediately() {
+    let (bot, game) = bot();
+    let now = chrono::Utc::now().timestamp_millis();
+    game.set(
+        "world.lock.rest",
+        &json!({ "ts": now, "cd": 10_000 }).to_string(),
+    );
+    let stopper = bot.control.clone();
+    let stop = later(Duration::from_millis(80), move || stopper.request_stop());
+    mark_script_thread(true);
+    let started = Instant::now();
+    let result = wait::for_action_cooldown(&bot, "rest", 40);
+    mark_script_thread(false);
+    stop.join().unwrap();
+    assert!(
+        matches!(result, Err(turu_bot::BotError::Stopped)),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn for_action_cooldown_does_not_charge_flash_read_latency_against_timeout() {
+    let (bot, game) = bot();
+    // Single Flash read (115 ms) exceeds timeout * 100 ms (100 ms sleep budget): after the read,
+    // remaining cooldown is ~70 ms <= 100 ms, so the wait still sleeps ~70 ms and succeeds
+    // instead of failing after zero sleeps as a wall-clock deadline would.
+    game.set_delay("world.lock.loadShop", Duration::from_millis(115));
+    let now = chrono::Utc::now().timestamp_millis();
+    game.set(
+        "world.lock.loadShop",
+        &json!({ "ts": now, "cd": 185 }).to_string(),
+    );
+
+    assert!(wait::for_action_cooldown(&bot, "loadShop", 1).unwrap());
+    assert!(game.reads_of("world.lock.loadShop") >= 2);
 }
