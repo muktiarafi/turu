@@ -27,6 +27,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum ProtocolError {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("HTTP {status}: {body}")]
+    HttpStatus { status: u16, body: String },
     #[error("invalid JSON response: {0}")]
     Json(#[from] serde_json::Error),
     #[error("I/O error: {0}")]

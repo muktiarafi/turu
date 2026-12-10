@@ -13,6 +13,7 @@
 //! completes call [`MapMetaLoader::wait_for`] **outside any `WorldState` lock** with a bounded
 //! timeout shorter than `HostError::Timeout`.
 
+use crate::ProtocolError;
 use crate::world::WorldState;
 use parking_lot::{Condvar, Mutex, RwLock};
 use serde::Deserialize;
@@ -166,12 +167,12 @@ impl MapMeta {
         map_name: impl Into<String>,
         swf_bytes: &[u8],
         hooks_table: &MapHookTable,
-    ) -> Result<(Self, Option<Vec<u8>>), String> {
+    ) -> Result<(Self, Option<Vec<u8>>), ProtocolError> {
         let file_name = file_name.into();
         let map_name = map_name.into().to_ascii_lowercase();
         let uncompressed = turu_frontend::map_pads::uncompressed_swf(swf_bytes);
         let scan_bytes = uncompressed.as_deref().unwrap_or(swf_bytes);
-        let cells = turu_frontend::map_pads::scan(scan_bytes)?;
+        let cells = turu_frontend::map_pads::scan(scan_bytes).map_err(ProtocolError::Invalid)?;
         let items = turu_frontend::map_items::scan(scan_bytes).unwrap_or_default();
         let mut mtcid_targets = scan_mtcid_targets(scan_bytes);
         // Layer 2 overrides/extends Layer 1 static scan.
@@ -341,7 +342,7 @@ impl MapMetaLoader {
         let url = format!("{}/{clean_file}", self.maps_base_url.trim_end_matches('/'));
         let loader = Arc::clone(self);
         rt.spawn_blocking(move || {
-            let fetched = (loader.fetcher)(&url);
+            let fetched = (loader.fetcher)(&url).map_err(ProtocolError::Invalid);
             let result = fetched.and_then(|bytes| {
                 MapMeta::from_swf(
                     clean_file.clone(),
@@ -378,7 +379,7 @@ impl MapMetaLoader {
                         MapLoadState::Failed {
                             generation,
                             file_name: clean_file,
-                            error,
+                            error: error.to_string(),
                         },
                     );
                 }

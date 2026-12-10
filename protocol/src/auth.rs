@@ -116,8 +116,12 @@ pub async fn login(
             snippet(&body)
         )));
     }
-    let root: Value = serde_json::from_str(&body)
-        .map_err(|_| ProtocolError::LoginFailed(format!("HTTP {status}: {}", snippet(&body))))?;
+    let root: Value = serde_json::from_str(&body).map_err(|e| {
+        ProtocolError::LoginFailed(format!(
+            "HTTP {status}: invalid JSON ({e}): {}",
+            snippet(&body)
+        ))
+    })?;
     let login_obj = root.get("login").unwrap_or(&root);
     let success = value_as_i64(login_obj.get("bSuccess")).unwrap_or(0) == 1;
     if !success {
@@ -180,17 +184,12 @@ pub async fn fetch_bank(
     let status = resp.status();
     let body = resp.text().await?;
     if !status.is_success() {
-        return Err(ProtocolError::Invalid(format!(
-            "HTTP {status} fetching bank: {}",
-            snippet(&body)
-        )));
+        return Err(ProtocolError::HttpStatus {
+            status: status.as_u16(),
+            body: snippet(&body),
+        });
     }
-    let parsed: Value = serde_json::from_str(&body).map_err(|e| {
-        ProtocolError::Invalid(format!(
-            "invalid JSON from api/char/bank: {e} ({})",
-            snippet(&body)
-        ))
-    })?;
+    let parsed: Value = serde_json::from_str(&body)?;
     if let Some(arr) = parsed.as_array() {
         Ok(arr.clone())
     } else if let Some(arr) = parsed.get("items").and_then(Value::as_array) {
@@ -214,10 +213,10 @@ pub async fn fetch_servers(
     let status = resp.status();
     let body = resp.text().await?;
     if !status.is_success() {
-        return Err(ProtocolError::Invalid(format!(
-            "server list HTTP {status}: {}",
-            snippet(&body)
-        )));
+        return Err(ProtocolError::HttpStatus {
+            status: status.as_u16(),
+            body: snippet(&body),
+        });
     }
     let val: Value = serde_json::from_str(&body)?;
     Ok(parse_server_list(Some(&val)))
@@ -234,10 +233,10 @@ pub async fn fetch_gameversion(
     let status = resp.status();
     let body = resp.text().await?;
     if !status.is_success() {
-        return Err(ProtocolError::Invalid(format!(
-            "gameversion HTTP {status}: {}",
-            snippet(&body)
-        )));
+        return Err(ProtocolError::HttpStatus {
+            status: status.as_u16(),
+            body: snippet(&body),
+        });
     }
     let val: Value = serde_json::from_str(&body)?;
     let s_file = val
@@ -325,7 +324,10 @@ async fn download_bounded(
         .await?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(ProtocolError::Invalid(format!("HTTP {status}")));
+        return Err(ProtocolError::HttpStatus {
+            status: status.as_u16(),
+            body: String::new(),
+        });
     }
     if let Some(len) = resp.content_length()
         && len > max_bytes as u64
