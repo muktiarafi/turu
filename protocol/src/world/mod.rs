@@ -2112,8 +2112,11 @@ impl WorldState {
             "f" => {
                 // Friendly skills hit up to `tgtMax` alive players in the same cell, preferring
                 // any explicitly targeted friendly player (if alive & in cell) and self.
-                let max_targets = if tgt_max > 0 { tgt_max as usize } else { 6 };
-                let mut uids = Vec::with_capacity(max_targets);
+                let max_targets = usize::try_from(tgt_max)
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .unwrap_or(6);
+                let mut uids = Vec::with_capacity(max_targets.min(self.uo_tree.len() + 1));
                 if let Some(tp) = self.target_player_uid
                     && tp > 0
                 {
@@ -2152,7 +2155,10 @@ impl WorldState {
                     .join(",")
             }
             _ => {
-                let max_targets = tgt_max.max(1) as usize;
+                let max_targets = usize::try_from(tgt_max)
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .unwrap_or(1);
                 if let Some(mid) = self.target_mon_map_id {
                     let mut mids = vec![mid];
                     if max_targets > 1 {
@@ -2739,5 +2745,56 @@ mod tests {
         );
         w.on_packet(&remove, 21_500);
         assert!(w.can_use_skill(1, 21_500));
+    }
+
+    #[test]
+    fn rejects_nan_haste_huge_aura_dur_and_unbounded_tgt_max() {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 42;
+        w.uo_tree.insert(
+            "questwalker".into(),
+            json!({ "entID": 42, "strUsername": "Questwalker", "strFrame": "Enter", "intState": 1 }),
+        );
+        // Non-finite `$tha` string must not poison haste_multiplier.
+        let stu = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": { "r": -1, "o": { "cmd": "stu", "sta": { "$tha": "NaN" } } }
+            })
+            .to_string(),
+        );
+        w.on_packet(&stu, 1_000);
+        assert!(w.haste_multiplier().is_finite());
+
+        // Huge aura duration must saturate rather than overflow/wrap negative.
+        let huge_aura = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura+",
+                            "tInf": "p:42",
+                            "auras": [{ "nam": "Stasis", "dur": 1e30, "cat": "stone" }]
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&huge_aura, 10_000);
+        assert!(w.has_any_active_aura("Self", "Stasis", 20_000));
+        assert!(w.is_player_stunned(20_000));
+
+        // Huge `tgtMax` must not panic with Vec capacity overflow.
+        w.player_auras.clear();
+        w.active_skills = vec![json!({
+            "ref": "a1", "tgt": "f", "tgtMax": 999_999_999_999i64, "cd": 0, "ts": i64::MIN, "isOK": true
+        })];
+        assert!(w.use_skill(0, 30_000).is_some());
+        assert!(!w.aura_snapshots("Self", -1_000).is_empty());
     }
 }

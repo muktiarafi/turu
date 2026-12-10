@@ -285,10 +285,10 @@ pub fn stack_after_grant(held: i64, grant: i64, now: Option<i64>, cap: i64) -> i
 
 /// Base-36 quest progress slot value from `myAvatar.objData.strQuests` (`World.getQuestValue`).
 pub fn quest_value(str_quests: &str, slot: i64) -> i64 {
-    if slot < 0 {
+    let Ok(idx) = usize::try_from(slot) else {
         return 0;
-    }
-    let Some(ch) = str_quests.as_bytes().get(slot as usize) else {
+    };
+    let Some(ch) = str_quests.as_bytes().get(idx) else {
         return 0;
     };
     match ch {
@@ -384,5 +384,13 @@ mod tests {
         assert_eq!(rank_from_points(0), 1);
         assert_eq!(rank_from_points(900), 2);
         assert_eq!(rank_from_points(302_500), 10);
+    }
+
+    #[test]
+    fn saturating_quantities_and_space_checks_handle_extremes() {
+        assert_eq!(stack_after_grant(i64::MAX, 5, None, 0), i64::MAX);
+        assert_eq!(quest_value("90azZ", -1), 0);
+        assert_eq!(quest_value("90azZ", 1i64 << 32), 0);
+        assert_eq!(quest_value("90azZ", i64::MAX), 0);
     }
 }
