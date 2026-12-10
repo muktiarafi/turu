@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Wake events emitted when `WorldState` transitions (mirrors `host/as3/turu/host/Events.as`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorldEvent {
     MapLoaded,
     CellChanged,
@@ -26,7 +26,7 @@ pub struct ActionLock {
 }
 
 /// An AQW 5.0 HUD aura entry (`leaf.hudAuras[name]`), used by `GetAuraSnapshots` / `getAuraStacks`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HudAura {
     pub name: String,
     pub stacks: i64,

@@ -74,6 +74,7 @@ pub struct ManualClock {
 }
 
 impl ManualClock {
+    #[must_use]
     pub fn new(start_ms: i64) -> Self {
         Self {
             now_ms: AtomicI64::new(start_ms),

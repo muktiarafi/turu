@@ -11,7 +11,7 @@ pub const MISC_TYPES: &[&str] = &["Item", "Note", "Quest Item", "Resource"];
 const HOUSE_TYPES: &[&str] = &["House", "Wall Item", "Floor Item", "Guild"];
 
 /// The four AQW 5.0 inventory pools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pool {
     Class,
     Misc,
@@ -146,7 +146,7 @@ pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
 }
 
 /// Bag, misc, and house slot capacities for [`has_space_for`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SlotCaps {
     pub bag: i64,
     pub misc: i64,
