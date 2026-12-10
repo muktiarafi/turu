@@ -1,5 +1,5 @@
 //! [`ProtocolHost`]: implements [`turu_bot::host::FlashHost`] over [`WorldState`] and a
-//! [`PacketSink`] (live SmartFoxServer [`Session`] or a test/tape sink).
+//! [`PacketSink`] (live SmartFoxServer [`crate::socket::Session`] or a test/tape sink).
 
 use crate::swf_meta::DEFAULT_MAP_WAIT_TIMEOUT;
 use crate::wire::{self, Packet};

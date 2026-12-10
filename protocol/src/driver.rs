@@ -63,7 +63,7 @@ impl Default for LiveConfig {
     }
 }
 
-/// Outer owner of the dedicated Tokio runtime and [`LiveDriverInner`].
+/// Outer owner of the dedicated Tokio runtime and `LiveDriverInner`.
 ///
 /// Spawned tasks only ever capture `Arc<LiveDriverInner>` (never `Arc<LiveDriver>`), preventing
 /// strong reference cycles and ensuring `tokio::runtime::Runtime` is never dropped from inside one
