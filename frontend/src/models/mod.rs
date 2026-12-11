@@ -354,7 +354,7 @@ pub fn register() {
     view(|bot| scripts::view(bot));
     acts(|bot, act| scripts::act(bot, act).and_then(|()| done()));
     view(|bot| logs::view(bot));
-    acts(|bot, act| logs::act(bot, act).and_then(|()| done()));
+    acts(|bot, act| logs::act(bot, act));
     view(|_| crashes::view());
     acts(|_, act| crashes::act(act));
     view(notifications::view);

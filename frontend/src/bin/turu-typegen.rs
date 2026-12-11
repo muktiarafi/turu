@@ -38,7 +38,7 @@ use turu_frontend::models::{
     junk::{JunkAct, JunkView},
     loader::{LoaderAct, LoaderView},
     loadouts::{LoadoutsAct, LoadoutsView},
-    logs::{LogsAct, LogsView},
+    logs::{DiagnosticReport, LogsAct, LogsView},
     notifications::{NotificationsAct, NotificationsView},
     notify_drop::{NotifyDropAct, NotifyDropView},
     packets::{InterceptorAct, InterceptorView, PacketLoggerAct, PacketLoggerView, SpammerAct, SpammerView},
@@ -240,6 +240,7 @@ fn main() -> Result<()> {
     .add::<ClientLog>()?
     .add::<CopiedText>()?
     .add::<CrashText>()?
+    .add::<DiagnosticReport>()?
     .add::<StatsCsv>()?
     .add::<LaunchScript>()?
     .add::<KeyMoved>()?

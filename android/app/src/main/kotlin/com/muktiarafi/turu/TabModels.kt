@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.AutoView
 import com.muktiarafi.turu.models.BankView
+import com.muktiarafi.turu.models.DiagnosticReport
 import com.muktiarafi.turu.models.JumpView
 import com.muktiarafi.turu.models.LogsAct
 import com.muktiarafi.turu.models.ModelApi
@@ -121,6 +122,14 @@ class TabModels {
 
     fun clearLog(kind: String) {
         act(Api.logs, LogsAct.clear(kind)) { if (it == null) log(kind)?.clear() }
+    }
+
+    /** Builds a redacted diagnostic bundle for the active tab (`LogsAct.diagnostics`). */
+    fun diagnostics(onReport: (DiagnosticReport) -> Unit, onError: (String) -> Unit) {
+        val client = client ?: return onError("This tab is still starting up")
+        client.act(Api.logs, LogsAct.diagnostics, DiagnosticReport.serializer(), onReport) { error ->
+            if (error != null) onError(error)
+        }
     }
 
     companion object {

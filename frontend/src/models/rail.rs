@@ -4,7 +4,24 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use turu_bot::Bot;
+
+/// Longest unacknowledged background freeze (seconds) detected for this slot process (0 = none).
+static BACKGROUND_FREEZE_SECS: AtomicU64 = AtomicU64::new(0);
+
+/// Records a background freeze of `secs` seconds so the native shell can prompt the user to set
+/// battery usage to Unrestricted. Keeps the largest unacknowledged duration until dismissed.
+pub fn note_background_freeze(secs: u64) {
+    if secs > 0 {
+        BACKGROUND_FREEZE_SECS.fetch_max(secs, Ordering::Relaxed);
+    }
+}
+
+/// Clears the unacknowledged background freeze notice.
+pub fn dismiss_background_freeze() {
+    BACKGROUND_FREEZE_SECS.store(0, Ordering::Relaxed);
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
@@ -16,6 +33,8 @@ pub struct RailView {
     pub recent: Vec<QuickScript>,
     /// The menus (VibeSkua's, in its order), for a shell's More: what this platform offers.
     pub menus: Vec<MenuView>,
+    /// Unacknowledged Android background freeze duration in seconds, if any.
+    pub background_freeze_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,11 +106,13 @@ pub fn view(bot: &Arc<Bot>) -> RailView {
     let lists = turu_bot::quick_scripts::get(&bot.paths.quick_scripts_file());
     // Only what's still on disk.
     let here = |path: &&std::path::PathBuf| path.is_file();
+    let freeze = BACKGROUND_FREEZE_SECS.load(Ordering::Relaxed);
     RailView {
         menus: menus(bot),
         update,
         favourites: lists.favorites.iter().filter(here).map(|p| quick(p)).collect(),
         recent: lists.recent_only().filter(here).map(|p| quick(p)).collect(),
+        background_freeze_secs: (freeze > 0).then_some(freeze),
     }
 }
 
@@ -210,10 +231,16 @@ pub fn menus(bot: &Bot) -> Vec<MenuView> {
 pub enum RailAct {
     /// Loads and starts the quick script at `path`.
     StartQuick { path: String },
+    /// Acknowledges the background-freeze notice.
+    DismissFreeze,
 }
 
 pub fn act(bot: &Arc<Bot>, act: RailAct) -> Result<(), String> {
     match act {
         RailAct::StartQuick { path } => start_quick(bot, &path),
+        RailAct::DismissFreeze => {
+            dismiss_background_freeze();
+            Ok(())
+        }
     }
 }

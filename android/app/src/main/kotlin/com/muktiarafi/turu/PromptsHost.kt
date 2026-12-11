@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,6 +35,7 @@ import com.muktiarafi.turu.models.PromptAnswer
 import com.muktiarafi.turu.models.PromptView
 import com.muktiarafi.turu.models.PromptsAct
 import com.muktiarafi.turu.models.PromptsView
+import com.muktiarafi.turu.models.RailAct
 import kotlinx.serialization.json.Json
 
 /**
@@ -107,12 +109,36 @@ fun openLink(context: Context, url: String) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PromptsHost(state: ShellState, panel: PromptsPanel, window: (String) -> Unit, open: (String) -> Unit, report: (String) -> Unit) {
+fun PromptsHost(
+    state: ShellState,
+    panel: PromptsPanel,
+    models: TabModels,
+    window: (String) -> Unit,
+    open: (String) -> Unit,
+    report: (String) -> Unit,
+) {
     LaunchedEffect(state.tabs.active?.id, state.tabs.active?.api) { panel.follow(state.tabs.active) }
+    var dismissedFreeze by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     val p = panel.prompt
-    // The tab's own prompts first (a script may be waiting on one), then the cooling notice.
+    // The tab's own prompts first (a script may be waiting on one), then the cooling and freeze notices.
     if (p == null) {
-        state.coolingNotice?.let { CoolingNotice(state, it, open) }
+        state.coolingNotice?.let {
+            CoolingNotice(state, it, open)
+            return
+        }
+        val tabId = state.tabs.active?.id ?: 0
+        models.rail?.backgroundFreezeSecs?.toLong()?.let { secs ->
+            val key = tabId to secs
+            if (dismissedFreeze != key) {
+                FreezeNotice(
+                    secs = secs,
+                    onDismiss = {
+                        dismissedFreeze = key
+                        models.act(Api.rail, RailAct.dismiss_freeze)
+                    },
+                )
+            }
+        }
         return
     }
     val script = p.id.startsWith("box:")
@@ -182,6 +208,46 @@ private fun CoolingNotice(state: ShellState, notice: CoolingNoticeView, open: (S
         confirmButton = {
             TextButton(onClick = { state.coolingNotice = null }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("OK", color = Turu.Accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        containerColor = Turu.Card,
+        titleContentColor = Turu.Text,
+    )
+}
+
+/**
+ * Shown when Android/OEM battery restrictions froze an active slot process in the background
+ * (`slots.rs` / `models::rail::note_background_freeze`): lets the user jump straight to Battery
+ * settings to set Turu to Unrestricted.
+ */
+@Composable
+private fun FreezeNotice(secs: Long, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Turu was paused in the background") },
+        text = {
+            Text(
+                "Android paused this tab for ${Diagnostics.formatFreezeDuration(secs)} while it was active. " +
+                    "Set Turu's battery usage to Unrestricted (and allow background activity) to prevent disconnects.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Turu.Text,
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Dismiss", color = Turu.Text)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    Diagnostics.openBatterySettings(context)
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Battery settings", color = Turu.Accent, fontWeight = FontWeight.SemiBold)
             }
         },
         containerColor = Turu.Card,

@@ -1,6 +1,7 @@
 package com.muktiarafi.turu
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -65,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -396,6 +398,49 @@ fun JumpPage(state: ShellState, models: TabModels) {
 fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: () -> Unit) {
     val kind = state.logsKind
     val reports = crashCount(state, crashes)
+    val context = LocalContext.current
+    var exporting by remember { mutableStateOf(false) }
+    var exportGen by remember { mutableStateOf(0) }
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    LaunchedEffect(state.tabs.active?.id, state.tabs.active?.api) {
+        exportGen++
+        exporting = false
+    }
+    DisposableEffect(Unit) {
+        onDispose { exportGen++ }
+    }
+    val export = { share: Boolean ->
+        if (!exporting) {
+            exporting = true
+            val gen = ++exportGen
+            val slot = state.tabs.active?.id
+            models.diagnostics(
+                onReport = { report ->
+                    if (gen != exportGen) return@diagnostics
+                    val done: (String?) -> Unit = { error ->
+                        if (gen == exportGen) {
+                            exporting = false
+                            if (error != null) {
+                                notice = Notice(error)
+                            } else if (!share && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                notice = Notice("Diagnostic report copied")
+                            }
+                        }
+                    }
+                    if (share) {
+                        Diagnostics.share(context, report, slot, done)
+                    } else {
+                        Diagnostics.copy(context, report, slot, done)
+                    }
+                },
+                onError = { error ->
+                    if (gen != exportGen) return@diagnostics
+                    exporting = false
+                    notice = Notice(error)
+                },
+            )
+        }
+    }
     // Most never crash: the segment shows once there is a report, and stays while it's chosen.
     val segments = buildList {
         add("script" to "Script")
@@ -406,34 +451,57 @@ fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: 
     val lines = if (kind == "script") models.scriptLog else models.clientLog
     val list = rememberLazyListState()
     LaunchedEffect(kind, lines.size) { if (kind != "crashes" && lines.isNotEmpty()) list.scrollToItem(lines.size - 1) }
-    Column(Modifier.fillMaxSize()) {
-        PageBar("Logs", onBack = { state.back() }) {
-            if (kind != "crashes") {
-                TextButton(onClick = { models.clearLog(kind) }, enabled = lines.isNotEmpty()) { Text("Clear") }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            PageBar("Logs", onBack = { state.back() }) {
+                if (kind != "crashes") {
+                    TextButton(onClick = { models.clearLog(kind) }, enabled = lines.isNotEmpty()) { Text("Clear") }
+                }
+                FullWindowMenu(
+                    adds = "Search and copy logs",
+                    open = full,
+                    more = { close ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text("Share diagnostic report")
+                                    Text("Redacted logs, memory, and device state", style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                                }
+                            },
+                            enabled = !exporting && state.tabs.active?.api != null,
+                            onClick = { close(); export(true) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy diagnostic report") },
+                            enabled = !exporting && state.tabs.active?.api != null,
+                            onClick = { close(); export(false) },
+                        )
+                    },
+                )
             }
-            FullWindowMenu(adds = "Search and copy logs", open = full)
-        }
-        ConnectedChoice(segments.map { it.first }, kind, { state.logsKind = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { key ->
-            Text(segments.first { it.first == key }.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (kind == "crashes") return@Column CrashList(state, crashes, models)
-        if (lines.isEmpty()) {
-            Text(
-                if (kind == "script") "Script output will appear here when a script runs" else "Nothing logged yet",
-                style = MaterialTheme.typography.bodySmall,
-                color = Turu.Muted,
-                modifier = Modifier.padding(16.dp),
-            )
-        }
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            itemsIndexed(lines) { _, (time, text) ->
-                Row(Modifier.padding(vertical = 2.dp)) {
-                    Text(time.substringAfter('T').take(8), style = MaterialTheme.typography.bodySmall, color = Turu.Muted, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.width(8.dp))
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = Turu.Text)
+            ConnectedChoice(segments.map { it.first }, kind, { state.logsKind = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { key ->
+                Text(segments.first { it.first == key }.second, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (kind == "crashes") return@Column CrashList(state, crashes, models)
+            if (lines.isEmpty()) {
+                Text(
+                    if (kind == "script") "Script output will appear here when a script runs" else "Nothing logged yet",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Turu.Muted,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+            LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                itemsIndexed(lines) { _, (time, text) ->
+                    Row(Modifier.padding(vertical = 2.dp)) {
+                        Text(time.substringAfter('T').take(8), style = MaterialTheme.typography.bodySmall, color = Turu.Muted, fontFamily = FontFamily.Monospace)
+                        Spacer(Modifier.width(8.dp))
+                        Text(text, style = MaterialTheme.typography.bodySmall, color = Turu.Text)
+                    }
                 }
             }
         }
+        NoticeHost(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) { notice = null }
     }
 }
 

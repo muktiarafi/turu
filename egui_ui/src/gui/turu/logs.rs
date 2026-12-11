@@ -141,6 +141,31 @@ impl LogsWindow {
             }
             if self.tab == Tab::Crashes {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.crashes.buttons(ui));
+            } else {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let size = vec2(0.0, widgets::target(22.0, 40.0));
+                    if widgets::button(
+                        ui,
+                        "Report",
+                        Kind::Normal,
+                        true,
+                        size,
+                        "Export a redacted diagnostic report (session, memory, Script + Client logs)",
+                    )
+                    .clicked()
+                    {
+                        let bot = crate::turu::bot();
+                        let report = crate::models::logs::diagnostics(&bot);
+                        let platform = crate::host::host();
+                        if platform.has_file_dialogs() {
+                            self.save.ask(ui.ctx(), &report.file_name, report.text);
+                        } else if platform.shares_text() {
+                            platform.share_text(&report.subject, &report.text);
+                        } else {
+                            ui.ctx().copy_text(report.text);
+                        }
+                    }
+                });
             }
         });
         let bot = crate::turu::bot();

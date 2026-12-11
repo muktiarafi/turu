@@ -247,13 +247,14 @@ fn start_status() {
                 let wake_lock_held = shown.as_ref().is_some_and(|s| s.awake);
                 let paused_for = sleep_poll().saturating_sub(STATUS_POLL);
                 if wake_lock_held && paused_for >= FREEZE_WARN {
+                    let secs = paused_for.as_secs();
                     let message = format!(
-                        "Process was paused/frozen by Android for {} s despite wake lock. Set Turu's battery usage to Unrestricted in Android settings.",
-                        paused_for.as_secs(),
+                        "Process was paused/frozen by Android for {secs} s despite wake lock. Set Turu's battery usage to Unrestricted in Android settings.",
                     );
                     tracing::warn!("Slot {:?}: {message}", slot());
                     turu::bot().logs.debug.push(message.clone());
                     crate::notify::breadcrumb("freeze", &message);
+                    turu_frontend::models::rail::note_background_freeze(secs);
                 }
             }
         });

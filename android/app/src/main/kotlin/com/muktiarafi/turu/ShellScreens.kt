@@ -223,7 +223,7 @@ class ShellScreens(private val activity: TuruActivity) {
     private val promptsView = ComposeView(activity).apply {
         isFocusable = false
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-        setContent { ShellTheme { PromptsHost(state, prompts, window = ::openWindow, open = ::openScreen, report = ::openCrash) } }
+        setContent { ShellTheme { PromptsHost(state, prompts, models, window = ::openWindow, open = ::openScreen, report = ::openCrash) } }
     }
 
     init {
