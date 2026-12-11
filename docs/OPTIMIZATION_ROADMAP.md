@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`8 / 16` items completed).
+Status (2026-12-11): In progress (`12 / 16` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -55,10 +55,10 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[x]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Implemented|
 |[ ]|**O8**|B: `app/` + `android/`|Validate & enable `render-thread` where beneficial + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`|Windows, macOS, Linux, Android 13+|Unlocks `850 ms/s` separate render budget and stops untouched mobile CPU/display downclocking|Proposed (`docs/PERF_HINT_PROPOSAL.md`)|
 |[x]|**O9**|B: `egui_ui/`|Recycle pixel-fallback readback `Vec<u8>` buffers|Desktop fallback path|Eliminates ~115 MB/s heap allocation churn at 1080p30 when shared surfaces are unavailable|Implemented|
-|[ ]|**O10**|C: `ruffle/patches/`|R1b for OpenGL ES (`CAN_SHARE_RENDER_PASS_COMMAND_BUFFER` in `wgpu-hal/gles`)|Android + Linux (GLES)|Collapses ~2.1 GL command buffers/pass (~3,500/s) to 1 per segment (~15–40/pic), cutting inter-pass `reset_state()`|Proposed|
-|[ ]|**O11**|C: `ruffle/core/`|Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend`|All Ruffle|Extends >90% complex-blend pass reduction to multi-clip outfits where each limb has 1–3 `Overlay`/`HardLight` blends|Proposed|
-|[ ]|**O12**|C: `ruffle/render/wgpu`|Allow `CacheBatch` to pack filtered cached containers with nested blends|All Ruffle|Keeps filtered UI/nameplate/aura clips with inner blends on batched `FilterBatch` atlas pages|Proposed|
-|[ ]|**O13**|C: `ruffle/core/`|Reuse thread-local scratch `Vec<u8>` in AVM2 `JSON.stringify`|All Ruffle|Zero Rust-heap reallocations on 2–20 KB bot read payloads (`questStates`, `availableMonsters`, inventory)|Proposed|
+|[x]|**O10**|C: `ruffle/patches/`|R1b for OpenGL ES (`CAN_SHARE_RENDER_PASS_COMMAND_BUFFER` in `wgpu-hal/gles`)|Android + Linux (GLES)|Collapses ~2.1 GL command buffers/pass (~3,500/s) to 1 per segment (~15–40/pic), cutting inter-pass `reset_state()`|Implemented|
+|[x]|**O11**|C: `ruffle/core/`|Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend`|All Ruffle|Extends >90% complex-blend pass reduction to multi-clip outfits where each limb has 1–3 `Overlay`/`HardLight` blends|Implemented|
+|[x]|**O12**|C: `ruffle/render/wgpu`|Allow `CacheBatch` to pack filtered cached containers with nested blends|All Ruffle|Keeps filtered UI/nameplate/aura clips with inner blends on batched `FilterBatch` atlas pages|Implemented|
+|[x]|**O13**|C: `ruffle/core/`|Reuse thread-local scratch `Vec<u8>` in AVM2 `JSON.stringify`|All Ruffle|Zero Rust-heap reallocations on 2–20 KB bot read payloads (`questStates`, `availableMonsters`, inventory)|Implemented|
 |[ ]|**O14**|D: `Game.swf` patch|Optional ABC early-return guards on `Game.doAnim` / `World.castSpellFX` / damage popups for `Disable FX` & `Lag Killer`|Ruffle + Turu Mas|Stops ~16k Flash objects/h (`_spFXQueue`) and combat MovieClip/`TextField` allocations at the source|Proposed|
 |[ ]|**O15**|D: `air_patch/` (Turu Mas)|SmartFox packet hook (drop `sfc.debug`) + off-screen tab `ENTER_FRAME` / no-op `gotoAndStop` guard in `turu_air_patch`|Turu Mas (Android AIR)|Removes SmartFox debug string + JSON overhead and cuts 4-tab shared-stage frame spikes (>50 ms)|Proposed|
 
@@ -186,59 +186,29 @@ Before implementing or proposing changes, keep in mind what is already landed or
 *(All changes in Track C live in `ruffle/`, marked `// Turu:` or `// AQW build:`, tested and
 formatted before bumping the submodule pointer.)*
 
-### O10: Complete R1b on OpenGL ES (`CAN_SHARE_RENDER_PASS_COMMAND_BUFFER`)
-- **Files:** `ruffle/patches/wgpu-hal/src/gles/command.rs`, `ruffle/patches/wgpu-hal/src/gles/device.rs`,
-  `ruffle/patches/wgpu-core/src/command/render.rs` (`docs/RENDERER_OPTIMIZATION_PROPOSAL.md` R1b).
-- **Problem:** R1a eliminated empty Pre-Pass barrier command buffers on GLES (`3.17 -> 2.10` CB/pass),
-  but each render pass still closes and opens a new `gles::CommandBuffer` (~3,500/s in Battleon),
-  causing `gles::Queue::submit` to run `reset_state()` between every pass.
-- **Design:**
-  1. Track whether any storage buffer or storage texture has ever been created on `gles::Device`
-     (always `false` in Ruffle), so `can_share_render_pass_command_buffer()` can safely return `true`
-     when none exist.
-  2. Audit every field of `gles::command::State` (`command.rs:45-74`) and reset the per-pass fields
-     inside `begin_render_pass` / `end_render_pass` (not only `begin_encoding`), keeping a
-     `RUFFLE_GL_LEVERS` gate for A/B verification.
-- **Verification:** Unit tests in `wgpu-hal/src/gles/command.rs`, screenshot parity on
-  `emulator -avd turu_api36 -gpu host` with `RUFFLE_GL_LEVERS` on vs off, and `RUFFLE_GL_STATS=1`
-  measuring `command buffers/s` (`~3,500/s -> ~150–400/s`) and `submit ms/s`.
+### O10: Complete R1b on OpenGL ES (`CAN_SHARE_RENDER_PASS_COMMAND_BUFFER`) (Implemented)
+- **Files:** `ruffle/patches/wgpu-hal/src/{lib.rs, dynamic/command.rs}`, `ruffle/patches/wgpu-hal/src/gles/{mod.rs, aqw.rs, device.rs, command.rs}`, `ruffle/patches/wgpu-core/src/command/render.rs` (`ruffle` `9ad0241a2`).
+- **What changed:**
+  1. Added dynamic `CommandEncoder::can_share_render_pass_command_buffer(&self)` and per-device writable storage-resource tracking (`SpareBuffers::has_storage_resources`), plus the `share_cb` lever (default `true`) in `RUFFLE_GL_LEVERS` / `RUFFLE_GL_AB`.
+  2. Enabled shared render-pass command buffers on GLES when `share_cb` is on, `MESA_I915_SRGB_SHADER_CLEAR` is off, and no writable storage resources exist, while keeping `gles::CommandEncoder::state.primitive` synchronized across consecutive passes and clearing per-pass vertex buffer bindings and immediates scratch data.
+  3. Added a barrier-free `debug_assert!` in `wgpu-core` and unit tests in `gles/command.rs`.
 
-### O11: Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend`
-- **Files:** `ruffle/core/src/display_object.rs` (`AutoBlendState`, `scan_auto_blend_commands`).
-- **Problem:** `05bf5e677` / `b9e80e360` auto-caches a settled container whose own `CommandList` has
-  `>= 4` complex blends (`Overlay`, `HardLight`, `Darken`, `Lighten`, `Difference`, `Invert`) after
-  a normal base draw. Multi-part outfits in Battleon/Yulgar often split 1–3 complex blends across
-  each child MovieClip (limbs, cape, helm, weapon), so individual children stay `< 4` while an idle
-  avatar still emits 15–40 complex-blend passes per frame.
-- **Design:** Verify whether parent containers (`AvatarMC` or settled equipment holders `<= 1024x1024`
-  with `ColorTransform::IDENTITY`) already aggregate child commands in `render_self` or if child
-  `Command::Blend` / clip boundaries prevent `scan_auto_blend_commands` from counting across children
-  (e.g. when a child itself has `BlendMode::Layer` or non-Normal wrapper, or when `myAvatar`/other
-  avatars have a dynamic child like a breathing tween or nameplate `TextField` unsettling the whole
-  `AvatarMC` every frame). Separating or excluding moving nameplates / breathing offsets—or lowering
-  the per-limb threshold to `>= 2` when settled for `>= 4` SWF frames—can capture multi-limb gear
-  without thrashing.
-- **Verification:** Measure `passes/pic` and `overlay` count in Battleon on a quiet server with
-  `TURU_PERF_LOG=5` and `auto_blend_cache_tests`.
+### O11: Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend` (Implemented)
+- **Files:** `ruffle/core/src/display_object.rs` (`ruffle` `ff636ee09`).
+- **What changed:**
+  1. Replaced `top_level` in `scan_auto_blend_commands` with `isolated_surface`, rolling up complex blends across `BlendMode::Layer`, `BlendMode::Normal`, and nested blend subtrees (outside stencil-mask geometry) while preserving stage-backdrop safety, `Stage3D`, and `Alpha`/`Erase`/`Shader` rejections.
+  2. Added a sustained-settle limb tier (`AUTO_BLEND_LIMB_THRESHOLD = 2`, `AUTO_BLEND_LIMB_SETTLE_FRAMES = 4`) in `AutoBlendState::record_eligible` so 2–3 complex-blend limbs translated by `(tx, ty)` during idle breathing settle and cache cleanly while `>= 4` complex-blend containers keep the 2-frame settle window.
 
-### O12: Expand `CacheBatch` to filtered containers with inner blends
-- **Files:** `ruffle/render/wgpu/src/cache_batch.rs:52-75`, `ruffle/render/wgpu/src/surface/commands.rs`.
-- **Problem:** `cache_batch::signature` rejects `!is_leaf(&entry.commands)`. Filtered clips
-  (`GlowFilter`, `BlurFilter`, `DropShadowFilter`) whose child command list contains a nested blend
-  bypass instanced `FilterBatch` page packing and allocate dedicated offscreen targets + filter passes.
-- **Design:** Pre-resolve inner blends (or allow leaf-after-layer-cache commands) before packing into
-  `CacheBatch` pages when dimensions fit `PAGE_WIDTH x PAGE_MAX_HEIGHT`.
+### O12: Expand `CacheBatch` to filtered containers with inner blends (Implemented)
+- **Files:** `ruffle/render/wgpu/src/{cache_batch.rs, surface.rs, surface/commands.rs}` (`ruffle` `ff636ee09`).
+- **What changed:**
+  1. Added `can_batch_in_slot` (allowing nested builtin blends except `Alpha` and `Erase`, rejecting `Shader`, `RenderAlphaMask`, and `RenderStage3D`) and switched `cache_batch::signature` to it.
+  2. Made `offset_commands` recursive, added `layer_rect_in_slot` to clamp inner blend surfaces strictly within their packed slot, preserved slot scissors across chunk flushes via `ensure_scissor`, and applied/restored slot scissors around `ChunkSink::complex_blend`.
 
-### O13: Thread-local scratch `Vec<u8>` in AVM2 `JSON.stringify`
-- **Files:** `ruffle/core/src/avm2/globals/json.rs:488-511`.
-- **Problem:** `let mut result = Vec::with_capacity(128);` reallocates 5–8 times per call on large
-  bot read answers (`questStates`, `availableMonsters`, `selectArrayObjectsWhere`, `getMany`) before
-  copying `&result` into `AvmString::new_utf8_bytes`.
-- **Design:** Borrow a thread-local `Vec<u8>` (handling re-entrancy via `try_borrow_mut` fallback if
-  a `toJSON` getter ever re-enters `JSON.stringify`, though `AvmSerializer::write` only runs when
-  `replacer.is_none()`, note `toJSON` methods can still run!), clear it on exit, and `shrink_to(32768)`
-  if an outlier payload exceeds 32 KB.
-- **Verification:** `RUFFLE_JSON_CHECK=1` parity + unit test covering re-entrant `toJSON` calls.
+### O13: Thread-local scratch `Vec<u8>` in AVM2 `JSON.stringify` (Implemented)
+- **Files:** `ruffle/core/src/avm2/globals/json.rs` (`ruffle` `ff636ee09`).
+- **What changed:**
+  1. Added `STRINGIFY_SCRATCH` (`RefCell<Vec<u8>>`) and `with_stringify_scratch` with a `Drop`-based `TrimGuard` (clearing and shrinking capacities above 32 KiB on exit, including early `Err`, and falling back to a fresh buffer on re-entrant `toJSON` calls), with unit tests covering reuse, re-entrancy, and trimming.
 
 ---
 
