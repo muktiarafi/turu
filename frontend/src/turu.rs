@@ -2074,14 +2074,48 @@ pub fn shell() -> bool {
     SHELL.load(Ordering::Relaxed)
 }
 
-/// The active tab's game is in Headless Mode (the option, or a desktop headless tab): the window
+/// The active tab's game is in Headless Mode (the option, or a headless shell tab): the window
 /// covers it with the headless overlay and doesn't draw Flash.
 pub fn headless_mode() -> bool {
     if is_protocol_tab() {
         return true;
     }
     let bot = bot();
-    bot.state.lock().options_applied.headless() || (headless_tab() && bot.opts().headless_mode)
+    let option_on = bot.opts().headless_mode;
+    let state = bot.state.lock();
+    headless_mode_for(
+        false,
+        headless_tab(),
+        option_on,
+        state.options_applied.headless(),
+        state.ever_in_game,
+        state.intentional_logout,
+    )
+}
+
+/// Pure decision for [`headless_mode`]:
+/// - Protocol tabs have no Flash viewport and are always covered.
+/// - Turning the option off uncovers the game immediately (even while logged out, when
+///   `options::apply` isn't running to clear `options_applied.headless()`).
+/// - A Normal tab with `headlessMode: true` saved in `options.json` stays uncovered until its
+///   first login (`ever_in_game`) or after an intentional logout so the user can see the login
+///   screen, but stays covered across disconnects and auto-relogins even while a session reset
+///   clears `options_applied`.
+fn headless_mode_for(
+    protocol: bool,
+    headless_tab: bool,
+    option_on: bool,
+    applied: bool,
+    ever_in_game: bool,
+    intentional_logout: bool,
+) -> bool {
+    if protocol {
+        return true;
+    }
+    if !option_on {
+        return false;
+    }
+    headless_tab || ((applied || ever_in_game) && !intentional_logout)
 }
 
 /// Turu's flags.
@@ -2501,5 +2535,23 @@ mod tests {
         let flags2 = parse_startup_args(&mut args2);
         assert_eq!(flags2.backend.as_deref(), Some("ruffle"));
         assert_eq!(args2, ["turu"]);
+    }
+
+    #[test]
+    fn headless_mode_stays_covered_across_relogin_and_uncovers_immediately() {
+        // Protocol tabs are always covered regardless of the option.
+        assert!(headless_mode_for(true, false, false, false, false, false));
+        // Turning the option off ("Show game") uncovers immediately even if `applied` is stale.
+        assert!(!headless_mode_for(false, true, false, true, true, false));
+        // Normal tab before first login stays uncovered so the login screen is visible.
+        assert!(!headless_mode_for(false, false, true, false, false, false));
+        // Headless Standard tab is covered from frame 0.
+        assert!(headless_mode_for(false, true, true, false, false, false));
+        // Normal tab in Headless Mode stays covered during relogin when `applied` is reset.
+        assert!(headless_mode_for(false, false, true, false, true, false));
+        // Intentional logout uncovers a Normal tab so the user can log into another account,
+        // even if `options_applied.headless()` has not been cleared yet.
+        assert!(!headless_mode_for(false, false, true, false, true, true));
+        assert!(!headless_mode_for(false, false, true, true, true, true));
     }
 }

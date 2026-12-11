@@ -722,6 +722,10 @@ fn start_with(
         bot.scripts.running.store(false, Ordering::Release);
         return Err("A Console snippet is running".into());
     }
+    if resume.is_none() && bot.servers.is_relogging() {
+        bot.scripts.running.store(false, Ordering::Release);
+        return Err("An auto-relogin is under way".into());
+    }
     // The engine's own scripts don't run beside Auto either (the user's keep today's rule).
     if generated.is_some() && bot.auto.running.load(Ordering::SeqCst) {
         bot.scripts.running.store(false, Ordering::Release);

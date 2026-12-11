@@ -1034,3 +1034,48 @@ fn a_drop_right_after_a_relogin_relogs_again() {
     assert!(bot.scripts.is_running());
     turu_bot::script::stop(&bot);
 }
+
+#[test]
+fn starting_a_script_is_refused_while_auto_relogin_is_active() {
+    let game = FakeGame::new();
+    game.leave_world();
+    game.stuck_connects.store(1, Ordering::SeqCst);
+    let bot = new_bot(&game);
+    {
+        let mut o = bot.options.write();
+        o.auto_relogin = true;
+        o.login_timeout = 300;
+        o.relogin_try_delay = 0;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "turu-test-servers-relog-refuse-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("farm.ts");
+    std::fs::write(
+        &path,
+        "import { bot } from \"turu\";\nexport default function main(): void {\n    bot.log(\"farming\");\n}\n",
+    )
+    .unwrap();
+    bot.scripts.load(&path);
+
+    let login = {
+        let bot = bot.clone();
+        std::thread::spawn(move || {
+            let ctx = turu_bot::api::servers::Ctx::new(&bot);
+            turu_bot::api::servers::ensure_relogin(&ctx, Some("Twilly")).unwrap()
+        })
+    };
+    assert!(wait_until(Duration::from_secs(5), || !game
+        .calls_to("clickServer")
+        .is_empty()));
+    assert!(bot.servers.is_relogging());
+
+    let err = turu_bot::script::start_silent(&bot).unwrap_err();
+    assert!(err.contains("auto-relogin"), "{err}");
+    assert!(!bot.scripts.is_running());
+
+    assert!(login.join().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}

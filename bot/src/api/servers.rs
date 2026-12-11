@@ -138,7 +138,7 @@ impl ServerRunner {
 
     /// An auto-relogin is under way.
     pub fn is_relogging(&self) -> bool {
-        self.waiting_for_login.load(Ordering::Acquire)
+        self.waiting_for_login.load(Ordering::SeqCst)
     }
 
     /// An auto-relogin (not another login) is under way, from the moment it's decided, before
@@ -1350,7 +1350,7 @@ pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) {
     } {
         return;
     }
-    if bot.servers.waiting_for_login.swap(true, Ordering::AcqRel) {
+    if bot.servers.waiting_for_login.swap(true, Ordering::SeqCst) {
         return;
     }
     // A Stop from an earlier relogin is forgotten now, before a Stop can come for this one.

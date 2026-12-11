@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use turu_bot::accounts::SecretStore;
 use turu_egui::gui::turu::native_field::Contents;
 use turu_frontend::shell::{FieldId, ToClient, ToShell};
@@ -179,11 +179,36 @@ pub(crate) fn to_shell(message: ToShell) {
     });
 }
 
-/// Runs `work` with `SlotService`'s class on this thread; nothing before the slot started.
-fn with_service(work: impl FnOnce(&mut Env) -> jni::errors::Result<()>) {
-    let Some(vm) = VM.get() else { return };
-    if let Err(e) = crate::attach(vm, work) {
-        tracing::warn!("Slot {:?}: couldn't reach SlotService: {e}", slot());
+/// Runs `work` with `SlotService`'s class on this thread; false before the slot started or if
+/// the JNI call failed.
+fn with_service(work: impl FnOnce(&mut Env) -> jni::errors::Result<()>) -> bool {
+    let Some(vm) = VM.get() else {
+        return false;
+    };
+    match crate::attach(vm, work) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("Slot {:?}: couldn't reach SlotService: {e}", slot());
+            false
+        }
+    }
+}
+
+/// Expected interval between notification/status polls in [`start_status`].
+const STATUS_POLL: Duration = Duration::from_secs(2);
+/// An extra delay beyond [`STATUS_POLL`] of at least this long while the wake lock is held means
+/// Android/the OEM froze or suspended this slot process in the background.
+const FREEZE_WARN: Duration = Duration::from_secs(15);
+
+/// Measures [`STATUS_POLL`] using `CLOCK_BOOTTIME` so CPU suspend / Doze time is included, falling
+/// back to monotonic `Instant` if `clock_gettime` fails.
+fn sleep_poll() -> Duration {
+    let start_boot = crate::memory::boot_ms();
+    let start_mono = Instant::now();
+    std::thread::sleep(STATUS_POLL);
+    match (start_boot, crate::memory::boot_ms()) {
+        (Some(before), Some(after)) => Duration::from_millis(after.saturating_sub(before)),
+        _ => start_mono.elapsed(),
     }
 }
 
@@ -194,14 +219,14 @@ fn start_status() {
     let spawned = std::thread::Builder::new()
         .name("Turu Slot Status".into())
         .spawn(|| {
-            let mut shown = None;
+            let mut shown: Option<crate::notify::Status> = None;
             let crash_dir = turu_frontend::crash_reports::dir();
             loop {
                 // The tabs log, for a crash report from this slot (as the app's service wrote it).
                 turu_frontend::tabs_log::record(&crash_dir);
                 let now = crate::notify::status();
                 if shown.as_ref() != Some(&now) {
-                    with_service(|env| {
+                    let delivered = with_service(|env| {
                         let title = env.new_string(&now.title)?;
                         let text = env.new_string(&now.text)?;
                         SlotService::status(
@@ -215,9 +240,21 @@ fn start_status() {
                             now.held,
                         )
                     });
-                    shown = Some(now);
+                    if delivered {
+                        shown = Some(now);
+                    }
                 }
-                std::thread::sleep(Duration::from_secs(2));
+                let wake_lock_held = shown.as_ref().is_some_and(|s| s.awake);
+                let paused_for = sleep_poll().saturating_sub(STATUS_POLL);
+                if wake_lock_held && paused_for >= FREEZE_WARN {
+                    let message = format!(
+                        "Process was paused/frozen by Android for {} s despite wake lock. Set Turu's battery usage to Unrestricted in Android settings.",
+                        paused_for.as_secs(),
+                    );
+                    tracing::warn!("Slot {:?}: {message}", slot());
+                    turu::bot().logs.debug.push(message.clone());
+                    crate::notify::breadcrumb("freeze", &message);
+                }
             }
         });
     if let Err(e) = spawned {

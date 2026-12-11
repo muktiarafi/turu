@@ -175,11 +175,15 @@ fn timer(weak: Weak<Bot>) {
     // The events when the game and the loading screen were last checked.
     let mut game_mark = None;
     let mut load_mark = None;
+    let mut in_game_timed_out = false;
     let mut lever = LeverAb::from_env();
     loop {
         std::thread::sleep(Duration::from_millis(20));
         let Some(bot) = weak.upgrade() else { break };
         if !bot.state.lock().game_loaded || !bot.flash.has_host() {
+            continue;
+        }
+        if in_game_timed_out && last_game_check.elapsed() < IN_GAME_CHECK {
             continue;
         }
         let checked_in_game = bot.state.lock().in_game;
@@ -188,9 +192,25 @@ fn timer(weak: Weak<Bot>) {
             .is_none_or(|mark| bot.control.fired_since(mark, Topics::SESSION));
         let in_game =
             if !checked_in_game || session_changed || last_game_check.elapsed() >= IN_GAME_CHECK {
+                let mark = bot.control.mark();
+                let (in_game, timed_out) =
+                    resolve_in_game(checked_in_game, crate::api::player::is_in_game(&bot));
                 last_game_check = Instant::now();
-                game_mark = Some(bot.control.mark());
-                crate::api::player::is_in_game(&bot).unwrap_or(false)
+                if !timed_out {
+                    game_mark = Some(mark);
+                }
+                if timed_out && !in_game_timed_out {
+                    bot.logs.debug.push(
+                        "In-game check timed out waiting for Flash; keeping last session state.",
+                    );
+                }
+                in_game_timed_out = timed_out;
+                if timed_out {
+                    // The player thread just stalled for CALL_TIMEOUT; skip follow-up Flash calls
+                    // and zeroed gameplay readings until the next IN_GAME_CHECK.
+                    continue;
+                }
+                in_game
             } else {
                 true
             };
@@ -624,4 +644,42 @@ fn recover_stuck_loading(bot: &Arc<Bot>, loading_map: bool) {
                     .push(format!("Logout after a stuck load failed: {e}"));
             }
         });
+}
+
+/// Resolves `player::is_in_game` for the background timer.
+///
+/// Turu: a `HostError::Timeout` means the player thread stalled briefly (for example under Android
+/// background CPU throttling or a heavy GC/trim), not that the game session actually ended.
+/// Preserving `checked_in_game` avoids a false-positive watchdog relogin; a real disconnect still
+/// fires via `connectionLost`, server `logout`, or the next successful `is_in_game` check.
+fn resolve_in_game(checked_in_game: bool, result: crate::BotResult<bool>) -> (bool, bool) {
+    match result {
+        Ok(in_game) => (in_game, false),
+        Err(crate::BotError::Host(crate::HostError::Timeout)) => (checked_in_game, true),
+        Err(_) => (false, false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BotError, HostError};
+
+    #[test]
+    fn in_game_timeout_preserves_previous_state() {
+        assert_eq!(
+            resolve_in_game(true, Err(BotError::Host(HostError::Timeout))),
+            (true, true)
+        );
+        assert_eq!(
+            resolve_in_game(false, Err(BotError::Host(HostError::Timeout))),
+            (false, true)
+        );
+        assert_eq!(
+            resolve_in_game(true, Err(BotError::Host(HostError::Closed))),
+            (false, false)
+        );
+        assert_eq!(resolve_in_game(true, Ok(false)), (false, false));
+        assert_eq!(resolve_in_game(false, Ok(true)), (true, false));
+    }
 }

@@ -63,13 +63,14 @@ fn start(bot: &Arc<Bot>) {
     }
 }
 
-/// Whether Start can start the tab's script: one is loaded, it doesn't run, and neither Auto nor a
-/// Console snippet does.
+/// Whether Start can start the tab's script: one is loaded, it doesn't run, neither Auto nor a
+/// Console snippet does, and no auto-relogin is under way (relogin restarts the script itself).
 fn can_start(bot: &Bot) -> bool {
     bot.scripts.loaded().is_some()
         && !bot.scripts.status().is_active()
         && !bot.auto.is_running()
         && !bot.scripts.is_snippet_running()
+        && !bot.servers.is_relogging()
 }
 
 /// What the notification shows.

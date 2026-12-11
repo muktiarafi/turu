@@ -434,7 +434,7 @@ pub fn free_now(player: &mut Player) {
 
 /// Milliseconds since the phone started, sleep included (`CLOCK_BOOTTIME`): the clock every
 /// process shares, the shell's `SystemClock.elapsedRealtime`.
-fn boot_ms() -> Option<u64> {
+pub(crate) fn boot_ms() -> Option<u64> {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
