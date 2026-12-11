@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`13 / 16` items completed).
+Status (2026-12-11): In progress (`15 / 16` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -59,8 +59,8 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[x]|**O11**|C: `ruffle/core/`|Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend`|All Ruffle|Extends >90% complex-blend pass reduction to multi-clip outfits where each limb has 1–3 `Overlay`/`HardLight` blends|Implemented|
 |[x]|**O12**|C: `ruffle/render/wgpu`|Allow `CacheBatch` to pack filtered cached containers with nested blends|All Ruffle|Keeps filtered UI/nameplate/aura clips with inner blends on batched `FilterBatch` atlas pages|Implemented|
 |[x]|**O13**|C: `ruffle/core/`|Reuse thread-local scratch `Vec<u8>` in AVM2 `JSON.stringify`|All Ruffle|Zero Rust-heap reallocations on 2–20 KB bot read payloads (`questStates`, `availableMonsters`, inventory)|Implemented|
-|[ ]|**O14**|D: `Game.swf` patch|Optional ABC early-return guards on `Game.doAnim` / `World.castSpellFX` / damage popups for `Disable FX` & `Lag Killer`|Ruffle + Turu Mas|Stops ~16k Flash objects/h (`_spFXQueue`) and combat MovieClip/`TextField` allocations at the source|Proposed|
-|[ ]|**O15**|D: `air_patch/` (Turu Mas)|SmartFox packet hook (drop `sfc.debug`) + off-screen tab `ENTER_FRAME` / no-op `gotoAndStop` guard in `turu_air_patch`|Turu Mas (Android AIR)|Removes SmartFox debug string + JSON overhead and cuts 4-tab shared-stage frame spikes (>50 ms)|Proposed|
+|[x]|**O14**|D: `Game.swf` patch|Optional ABC early-return guards on `Game.doAnim` / `World.castSpellFX` / damage popups for `Disable FX` & `Lag Killer`|Ruffle + Turu Mas|Stops ~16k Flash objects/h (`_spFXQueue`) and combat MovieClip/`TextField` allocations at the source|Implemented|
+|[x]|**O15**|D: `air_patch/` (Turu Mas)|SmartFox packet hook (drop `sfc.debug`) + off-screen tab `ENTER_FRAME` / no-op `gotoAndStop` guard in `turu_air_patch`|Turu Mas (Android AIR)|Removes SmartFox debug string + JSON overhead and cuts 4-tab shared-stage frame spikes (>50 ms)|Implemented|
 
 ---
 
@@ -238,14 +238,12 @@ unpatched SWF if an AQW update changes a method shape so a game update never bre
   - Even with `Disable FX` on (`mc.spFX = null`), `Game.doAnim` still pushes ~2.7 `{strl, fx, avts}`
     entries per kill onto `AvatarMC._spFXQueue` (~16,000 objects/hour, pinning monster domains until
     `Events.as`'s 10 s `clearSpellFX` timer purges them).
-- **Design:** Survey the current `Game*.swf` ABC bytecode (from `<data>/cache/gamefiles/`) for
-  `doAnim`, `castSpellFX`, and combat popup creation (`showDamage` / `mcPopup`). Inject an optional
-  early-return check reading a boolean property on the root `Game` instance (set by `Options.as`
-  when `Disable FX`, `Lag Killer`, or `Headless Mode` is active). Measure GC object creation/hour
-  and frame tick ms/s before and after.
+- **Implemented:**
+  - `Options.as` (`host/as3/turu/host/Options.as`): toggles `world.showAnimations = false` (saving/restoring the original value per `world` in a weak-key `Dictionary` without touching `SharedObject`) while `DisableFX` or `LagKiller` is on, calls `mc.clearSpFXQueue()` during `DisableFX` passes, and reports `(disableFX, lagKiller)` to `Host.setVisualFlags` (`AirHost` -> `TuruHost.setVisualFlags` -> `TuruStage`).
+  - `turu_air_patch` (`air_patch/src/lib.rs`): injects an early-return `this.spFX == null` guard on `AvatarMC/queueSpFX` under default options, and shared-stage `TuruStage` early-return guards on `AvatarMC/queueSpFX` (`skipAvatarFX`), `World/castSpellFX` (`skipSpellFX`), `World/showActionImpact` & `World/showAuraImpact` (`skipImpact`), and `AvatarMC/queueAnim` (`skipAvatarAnim`, keeping `"Walk"`). All guards are idempotent and degrade gracefully without failing `Report::problem()` if a future `Game.swf` renames a method.
 
 ### O15: Turu Mas (`turu_air_patch`) SmartFox packet hook & off-screen tab `ENTER_FRAME` gating
-- **Files:** `air_patch/src/lib.rs`, `air/app/src/`, `host/as3/turu/host/Packets.as`.
+- **Files:** `air_patch/src/lib.rs`, `air/app/src/`, `air/ane/rust/src/`, `host/as3/turu/host/Packets.as`.
 - **Problem:**
   1. Ruffle builds get zero-AS3-overhead packet capture from `SocketObserver` (R5), leaving
      `sfc.debug = false`. Turu Mas runs on Adobe AIR, so `turu.swf` still forces `sfc.debug = true`,
@@ -253,12 +251,9 @@ unpatched SWF if an AQW update changes a method shape so a game update never bre
   2. Turu Mas runs up to 4 tabs on a single shared AIR stage at 24 FPS without Ruffle's settle/lean
      walks (`docs/HOST_SWF_PROPOSAL.md` Open Questions: ~25% of frames >50 ms with 4 idle tabs in
      Battleon/Yulgar).
-- **Design:**
-  1. Since Turu Mas already patches `Game.swf` via `turu_air_patch`, hook `ExtHandler.handleMessage`
-     and `SmartFoxClient`'s outgoing send in `turu_air_patch` -> `TuruHost`, and call
-     `setPacketCapture(false)` on Turu Mas as Ruffle does.
-  2. Survey `Game.swf`'s heaviest visual `ENTER_FRAME` / redundant `gotoAndStop` sites on AIR and
-     gate purely visual avatar/effect ticks when `!TuruHost.isShown(client)`.
+- **Implemented:**
+  1. `turu_air_patch` (`Options::shared_stage`) pre-checks that all three methods (`SmartFoxClient/SmartFoxClient`, `SmartFoxClient/writeToSocket`, `SmartFoxClient/handleMessage`) match, then hooks them into `TuruStage.socketHooked`, `socketSent`, and `socketReceived` -> `TuruExternal.socketFrom` (raw message, no AS3 `JSON.stringify` array wrapping) -> `Bridge.nativeFlashCall` -> `Bot::on_socket` / `on_socket_closed`. `AirFlashHost::player_packets()` reflects the per-client `SOCKET_HOOKED` bitmask, and `Packets.as` skips `sfc.debug = true`, `onExtension`, and `onDebugMessage` whenever `host.capturesPackets()` is true (leaving `onConnectionLost` active).
+  2. `TuruStage`'s shared-stage visual guards (`skipAvatarFX`, `skipSpellFX`, `skipImpact`, `skipAvatarAnim`) also gate spell FX, combat popups, and non-`"Walk"` avatar timeline animations / `checkQueue` `ENTER_FRAME` listeners whenever `client != active`.
 
 ---
 

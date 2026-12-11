@@ -104,6 +104,12 @@ pub struct Report {
     /// "stageRemoveChild", "stageChildByName"); and `new ApplicationDomain()`, given
     /// `TuruStage.assetsParent` as its parent ("assetsDomain").
     pub stage_hooks: Vec<Site>,
+    /// Early-return visual & off-screen guards (`AvatarMC/queueSpFX`, `World/castSpellFX`,
+    /// `World/showActionImpact`, `World/showAuraImpact`, `AvatarMC/queueAnim`).
+    pub visual_guards: Vec<Site>,
+    /// [`Options::shared_stage`]: direct `SmartFoxClient` socket hooks (`socketHooked`,
+    /// `socketSent`, `socketReceived`).
+    pub packet_hooks: Vec<Site>,
 }
 
 impl Report {
@@ -112,6 +118,8 @@ impl Report {
             || !self.dropped.is_empty()
             || !self.stage_roots.is_empty()
             || !self.stage_hooks.is_empty()
+            || !self.visual_guards.is_empty()
+            || !self.packet_hooks.is_empty()
     }
 
     /// Why the patched SWF wouldn't run under AIR, or `None` if it should.
@@ -254,11 +262,16 @@ pub fn patch_abc_with(abc: &mut AbcFile, options: Options, report: &mut Report) 
     let mut child_calls: HashMap<u32, &'static str> = HashMap::new();
     // `ApplicationDomain`, whose `new ApplicationDomain()` has no parent but the system's.
     let mut app_domains = HashSet::new();
+    // `spFX`, for `AvatarMC/queueSpFX`'s default null early-return guard.
+    let mut sp_fx_names = HashSet::new();
     for (i, multiname) in pool.multinames.iter().enumerate() {
         let index = i as u32 + 1;
         match local_name(pool, multiname) {
             Some("stage") => {
                 stage_names.insert(index);
+            }
+            Some("spFX") => {
+                sp_fx_names.insert(index);
             }
             Some("play") => {
                 play_names.insert(index);
@@ -353,16 +366,108 @@ pub fn patch_abc_with(abc: &mut AbcFile, options: Options, report: &mut Report) 
             child,
         }
     });
+    let names = method_names(abc);
+    let has_visual_guard_method = abc.method_bodies.iter().any(|body| {
+        names.get(&body.method.0).is_some_and(|m| {
+            m == "AvatarMC/queueSpFX"
+                || (options.shared_stage
+                    && matches!(
+                        m.as_str(),
+                        "World/castSpellFX"
+                            | "World/showActionImpact"
+                            | "World/showAuraImpact"
+                            | "AvatarMC/queueAnim"
+                    ))
+        })
+    });
+    let smartfox_ready = options.shared_stage && {
+        let mut has_ctor = false;
+        let mut has_write = false;
+        let mut has_handle = false;
+        let references_stage = |ops: &[Decoded]| {
+            ops.iter()
+                .any(|d| matches!(d.op, Op::GetLex { index } if host_stage.contains(&index.0)))
+        };
+        for body in &abc.method_bodies {
+            let Some(method) = names.get(&body.method.0) else {
+                continue;
+            };
+            if !matches!(
+                method.as_str(),
+                "SmartFoxClient/SmartFoxClient"
+                    | "SmartFoxClient/writeToSocket"
+                    | "SmartFoxClient/handleMessage"
+            ) {
+                continue;
+            }
+            let Ok(ops) = decode(&body.code) else {
+                continue;
+            };
+            if ops.len() < 3
+                || !matches!(ops[0].op, Op::GetLocal { index: 0 })
+                || !matches!(ops[1].op, Op::PushScope)
+                || references_stage(&ops)
+            {
+                continue;
+            }
+            let targets = jump_targets(&ops, &body.exceptions);
+            match method.as_str() {
+                "SmartFoxClient/SmartFoxClient" if !targets.contains(&ops[1].pos) => {
+                    has_ctor = true;
+                }
+                "SmartFoxClient/writeToSocket"
+                    if body.num_locals >= 2 && !targets.contains(&ops[1].pos) =>
+                {
+                    has_write = true;
+                }
+                "SmartFoxClient/handleMessage"
+                    if body.num_locals >= 2
+                        && matches!(ops.last().map(|d| &d.op), Some(Op::ReturnVoid))
+                        && ops[..ops.len() - 1]
+                            .iter()
+                            .all(|d| !matches!(d.op, Op::ReturnVoid)) =>
+                {
+                    has_handle = true;
+                }
+                _ => {}
+            }
+        }
+        has_ctor && has_write && has_handle
+    };
+    let visual_guards = (options.shared_stage && has_visual_guard_method).then(|| {
+        let pool = &mut abc.constant_pool;
+        VisualGuards {
+            stage: add_qname(pool, "", HOST_STAGE),
+            domain_class: add_qname(pool, "flash.system", "ApplicationDomain"),
+            current_domain: add_qname(pool, "", "currentDomain"),
+            skip_avatar_fx: add_qname(pool, "", "skipAvatarFX"),
+            skip_spell_fx: add_qname(pool, "", "skipSpellFX"),
+            skip_impact: add_qname(pool, "", "skipImpact"),
+            skip_avatar_anim: add_qname(pool, "", "skipAvatarAnim"),
+        }
+    });
+    let packet_hooks = smartfox_ready.then(|| {
+        let pool = &mut abc.constant_pool;
+        PacketHooks {
+            stage: add_qname(pool, "", HOST_STAGE),
+            domain_class: add_qname(pool, "flash.system", "ApplicationDomain"),
+            current_domain: add_qname(pool, "", "currentDomain"),
+            socket_hooked: add_qname(pool, "", "socketHooked"),
+            socket_sent: add_qname(pool, "", "socketSent"),
+            socket_received: add_qname(pool, "", "socketReceived"),
+        }
+    });
     if loader.is_none()
         && url_loader.is_none()
         && drops.is_empty()
         && stage_host.is_none()
         && hooks.is_none()
+        && !has_visual_guard_method
+        && packet_hooks.is_none()
     {
         return Ok(false);
     }
 
-    let names = method_names(abc);
     let mut changed = false;
     for body in abc.method_bodies.iter_mut() {
         let method = names
@@ -647,6 +752,264 @@ pub fn patch_abc_with(abc: &mut AbcFile, options: Options, report: &mut Report) 
                 hook_sites.push("keys");
             }
         }
+        // Visual & off-screen early-return guards (O14 & O15) and SmartFoxClient socket hooks (O15).
+        let mut visual_guard_sites: Vec<&'static str> = Vec::new();
+        let mut packet_hook_sites: Vec<&'static str> = Vec::new();
+        let mut min_stack: u32 = 0;
+        let is_target_method = matches!(
+            method.as_str(),
+            "AvatarMC/queueSpFX"
+                | "World/castSpellFX"
+                | "World/showActionImpact"
+                | "World/showAuraImpact"
+                | "AvatarMC/queueAnim"
+                | "SmartFoxClient/SmartFoxClient"
+                | "SmartFoxClient/writeToSocket"
+                | "SmartFoxClient/handleMessage"
+        );
+        let targets = is_target_method.then(|| jump_targets(&ops, &body.exceptions));
+        if method == "AvatarMC/queueSpFX"
+            && ops.len() >= 4
+            && matches!(ops[0].op, Op::GetLocal { index: 0 })
+            && matches!(ops[1].op, Op::PushScope)
+            && targets.as_ref().is_some_and(|t| !t.contains(&ops[1].pos))
+        {
+            let already_shared = matches!(
+                ops.get(2).map(|d| &d.op),
+                Some(Op::GetLex { index }) if host_stage.contains(&index.0)
+            );
+            let already_default = matches!(
+                (
+                    ops.get(2).map(|d| &d.op),
+                    ops.get(3).map(|d| &d.op),
+                    ops.get(4).map(|d| &d.op),
+                    ops.get(5).map(|d| &d.op),
+                ),
+                (
+                    Some(Op::GetLocal { index: 0 }),
+                    Some(Op::GetProperty { .. }),
+                    Some(Op::PushNull),
+                    Some(Op::Equals),
+                )
+            );
+            if !already_shared && !already_default {
+                if let Some(vg) = &visual_guards {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLex { index: vg.stage },
+                            Op::GetLocal { index: 0 },
+                            Op::GetLex {
+                                index: vg.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: vg.current_domain,
+                            },
+                            Op::CallProperty {
+                                index: vg.skip_avatar_fx,
+                                num_args: 2,
+                            },
+                            Op::IfFalse { offset: 1 },
+                            Op::ReturnVoid,
+                        ],
+                    );
+                    min_stack = min_stack.max(4);
+                    visual_guard_sites.push("queueSpFX");
+                } else if !options.shared_stage
+                    && let Some(sp_fx) = ops[2..].iter().find_map(|d| match d.op {
+                        Op::GetProperty { index } if sp_fx_names.contains(&index.0) => Some(index),
+                        _ => None,
+                    })
+                {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLocal { index: 0 },
+                            Op::GetProperty { index: sp_fx },
+                            Op::PushNull,
+                            Op::Equals,
+                            Op::IfFalse { offset: 1 },
+                            Op::ReturnVoid,
+                        ],
+                    );
+                    min_stack = min_stack.max(2);
+                    visual_guard_sites.push("queueSpFX");
+                }
+            }
+        }
+        if let Some(vg) = &visual_guards
+            && ops.len() >= 3
+            && matches!(ops[0].op, Op::GetLocal { index: 0 })
+            && matches!(ops[1].op, Op::PushScope)
+            && targets.as_ref().is_some_and(|t| !t.contains(&ops[1].pos))
+            && !matches!(
+                ops.get(2).map(|d| &d.op),
+                Some(Op::GetLex { index }) if host_stage.contains(&index.0)
+            )
+        {
+            match method.as_str() {
+                "World/castSpellFX" if body.num_locals >= 2 => {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLex { index: vg.stage },
+                            Op::GetLocal { index: 1 },
+                            Op::GetLex {
+                                index: vg.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: vg.current_domain,
+                            },
+                            Op::CallProperty {
+                                index: vg.skip_spell_fx,
+                                num_args: 2,
+                            },
+                            Op::IfFalse { offset: 1 },
+                            Op::ReturnVoid,
+                        ],
+                    );
+                    min_stack = min_stack.max(4);
+                    visual_guard_sites.push("castSpellFX");
+                }
+                "World/showActionImpact" | "World/showAuraImpact" => {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLex { index: vg.stage },
+                            Op::GetLex {
+                                index: vg.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: vg.current_domain,
+                            },
+                            Op::CallProperty {
+                                index: vg.skip_impact,
+                                num_args: 1,
+                            },
+                            Op::IfFalse { offset: 1 },
+                            Op::ReturnVoid,
+                        ],
+                    );
+                    min_stack = min_stack.max(3);
+                    visual_guard_sites.push(if method == "World/showActionImpact" {
+                        "showActionImpact"
+                    } else {
+                        "showAuraImpact"
+                    });
+                }
+                "AvatarMC/queueAnim" if body.num_locals >= 2 => {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLex { index: vg.stage },
+                            Op::GetLocal { index: 1 },
+                            Op::GetLex {
+                                index: vg.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: vg.current_domain,
+                            },
+                            Op::CallProperty {
+                                index: vg.skip_avatar_anim,
+                                num_args: 2,
+                            },
+                            Op::IfFalse { offset: 1 },
+                            Op::ReturnVoid,
+                        ],
+                    );
+                    min_stack = min_stack.max(4);
+                    visual_guard_sites.push("queueAnim");
+                }
+                _ => {}
+            }
+        }
+        if let Some(ph) = &packet_hooks
+            && ops.len() >= 3
+            && matches!(ops[0].op, Op::GetLocal { index: 0 })
+            && matches!(ops[1].op, Op::PushScope)
+        {
+            match method.as_str() {
+                "SmartFoxClient/SmartFoxClient"
+                    if targets.as_ref().is_some_and(|t| !t.contains(&ops[1].pos)) =>
+                {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLex { index: ph.stage },
+                            Op::GetLex {
+                                index: ph.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: ph.current_domain,
+                            },
+                            Op::CallPropVoid {
+                                index: ph.socket_hooked,
+                                num_args: 1,
+                            },
+                        ],
+                    );
+                    min_stack = min_stack.max(3);
+                    packet_hook_sites.push("socketHooked");
+                }
+                "SmartFoxClient/writeToSocket"
+                    if body.num_locals >= 2
+                        && targets.as_ref().is_some_and(|t| !t.contains(&ops[1].pos)) =>
+                {
+                    stage_edits.insert(
+                        1,
+                        vec![
+                            Op::PushScope,
+                            Op::GetLex { index: ph.stage },
+                            Op::GetLocal { index: 1 },
+                            Op::GetLex {
+                                index: ph.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: ph.current_domain,
+                            },
+                            Op::CallPropVoid {
+                                index: ph.socket_sent,
+                                num_args: 2,
+                            },
+                        ],
+                    );
+                    min_stack = min_stack.max(4);
+                    packet_hook_sites.push("socketSent");
+                }
+                "SmartFoxClient/handleMessage"
+                    if body.num_locals >= 2
+                        && matches!(ops.last().map(|d| &d.op), Some(Op::ReturnVoid)) =>
+                {
+                    stage_edits.insert(
+                        ops.len() - 1,
+                        vec![
+                            Op::GetLex { index: ph.stage },
+                            Op::GetLocal { index: 1 },
+                            Op::GetLex {
+                                index: ph.domain_class,
+                            },
+                            Op::GetProperty {
+                                index: ph.current_domain,
+                            },
+                            Op::CallPropVoid {
+                                index: ph.socket_received,
+                                num_args: 2,
+                            },
+                            Op::ReturnVoid,
+                        ],
+                    );
+                    min_stack = min_stack.max(4);
+                    packet_hook_sites.push("socketReceived");
+                }
+                _ => {}
+            }
+        }
         let mut swapped = Vec::new();
         let mut dropped = Vec::new();
         let code = relink(body.code.len(), &ops, &mut body.exceptions, |i, op| {
@@ -720,6 +1083,21 @@ pub fn patch_abc_with(abc: &mut AbcFile, options: Options, report: &mut Report) 
             // Room for the `undefined` pushed after a dropped call that had no arguments.
             body.max_stack += 1;
         }
+        if min_stack > 0 {
+            body.max_stack = body.max_stack.max(min_stack);
+        }
+        for name in visual_guard_sites {
+            report.visual_guards.push(Site {
+                method: method.clone(),
+                name: name.into(),
+            });
+        }
+        for name in packet_hook_sites {
+            report.packet_hooks.push(Site {
+                method: method.clone(),
+                name: name.into(),
+            });
+        }
         for name in swapped {
             report.swapped.push(Site {
                 method: method.clone(),
@@ -752,6 +1130,27 @@ struct Hooks {
     assets_parent: Index<Multiname>,
     /// By the multiname of `addChild`, `removeChild`, `getChildByName`: the helper and its name.
     child: HashMap<u32, (Index<Multiname>, &'static str)>,
+}
+
+/// The `TuruStage` methods for O14 & O15 visual/off-screen early-return guards.
+struct VisualGuards {
+    stage: Index<Multiname>,
+    domain_class: Index<Multiname>,
+    current_domain: Index<Multiname>,
+    skip_avatar_fx: Index<Multiname>,
+    skip_spell_fx: Index<Multiname>,
+    skip_impact: Index<Multiname>,
+    skip_avatar_anim: Index<Multiname>,
+}
+
+/// The `TuruStage` methods for O15 direct `SmartFoxClient` socket hooks.
+struct PacketHooks {
+    stage: Index<Multiname>,
+    domain_class: Index<Multiname>,
+    current_domain: Index<Multiname>,
+    socket_hooked: Index<Multiname>,
+    socket_sent: Index<Multiname>,
+    socket_received: Index<Multiname>,
 }
 
 /// A read that leaves one value and has no other effect: a listener's argument such as `onKey`,

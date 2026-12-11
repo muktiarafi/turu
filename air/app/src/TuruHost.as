@@ -45,5 +45,15 @@ package {
         public static function isShown(client:int):Boolean {
             return TuruStage.active == client;
         }
+
+        /** Whether client `client`'s patched SmartFoxClient reports packets directly. */
+        public static function capturesPackets(client:int):Boolean {
+            return TuruStage.hookedSockets[client] === true;
+        }
+
+        /** Keeps client `client`'s Disable FX and Lag Killer flags for [TuruStage]'s ABC guards. */
+        public static function setVisualFlags(client:int, disableFX:Boolean, lagKiller:Boolean):void {
+            TuruStage.setVisualFlags(client, disableFX, lagKiller);
+        }
     }
 }

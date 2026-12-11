@@ -59,6 +59,7 @@ package {
                 if (isClient() && client >= 0) {
                     // Known as this client's from the start: the game's constructor already
                     // plays sounds and adds listeners (TuruStage.clientOfDomain).
+                    TuruStage.resetSocketHook(client);
                     TuruStage.gameLoaders[client] = this;
                 }
                 loadBytes(bytes, loading);

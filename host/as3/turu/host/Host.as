@@ -41,5 +41,14 @@ public class Host {
     public function ownsStage():Boolean {
         return true;
     }
+
+    /** Whether the host captures SmartFox packets directly (Turu Mas's patched SmartFoxClient). */
+    public function capturesPackets():Boolean {
+        return false;
+    }
+
+    /** Reports Disable FX and Lag Killer state to a shared-stage host so ABC guards can short-circuit early. */
+    public function setVisualFlags(disableFX:Boolean, lagKiller:Boolean):void {
+    }
 }
 }

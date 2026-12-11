@@ -26,9 +26,14 @@ public class Packets {
     /** The SmartFox client listened to. */
     private var sfc:*;
     private var capture:Boolean = true;
+    private var forcedDebug:Boolean = false;
 
     public function Packets(host:Host) {
         this.host = host;
+    }
+
+    private function active():Boolean {
+        return capture && !host.capturesPackets();
     }
 
     /** `setPacketCapture(on)`: whether this SWF reports packets (off when the player does). */
@@ -45,8 +50,14 @@ public class Packets {
         if (now !== sfc) {
             listen(now);
         }
-        if (capture && !now.debug) {
-            now.debug = true;
+        if (active()) {
+            if (!now.debug) {
+                now.debug = true;
+                forcedDebug = true;
+            }
+        } else if (forcedDebug && now.debug) {
+            now.debug = false;
+            forcedDebug = false;
         }
     }
 
@@ -57,13 +68,14 @@ public class Packets {
             sfc.removeEventListener("onDebugMessage", onDebugMessage);
         }
         sfc = next;
+        forcedDebug = false;
         sfc.addEventListener("onExtensionResponse", onExtension);
         sfc.addEventListener("onConnectionLost", onConnectionLost);
         sfc.addEventListener("onDebugMessage", onDebugMessage);
     }
 
     private function onExtension(event:Object):void {
-        if (!capture) {
+        if (!active()) {
             return;
         }
         host.call("pext", [JSON.stringify({type: event.type, params: event.params})]);
@@ -74,7 +86,7 @@ public class Packets {
     }
 
     private function onDebugMessage(event:Object):void {
-        if (!capture) {
+        if (!active()) {
             return;
         }
         var message:String = String(event.params.message);

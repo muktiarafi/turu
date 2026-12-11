@@ -103,11 +103,16 @@ fn handle(request: TabRequest) {
             if turu::tabs().len() < 2 {
                 return;
             }
-            if let Some(client) = client_of(tab) {
+            let closed_client = client_of(tab);
+            if let Some(client) = closed_client {
+                crate::android::set_client_socket_hooks(client, false);
                 send_host("close", client);
                 clients()[client as usize] = None;
             }
             if let Some(bot) = turu::remove_tab(tab) {
+                if let Some(client) = closed_client {
+                    bot.on_socket_closed(u64::from(client));
+                }
                 bot.set_host(None);
             }
             select(turu::active_tab());

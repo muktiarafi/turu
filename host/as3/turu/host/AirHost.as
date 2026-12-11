@@ -48,5 +48,15 @@ public class AirHost extends Host {
     override public function ownsStage():Boolean {
         return false;
     }
+
+    override public function capturesPackets():Boolean {
+        return "capturesPackets" in turuHost && turuHost.capturesPackets(client) == true;
+    }
+
+    override public function setVisualFlags(disableFX:Boolean, lagKiller:Boolean):void {
+        if ("setVisualFlags" in turuHost) {
+            turuHost.setVisualFlags(client, disableFX, lagKiller);
+        }
+    }
 }
 }

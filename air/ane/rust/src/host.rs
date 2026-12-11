@@ -90,6 +90,10 @@ impl FlashHost for AirFlashHost {
         }
         turu_frontend::game_files::served_swf(path)
     }
+
+    fn player_packets(&self) -> bool {
+        crate::android::client_has_socket_hooks(self.client)
+    }
 }
 
 /// AIR's answer to call `id` (the callback's result as `ExternalInterface` would stringify it).

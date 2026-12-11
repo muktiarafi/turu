@@ -27,6 +27,11 @@ package {
         public static var games:Array = [];
         /** The loader of each client's game ([TuruLoader]). */
         public static var gameLoaders:Array = [];
+        /** Whether client `client`'s `SmartFoxClient` has `turu_air_patch`'s direct socket hooks. */
+        public static var hookedSockets:Array = [];
+        /** Client `client`'s Disable FX and Lag Killer states from `turu.swf`'s `Options`. */
+        public static var fxDisabled:Array = [];
+        public static var lagKilled:Array = [];
         /** The client on screen. */
         public static var active:int = 0;
         /** [rootOf] calls that couldn't tell whose game they meant (they got the one on screen). */
@@ -47,6 +52,8 @@ package {
         private static var channels:Dictionary = new Dictionary(true);
         /** Key listeners' gates ([keys]), by the listener they gate. */
         private static var gates:Dictionary = new Dictionary();
+        /** Weak-key cache from `ApplicationDomain` to client index ([clientOfDomain]). */
+        private static var domainClients:Dictionary = new Dictionary(true);
         /** What hidden games' own `soundTransform` was ([activate] silences their timelines). */
         private static var gameVolumes:Array = [];
         /** What the hooks did, for the host's Debug log ([hookSummary]). */
@@ -178,6 +185,7 @@ package {
             place(game);
             games[client] = game;
             gameLoaders[client] = loader;
+            domainClients = new Dictionary(true);
         }
 
         /** The client whose game `added` is, or -1. */
@@ -246,6 +254,102 @@ package {
             mains[client] = null;
             games[client] = null;
             gameLoaders[client] = null;
+            hookedSockets[client] = false;
+            fxDisabled[client] = false;
+            lagKilled[client] = false;
+            domainClients = new Dictionary(true);
+        }
+
+        public static function setVisualFlags(client:int, disableFX:Boolean, lagKiller:Boolean):void {
+            if (client >= 0) {
+                fxDisabled[client] = disableFX;
+                lagKilled[client] = lagKiller;
+            }
+        }
+
+        /** Clears client `client`'s direct socket hook flag before loading a new game SWF. */
+        public static function resetSocketHook(client:int):void {
+            if (client >= 0) {
+                hookedSockets[client] = false;
+                domainClients = new Dictionary(true);
+                TuruExternal.socketFrom(client, "socketUnhooked", "");
+            }
+        }
+
+        /** Called from `SmartFoxClient`'s constructor when `writeToSocket` and `handleMessage` are hooked. */
+        public static function socketHooked(domain:ApplicationDomain):void {
+            var client:int = clientOfDomain(domain);
+            if (client >= 0) {
+                hookedSockets[client] = true;
+                TuruExternal.socketFrom(client, "socketHooked", "");
+            } else {
+                lost("socket");
+            }
+        }
+
+        /** Called from `SmartFoxClient.writeToSocket(msg)` before writing to the socket. */
+        public static function socketSent(msg:*, domain:ApplicationDomain):void {
+            if (msg == null) {
+                return;
+            }
+            var client:int = clientOfDomain(domain);
+            if (client >= 0) {
+                TuruExternal.socketFrom(client, "socketSent", String(msg));
+            } else {
+                lost("socket");
+            }
+        }
+
+        /** Called at the end of `SmartFoxClient.handleMessage(msg)` after `unpack` and client handlers ran. */
+        public static function socketReceived(msg:*, domain:ApplicationDomain):void {
+            if (msg == null) {
+                return;
+            }
+            var client:int = clientOfDomain(domain);
+            if (client >= 0) {
+                TuruExternal.socketFrom(client, "socketReceived", String(msg));
+            } else {
+                lost("socket");
+            }
+        }
+
+        /** Early-return check for `AvatarMC.queueSpFX`: skips null `spFX`, hidden tabs, Disable FX, and Lag Killer. */
+        public static function skipAvatarFX(mc:*, domain:ApplicationDomain):Boolean {
+            if (mc == null || mc.spFX == null) {
+                return true;
+            }
+            var client:int = clientOfDomain(domain);
+            return client >= 0 && (client != active || fxDisabled[client] === true || lagKilled[client] === true);
+        }
+
+        /** Early-return check for `World.castSpellFX`: clears `_spFXQueue` and skips on hidden tabs, Disable FX, or Lag Killer. */
+        public static function skipSpellFX(caster:*, domain:ApplicationDomain):Boolean {
+            var client:int = clientOfDomain(domain);
+            if (client >= 0 && (client != active || fxDisabled[client] === true || lagKilled[client] === true)) {
+                try {
+                    if (caster != null && caster.pMC != null) {
+                        caster.pMC.clearSpFXQueue();
+                    }
+                } catch (e:Error) {
+                }
+                return true;
+            }
+            return false;
+        }
+
+        /** Early-return check for `World.showActionImpact` and `World.showAuraImpact`: skips floating combat popups on hidden tabs or Lag Killer. */
+        public static function skipImpact(domain:ApplicationDomain):Boolean {
+            var client:int = clientOfDomain(domain);
+            return client >= 0 && (client != active || lagKilled[client] === true);
+        }
+
+        /** Early-return check for `AvatarMC.queueAnim`: keeps `"Walk"`, skips combat timeline anims & `checkQueue` ENTER_FRAME listeners on hidden tabs or Lag Killer. */
+        public static function skipAvatarAnim(anim:*, domain:ApplicationDomain):Boolean {
+            if (anim == "Walk") {
+                return false;
+            }
+            var client:int = clientOfDomain(domain);
+            return client >= 0 && (client != active || lagKilled[client] === true);
         }
 
         /**
@@ -258,12 +362,17 @@ package {
             if (domain == null) {
                 return -1;
             }
+            var cached:* = domainClients[domain];
+            if (cached !== undefined) {
+                return int(cached);
+            }
             var i:int;
             try {
                 if (domain.hasDefinition("Game")) {
                     var gameClass:Object = domain.getDefinition("Game");
                     for (i = 0; i < games.length; i++) {
                         if (games[i] != null && Object(games[i]).constructor == gameClass) {
+                            domainClients[domain] = i;
                             return i;
                         }
                     }
@@ -274,6 +383,7 @@ package {
                         if (games[i] == null && loading != null && loading.contentLoaderInfo.applicationDomain != null &&
                             loading.contentLoaderInfo.applicationDomain.hasDefinition("Game") &&
                             loading.contentLoaderInfo.applicationDomain.getDefinition("Game") == gameClass) {
+                            domainClients[domain] = i;
                             return i;
                         }
                     }
@@ -285,6 +395,7 @@ package {
                     }
                     var name:String = getQualifiedClassName(main);
                     if (domain.hasDefinition(name) && domain.getDefinition(name) == main.constructor) {
+                        domainClients[domain] = i;
                         return i;
                     }
                 }

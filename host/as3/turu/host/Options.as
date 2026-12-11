@@ -50,6 +50,8 @@ public class Options {
     private var streamer:Streamer;
     /** Disable FX: each avatar MC's `spFX`, to give back. */
     private var savedFX:Dictionary = new Dictionary(true);
+    /** Disable FX / Lag Killer: each world's original `showAnimations`, to give back. */
+    private var savedShowAnimations:Dictionary = new Dictionary(true);
     /** Disable Collisions: the walls taken away, and the empty list put in their place. */
     private var savedSolid:Array;
     private var noSolid:Array = [];
@@ -86,7 +88,28 @@ public class Options {
     /** Lag Killer: the world isn't drawn. The `LagKiller` module does this and keeps it so. */
     private function killLag(enable:*):void {
         lagKiller = isOn(enable);
+        syncVisualFlags();
+        if (!disableFX && !lagKiller) {
+            restoreShowAnimations();
+        }
         world.visible = !lagKiller;
+        if (lagKiller) {
+            apply();
+        }
+    }
+
+    private function syncVisualFlags():void {
+        host.setVisualFlags(disableFX, lagKiller);
+    }
+
+    private function restoreShowAnimations():void {
+        for (var w:* in savedShowAnimations) {
+            try {
+                w.showAnimations = savedShowAnimations[w];
+            } catch (e:Error) {
+            }
+        }
+        savedShowAnimations = new Dictionary(true);
     }
 
     /**
@@ -151,8 +174,12 @@ public class Options {
                 break;
             case "DisableFX":
                 disableFX = on;
+                syncVisualFlags();
                 if (!on) {
                     restoreFX();
+                }
+                if (!disableFX && !lagKiller) {
+                    restoreShowAnimations();
                 }
                 break;
             case "DisableCollisions":
@@ -185,6 +212,10 @@ public class Options {
             case "LagKiller":
                 // Off shows the world again even when it wasn't on (a stopping script does that).
                 lagKiller = on;
+                syncVisualFlags();
+                if (!disableFX && !lagKiller) {
+                    restoreShowAnimations();
+                }
                 if (!on && gameOf() != null && world != null) {
                     world.visible = true;
                 }
@@ -234,6 +265,17 @@ public class Options {
         if (lagKiller && w.visible) {
             w.visible = false;
         }
+        if (disableFX || lagKiller) {
+            try {
+                if (savedShowAnimations[w] === undefined) {
+                    savedShowAnimations[w] = w.showAnimations;
+                }
+                if (w.showAnimations !== false) {
+                    w.showAnimations = false;
+                }
+            } catch (e:Error) {
+            }
+        }
         if (infiniteRange) {
             try {
                 var active:* = w.actions.active;
@@ -266,9 +308,15 @@ public class Options {
                 if (hidePlayers && avatar !== w.myAvatar) {
                     mc.visible = false;
                 }
-                if (disableFX && mc.spFX != null) {
-                    savedFX[mc] = mc.spFX;
-                    mc.spFX = null;
+                if (disableFX) {
+                    if (mc.spFX != null) {
+                        savedFX[mc] = mc.spFX;
+                        mc.spFX = null;
+                    }
+                    try {
+                        mc.clearSpFXQueue();
+                    } catch (e:Error) {
+                    }
                 }
             }
         }

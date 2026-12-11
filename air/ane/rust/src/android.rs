@@ -17,6 +17,28 @@ const ARGS_FILE: &str = "turu-args.txt";
 /// Where a panic's report goes (the data folder's `crash/`), once the engine has its folder.
 static CRASH_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Bitmask of clients whose `SmartFoxClient` reports packets directly through `TuruStage`.
+static SOCKET_HOOKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether client `client`'s `SmartFoxClient` has direct socket hooks installed.
+pub(crate) fn client_has_socket_hooks(client: u8) -> bool {
+    client < 32
+        && (SOCKET_HOOKED.load(std::sync::atomic::Ordering::Relaxed) & (1u32 << client)) != 0
+}
+
+/// Records whether client `client`'s `SmartFoxClient` has direct socket hooks installed.
+pub(crate) fn set_client_socket_hooks(client: u8, hooked: bool) {
+    if client >= 32 {
+        return;
+    }
+    let bit = 1u32 << client;
+    if hooked {
+        SOCKET_HOOKED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        SOCKET_HOOKED.fetch_and(!bit, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// `Bridge.nativeStart(context, filesDir)`: starts the engine, once per process. Called on AIR's
 /// thread, which this records (a Flash call from it would wait for itself).
 #[unsafe(no_mangle)]
@@ -70,6 +92,34 @@ pub extern "C" fn Java_com_muktiarafi_turu_air_Bridge_nativeFlashCall<'local>(
         .with_env(|env| -> jni::errors::Result<()> {
             let name = name.try_to_string(env)?;
             let args = args.try_to_string(env)?;
+            let bot = u8::try_from(client)
+                .ok()
+                .and_then(crate::clients::bot)
+                .unwrap_or_else(turu::bot);
+            if name == "socketHooked" || name == "socketUnhooked" {
+                if let Ok(c) = u8::try_from(client) {
+                    set_client_socket_hooks(c, name == "socketHooked");
+                }
+                return Ok(());
+            }
+            if name == "socketSent" || name == "socketReceived" {
+                let dir = if name == "socketSent" {
+                    turu_bot::player_packets::Direction::Sent
+                } else {
+                    turu_bot::player_packets::Direction::Received
+                };
+                if let Ok(c) = u8::try_from(client) {
+                    set_client_socket_hooks(c, true);
+                }
+                let mut bytes = Vec::with_capacity(args.len() + 1);
+                bytes.extend_from_slice(args.as_bytes());
+                bytes.push(0);
+                bot.on_socket(client.max(0) as u64, dir, &bytes);
+                return Ok(());
+            }
+            if name == "connectionLost" {
+                bot.on_socket_closed(client.max(0) as u64);
+            }
             let args = match serde_json::from_str(&args) {
                 Ok(serde_json::Value::Array(args)) => args,
                 Ok(other) => vec![other],
@@ -78,10 +128,6 @@ pub extern "C" fn Java_com_muktiarafi_turu_air_Bridge_nativeFlashCall<'local>(
                     Vec::new()
                 }
             };
-            let bot = u8::try_from(client)
-                .ok()
-                .and_then(crate::clients::bot)
-                .unwrap_or_else(turu::bot);
             bot.on_flash_call(&name, args);
             Ok(())
         })

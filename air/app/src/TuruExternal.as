@@ -52,6 +52,13 @@ package {
             return null;
         }
 
+        /** Forwards a raw SmartFox socket message (or empty hook marker) to the engine without JSON array wrapping. */
+        public static function socketFrom(client:int, kind:String, raw:String):void {
+            if (native != null) {
+                native.flashCall(kind, raw != null ? raw : "", client);
+            }
+        }
+
         /** Forgets client `client`'s callbacks (its tab closed). */
         public static function forget(client:int):void {
             callbacks[client] = null;
