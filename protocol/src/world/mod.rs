@@ -349,6 +349,9 @@ impl WorldState {
     pub fn on_disconnected(&mut self, reason: &str) -> Vec<WorldEvent> {
         let was_connected = self.connected;
         self.connected = false;
+        self.uid = 0;
+        self.cur_room = 0;
+        self.area_id = 0;
         self.auto_attacking = false;
         self.art_loaded = false;
         self.map_load_in_progress = false;
@@ -363,8 +366,11 @@ impl WorldState {
         self.items.clear();
         self.temp_items.clear();
         self.house_items.clear();
+        self.bank_items.clear();
+        self.factions.clear();
         self.pending_drops.clear();
         self.inv_loaded = false;
+        self.bank_loaded = false;
         self.uo_tree.clear();
         self.avatars.clear();
         self.monsters.clear();
@@ -377,12 +383,22 @@ impl WorldState {
         self.active_skills.clear();
         self.passive_skills.clear();
         self.gcd_ts = 0;
+        self.base_haste = 0.0;
+        self.action_id = 0;
         self.last_skill_slot = None;
         self.last_skill_prev_ts = None;
+        self.last_class_name.clear();
         self.quest_tree.clear();
+        self.accepted_quests.clear();
         self.shop_info = None;
+        self.hair_shop_info = None;
+        self.party_members.clear();
+        self.party_owner.clear();
         self.target_mon_map_id = None;
         self.target_player_uid = None;
+        for lock in self.locks.values_mut() {
+            lock.ts = 0;
+        }
         self.bump_all_revs();
         self.conn_detail_visible = true;
         self.conn_detail_text = if reason.is_empty() {
@@ -3021,5 +3037,65 @@ mod tests {
         assert_eq!(w.gcd_ts, 0);
         assert_eq!(w.last_skill_slot, None);
         assert_eq!(w.last_skill_prev_ts, None);
+    }
+
+    #[test]
+    fn disconnect_clears_accepted_quests_and_session_state() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.uid = 42;
+        w.cur_room = 100;
+        w.base_haste = 0.3;
+        w.action_id = 17;
+        w.bank_items.push(json!({ "ItemID": 1 }));
+        w.bank_loaded = true;
+        w.factions.push(json!({ "FactionID": 12, "iRep": 1600 }));
+        w.hair_shop_info = Some(json!({ "ShopID": 1 }));
+        w.party_members.push("Questwalker".into());
+        w.party_owner = "Questwalker".into();
+        w.locks.get_mut("acceptQuest").unwrap().ts = 10_000;
+
+        let accept = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": { "r": -1, "o": { "cmd": "acceptQuest", "QuestID": 802, "bSuccess": 1 } }
+            })
+            .to_string(),
+        );
+        w.on_packet(&accept, 10_000);
+        assert!(w.accepted_quests.contains(&802));
+
+        w.on_disconnected("reset");
+        assert!(w.accepted_quests.is_empty());
+        assert!(w.bank_items.is_empty());
+        assert!(!w.bank_loaded);
+        assert!(w.factions.is_empty());
+        assert!(w.hair_shop_info.is_none());
+        assert!(w.party_members.is_empty());
+        assert!(w.party_owner.is_empty());
+        assert_eq!(w.uid, 0);
+        assert_eq!(w.cur_room, 0);
+        assert_eq!(w.base_haste, 0.0);
+        assert_eq!(w.action_id, 0);
+        assert!(w.locks.values().all(|l| l.ts == 0));
+
+        // Reloading quest 802 in the new session must not carry stale `"status": "p"`.
+        let get_quests = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "getQuests",
+                        "quests": {
+                            "802": { "QuestID": 802, "sName": "Experiment 107: Elder's Blood Potion" }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&get_quests, 20_000);
+        assert!(!w.is_quest_in_progress(802));
     }
 }
