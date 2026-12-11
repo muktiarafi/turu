@@ -301,8 +301,11 @@ pub(crate) fn memory_watch(player: &mut ruffle_core::Player) -> Option<LimitTrim
     let budget = crate::mugetsu::test_video_budget().map_or(budget, |test| test.min(budget));
     if usage > budget / 100 * 85 {
         // Shapes not drawn for 2 minutes (gear of players who left, other maps) are
-        // tessellated again if they come back.
-        let shapes = ruffle_core::evict_unused_shapes(120);
+        // tessellated again if they come back. Above 95% of budget (e.g. multi-tab
+        // integrated GPUs under DX12: Sentry TURU-DESKTOP-6), evict down to 30 seconds
+        // (matching `free_memory`).
+        let unused_secs = if usage > budget / 100 * 95 { 30 } else { 120 };
+        let shapes = ruffle_core::evict_unused_shapes(unused_secs);
         trim_renderer(player);
         ruffle_render_wgpu::set_memory_pressure(true);
         let was = std::mem::replace(&mut watch.pressure, true);
