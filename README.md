@@ -9,55 +9,81 @@
 
 *Turu* is Javanese for "sleep": let the bot play while you do.
 
-A cross-platform (macOS, Windows, Linux, Android) bot client for AdventureQuest Worlds. It works
-like [VibeSkua](https://github.com/NinjaXz/VibeSkua) (same windows, same flow), but runs on
-[Ruffle](https://ruffle.rs) with [Mugetsu](https://github.com/mugetsu-aqw/mugetsu)'s AQW
-patches, with a Rust bot engine and TypeScript scripts.
+**Turu** is a cross-platform bot client for AdventureQuest Worlds running on **Windows, macOS, Linux, Android, and headless servers**. Built for players familiar with [VibeSkua](https://github.com/NinjaXz/VibeSkua) and [Skua](https://github.com/auqw/skua), it keeps the same windows and workflow while pairing a **Rust bot engine** and **TypeScript scripts** with [Ruffle](https://ruffle.rs) + [Mugetsu](https://github.com/mugetsu-aqw/mugetsu)'s AQW patches—or a **Flashless wire-protocol mode** with no Flash runtime at all.
+
+## Highlights
+
+### Cross-Platform & Multi-Tab
+- **Desktop & Mobile:** Native builds for Windows, macOS (universal Apple Silicon + Intel), Linux, and Android (arm64, Android 8+).
+- **Process-Isolated Tabs:** Each tab runs in its own isolated process (desktop) or service slot (Android, up to 9 tabs), so one crash or GPU reset never takes down your other accounts. Desktop includes **Grid View** to monitor all open tabs at once.
+- **Tuned Flash Engine:** Powered by Ruffle with Mugetsu 2.0.0's AQW patches (DirectX 12, Metal, Vulkan), frame interpolation, Performance Mode, memory limits, and Turu's own clean-room host SWF (`turu.swf`).
+- **Two Android Options:** **Turu** (Ruffle, native Jetpack Compose shell, background foreground service with wake lock and notification controls) and **Turu Mas** (`turumas-*.apk`, powered by the Adobe® AIR® runtime for maximum Flash stability when Ruffle misbehaves).
+
+### Headless & Headless Lite (`turu-headless`)
+- **Windowless Automation:** Run unattended on a Linux VPS, home server, or Docker container with `--headless`—no display, GPU, or Xvfb required.
+- **Headless Lite (No Flash):** Run with `--backend=protocol`, the standalone `turu-headless` binary, the slim Docker target, or directly inside **Headless Lite tabs** on desktop and Android. It speaks AQW's game protocol natively in Rust with zero Flash, GPU, audio, or font dependencies, using a fraction of the RAM and CPU of a full client.
+
+### TypeScript Scripting
+- **Zero Compile Step:** Write synchronous TypeScript (no `async`/`await`); types are stripped by `oxc` and executed directly in QuickJS (`rquickjs`).
+- **Community Script Library:** Built-in **Search Scripts** browses, downloads, and updates ported scripts from [turu-scripts](https://github.com/muktiarafi/turu-scripts) (including CoreBots, CoreFarms, CoreAdvanced, farms, and ultras).
+- **Scheduler & Script Options:** Chain scripts into playlists with per-entry options, or configure script options visually or via the HTTP API.
+
+### Built-in Tools & Plugins
+- **Daily Tracker:** Track 35+ built-in daily and weekly quests, all 10 Lord of Order chain steps, Daily/Weekly Ultra Bosses, and custom quest IDs—run any quest or queue all remaining dailies into the Scheduler in one click.
+- **Army & Butler:** Manage accounts (with OS keychain / Android Keystore password storage), coordinate parties via **Army Control** and **Army Queue** (desktop), and sync masters and followers with built-in **Butler**.
+- **Combat & Farming Helpers:** **Auto Attack / Auto Hunt**, advanced class skill rotations, background drop/quest/boost loops, **Loadouts Manager** with auto-enhancer, **Fast Travel**, **Cosmetics** (client-side outfits & catalog), and draggable **Player HUD** & **Target Auras** overlays.
+- **Diagnostics:** Built-in **Console**, **Grabber**, **Packet Logger**, **Interceptor**, **Spammer**, and **Notification Center**.
+
+### Remote Monitoring, Control API & AI Agents
+- **Turu Monitor (`--monitor`):** A built-in web dashboard served by Turu itself to watch live bot state, logs, history, and CPU/RAM across local tabs, containers, or remote machines (`--report-to`).
+- **HTTP Control API (`--api`):** Token-authenticated REST and Server-Sent Events API to inspect and steer bots programmatically.
+- **MCP Server (`turu-mcp`):** Ships with an MCP server over stdio so AI agents (Claude Code, Gemini CLI, Claude Desktop, and other MCP clients) can inspect your character, inventory, quests, scripts, and the AQW Wiki, and play or run farming jobs safely under a scoped agent token with rate limits and user-confirmed gated actions ([docs/MCP.md](docs/MCP.md)).
+
+### Built for Unattended Runs
+- **Auto-Relogin & Watchdog:** Automatically recovers from disconnects, kicks, and stuck loading screens, then resumes your script.
+- **Webhooks & Auto-Updates:** Send notifications to webhooks, and stay up to date automatically with SHA-256 verified desktop and Android updates.
 
 ## Download
 
-Beta builds for Windows, macOS, Linux and Android (arm64, 8+) are on
-[Releases](https://github.com/muktiarafi/turu/releases). Turu updates itself.
+Beta builds are available on [Releases](https://github.com/muktiarafi/turu/releases). Turu updates itself.
 
-The [`nightly`](https://github.com/muktiarafi/turu/releases/tag/nightly) release is a development
-build of `main`, replaced every night there are new commits. It's for testing: download it by
-hand. A nightly build doesn't update itself, and Turu never offers one as an update.
+| Platform | Package | Notes |
+|---|---|---|
+| **Windows** | `turu-*-windows-x86_64.zip` | Includes `turu.exe` and `turu-mcp.exe` |
+| **macOS** | `turu-*-macos-universal.zip` | Universal (Apple Silicon + Intel). Not notarized: allow in **System Settings > Privacy & Security**, or run `xattr -dr com.apple.quarantine Turu.app` |
+| **Linux** | `turu-*-linux-x86_64.tar.gz` | Desktop + headless server (`turu` and `turu-mcp`) |
+| **Android (Ruffle)** | `turu-*-android-arm64.apk` | Android 8+, arm64. Up to 9 isolated tabs, Army, Butler, Headless Lite tabs ([docs/ANDROID.md](docs/ANDROID.md)) |
+| **Android (Turu Mas)** | `turumas-*-android-arm64.apk` | Alternative app running AQW on Adobe® AIR® for Flash stability; opens with the ~1.6 s AIR splash screen ([docs/TURU_MAS.md](docs/TURU_MAS.md)) |
 
-- **macOS:** the app isn't notarized. If it won't open, allow it in System Settings > Privacy &
-  Security, or run `xattr -dr com.apple.quarantine Turu.app`.
-- **Android:** tabs, Army and Butler as on the desktop, up to 4 tabs; no Grid View or Army Queue
-  ([docs/ANDROID.md](docs/ANDROID.md)).
-- **Turu Mas** (`turumas-*.apk`): Turu for Android with the game in the Adobe® AIR® runtime
-  instead of Ruffle, an app of its own ([docs/TURU_MAS.md](docs/TURU_MAS.md)). AIR is much more
-  stable at running Flash than Ruffle on Android, though not as fast: Turu stays the default, and
-  Turu Mas is the alternative for when Ruffle misbehaves. It opens with the AIR SDK's splash
-  screen for about 1.6 s.
-- **Crash reports** (Sentry) are sent only if you say yes at first start; change it in Options >
-  Application. [PRIVACY.md](PRIVACY.md) says what Turu sends.
+- **Nightly builds:** The [`nightly`](https://github.com/muktiarafi/turu/releases/tag/nightly) release is a rolling development build of `main` for testing. Download it manually—nightlies don't auto-update, and Turu never offers them as updates.
+- **Privacy:** Crash reports (Sentry) are strictly opt-in at first start and can be toggled in **Options > Application**. See [PRIVACY.md](PRIVACY.md) for what is sent.
 
-## Use
+## Quick Start
 
-1. Log in with the game's own login screen.
-2. **Scripts > Search Scripts**, pick a script (e.g. "0MaxBags"), **Start**. Or **Scripts >
-   Script Loader > Load Script** for a local `.ts` file.
-3. Watch the SCRIPT LOG; **Stop** or **Pause** any time.
+### Desktop & Android
+1. Log in with the game's login screen (or launch saved accounts from **Army > Accounts**).
+2. Open **Scripts > Search Scripts**, pick a script (e.g. `0MaxBags`), and press **Start**—or load a local `.ts` file from **Scripts > Script Loader**.
+3. Follow progress in the **SCRIPT LOG**; **Pause** or **Stop** at any time.
 
-Running on a server without a window: [docs/HEADLESS.md](docs/HEADLESS.md).
-
-## Build
-
-Needs [Rust](https://rustup.rs) 1.99+, Java 17+, and on Linux
-`build-essential pkg-config libasound2-dev libudev-dev libfontconfig-dev libfreetype6-dev libssl-dev`.
+### Headless & Docker
+Run without a window on a server (using either Ruffle or Flashless **Headless Lite**):
 
 ```bash
-git clone --recursive https://github.com/muktiarafi/turu.git
-cd turu
-cargo run -p turu                 # Windows, Linux
-cargo run -p turu --no-default-features --features software_video,external_video,lzma,jpegxr,fontconfig-dlopen   # macOS
-cargo test -p turu_bot            # engine + script runtime
+export TURU_PASSWORD='your-password'
+
+# Default Ruffle headless backend
+turu --headless --user Questwalker --server Yorumi --run-script farm/GoldFarm --monitor=127.0.0.1:9021
+
+# Flashless wire-protocol backend (Headless Lite)
+turu --headless --backend=protocol --user Questwalker --server Yorumi --run-script farm/GoldFarm
+# or with the standalone slim binary:
+turu-headless --user Questwalker --server Yorumi --run-script farm/GoldFarm
 ```
 
-Add `--profile dist` for a release build. Android: [docs/ANDROID.md](docs/ANDROID.md).
+Docker images are included for both targets (`docker build -t turu .` and `docker build --target protocol -t turu-headless .`). See [docs/HEADLESS.md](docs/HEADLESS.md) for systemd units, Docker Compose, multi-account setups, and the control API.
+
+### AI Agent (MCP)
+Start Turu with `--api=127.0.0.1:9091` and connect `turu-mcp` with the scoped `agent-token` from Turu's data folder. See [docs/MCP.md](docs/MCP.md) for setup with Claude Code, Gemini CLI, multi-account configs, and safety rules.
 
 ## Scripts
 
@@ -65,21 +91,55 @@ Add `--profile dist` for a release build. Android: [docs/ANDROID.md](docs/ANDROI
 import { bot } from "turu";
 
 export default function main(): void {
+    bot.options.privateRooms = true;
     bot.map.join("greenguardwest", "West4", "Left");
     bot.skills.startAdvanced();
     bot.kill.monster("Frogzard");
 }
 ```
 
-Calls are synchronous (no `await`). API: [bot/js/turu.ts](bot/js/turu.ts). Guide:
-[docs/SCRIPTING.md](docs/SCRIPTING.md). Scripts live in
-[turu-scripts](https://github.com/muktiarafi/turu-scripts).
+Calls are synchronous (no `await`). See the full API with JSDoc in [bot/js/turu.ts](bot/js/turu.ts), the scripting guide in [docs/SCRIPTING.md](docs/SCRIPTING.md), and the script repository at [turu-scripts](https://github.com/muktiarafi/turu-scripts).
 
-## Docs
+## Build from Source
 
-[Architecture](docs/ARCHITECTURE.md) · [Status](docs/STATUS.md) · [UI](docs/UI.md) ·
-[Headless](docs/HEADLESS.md) · [Android](docs/ANDROID.md) · [Turu Mas](docs/TURU_MAS.md) ·
-[VibeSkua reference](docs/VIBESKUA_SPEC.md) · [Contributing](CONTRIBUTING.md)
+Requires [Rust](https://rustup.rs) 1.99+, Java 17+ (for rebuilding `turu.swf`), and on Linux:
+`build-essential pkg-config libasound2-dev libudev-dev libfontconfig-dev libfreetype6-dev libssl-dev`.
+
+```bash
+git clone --recursive https://github.com/muktiarafi/turu.git
+cd turu
+
+# Desktop app
+cargo run -p turu                 # Windows, Linux
+cargo run -p turu --no-default-features --features software_video,external_video,lzma,jpegxr,fontconfig-dlopen   # macOS
+
+# Standalone Flashless headless binary (no Ruffle/GPU/audio/font deps)
+cargo build -p turu_protocol --bin turu-headless
+
+# MCP server
+cargo build --release -p turu_mcp
+
+# Engine & script runtime tests
+cargo test -p turu_bot
+```
+
+Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.md](docs/ANDROID.md) and [docs/TURU_MAS.md](docs/TURU_MAS.md).
+
+## Documentation
+
+| Guide | What it covers |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Crate layout, process tabs, threading, and Flash bridge |
+| [Status](docs/STATUS.md) | Implemented features, VibeSkua differences, and known gaps |
+| [UI](docs/UI.md) | Desktop and Android UI layout, theme, and windows |
+| [Scripting](docs/SCRIPTING.md) | Writing TypeScript scripts, handlers, tasks, and events |
+| [Headless](docs/HEADLESS.md) | Windowless mode, Headless Lite, systemd, Docker, Web Monitor, and HTTP API |
+| [MCP](docs/MCP.md) | Connecting AI agents via `turu-mcp`, tools, and safety boundaries |
+| [Android](docs/ANDROID.md) | Android build, slots, background execution, and testing |
+| [Turu Mas](docs/TURU_MAS.md) | Adobe® AIR® Android app build, architecture, and differences |
+| [Diagnostics](docs/DIAGNOSTICS.md) | Performance logs, memory profiling, tapes, and PGO |
+| [VibeSkua Reference](docs/VIBESKUA_SPEC.md) | Surveyed VibeSkua behaviour, Flash bridge, API, and UI |
+| [Contributing](CONTRIBUTING.md) | Development workflow, formatting, and PR guidelines |
 
 ## Credits
 
@@ -89,7 +149,7 @@ Calls are synchronous (no `await`). API: [bot/js/turu.ts](bot/js/turu.ts). Guide
 - [VibeSkua](https://github.com/NinjaXz/VibeSkua) by NinjaXz, building on
   [ArrowDev's Avalonia port](https://github.com/ArrowDev123/Skua): the client Turu reproduces.
   Turu's own host SWF, `turu.swf`, is written from a survey of its behaviour
-  (docs/VIBESKUA_SPEC.md), not from its source.
+  ([docs/VIBESKUA_SPEC.md](docs/VIBESKUA_SPEC.md)), not from its source.
 - [Ruffle](https://ruffle.rs) and [Mugetsu](https://github.com/mugetsu-aqw/mugetsu): the Flash
   player and its AQW patches.
 
