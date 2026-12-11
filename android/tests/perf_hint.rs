@@ -1,3 +1,8 @@
+// Host-only integration tests for `perf_hint`'s pure state machine (`lib.rs` is
+// `#![cfg(target_os = "android")]`, so `#[path]` includes `src/perf_hint.rs` directly; on Android
+// targets `src/perf_hint.rs` is checked as part of the library crate where `crate::screen` exists).
+#![cfg(not(target_os = "android"))]
+
 #[path = "../src/perf_hint.rs"]
 mod perf_hint;
 
