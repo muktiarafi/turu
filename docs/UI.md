@@ -1071,8 +1071,17 @@ Code: `android/app/src/main/kotlin/com/muktiarafi/turu/` (`ShellScreens.kt` host
 `OpenAccounts`), the accounts from `android/src/shell_accounts.rs`. Where it differs from the pass
 above, and why:
 
-* **The last tab has no ✕**, and there is no "No tabs open" state: `SlotShell::close` keeps the
-  last tab (the pass's question, answered: it does).
+* **The last tab can close, and 0 running tabs is supported** (2026-12-12, shaped with Impeccable):
+  every tab row has ✕ (including the last), and `SlotShell::close` stops the last slot, removes its
+  record and password, emits `Action::Hide` / `ShellAction::Hide` (detaching the surface, clearing
+  text fields and cooling, hiding the rail and loading overlay), and writes `slots/empty` so
+  reopening Turu stays at 0 tabs without auto-relogging (brand-new installs without `slots/empty`
+  or explicit `turu-args.txt` tab flags still auto-open slot 1). With 0 tabs open, `EmptyShell`
+  (`ShellScreens.kt`) fills the viewport with a centered "No tabs open" launcher reusing `LaunchRow`
+  (current launch mode/server/script, opening Launch options with Search scripts disabled until a
+  tab is open), `AccountRow` (1-tap start with inline error and Add password support), an Accounts
+  link, and Blank tab pinned at the foot. `TabPanel` slides from the left cutout inset while the
+  rail is hidden and hides classic egui fallbacks.
 * **The rows say where each tab's game is** (2026-11-21, from the panel's critique): the slot's
   `Status` carries `game` (`shell::TabGame`: in game, logging back in, logged out, or dropped:
   in game before and not now, with no relogin under way), the map and the loaded script, and the
@@ -1086,15 +1095,17 @@ above, and why:
   waits, red while one dropped (the "!" took the count's place).
 * **✕ asks first whenever the tab is logged in** (or its script runs), since closing it logs the
   character out; a tab out of the game closes at once.
-* **Close other tabs** (2026-12-05, shaped with Impeccable): the Tabs bar's ⋮ (after "3 of 4",
-  only with two tabs or more) has it, in red, as Army's Close all launched clients. Every tab but
-  the one on screen closes (the shell keeps a tab, so not "Close all"), each as its ✕ would. It
-  asks once while one of them is logged in, as ✕ does: "Close 3 other tabs?", naming whose
-  scripts stop ("Scripts are running on Questwalker and Hero. Closing will stop them and log 3
-  characters out.", three names and "and N more"), with **Close 3 tabs** in red; what it closes is
-  read again on confirming. With none logged in they close at once. The panel stays on Tabs.
-  Kotlin only (`TabsPage`); the desktop's tab bar has no such action yet. Full: "Close a tab to open another", or
-  with Tab Limit under 9, the reason over Raise Tab Limit (Application Options) in New tab's place.
+* **Close other tabs & Close all tabs** (2026-12-05, updated 2026-12-12, shaped with Impeccable):
+  the Tabs bar's ⋮ (after "3 of 4", with two tabs or more; at one tab its row already has ✕) has
+  **Close other tabs** and **Close all tabs**, both in red, as Army's Close all launched clients.
+  Close other tabs closes every tab except the one on screen; Close all tabs closes background tabs
+  first and then the shown tab, landing on "No tabs open". Both ask once while any target tab is
+  logged in, as ✕ does: "Close 3 other tabs?" / "Close all 4 tabs?", naming whose scripts stop
+  ("Scripts are running on Questwalker and Hero. Closing will stop them and log 3 characters out.",
+  three names and "and N more"), with **Close N tabs** in red; what they close is read again on
+  confirming. With none logged in they close at once. Kotlin only (`TabsPage`); the desktop's tab
+  bar has no such action yet. Full: "Close a tab to open another", or with Tab Limit under 9, the
+  reason over Raise Tab Limit (Application Options) in New tab's place.
 * **New tab lists the accounts to start first** and those already in a tab last, with "On
   screen" or **Switch to** (not "In tab 3": a slot's number, which the list doesn't show), and
   Blank tab kept at the foot. Its top bar's link says Accounts, as the Tabs page's does.

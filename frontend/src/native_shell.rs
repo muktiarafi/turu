@@ -35,6 +35,8 @@ pub enum ShellAction {
     Stop { slot: u32 },
     /// Hand the surface to slot `slot`.
     Show { slot: u32 },
+    /// No tab is on screen (0 tabs open): detach the surface, close text fields, clear cooling.
+    Hide,
     /// Pass `json` (a [`ToClient`](crate::shell::ToClient), as the link writes it) on to slot `slot`.
     Send { slot: u32, json: String },
     /// Slot `slot` said hello; `ready` when its engine is up (it gave its control API).

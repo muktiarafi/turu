@@ -28,6 +28,8 @@ pub enum Action {
     Stop(u32),
     /// Hand the surface to slot `n` (the one before lets go of it first).
     Show(u32),
+    /// No tab is on screen (0 tabs open): detach the surface and clear any shown tab UI.
+    Hide,
     /// Send slot `n` a message.
     Send(u32, ToClient),
     /// Something only the activity can do, for slot `n`: the text field above the keyboard (for
@@ -63,7 +65,7 @@ struct Live {
 pub struct SlotShell {
     records: BTreeMap<u32, SlotRecord>,
     live: BTreeMap<u32, Live>,
-    shown: u32,
+    shown: Option<u32>,
     /// Headless Mode as a slot last turned it on or off (`None`: none has yet): every slot's.
     headless_mode: Option<bool>,
     /// Options > Application > Tab Limit, as the shell last read it (`None`: [`POOL`]).
@@ -71,6 +73,11 @@ pub struct SlotShell {
 }
 
 impl SlotShell {
+    /// A shell starting with 0 tabs open (the user closed all tabs in a prior session).
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
     /// A shell (the activity starting) over the open tabs' records: each slot started (or bound
     /// again, when it runs), the first shown. With none, a first tab with `first` flags, and the
     /// tabs in `more` in the next slots (those the app had open in its own process, as long as
@@ -92,13 +99,14 @@ impl SlotShell {
             }
         }
         actions.extend(shell.records.keys().map(|&slot| Action::Start(slot)));
-        shell.shown = *shell.records.keys().next().expect("one at least");
-        actions.push(Action::Show(shell.shown));
+        let first_slot = *shell.records.keys().next().expect("at least one slot record");
+        shell.shown = Some(first_slot);
+        actions.push(Action::Show(first_slot));
         (shell, actions)
     }
 
-    /// The slot on screen.
-    pub fn shown(&self) -> u32 {
+    /// The slot on screen, or `None` when 0 tabs are open.
+    pub fn shown(&self) -> Option<u32> {
         self.shown
     }
 
@@ -137,7 +145,7 @@ impl SlotShell {
         live.api = api;
         live.token = token;
         let mut actions = Vec::new();
-        if slot == self.shown {
+        if self.shown == Some(slot) {
             actions.push(Action::Show(slot));
         }
         actions.extend(self.tab_lists());
@@ -249,7 +257,7 @@ impl SlotShell {
             | ToShell::FieldUpdate { .. }
             | ToShell::FieldHide { .. }
             | ToShell::SoftKeyboard { .. }) => {
-                if slot == self.shown {
+                if self.shown == Some(slot) {
                     vec![Action::Activity(slot, field)]
                 } else {
                     Vec::new()
@@ -324,10 +332,10 @@ impl SlotShell {
 
     /// Shows slot `slot`'s tab.
     pub fn select(&mut self, slot: u32) -> Vec<Action> {
-        if !self.records.contains_key(&slot) || slot == self.shown {
+        if !self.records.contains_key(&slot) || self.shown == Some(slot) {
             return Vec::new();
         }
-        self.shown = slot;
+        self.shown = Some(slot);
         let mut actions = vec![Action::Show(slot)];
         actions.extend(self.tab_lists());
         actions
@@ -336,16 +344,17 @@ impl SlotShell {
     /// The activity couldn't hand the surface over (the slot on screen didn't let go of it):
     /// `slot` is still the one on screen, and the tab lists say so.
     pub fn still_shown(&mut self, slot: u32) -> Vec<Action> {
-        if !self.records.contains_key(&slot) || slot == self.shown {
+        if !self.records.contains_key(&slot) || self.shown == Some(slot) {
             return Vec::new();
         }
-        self.shown = slot;
+        self.shown = Some(slot);
         self.tab_lists()
     }
 
-    /// Closes slot `slot`'s tab (never the last one): its service stops and its record goes.
+    /// Closes slot `slot`'s tab (including the last one): its service stops and its record goes.
+    /// Closing the last tab emits [`Action::Hide`] and leaves `shown()` as `None`.
     pub fn close(&mut self, slot: u32) -> Vec<Action> {
-        if self.records.len() < 2 || !self.records.contains_key(&slot) {
+        if !self.records.contains_key(&slot) {
             return Vec::new();
         }
         let index = self.slots().iter().position(|&s| s == slot).unwrap_or(0);
@@ -356,10 +365,16 @@ impl SlotShell {
             Action::Record(slot, None),
             Action::Password(slot, None),
         ];
-        if self.shown == slot {
+        if self.shown == Some(slot) {
             let slots = self.slots();
-            self.shown = slots[index.min(slots.len() - 1)];
-            actions.push(Action::Show(self.shown));
+            if slots.is_empty() {
+                self.shown = None;
+                actions.push(Action::Hide);
+            } else {
+                let next = slots[index.min(slots.len() - 1)];
+                self.shown = Some(next);
+                actions.push(Action::Show(next));
+            }
         }
         actions.extend(self.tab_lists());
         actions
@@ -436,8 +451,11 @@ impl SlotShell {
             .collect();
         NativeTabs {
             tabs,
-            shown: self.shown,
-            rail_hidden: self.live.get(&self.shown).is_some_and(|l| l.rail_hidden),
+            shown: self.shown.unwrap_or(0),
+            rail_hidden: self
+                .shown
+                .and_then(|s| self.live.get(&s))
+                .is_some_and(|l| l.rail_hidden),
             full: self.records.len() >= self.limit() as usize,
             limit: self.limit(),
             most: POOL,
@@ -499,7 +517,7 @@ impl SlotShell {
                     slot,
                     ToClient::Tabs {
                         tabs: tabs.clone(),
-                        shown: self.shown,
+                        shown: self.shown.unwrap_or(0),
                         you: Some(slot),
                         // The activity draws the tabs and the rail: the slots draw neither.
                         rail_top: Some(RAIL_TOP),
@@ -554,7 +572,7 @@ mod tests {
                 Action::Show(1),
             ]
         );
-        assert_eq!(shell.shown(), 1);
+        assert_eq!(shell.shown(), Some(1));
     }
 
     /// On by default; off only when saved off; an `on` file from before stays on.
@@ -567,7 +585,7 @@ mod tests {
             .collect();
         let (shell, actions) = SlotShell::new(BTreeMap::new(), Vec::new(), more);
         assert_eq!(shell.slots(), (1..=POOL).collect::<Vec<_>>());
-        assert_eq!(shell.shown(), 1);
+        assert_eq!(shell.shown(), Some(1));
         let records: Vec<_> = actions
             .iter()
             .filter_map(|a| match a {
@@ -628,7 +646,7 @@ mod tests {
         assert!(actions.contains(&Action::Password(2, Some("secret".into()))));
         assert!(actions.contains(&Action::Start(2)));
         assert!(actions.contains(&Action::Show(2)));
-        assert_eq!(shell.shown(), 2);
+        assert_eq!(shell.shown(), Some(2));
         // Slot 2 isn't up yet: listed as starting, under its login.
         let tabs = actions.iter().find_map(|a| match a {
             Action::Send(1, ToClient::Tabs { tabs, .. }) => Some(tabs.clone()),
@@ -685,14 +703,68 @@ mod tests {
         let actions = shell.message(2, ToShell::SelectTab { id: 1 });
         assert_eq!(actions[0], Action::Show(1));
 
-        // Closing the shown tab shows the one after it; the last one stays.
+        // Closing the shown tab shows the one after it; closing the last one hides the surface.
         let actions = shell.close(1);
         assert_eq!(
             &actions[..3],
             [Action::Stop(1), Action::Record(1, None), Action::Password(1, None)]
         );
         assert!(actions.contains(&Action::Show(2)));
+        let actions = shell.close(2);
+        assert_eq!(
+            &actions[..4],
+            [
+                Action::Stop(2),
+                Action::Record(2, None),
+                Action::Password(2, None),
+                Action::Hide,
+            ]
+        );
+        assert_eq!(shell.shown(), None);
+        assert!(shell.slots().is_empty());
+        assert!(shell.native_tabs().tabs.is_empty());
+        assert_eq!(shell.native_tabs().shown, 0);
+        // Closing an already-closed slot does nothing.
         assert!(shell.close(2).is_empty());
+    }
+
+    #[test]
+    fn empty_shell_starts_with_zero_tabs_and_opens_into_slot_one() {
+        let mut shell = SlotShell::empty();
+        assert_eq!(shell.shown(), None);
+        assert!(shell.slots().is_empty());
+        let tabs = shell.native_tabs();
+        assert!(tabs.tabs.is_empty());
+        assert_eq!(tabs.shown, 0);
+        assert!(!tabs.rail_hidden);
+        assert!(!tabs.full);
+        // Opening a tab from 0 tabs starts slot 1 and shows it.
+        let actions = shell.open(vec!["--user".into(), "Questwalker".into()], Some("pw".into()));
+        assert!(actions.contains(&Action::Start(1)));
+        assert!(actions.contains(&Action::Show(1)));
+        assert_eq!(shell.shown(), Some(1));
+        assert_eq!(shell.slots(), [1]);
+        // Opening via message(0, OpenTab) (as Kotlin's asShown sends when 0 tabs are open) also works.
+        let mut empty = SlotShell::empty();
+        let actions = empty.message(
+            0,
+            ToShell::OpenTab {
+                username: None,
+                password: None,
+                server: None,
+                script: None,
+                run_script: false,
+                playlist: None,
+                run_playlist: false,
+                options_storage: None,
+                exit_on_stop: false,
+                headless: false,
+                headless_backend: Default::default(),
+            },
+        );
+        assert!(actions.contains(&Action::Start(1)));
+        assert!(actions.contains(&Action::Show(1)));
+        assert_eq!(empty.shown(), Some(1));
     }
 
     #[test]
@@ -704,7 +776,7 @@ mod tests {
         shell.select(1);
         // Slot 2 didn't let go: still on screen, and selecting slot 1 again tries again.
         assert_eq!(sent_to(&shell.still_shown(2)), [1, 2]);
-        assert_eq!(shell.shown(), 2);
+        assert_eq!(shell.shown(), Some(2));
         assert_eq!(shell.select(1)[0], Action::Show(1));
     }
 

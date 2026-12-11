@@ -279,6 +279,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 is ShellAction.start -> startSlot(action.slot.toInt())
                 is ShellAction.stop -> stopSlot(action.slot.toInt())
                 is ShellAction.show -> show(action.slot.toInt())
+                is ShellAction.hide -> hide()
                 // A `ToClient` the Rust side wrote: passed on as it is.
                 is ShellAction.send -> sendJson(action.slot.toInt(), action.json)
                 is ShellAction.hello -> noteReady(action.slot.toInt(), action.ready)
@@ -342,7 +343,25 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             activity.screens.close()
         }
         target = slot
+        updateOverlay()
         handOver()
+    }
+
+    /** No tab is on screen (0 tabs open): detach the surface, close text fields, clear cooling. */
+    private fun hide() {
+        closeFields()
+        activity.screens.close()
+        target = 0
+        if (attached != null && !detach()) {
+            attached = null
+            renewSurface()
+        }
+        if (current != 0) {
+            runCatching { context.unbindService(important.getValue(current)) }
+            current = 0
+        }
+        activity.screens.noCooling()
+        updateOverlay()
     }
 
     /** The slot waiting for a file picker's answer (0: none), and its request's ID. */
@@ -566,10 +585,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         }
     }
 
-    /** The overlay shows while no slot whose engine is up has the surface. */
+    /** The overlay shows while a tab is targeted and no slot whose engine is up has the surface. */
     private fun updateOverlay() {
+        val noTabs = target == 0
         val drawing = attached?.let { it in ready } == true
-        overlay.visibility = if (drawing) View.GONE else View.VISIBLE
+        overlay.visibility = if (noTabs || drawing) View.GONE else View.VISIBLE
     }
 
     private val showRenewedSurface = Runnable {

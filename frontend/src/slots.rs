@@ -32,6 +32,28 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join("slots")
 }
 
+/// Marker written in [`dir`] when the user closes the last tab so reopening stays at 0 tabs
+/// instead of spawning a default tab.
+fn empty_file(dir: &Path) -> PathBuf {
+    dir.join("empty")
+}
+
+/// Whether the user intentionally left the shell with 0 tabs open.
+pub fn is_empty(dir: &Path) -> bool {
+    empty_file(dir).exists()
+}
+
+/// Records that the user closed the last tab (so the next launch starts at 0 tabs).
+pub fn mark_empty(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(empty_file(dir), "")
+}
+
+/// Clears the 0-tabs marker once a tab is open again.
+pub fn clear_empty(dir: &Path) {
+    let _ = std::fs::remove_file(empty_file(dir));
+}
+
 /// What a slot starts with, kept while its tab is open.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -440,5 +462,15 @@ mod tests {
             headless_args(true, HeadlessBackend::Protocol),
             ["--headless", "--backend=protocol"]
         );
+    }
+
+    #[test]
+    fn empty_marker_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_empty(dir.path()));
+        mark_empty(dir.path()).unwrap();
+        assert!(is_empty(dir.path()));
+        clear_empty(dir.path());
+        assert!(!is_empty(dir.path()));
     }
 }

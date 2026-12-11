@@ -262,13 +262,17 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
     var last by remember { mutableStateOf(state.page) }
     SideEffect { if (state.open) last = state.page }
     val page = if (state.open) state.page else last
-    CompositionLocalProvider(LocalProtocolTab provides (state.tabs.active?.mode == SlotMode.PROTOCOL)) {
+    val currentPanelStart = if (state.tabs.tabs.isEmpty()) state.cutoutLeftDp.dp else 64.dp + state.cutoutLeftDp.dp
+    var lastPanelStart by remember { mutableStateOf(currentPanelStart) }
+    SideEffect { if (state.open) lastPanelStart = currentPanelStart }
+    val panelStart = if (state.open) currentPanelStart else lastPanelStart
+    CompositionLocalProvider(LocalProtocolTab provides (state.tabs.active == null || state.tabs.active?.mode == SlotMode.PROTOCOL)) {
     Box(Modifier.fillMaxSize()) {
         // The scrim: the game stays in view, dimmed; a tap closes the panel.
         AnimatedVisibility(
             visibleState = shown,
-            // The rail stays in use beside the panel (it's drawn above this view).
-            modifier = Modifier.padding(start = 64.dp + state.cutoutLeftDp.dp),
+            // The rail stays in use beside the panel when tabs are open (it's drawn above this view).
+            modifier = Modifier.padding(start = panelStart),
             enter = fadeIn(motion.defaultEffectsSpec()),
             exit = fadeOut(motion.fastEffectsSpec()),
             label = "scrim",
@@ -285,7 +289,7 @@ fun TabPanel(state: ShellState, actions: TabActions, onGone: () -> Unit = {}) {
         }
         AnimatedVisibility(
             visibleState = shown,
-            modifier = Modifier.padding(start = 64.dp + state.cutoutLeftDp.dp),
+            modifier = Modifier.padding(start = panelStart),
             enter = slideInHorizontally(motion.defaultSpatialSpec()) { -it } + fadeIn(motion.defaultEffectsSpec()),
             exit = slideOutHorizontally(motion.fastSpatialSpec()) { -it } + fadeOut(motion.fastEffectsSpec()),
             label = "panel",
@@ -499,9 +503,10 @@ private fun canLogIn(tab: ShellTab): Boolean =
 @Composable
 private fun TabsPage(state: ShellState, actions: TabActions) {
     var closing by remember { mutableStateOf<ShellTab?>(null) }
-    // Close other tabs asks first while one of them is logged in: what it closes is read again on
-    // confirming, since tabs can come and go while the dialog is up.
+    // Close other/all tabs ask first while any target tab is logged in: what they close is read
+    // again on confirming, since tabs can come and go while the dialog is up.
     var closingOthers by remember { mutableStateOf(false) }
+    var closingAll by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     // Tabs logging themselves in from here, and why one couldn't.
     var loggingIn by remember { mutableStateOf(emptySet<Int>()) }
@@ -520,9 +525,13 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
             if (error != null) loginErrors = loginErrors + (tab.id to error)
         }
     }
-    // Every tab but the one on screen, which stays (the shell keeps a tab open).
     val others = tabs.tabs.filter { it.id != tabs.shown }
     fun closeOthers() = others.forEach { actions.close(it.id) }
+    fun closeAll() {
+        // Close background tabs first so closing the shown tab doesn't briefly hand over to one about to close.
+        tabs.tabs.filter { it.id != tabs.shown }.forEach { actions.close(it.id) }
+        tabs.tabs.firstOrNull { it.id == tabs.shown }?.let { actions.close(it.id) }
+    }
     Column(Modifier.fillMaxSize()) {
         PageBar("Tabs", onBack = null) {
             Text(
@@ -531,7 +540,7 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
                 color = Turu.Muted,
                 modifier = Modifier.padding(end = if (others.isEmpty()) 16.dp else 0.dp),
             )
-            // With one tab there's nothing else to close, as its row has no ✕.
+            // With one tab the row already has ✕; with two or more, offer bulk close actions.
             if (others.isNotEmpty()) {
                 Box {
                     IconButton(onClick = { menu = true }) {
@@ -547,6 +556,13 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
                             onClick = {
                                 menu = false
                                 if (others.any(::loggedIn)) closingOthers = true else closeOthers()
+                            },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Close all tabs", color = Turu.Danger) },
+                            onClick = {
+                                menu = false
+                                if (tabs.tabs.any(::loggedIn)) closingAll = true else closeAll()
                             },
                         )
                     }
@@ -624,14 +640,10 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
                             }
                         }
                     },
-                    trailingContent = if (tabs.tabs.size > 1) {
-                        {
-                            IconButton(onClick = { if (loggedIn(tab)) closing = tab else actions.close(tab.id) }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close ${tab.label}'s tab", tint = Turu.Muted)
-                            }
+                    trailingContent = {
+                        IconButton(onClick = { if (loggedIn(tab)) closing = tab else actions.close(tab.id) }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close ${tab.label}'s tab", tint = Turu.Muted)
                         }
-                    } else {
-                        null
                     },
                 ) { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
@@ -734,6 +746,34 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
                     }) { Text(if (others.size == 1) "Close 1 tab" else "Close ${others.size} tabs", color = Turu.Danger) }
                 },
                 dismissButton = { TextButton(onClick = { closingOthers = false }) { Text("Cancel") } },
+                containerColor = Turu.Card,
+            )
+        }
+    }
+    // All tabs closed themselves meanwhile: nothing left to ask about.
+    LaunchedEffect(tabs.tabs.isEmpty()) { if (tabs.tabs.isEmpty()) closingAll = false }
+    if (closingAll) {
+        if (tabs.tabs.isNotEmpty()) {
+            val all = tabs.tabs
+            AlertDialog(
+                onDismissRequest = { closingAll = false },
+                title = { Text(if (all.size == 1) "Close 1 tab?" else "Close all ${all.size} tabs?") },
+                text = {
+                    Text(
+                        if (all.any(::loggedIn)) {
+                            closeOthersText(all)
+                        } else {
+                            "None of them is logged in any more."
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        closingAll = false
+                        closeAll()
+                    }) { Text(if (all.size == 1) "Close 1 tab" else "Close ${all.size} tabs", color = Turu.Danger) }
+                },
+                dismissButton = { TextButton(onClick = { closingAll = false }) { Text("Cancel") } },
                 containerColor = Turu.Card,
             )
         }

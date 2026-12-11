@@ -31,6 +31,8 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
             Action::Record(slot, Some(record)) => {
                 if let Err(e) = record.write(&dir, slot) {
                     tracing::error!("Shell: couldn't write slot {slot}'s record: {e}");
+                } else {
+                    turu_frontend::slots::clear_empty(&dir);
                 }
             }
             Action::Record(slot, None) => {
@@ -65,6 +67,13 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
                 // The tab on screen before had it up for a text box of its own.
                 crate::ui::soft_keyboard(false);
                 list.push(ShellAction::Show { slot });
+            }
+            Action::Hide => {
+                crate::ui::soft_keyboard(false);
+                if let Err(e) = turu_frontend::slots::mark_empty(&dir) {
+                    tracing::warn!("Shell: couldn't write empty-tabs marker: {e}");
+                }
+                list.push(ShellAction::Hide);
             }
             // GameActivity's text input, whose keys come here (`lib.rs`'s `shell_input`).
             Action::Activity(_, ToShell::SoftKeyboard { show }) => crate::ui::soft_keyboard(show),
@@ -153,12 +162,17 @@ pub(crate) fn to_shown(app: &android_activity::AndroidApp, messages: Vec<ToClien
         return;
     }
     let actions = with_shell(|shell| {
-        let slot = shell.shown();
+        let Some(slot) = shell.shown() else {
+            return Vec::new();
+        };
         messages
             .into_iter()
             .map(|message| Action::Send(slot, message))
             .collect()
     });
+    if actions.is_empty() {
+        return;
+    }
     let sent = crate::platform::with_activity(app, |env, activity| {
         let actions = env.new_string(actions_json(&actions))?;
         activity.shell_actions(env, &actions)
@@ -188,23 +202,35 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeShellStart<'local>(
             // The native Accounts reads and keeps passwords with the Keystore, as the slots do.
             static PASSWORDS: std::sync::Once = std::sync::Once::new();
             PASSWORDS.call_once(crate::storage::install);
-            let records = SlotRecord::read_all(&turu_frontend::slots::dir(&root));
-            let first = records.is_empty().then(|| first_tab(&root));
-            // The first start with process tabs on (no records yet): the tabs the app had open in
-            // its own process come too, as it would have reopened them (`android-tabs.json`).
-            let more = if first.is_some() {
-                turu_frontend::saved_tabs::tab_args(&root)
+            let dir = turu_frontend::slots::dir(&root);
+            let records = SlotRecord::read_all(&dir);
+            let (mut shell, mut actions) = if records.is_empty() {
+                let (args, password) = first_tab(&root);
+                if args.is_empty() && turu_frontend::slots::is_empty(&dir) {
+                    // The user closed all tabs in a prior session and no explicit turu-args.txt
+                    // tab flags were given: stay at 0 tabs.
+                    (SlotShell::empty(), Vec::new())
+                } else {
+                    // Brand-new install (or explicit turu-args.txt tab flags): open slot 1 and,
+                    // on first start with process tabs, any legacy `android-tabs.json` tabs.
+                    let more = if turu_frontend::slots::is_empty(&dir) {
+                        Vec::new()
+                    } else {
+                        turu_frontend::saved_tabs::tab_args(&root)
+                    };
+                    let (shell, mut actions) = SlotShell::new(records, args, more);
+                    if password.is_some() {
+                        actions.insert(0, Action::Password(1, password));
+                    }
+                    (shell, actions)
+                }
             } else {
-                Vec::new()
+                turu_frontend::slots::clear_empty(&dir);
+                SlotShell::new(records, Vec::new(), Vec::new())
             };
-            let (args, password) = first.unwrap_or_default();
-            let (mut shell, mut actions) = SlotShell::new(records, args, more);
             // A new shell: read the limit again.
             *TAB_LIMIT_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
             read_tab_limit(&mut shell, &root);
-            if password.is_some() {
-                actions.insert(0, Action::Password(1, password));
-            }
             // The activity's Tabs item, before any slot is up.
             actions.push(Action::Tabs(shell.native_tabs()));
             tracing::info!("Shell: process tabs in slots {:?}", shell.slots());

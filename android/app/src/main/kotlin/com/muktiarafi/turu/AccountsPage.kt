@@ -306,15 +306,24 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                 IconButton(onClick = { state.push(Page.AccountForm(null)) }) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add an account")
                 }
-                FullWindowMenu("Classic desktop layout", fullWindow) { close ->
-                    if (group != null) {
-                        DropdownMenuItem(
-                            text = { Text("Remove group $group…", color = Turu.Danger) },
-                            onClick = { close(); droppingGroup = group },
-                        )
-                        HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
-                    }
-                }
+                val protocol = LocalProtocolTab.current
+                FullWindowMenu(
+                    "Classic desktop layout",
+                    fullWindow,
+                    more = if (group != null) {
+                        { close ->
+                            DropdownMenuItem(
+                                text = { Text("Remove group $group…", color = Turu.Danger) },
+                                onClick = { close(); droppingGroup = group },
+                            )
+                            if (!protocol) {
+                                HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
             }
         }
         OutlinedTextField(
@@ -667,7 +676,7 @@ fun modeName(mode: SlotMode) = when (mode) {
  * at large text: it is the option people look for here.
  */
 @Composable
-private fun LaunchRow(list: AccountList, open: () -> Unit) {
+internal fun LaunchRow(list: AccountList, open: () -> Unit) {
     val script = list.script?.substringAfterLast('/')?.removeSuffix(".ts")
     Row(
         Modifier
@@ -802,16 +811,26 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                     (list.scripts + listOfNotNull(list.script)).distinct().map { it to it.substringAfterLast('/').removeSuffix(".ts") },
                 loading = false,
             ) { accounts.launch(list.server, it.ifEmpty { null }, list.autoStart, list.mode) }
+            val hasTabs = state.tabs.tabs.isNotEmpty()
             OutlinedButton(
                 onClick = {
                     state.scriptPick = ScriptPick.Launch
                     state.push(Page.Search)
                 },
+                enabled = hasTabs,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Search scripts…")
+            }
+            if (!hasTabs) {
+                Text(
+                    "Open a tab first to browse the full script library.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Turu.Muted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
