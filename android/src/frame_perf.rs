@@ -140,7 +140,8 @@ impl Snapshot {
             "engine thread: game {:.1} fps, {} hitches, worst gap {worst_gap:.0} ms; frames {}; draws {:.1}/s ({:.1}/s skipped, game behind), \
              {:.1} rendered/s: draw {}, render {}, UI {}, next picture {}, submit+present {}\n\
              render per rendered picture (ms): build_commands {:.2}, {timer_parts}\n\
-             per rendered picture: {counters}",
+             per rendered picture: {counters}\n\
+             {}",
             (self.game_frames - earlier.game_frames) as f64 / secs,
             self.hitches - earlier.hitches,
             part(Phase::Frames),
@@ -153,6 +154,7 @@ impl Snapshot {
             part(Phase::Acquire),
             part(Phase::Present),
             per_render(self.walk - earlier.walk),
+            crate::perf_hint::report_line(),
         )
     }
 }

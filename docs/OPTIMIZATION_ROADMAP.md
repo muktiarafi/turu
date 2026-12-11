@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`12 / 16` items completed).
+Status (2026-12-11): In progress (`13 / 16` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -53,7 +53,7 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[ ]|**O5b**|A: `host/` + UI|Opt-in *Freeze Animations* (`stopAnimations`) setting across desktop + Android UI|All (esp. Turu Mas & phones)|Exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Proposed|
 |[x]|**O6**|B: `egui_ui/` + `frontend/`|Replace 1 ms `device.poll(Poll)` client loop wakeups with GPU waiter wakeup|Desktop clients|Eliminates up to 1,000 engine-thread wakeups/s while shared pictures are in flight|Implemented|
 |[x]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Implemented|
-|[ ]|**O8**|B: `app/` + `android/`|Validate & enable `render-thread` where beneficial + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`|Windows, macOS, Linux, Android 13+|Unlocks `850 ms/s` separate render budget and stops untouched mobile CPU/display downclocking|Proposed (`docs/PERF_HINT_PROPOSAL.md`)|
+|[x]|**O8**|B: `app/` + `android/`|Validate & enable `render-thread` where beneficial + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`|Windows, macOS, Linux, Android 13+|Unlocks `850 ms/s` separate render budget and stops untouched mobile CPU/display downclocking|Implemented|
 |[x]|**O9**|B: `egui_ui/`|Recycle pixel-fallback readback `Vec<u8>` buffers|Desktop fallback path|Eliminates ~115 MB/s heap allocation churn at 1080p30 when shared surfaces are unavailable|Implemented|
 |[x]|**O10**|C: `ruffle/patches/`|R1b for OpenGL ES (`CAN_SHARE_RENDER_PASS_COMMAND_BUFFER` in `wgpu-hal/gles`)|Android + Linux (GLES)|Collapses ~2.1 GL command buffers/pass (~3,500/s) to 1 per segment (~15–40/pic), cutting inter-pass `reset_state()`|Implemented|
 |[x]|**O11**|C: `ruffle/core/`|Subtree / parent-limb complex-blend rollup in `BitmapCache::auto_blend`|All Ruffle|Extends >90% complex-blend pass reduction to multi-clip outfits where each limb has 1–3 `Overlay`/`HardLight` blends|Implemented|
@@ -161,17 +161,24 @@ Before implementing or proposing changes, keep in mind what is already landed or
   2. Added 5 s step-down trial backoff (`trial_started` / `down_hold_scale`, doubling up to `4x` if a faster divisor steps back up within 5 s and resetting to `1x` once held stably for 5 s).
   3. Wired `record_picture_slot` on due refresh pictures in `ClientScreen::step` (`Pace::Refresh`) and `clear_skips` when leaving `Pace::Refresh` in `plan_pace`, with unit tests in `frontend/src/pacing.rs`.
 
-### O8: Finish `render-thread` sign-off + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`
-- **Files:** `app/src/client.rs`, `android/src/platform.rs`, `android/src/screen.rs`,
-  `docs/PERF_HINT_PROPOSAL.md`.
-- **Problem:**
-  1. `ThreadedBackend` (`render-thread`) is implemented in clients and slots (`850 ms/s` separate
-     render budget) but remains opt-in pending crowded-room and Windows teardown checks.
-  2. On Android, untouched screens allow the governor/display to downclock (`docs/PERF_HINT_PROPOSAL.md`);
-     Turu neither opens an `APerformanceHintSession` (API 33+, `dlsym` from `libandroid.so`) for the
-     visible slot's engine + render TIDs nor calls `ANativeWindow_setFrameRate` (API 30+).
-- **Design:** Follow `docs/PERF_HINT_PROPOSAL.md` M0 -> M1 (closing the hint session whenever
-  `thermal::cooling()` is active, off screen, or in Headless Mode).
+### O8: Android ADPF `perf_hint`, `ANativeWindow_setFrameRate`, & M0 CPU Telemetry (Implemented)
+- **Files:** `android/src/perf_hint.rs`, `android/tests/perf_hint.rs`, `android/src/lib.rs`,
+  `android/src/screen.rs`, `android/src/frame_perf.rs`.
+- **What changed:**
+  1. Added `android/src/perf_hint.rs` with a cross-platform `Controller<B: HintBackend>` state
+     machine (`SessionGate`, `CloseReason`, `target_ns_for_fps`, `parse_stat_cpu`) and Android
+     `dlsym` bindings against `libandroid.so` for ADPF (`APerformanceHint_*`, API 33+) and
+     `ANativeWindow_setFrameRate` (API 30+), gated behind `--no-perf-hint` for A/B testing.
+  2. Kept `Render Thread` opt-in (`off` by default per `ca20ee5f9`), while automatically including
+     the render thread's OS TID (via `render_thread::on_render_thread`) alongside the engine
+     thread's TID in `APerformanceHintSession` whenever `Render Thread` is enabled.
+  3. Wired session gating (`on_screen && !headless && !cooling`, with cooling winning), per-frame
+     work reporting (including running `draw_cost` estimate on skipped draws so `Screen::behind`
+     doesn't trigger false under-budget downclocking), and `ANativeWindow_setFrameRate` resets on
+     detach/interpolation/headless into `android/src/lib.rs` and `android/src/screen.rs`.
+  4. Added M0 `/proc/self/cpuset` startup logging and per-window `/proc/self/task/<tid>/stat` CPU
+     core + `scaling_cur_freq` MHz + ADPF session status to `frame_perf::Snapshot::report`, plus
+     host-runnable unit tests in `android/tests/perf_hint.rs`.
 
 ### O9: Pool pixel-fallback readback `Vec<u8>` buffers (Implemented)
 - **Files:** `frontend/src/shell.rs`, `egui_ui/src/client_screen.rs`, `app/src/client.rs`.

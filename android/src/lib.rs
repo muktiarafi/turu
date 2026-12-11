@@ -25,6 +25,7 @@ mod memory;
 mod memory_kills;
 mod notify;
 mod pan;
+mod perf_hint;
 mod platform;
 mod restart;
 mod saf;
@@ -212,6 +213,7 @@ pub(crate) fn detach_surface(limit: Duration) -> bool {
         with_screen(Screen::detach);
         // Not drawn: nothing to draw more lightly, until the shell says so again on screen.
         thermal::off_screen();
+        perf_hint::off_screen();
         // The game slows down like a hidden tab's (`api::options`).
         turu::bot().state.lock().hidden_tab = true;
         // Turu: no longer the tab on screen (a window it hands the shell's pages waits here).
@@ -595,6 +597,8 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     let safe_drawing = take_flag(&mut args, "--safe-drawing") || saved_safe_drawing(root);
     // Render Thread: off by default; `--render-thread` in turu-args.txt, else Options > Application's switch.
     let render_thread = take_flag(&mut args, "--render-thread") || saved_render_thread(root);
+    let no_perf_hint = take_flag(&mut args, "--no-perf-hint");
+    perf_hint::set_enabled(!no_perf_hint);
     let perf_log = take_value(&mut args, "--perf-log");
     // `--env NAME=value` (repeatable): an environment variable, which an app can't be started
     // with (`--env NAME` unsets one): Ruffle's test and A/B switches (`RUFFLE_GL_STATS`, `RUFFLE_GL_LEVERS`,
@@ -808,6 +812,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     bot.set_host(Some(Arc::new(engine::flash_host(sender.clone(), tab))));
     tracing::info!("Engine running");
     memory::init();
+    perf_hint::init_engine_thread(players.get().as_deref());
     engine::run_loop_paced(
         &mut players,
         events,
@@ -847,6 +852,40 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             let next = SCREEN.with_borrow_mut(|screen| {
                 screen.as_mut().and_then(|screen| screen.step(player, step))
             });
+            if let engine::Step::Ticked { frame_ms, .. } = step {
+                let on_screen =
+                    SCREEN.with_borrow(|screen| screen.as_ref().is_some_and(Screen::has_surface));
+                let gate = perf_hint::SessionGate {
+                    on_screen,
+                    headless: turu::headless_mode(),
+                    cooling: thermal::cooling(),
+                };
+                let tick_dur = frame_ms
+                    .filter(|ms| *ms >= 0.0 && ms.is_finite())
+                    .map(|ms| Duration::from_secs_f64(ms / 1000.0));
+                let (drawn_engine, render_pic, skipped_draw_estimate) = if tick_dur.is_some() {
+                    let (drawn, skipped) = SCREEN
+                        .with_borrow_mut(|screen| screen.as_mut().map(Screen::take_perf_hint_step))
+                        .unwrap_or((None, None));
+                    let render_pic = drawn.and_then(|_| {
+                        ruffle_render_wgpu::render_thread::picture_micros::<screen::MovieTexture>(
+                            player.renderer(),
+                        )
+                        .map(Duration::from_micros)
+                    });
+                    (drawn, render_pic, skipped)
+                } else {
+                    (None, None, None)
+                };
+                perf_hint::on_frame_step(
+                    gate,
+                    player.frame_rate(),
+                    tick_dur,
+                    drawn_engine,
+                    render_pic,
+                    skipped_draw_estimate,
+                );
+            }
             // Mugetsu 2.0.0's one-time tips for built-in graphics (`turu_frontend::graphics_tips`):
             // a phone draws at most one picture a refresh, so a game faster than the display is
             // measured against the display.

@@ -159,6 +159,13 @@ pub struct Screen {
     /// The refresh rate last asked of the activity for the game's frame rate (Hz, 0: the system's
     /// choice); `None` until asked in this window.
     asked_refresh: Option<u32>,
+    /// The surface frame rate last passed to `ANativeWindow_setFrameRate` (Hz, 0: platform
+    /// default); `None` until set in this window.
+    asked_surface_fps: Option<u32>,
+    /// Accumulated engine-thread draw duration since the last SWF frame tick, reported to ADPF.
+    perf_hint_draw: Option<Duration>,
+    /// Whether a SWF frame tick skipped its draw because the game was behind.
+    last_draw_skipped: bool,
 }
 
 /// The GPU, set up without a window (the API `graphics` asks for), the blit the screen draws the
@@ -320,6 +327,9 @@ impl Screen {
             configured: false,
             retry_configure: Instant::now(),
             asked_refresh: None,
+            asked_surface_fps: None,
+            perf_hint_draw: None,
+            last_draw_skipped: false,
         };
         let mut screen = screen;
         screen.configure();
@@ -396,6 +406,7 @@ impl Screen {
                 self.window = Some(window.clone());
                 // A new window (the activity came back): its display mode is asked for again.
                 self.asked_refresh = None;
+                self.asked_surface_fps = None;
                 self.size = crate::window_size(window);
                 self.configure();
                 self.surface_dirty = true;
@@ -419,6 +430,12 @@ impl Screen {
     pub fn detach(&mut self) {
         // A paint still to come draws in the surface: it goes after that.
         wait_for_paints(&self.paints);
+        if let Some(window) = &self.window {
+            crate::perf_hint::set_window_frame_rate(window, 0.0);
+        }
+        self.asked_surface_fps = None;
+        self.perf_hint_draw = None;
+        self.last_draw_skipped = false;
         self.surface = None;
         self.window = None;
         self.surface_dirty = false;
@@ -652,6 +669,7 @@ impl Screen {
                 self.update_refresh_rate();
                 self.pacing.plan(Instant::now(), player.frame_rate())
             };
+        self.sync_surface_frame_rate(player.frame_rate(), interpolating);
         match (step, interpolating) {
             (Step::Ticked { frames, .. }, false) => {
                 // An AS3 timer-only tick with nothing new to render: don't run a wasted egui +
@@ -682,6 +700,7 @@ impl Screen {
                     // timer-only ticks.
                     if frames > 0 {
                         crate::frame_perf::skipped();
+                        self.last_draw_skipped = true;
                     }
                     return self.next_ui_draw();
                 }
@@ -715,17 +734,33 @@ impl Screen {
                 self.next_ui_draw()
             }
             (Step::Ticked { .. } | Step::Event, true) => {
+                self.last_draw_skipped = false;
                 Some(self.draw_started + self.pacing.refresh_interval() / 2)
             }
             (Step::Due, true) => {
                 let started = Instant::now();
                 let new_picture = self.pacing.new_picture_due(started);
                 self.draw(player, new_picture);
+                let took = started.elapsed();
+                *self.perf_hint_draw.get_or_insert(Duration::ZERO) += took;
+                self.last_draw_skipped = false;
                 // Asked for right away, keeping the display's queue of pictures full so a busy
                 // moment doesn't miss a refresh: the next present waits for its refresh.
                 Some(self.draw_started + self.pacing.refresh_interval() / 2)
             }
         }
+    }
+
+    /// Returns `(drawn_engine, skipped_draw_estimate)` for ADPF frame reporting after a tick.
+    pub fn take_perf_hint_step(&mut self) -> (Option<Duration>, Option<Duration>) {
+        let skipped = std::mem::take(&mut self.last_draw_skipped);
+        let drawn = self.perf_hint_draw.take();
+        let estimate = if drawn.is_none() && skipped && !self.draw_cost.is_zero() {
+            Some(self.draw_cost)
+        } else {
+            None
+        };
+        (drawn, estimate)
     }
 
     /// A 5-second window of the game's pictures that has ended, for the graphics tips
@@ -764,6 +799,8 @@ impl Screen {
         self.draw(player, new_picture);
         if new_picture {
             let took = started.elapsed();
+            *self.perf_hint_draw.get_or_insert(Duration::ZERO) += took;
+            self.last_draw_skipped = false;
             self.draw_cost = if self.draw_cost.is_zero() {
                 took
             } else {
@@ -822,6 +859,23 @@ impl Screen {
         if self.asked_refresh != Some(want) {
             self.asked_refresh = Some(want);
             crate::ui::prefer_refresh_rate(want);
+        }
+    }
+
+    /// Tells SurfaceFlinger the game's target frame rate (`ANativeWindow_setFrameRate`, API 30+)
+    /// so the display can pick a refresh rate that divides it evenly; `0` lets the panel run at
+    /// its own rate (Headless Mode or frame interpolation).
+    fn sync_surface_frame_rate(&mut self, frame_rate: f64, interpolating: bool) {
+        let want_hz = if turu::headless_mode() || interpolating || !frame_rate.is_finite() {
+            0
+        } else {
+            frame_rate.clamp(1.0, 240.0).round() as u32
+        };
+        if self.asked_surface_fps != Some(want_hz)
+            && let Some(window) = &self.window
+        {
+            crate::perf_hint::set_window_frame_rate(window, want_hz as f32);
+            self.asked_surface_fps = Some(want_hz);
         }
     }
 
