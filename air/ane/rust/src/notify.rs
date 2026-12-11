@@ -1,8 +1,8 @@
 //! Turu Mas's notification (`TuruAirService.kt`, through Kotlin's `Bridge`), as Turu's Android
 //! app has it (`android/src/notify.rs`): the loaded script's state, Pause and Stop while it runs,
 //! Start while it's loaded and stopped (the active tab's), a line per tab with several, and the
-//! wake lock held only while some tab's script runs. A thread here sends the state every 2 s,
-//! when it changed, and keeps `android-tabs.json` up to date.
+//! wake and Wi-Fi locks held while any tab is logged in or has active background work. A thread
+//! here sends the state every 2 s, when it changed, and keeps `android-tabs.json` up to date.
 
 use crate::host::BRIDGE;
 use crate::java::Bridge;
@@ -71,7 +71,8 @@ struct Status {
     running: bool,
     paused: bool,
     startable: bool,
-    /// Some tab's script runs: the wake lock is held.
+    /// Some tab is logged in or has background work (in game, script, Auto, snippet, playlist,
+    /// Butler follow, or relogin): the wake and Wi-Fi locks are held.
     awake: bool,
 }
 
@@ -97,6 +98,20 @@ fn tab_line(bot: &Bot, named: bool) -> String {
     } else {
         alone.to_owned()
     }
+}
+
+/// Whether this tab needs the CPU and Wi-Fi kept awake in the background: logged into the game
+/// (so Doze doesn't freeze SmartFox heartbeats/keepalives), a script, Auto Attack / Auto Hunt,
+/// Console snippet, Scheduler playlist, Butler follow, or an auto-relogin under way (which stops
+/// the script while it reconnects).
+fn keep_awake(bot: &Bot) -> bool {
+    bot.scripts.is_running()
+        || bot.auto.is_running()
+        || bot.scripts.is_snippet_running()
+        || bot.scheduler.is_running()
+        || bot.servers.is_relogging()
+        || bot.butler.following().is_some()
+        || bot.state.lock().in_game
 }
 
 fn status() -> Status {
@@ -130,7 +145,7 @@ fn status() -> Status {
         running,
         paused,
         startable: can_start(&bot),
-        awake: tabs.iter().any(|(_, tab)| tab.scripts.is_running()),
+        awake: tabs.iter().any(|(_, tab)| keep_awake(tab)),
     }
 }
 

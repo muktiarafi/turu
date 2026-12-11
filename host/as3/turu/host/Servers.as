@@ -168,6 +168,18 @@ public class Servers {
             game.serialCmdMode = false;
         } catch (e:Error) {
         }
+        try {
+            if (game.mcConnDetail != null) {
+                try {
+                    game.mcConnDetail.hideConn();
+                } catch (e:Error) {
+                }
+                if (game.mcConnDetail.parent != null) {
+                    game.mcConnDetail.parent.removeChild(game.mcConnDetail);
+                }
+            }
+        } catch (e:Error) {
+        }
     }
 
     /** Stops a connection under way and leaves the server. */

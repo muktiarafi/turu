@@ -6161,6 +6161,7 @@ dependencies = [
  "ruffle_core",
  "ruffle_http_cache",
  "ruffle_render",
+ "socket2",
  "thiserror 2.0.18",
  "tokio",
  "toml_edit",

@@ -14,7 +14,7 @@ use ruffle_frontend_utils::backends::navigator::{FutureSpawner, NavigatorInterfa
 use std::fs::File;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// turu.swf's stage.
@@ -117,19 +117,25 @@ pub fn run_loop_paced<E>(
             None => (now + crate::players::HIDDEN_TICK_MAX, None),
         };
         time = now;
+        let mut task_polled = false;
         loop {
             let wake = [Some(next_frame), next_step]
                 .into_iter()
                 .flatten()
                 .min()
                 .unwrap_or(next_frame);
-            let wait = wake.saturating_duration_since(Instant::now());
+            let wait = if task_polled {
+                Duration::ZERO
+            } else {
+                wake.saturating_duration_since(Instant::now())
+            };
             match events.recv_timeout(wait) {
                 Ok(EngineEvent::TaskPoll(task)) => {
                     // A closed tab's futures are dropped (which cancels them).
                     let tab = *task.metadata();
                     if players.slots().iter().any(|slot| slot.tab() == Some(tab)) {
                         task.run();
+                        task_polled = true;
                     }
                 }
                 Ok(EngineEvent::TuruFlashCall(call)) => {
@@ -149,7 +155,7 @@ pub fn run_loop_paced<E>(
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     let now = Instant::now();
-                    if now >= next_frame {
+                    if now >= next_frame || task_polled {
                         break;
                     }
                     if next_step.is_some_and(|at| at <= now) {
@@ -227,5 +233,75 @@ impl NavigatorInterface for NoDialogs {
 
     async fn confirm_socket(&self, _host: &str, _port: u16) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::players::Slot;
+    use ruffle_core::PlayerBuilder;
+    use std::sync::mpsc;
+
+    #[test]
+    fn task_poll_ticks_player_promptly_at_low_frame_rate() {
+        let tab = TabId::for_test(9999);
+        let (event_tx, event_rx) = mpsc::channel();
+        let (step_tx, step_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+
+        let thread_tx = event_tx.clone();
+        let handle = std::thread::spawn(move || {
+            let player = PlayerBuilder::new().with_frame_rate(Some(2.0)).build();
+            let mut players = Players::new();
+            players.add(Slot::new(Some(tab), player, ()));
+
+            // Spawn the future on the engine thread (`Executor` uses `spawn_local`).
+            let executor = Executor::new(thread_tx, tab);
+            executor.spawn(Box::pin(async move {
+                let _ = wake_rx.recv().await;
+                Ok::<(), std::io::Error>(())
+            }));
+            drop(executor);
+
+            run_loop_paced(
+                &mut players,
+                &event_rx,
+                |_, step| {
+                    if let Step::Ticked { frame_ms, frames, .. } = step {
+                        let _ = step_tx.send((frame_ms, frames));
+                    }
+                    None
+                },
+                |_, _| {},
+            );
+        });
+
+        // 1) Initial tick when the loop starts; 2) 0-frame tick after the future's initial poll
+        // parks on `wake_rx.recv()`.
+        step_rx.recv_timeout(Duration::from_secs(2)).expect("initial tick");
+        step_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("initial TaskPoll tick");
+
+        // Let the loop settle into its 500 ms wait for the next 2-FPS frame.
+        std::thread::sleep(Duration::from_millis(20));
+        let sent_at = Instant::now();
+        wake_tx.try_send(()).expect("wake future");
+
+        let (frame_ms, frames) = step_rx
+            .recv_timeout(Duration::from_millis(150))
+            .expect("TaskPoll should trigger an immediate 0-frame tick well before 500 ms");
+        assert_eq!(frames, 0);
+        assert!(frame_ms.is_none());
+        assert!(
+            sent_at.elapsed() < Duration::from_millis(150),
+            "tick arrived too late: {:?}",
+            sent_at.elapsed()
+        );
+
+        drop(wake_tx);
+        drop(event_tx);
+        handle.join().expect("engine loop exits cleanly when all senders drop");
     }
 }

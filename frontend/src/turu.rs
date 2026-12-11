@@ -86,6 +86,13 @@ static SAVE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(u64);
 
+#[cfg(all(test, feature = "ruffle"))]
+impl TabId {
+    pub(crate) const fn for_test(id: u64) -> Self {
+        Self(id)
+    }
+}
+
 struct Tabs {
     list: Vec<(TabId, Arc<Bot>)>,
     active: TabId,
@@ -613,8 +620,10 @@ pub fn request_tab(request: TabRequest) -> bool {
         .is_some_and(|send| send(request))
 }
 
-/// A tab's name: the character once in game, else the login name it was opened with; "Tab 2"
-/// while its Streamer Mode is on (in a client, which runs one tab, its place in the shell's tabs).
+/// A tab's name: the character once in game, else the login name it was opened with, else the last
+/// character name while disconnected involuntarily or relogging (so a hand-logged-in tab doesn't
+/// become "Login" on a disconnect); "Tab 2" while its Streamer Mode is on (in a client, which runs
+/// one tab, its place in the shell's tabs).
 pub fn tab_label(bot: &Bot) -> String {
     if bot.opts().streamer_mode {
         let tab = shell_tabs()
@@ -622,16 +631,30 @@ pub fn tab_label(bot: &Bot) -> String {
             .or_else(|| tabs().iter().position(|(_, b)| std::ptr::eq(Arc::as_ptr(b), bot)));
         return tab.map_or_else(|| "Tab".into(), |i| format!("Tab {}", i + 1));
     }
-    let state = bot.state.lock();
-    if let Some(name) = state
-        .username
-        .as_deref()
-        .filter(|n| state.in_game && !n.trim().is_empty())
-    {
-        return name.to_owned();
+    let (in_game, intentional_logout, username) = {
+        let state = bot.state.lock();
+        (
+            state.in_game,
+            state.intentional_logout,
+            state
+                .username
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_owned),
+        )
+    };
+    if in_game && let Some(name) = username {
+        return name;
     }
-    drop(state);
-    turu_bot::api::servers::login_name(bot).unwrap_or_else(|| "Login".into())
+    if let Some(name) = turu_bot::api::servers::login_name(bot) {
+        return name;
+    }
+    if (!intentional_logout || bot.servers.is_relogging())
+        && let Some(name) = username
+    {
+        return name;
+    }
+    "Login".into()
 }
 
 /// Search Scripts' repository and scripts folder, shared by the tabs (they share the data
@@ -2553,5 +2576,33 @@ mod tests {
         // even if `options_applied.headless()` has not been cleared yet.
         assert!(!headless_mode_for(false, false, true, false, true, true));
         assert!(!headless_mode_for(false, false, true, true, true, true));
+    }
+
+    #[test]
+    fn tab_label_preserves_hand_logged_in_character_on_involuntary_disconnect() {
+        let bot = Bot::new();
+        // Hand-logged-in character disconnected involuntarily (no saved login_name).
+        {
+            let mut state = bot.state.lock();
+            state.in_game = false;
+            state.intentional_logout = false;
+            state.username = Some("Questwalker".into());
+        }
+        assert_eq!(tab_label(&bot), "Questwalker");
+
+        // Hand-logged-in character intentionally logged out goes back to "Login".
+        bot.state.lock().intentional_logout = true;
+        assert_eq!(tab_label(&bot), "Login");
+
+        // Saved-login tab shows login_name while disconnected, and character name while in game.
+        turu_bot::api::servers::set_login_info(&bot, "SavedHero", "secret");
+        assert_eq!(tab_label(&bot), "SavedHero");
+        {
+            let mut state = bot.state.lock();
+            state.in_game = true;
+            state.intentional_logout = false;
+            state.username = Some("Questwalker".into());
+        }
+        assert_eq!(tab_label(&bot), "Questwalker");
     }
 }

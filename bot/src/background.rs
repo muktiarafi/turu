@@ -567,7 +567,17 @@ impl Default for LoadWatch {
     }
 }
 
-/// VibeSkua `CheckStuckonLoading`: "Connection has been lost" starts auto-relogin; a message
+/// Whether `mcConnDetail.txtDetail.text` reports a lost connection (VibeSkua checks only
+/// `"has been lost"`, but AQW's session-restore failure screen says `"Connection to the server
+/// was lost and your session could not be restored. Please log in again."`).
+fn is_connection_lost_detail(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("has been lost")
+        || lower.contains("connection to the server was lost")
+        || lower.contains("session could not be restored")
+}
+
+/// VibeSkua `CheckStuckonLoading`: a lost-connection detail starts auto-relogin; a message
 /// that doesn't change for `LoadTimeout` gets the map reloaded ("loading map") or a relogin
 /// (a logout without auto-relogin).
 fn check_stuck_loading(bot: &Arc<Bot>, load: &mut LoadWatch) {
@@ -578,7 +588,7 @@ fn check_stuck_loading(bot: &Arc<Bot>, load: &mut LoadWatch) {
     }
     let relogging = bot.servers.is_relogging();
     let timeout = Duration::from_millis(bot.opts().load_timeout.max(0) as u64);
-    if detail.contains("has been lost") && !relogging {
+    if is_connection_lost_detail(&detail) && !relogging {
         // Checked 10 times a second: without auto-relogin there's nothing to start (or log).
         let leave = {
             let state = bot.state.lock();
@@ -681,5 +691,18 @@ mod tests {
         );
         assert_eq!(resolve_in_game(true, Ok(false)), (false, false));
         assert_eq!(resolve_in_game(false, Ok(true)), (true, false));
+    }
+
+    #[test]
+    fn connection_lost_detail_matches_session_restore_failure() {
+        assert!(is_connection_lost_detail("Connection has been lost."));
+        assert!(is_connection_lost_detail(
+            "Connection to the server was lost and your session could not be restored. Please log in again."
+        ));
+        assert!(is_connection_lost_detail(
+            "Your session could not be restored."
+        ));
+        assert!(!is_connection_lost_detail("Loading map..."));
+        assert!(!is_connection_lost_detail("Server is full"));
     }
 }

@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -36,6 +37,7 @@ import kotlin.concurrent.thread
  */
 abstract class SlotService(private val slot: Int) : Service() {
     private lateinit var wakeLock: PowerManager.WakeLock
+    private var wifiLock: WifiManager.WifiLock? = null
     private var title = "Turu"
     private var text = "Starting"
     private var running = false
@@ -72,11 +74,18 @@ abstract class SlotService(private val slot: Int) : Service() {
             startForeground(NOTIFICATION + slot, build())
         }
         postSummary()
-        // Held while the tab has active background work (`status`: script, Auto, snippet,
-        // Scheduler, Butler follow, or relogin).
+        // Held while the tab is logged in or has active background work (`status`: in game,
+        // script, Auto, snippet, Scheduler, Butler follow, or relogin).
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "turu:slot$slot")
         wakeLock.setReferenceCounted(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            wifiLock = runCatching {
+                applicationContext.getSystemService(WifiManager::class.java)
+                    ?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "turu:slot$slot")
+                    ?.apply { setReferenceCounted(false) }
+            }.getOrNull()
+        }
         Storage.init(applicationContext)
         val files = getExternalFilesDir(null) ?: filesDir
         // How this slot's process last ended: after kills for memory, it may come back held
@@ -155,6 +164,9 @@ abstract class SlotService(private val slot: Int) : Service() {
             postSummary(without = NOTIFICATION + slot)
         }
         if (wakeLock.isHeld) wakeLock.release()
+        wifiLock?.let { lock ->
+            runCatching { if (lock.isHeld) lock.release() }
+        }
         if (instance === this) instance = null
         super.onDestroy()
         // The tab was closed: the process is only its engine, which would otherwise keep playing
@@ -303,6 +315,15 @@ abstract class SlotService(private val slot: Int) : Service() {
             wakeLock.acquire()
         } else if (!awake && wakeLock.isHeld) {
             wakeLock.release()
+        }
+        wifiLock?.let { lock ->
+            runCatching {
+                if (awake && !lock.isHeld) {
+                    lock.acquire()
+                } else if (!awake && lock.isHeld) {
+                    lock.release()
+                }
+            }
         }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION + slot, build())
         postSummary()
@@ -491,8 +512,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         /**
          * The tab's notification: [running] and [paused] are its script's (Pause and Stop act on
-         * it), [startable] says its loaded script can start (Start), [awake] whether the CPU stays
-         * awake (active background work or relogin), [held] that it came back held after kills for memory (Start again).
+         * it), [startable] says its loaded script can start (Start), [awake] whether the CPU and
+         * Wi-Fi stay awake (logged in, active background work, or relogin), [held] that it came
+         * back held after kills for memory (Start again).
          * Called from Rust.
          */
         @JvmStatic

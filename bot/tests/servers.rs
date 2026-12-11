@@ -160,6 +160,8 @@ struct FakeGame {
     login_frame_at: Mutex<Option<Instant>>,
     /// `login`s that came before the Login frame showed.
     lost_logins: std::sync::atomic::AtomicUsize,
+    /// When true, `"holdStopping"` blocks until released (for testing in-flight `scriptStopping`).
+    hold_stopping: AtomicBool,
 }
 
 const LOGIN_FRAME: Duration = Duration::from_millis(300);
@@ -270,13 +272,25 @@ impl FakeGame {
             "getGameObject" | "getGameObjectS" => get(&a0),
             "getActiveModalMessage" => get("modal"),
             "killLoginModals" => {
-                self.values.lock().remove("modal");
+                let mut values = self.values.lock();
+                values.remove("modal");
+                values.remove("mcConnDetail.stage");
+                values.remove("mcConnDetail.txtDetail.text");
                 "null".into()
             }
             "isKicked" => (get("mcLogin.warning.visible") == "true").to_string(),
             "callGameFunction0" if a0 == "world.myAvatar.pMC.artLoaded" => get(&a0),
             "resetConnectionState" => {
                 self.leave_world();
+                let mut values = self.values.lock();
+                values.remove("mcConnDetail.stage");
+                values.remove("mcConnDetail.txtDetail.text");
+                "null".into()
+            }
+            "holdStopping" => {
+                while self.hold_stopping.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 "null".into()
             }
             // The loading screen, then the server's answer on it (it stays until a login gets in).
@@ -1078,4 +1092,209 @@ fn starting_a_script_is_refused_while_auto_relogin_is_active() {
 
     assert!(login.join().unwrap());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_relogin_skips_script_stopping_handler_and_restarts_script() {
+    let game = FakeGame::new();
+    game.set("loginInfo.strUsername", "\"Questwalker\"");
+    let bot = new_bot(&game);
+    bot.servers.set_fetcher(|| {
+        Ok(vec![
+            server("Safiria", "6.6.6.6"),
+            server("Yorumi", "7.7.7.7"),
+        ])
+    });
+    game.set(
+        "serialCmd.servers",
+        r#"[{"sName":"Safiria","sIP":"6.6.6.6","iPort":5588,"bOnline":1,"iCount":5,"iMax":1000}]"#,
+    );
+    {
+        let mut o = bot.options.write();
+        o.auto_relogin = true;
+        o.relogin_server = "Safiria".into();
+        o.relogin_try_delay = 0;
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "turu-test-servers-skip-stopping-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("farm.ts");
+    std::fs::write(
+        &path,
+        "import { bot } from \"turu\";\n\
+         export default function main(): void {\n\
+             bot.events.on(\"scriptStopping\", () => {\n\
+                 bot.log(\"stopping-handler-ran\");\n\
+                 while (true) bot.sleep(100);\n\
+             });\n\
+             bot.log(\"farming\");\n\
+             while (true) bot.sleep(20);\n\
+         }\n",
+    )
+    .unwrap();
+    bot.scripts.load(&path);
+    turu_bot::script::start_silent(&bot).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || {
+        farming_starts(&bot) == 1
+    }));
+
+    server_logout(&bot, &game);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            farming_starts(&bot) == 2 && !bot.servers.is_relogging()
+        }),
+        "{}",
+        bot.logs.script.text()
+    );
+    let log = bot.logs.script.text();
+    assert!(
+        !log.contains("stopping-handler-ran"),
+        "scriptStopping should be skipped during auto-relogin: {log}"
+    );
+    assert!(game.logged_in.load(Ordering::SeqCst));
+    assert_eq!(game.lost_logins.load(Ordering::SeqCst), 0);
+
+    turu_bot::script::stop(&bot);
+    assert!(wait_until(Duration::from_secs(5), || {
+        bot.control.request_stop();
+        !bot.scripts.is_running()
+    }));
+    assert!(!bot.servers.stopping_for_relogin.load(Ordering::Acquire));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_relogin_interrupts_in_flight_script_stopping_handler() {
+    let game = FakeGame::new();
+    game.set("loginInfo.strUsername", "\"Questwalker\"");
+    game.hold_stopping.store(true, Ordering::Release);
+    let bot = new_bot(&game);
+    bot.servers.set_fetcher(|| {
+        Ok(vec![
+            server("Safiria", "6.6.6.6"),
+            server("Yorumi", "7.7.7.7"),
+        ])
+    });
+    game.set(
+        "serialCmd.servers",
+        r#"[{"sName":"Safiria","sIP":"6.6.6.6","iPort":5588,"bOnline":1,"iCount":5,"iMax":1000}]"#,
+    );
+    {
+        let mut o = bot.options.write();
+        o.auto_relogin = true;
+        o.relogin_server = "Safiria".into();
+        o.relogin_try_delay = 0;
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "turu-test-servers-inflight-stopping-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("farm.ts");
+    std::fs::write(
+        &path,
+        "import { bot } from \"turu\";\n\
+         export default function main(): void {\n\
+             bot.events.on(\"scriptStopping\", () => {\n\
+                 bot.log(\"in-stopping\");\n\
+                 bot.flash.call(\"holdStopping\");\n\
+                 while (true) bot.sleep(50);\n\
+             });\n\
+             bot.log(\"farming\");\n\
+             while (true) bot.sleep(20);\n\
+         }\n",
+    )
+    .unwrap();
+    bot.scripts.load(&path);
+    turu_bot::script::start_silent(&bot).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || {
+        farming_starts(&bot) == 1
+    }));
+
+    // Enter script_stopping and pause inside holdStopping before auto-relogin triggers.
+    turu_bot::script::stop(&bot);
+    assert!(wait_until(Duration::from_secs(5), || {
+        bot.logs.script.text().contains("in-stopping") && !game.calls_to("holdStopping").is_empty()
+    }));
+    assert!(bot.scripts.is_running());
+
+    server_logout(&bot, &game);
+    // Wait until auto_relogin has sent its initial t=0 stop and entered the wait loop, then
+    // clear the stop flag (simulating script_stopping's reset) so only the FORCE_STOP_AFTER
+    // re-stop can interrupt the in-flight handler.
+    assert!(wait_until(Duration::from_secs(5), || {
+        bot.servers.is_relogging()
+            && bot.servers.stopping_for_relogin.load(Ordering::Acquire)
+            && bot.should_exit()
+    }));
+    bot.control.reset();
+    let released_at = Instant::now();
+    game.hold_stopping.store(false, Ordering::Release);
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            !bot.servers.is_relogging() && game.logged_in.load(Ordering::SeqCst)
+        }),
+        "{}",
+        bot.logs.script.text()
+    );
+    assert!(
+        released_at.elapsed() >= Duration::from_millis(1000),
+        "expected auto_relogin to wait for FORCE_STOP_AFTER before forcing stop"
+    );
+    assert_eq!(bot.state.lock().stats.relogins, 1);
+
+    turu_bot::script::stop(&bot);
+    assert!(wait_until(Duration::from_secs(5), || {
+        bot.control.request_stop();
+        !bot.scripts.is_running()
+    }));
+    assert!(!bot.servers.stopping_for_relogin.load(Ordering::Acquire));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_restore_failure_detail_triggers_relogin_and_waits_for_login_screen() {
+    let game = FakeGame::new();
+    game.set("loginInfo.strUsername", "\"Questwalker\"");
+    let bot = new_bot(&game);
+    bot.servers.set_fetcher(|| {
+        Ok(vec![
+            server("Safiria", "6.6.6.6"),
+            server("Yorumi", "7.7.7.7"),
+        ])
+    });
+    game.set(
+        "serialCmd.servers",
+        r#"[{"sName":"Safiria","sIP":"6.6.6.6","iPort":5588,"bOnline":1,"iCount":5,"iMax":1000}]"#,
+    );
+    {
+        let mut o = bot.options.write();
+        o.auto_relogin = true;
+        o.relogin_server = "Safiria".into();
+        o.relogin_try_delay = 0;
+    }
+    bot.on_flash_call("loaded", vec![]);
+
+    game.leave_world();
+    game.set("mcConnDetail.stage", "{}");
+    game.set(
+        "mcConnDetail.txtDetail.text",
+        "\"Connection to the server was lost and your session could not be restored. Please log in again.\"",
+    );
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            game.logged_in.load(Ordering::SeqCst) && !bot.servers.is_relogging()
+        }),
+        "{}",
+        bot.logs.script.text()
+    );
+    assert_eq!(game.lost_logins.load(Ordering::SeqCst), 0);
+    assert_eq!(bot.state.lock().stats.relogins, 1);
+    assert_eq!(servers::conn_detail(&bot), "null");
 }

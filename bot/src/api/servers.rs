@@ -29,8 +29,9 @@ type Fetcher = Arc<dyn Fn() -> Result<Vec<Server>, String> + Send + Sync>;
 /// Server state shared by scripts, the watchdog and the UI.
 pub struct ServerRunner {
     /// Turu: an auto-relogin is stopping the script to log in again (it starts it again after),
-    /// so the script's run is suspended, not ended (`crate::runs`). Only the auto-relogin sets it:
-    /// another login under way stops nothing.
+    /// so the script's run is suspended, not ended (`crate::runs`), and `runtime::script_stopping`
+    /// skips `scriptStopping` handlers while it is set. Only the auto-relogin sets it: another
+    /// login under way stops nothing.
     pub stopping_for_relogin: AtomicBool,
     /// VibeSkua `CachedServers`: the last list from [`SERVERS_URL`].
     cached: Mutex<Vec<Server>>,
@@ -1091,9 +1092,11 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
             ),
         );
 
+        let mut disconnected = false;
         // Tear the last session down, and give the server time to drop it.
         if is_connected(bot).unwrap_or(false) || tries > 1 {
             disconnect_for_relogin(bot);
+            disconnected = true;
             let (safe, delay) = {
                 let o = bot.opts();
                 (o.safe_relogin, o.relogin_try_delay)
@@ -1111,6 +1114,17 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
                 ),
             );
             ctx.sleep(backoff.max(0) as u64)?;
+        }
+
+        // Turu: like `log_out_and_in`, `gotoAndPlay("Login")` takes effect on the client's next
+        // frame (up to 500 ms later at 2 FPS in the background) and a `login` call before
+        // `mcLogin` is visible is silently lost. Also reset to the Login frame if `mcConnDetail`
+        // is still up (e.g. session-restore failure or direct `ensure_relogin`).
+        if !login_screen_shown(bot) || (!disconnected && conn_detail(bot) != "null") {
+            if !disconnected {
+                disconnect_for_relogin(bot);
+            }
+            ctx.wait_for(|| Ok(login_screen_shown(bot)), 50)?;
         }
 
         login_for_relogin(bot)?;
@@ -1164,21 +1178,21 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
         let deadline = bot.control.now() + Duration::from_millis(server_list_timeout(bot));
         while !in_world(bot) && bot.control.now() < deadline {
             let detail = conn_detail(bot);
-            let lower = detail.to_ascii_lowercase();
+            let fresh = if detail == stale { "null" } else { &detail };
+            let lower = fresh.to_ascii_lowercase();
             if ["lost", "banned", "closed"]
                 .iter()
                 .any(|w| lower.contains(w))
             {
                 relogin_log(
                     bot,
-                    format!("Connection dropped during world entry: {detail}"),
+                    format!("Connection dropped during world entry: {fresh}"),
                 );
                 break;
             }
             // Turu: a full server says so (the loading screen's "Server is full. Try another
             // server" after the click, or the login screen's "Server is Full!" dialog): try
             // another at once instead of waiting out the timeout.
-            let fresh = if detail == stale { "null" } else { &detail };
             if let Some(message) = full_message(bot, fresh) {
                 relogin_log(
                     bot,
@@ -1464,7 +1478,16 @@ fn auto_relogin(
         .store(was_running, Ordering::Release);
     crate::script::stop(bot);
     let stopped = (|| {
+        // Turu: if the script had already entered `script_stopping` (which resets `bot.control`)
+        // just before `stopping_for_relogin` was set, re-assert stop after `FORCE_STOP_AFTER`
+        // (and periodically thereafter) so an in-flight `scriptStopping` handler cannot deadlock
+        // auto-relogin while we still wait for the script thread to exit.
+        let mut last_stop = bot.control.now();
         while bot.scripts.is_running() {
+            if bot.control.now().since(last_stop) >= crate::script::FORCE_STOP_AFTER {
+                bot.control.request_stop();
+                last_stop = bot.control.now();
+            }
             ctx.sleep(50)?;
         }
         ctx.check()

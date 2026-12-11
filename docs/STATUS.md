@@ -1526,6 +1526,11 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   script a relogin restarts runs with Auto Relogin on again (VibeSkua leaves it off until the
   script turns it on), so a drop right after a relogin (a Mac waking from sleep) relogs again
   and `--exit-on-script-stop` waits out a relogin that starts within 2 s of the script stopping.
+  Auto-relogin skips `scriptStopping` handlers (matching VibeSkua's `RestartScriptAsync` ->
+  `StopScriptAsync(runScriptStoppingEvent: false)`), and interrupts an already-in-flight
+  `scriptStopping` handler after `FORCE_STOP_AFTER` so it cannot block reconnecting; the loading
+  watchdog also recognizes AQW's session-restore failure screen (`"Connection to the server was
+  lost"` / `"session could not be restored"`).
 - **The spell-effect queue is emptied every 10 s:** turu.swf's `Events` already emptied your
   avatar's `AvatarMC._spFXQueue` on a new map (`clearSpellFX`); it now also does it every 10 s on
   the same map (not while `eventsOff` is on). A headless kill-only probe (Greenguard West, ~13 kills

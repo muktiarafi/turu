@@ -407,7 +407,9 @@ impl WorldState {
         let lower = reason.to_ascii_lowercase();
         self.conn_detail_text = if reason.is_empty() {
             "Connection has been lost.".into()
-        } else if reason.contains("has been lost")
+        } else if lower.contains("has been lost")
+            || lower.contains("connection to the server was lost")
+            || lower.contains("session could not be restored")
             || lower.contains("full")
             || lower.contains("banned")
         {

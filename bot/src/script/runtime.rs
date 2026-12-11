@@ -241,7 +241,21 @@ fn run_error(bot: &Bot, error: CaughtError<'_>) -> RunError {
 /// `main` returned): runs the script's `scriptStopping` handlers (CoreBots' `StopBot` goes to
 /// the stop location there). Stop is reset first so they can use the bot, like VibeSkua's
 /// handlers, which run off the script thread; pressing Stop again interrupts them.
+///
+/// Skipped when auto-relogin is stopping the script (`stopping_for_relogin`): VibeSkua's
+/// `RestartScriptAsync` calls `StopScriptAsync(runScriptStoppingEvent: false)` because the
+/// session was lost and the script is being suspended to resume after relogin—running
+/// `scriptStopping` (`CoreBots.StopBot` stop-location travel, incognito social packets, gear
+/// restore) while disconnected fails or blocks `auto_relogin`. (`finish()` still runs
+/// `clean_up_after_run(bot)`.)
 fn script_stopping(bot: &Arc<Bot>, ctx: &rquickjs::Ctx<'_>, error: &RunError) {
+    if bot
+        .servers
+        .stopping_for_relogin
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
     let Ok(Some(hook)) = ctx
         .globals()
         .get::<_, Option<Function>>("__turuScriptStopping")
@@ -253,6 +267,14 @@ fn script_stopping(bot: &Arc<Bot>, ctx: &rquickjs::Ctx<'_>, error: &RunError) {
         RunError::Failed(message) => Some(message.clone()),
     };
     bot.control.reset();
+    if bot
+        .servers
+        .stopping_for_relogin
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        bot.control.request_stop();
+        return;
+    }
     super::set_stopping(bot);
     match hook.call::<_, ()>((error,)).catch(ctx) {
         Ok(()) => {}

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -32,10 +33,11 @@ internal val CRASH_APP = CrashApp(
  * freezes the process nor cuts its network. As Turu's TuruService does for the Ruffle build, its
  * notification shows the loaded script's state (`notify.rs`, through [Bridge.status]) with Pause
  * and Stop while it runs and Start while it's loaded and stopped, and it holds a partial wake lock
- * only while the script runs.
+ * and low-latency Wi-Fi lock while any tab is logged in or has active background work.
  */
 class TuruAirService : Service() {
     private lateinit var wakeLock: PowerManager.WakeLock
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -45,6 +47,13 @@ class TuruAirService : Service() {
         val power = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Turu:air").apply {
             setReferenceCounted(false)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            wifiLock = runCatching {
+                applicationContext.getSystemService(WifiManager::class.java)
+                    ?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Turu:air")
+                    ?.apply { setReferenceCounted(false) }
+            }.getOrNull()
         }
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -75,12 +84,21 @@ class TuruAirService : Service() {
         }
     }
 
-    /** Shows [shown], and holds the wake lock while a tab's script runs (the screen may go off). */
+    /** Shows [shown], and holds the wake and Wi-Fi locks while a tab needs to stay awake. */
     private fun apply() {
         if (shown.awake && !wakeLock.isHeld) {
             wakeLock.acquire()
         } else if (!shown.awake && wakeLock.isHeld) {
             wakeLock.release()
+        }
+        wifiLock?.let { lock ->
+            runCatching {
+                if (shown.awake && !lock.isHeld) {
+                    lock.acquire()
+                } else if (!shown.awake && lock.isHeld) {
+                    lock.release()
+                }
+            }
         }
         getSystemService(NotificationManager::class.java).notify(ID, build())
     }
@@ -123,6 +141,9 @@ class TuruAirService : Service() {
         if (wakeLock.isHeld) {
             wakeLock.release()
         }
+        wifiLock?.let { lock ->
+            runCatching { if (lock.isHeld) lock.release() }
+        }
         super.onDestroy()
     }
 
@@ -135,7 +156,7 @@ class TuruAirService : Service() {
         val running: Boolean = false,
         val paused: Boolean = false,
         val startable: Boolean = false,
-        /** Some tab's script runs: the wake lock is held. */
+        /** Some tab is logged in or has active background work: the wake and Wi-Fi locks are held. */
         val awake: Boolean = false,
     )
 

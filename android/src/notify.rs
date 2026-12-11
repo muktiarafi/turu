@@ -83,8 +83,8 @@ pub(crate) struct Status {
     pub(crate) paused: bool,
     /// The active tab's script is loaded and can start (Start).
     pub(crate) startable: bool,
-    /// Some tab has background work (script, Auto, snippet, playlist, Butler follow, or relogin):
-    /// the wake lock is held.
+    /// Some tab is logged in or has background work (in game, script, Auto, snippet, playlist,
+    /// Butler follow, or relogin): the wake and Wi-Fi locks are held.
     pub(crate) awake: bool,
     /// Held after kills for memory (`memory_kills`): Start again, not Start.
     pub(crate) held: bool,
@@ -116,7 +116,8 @@ fn tab_line(bot: &Bot, named: bool) -> String {
     }
 }
 
-/// Whether this tab needs the CPU kept awake in the background: a script, Auto Attack / Auto Hunt,
+/// Whether this tab needs the CPU and Wi-Fi kept awake in the background: logged into the game
+/// (so Doze doesn't freeze SmartFox heartbeats/keepalives), a script, Auto Attack / Auto Hunt,
 /// Console snippet, Scheduler playlist, Butler follow, or an auto-relogin under way (which stops
 /// the script while it reconnects).
 fn keep_awake(bot: &Bot) -> bool {
@@ -126,6 +127,7 @@ fn keep_awake(bot: &Bot) -> bool {
         || bot.scheduler.is_running()
         || bot.servers.is_relogging()
         || bot.butler.following().is_some()
+        || bot.state.lock().in_game
 }
 
 /// The notification's title and text, and whether the CPU stays awake (a slot's too).
