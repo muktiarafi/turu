@@ -70,6 +70,12 @@ class ShellScreens(private val activity: TuruActivity) {
     /** Turu's memory and CPU, for the Tabs page's line and Usage (read while the activity lives). */
     val usage = UsageMonitor(activity, askSlots = { activity.shell?.askUsage() }, askHour = { activity.shell?.askUsageHour() }).also { it.start() }
 
+    /** Stops background workers owned by the shell's screens when the activity is destroyed. */
+    fun stop() {
+        usage.stop()
+        actions.accounts.stop()
+    }
+
     /** The tab on screen's view models, read for the rail and its pages. */
     private val models = TabModels()
 

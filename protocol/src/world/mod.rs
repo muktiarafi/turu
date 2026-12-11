@@ -404,10 +404,16 @@ impl WorldState {
         }
         self.bump_all_revs();
         self.conn_detail_visible = true;
+        let lower = reason.to_ascii_lowercase();
         self.conn_detail_text = if reason.is_empty() {
             "Connection has been lost.".into()
-        } else {
+        } else if reason.contains("has been lost")
+            || lower.contains("full")
+            || lower.contains("banned")
+        {
             reason.to_owned()
+        } else {
+            format!("Connection has been lost ({reason}).")
         };
         let mut events = vec![WorldEvent::Loading];
         if was_connected {
@@ -3113,5 +3119,30 @@ mod tests {
         w.on_packet(&get_quests, 20_000);
         assert!(w.quest_tree["802"].get("status").is_none());
         assert!(!w.is_quest_in_progress(802));
+    }
+
+    #[test]
+    fn on_disconnected_preserves_lost_phrase_for_watchdogs() {
+        let mut w = WorldState::new();
+        w.on_disconnected("");
+        assert_eq!(w.conn_detail_text, "Connection has been lost.");
+
+        w.on_disconnected("read error: Connection reset by peer (os error 104)");
+        assert!(w.conn_detail_text.contains("has been lost"));
+        assert!(
+            w.conn_detail_text
+                .contains("read error: Connection reset by peer (os error 104)")
+        );
+
+        // Server-full and ban notices must not gain "lost" ahead of `full_message` / ban checks.
+        w.on_disconnected("server full: Server is full. Try another server.");
+        assert_eq!(
+            w.conn_detail_text,
+            "server full: Server is full. Try another server."
+        );
+        assert!(!w.conn_detail_text.contains("lost"));
+
+        w.on_disconnected("Account banned");
+        assert_eq!(w.conn_detail_text, "Account banned");
     }
 }

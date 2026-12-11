@@ -35,6 +35,9 @@ const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 30_000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(30);
+const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+const TCP_KEEPALIVE_RETRIES: u32 = 3;
 const AGGRO_TICK_MS: u64 = 250;
 const LIVENESS_TICK_MS: u64 = 1_000;
 
@@ -967,7 +970,11 @@ fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], source: PacketSource
 
 fn configure_socket(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
-    let keepalive = TcpKeepalive::new().with_time(TCP_KEEPALIVE_TIME);
+    let keepalive = TcpKeepalive::new()
+        .with_time(TCP_KEEPALIVE_TIME)
+        .with_interval(TCP_KEEPALIVE_INTERVAL);
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+    let keepalive = keepalive.with_retries(TCP_KEEPALIVE_RETRIES);
     let _ = SockRef::from(stream).set_tcp_keepalive(&keepalive);
 }
 

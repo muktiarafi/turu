@@ -1014,6 +1014,12 @@ impl PacketSink for Arc<LiveDriver> {
                             }
                         };
                         if is_current {
+                            tracing::warn!("protocol: socket disconnected: {reason}");
+                            inner
+                                .bot
+                                .logs
+                                .debug
+                                .push(format!("Protocol socket disconnected: {reason}"));
                             let events = inner.world.write().on_disconnected(&reason);
                             inner.emit_flash_events(&events);
                             inner.bot.on_flash_call("connectionLost", Vec::new());

@@ -188,7 +188,8 @@ fn with_service(work: impl FnOnce(&mut Env) -> jni::errors::Result<()>) {
 }
 
 /// The slot's notification (with its Pause, Stop or Start) and wake lock, every 2 s when they
-/// changed: the CPU stays awake while the tab's script runs. And the tabs log for crash reports.
+/// changed: the CPU stays awake while the tab has active background work or is relogging. And the
+/// tabs log for crash reports.
 fn start_status() {
     let spawned = std::thread::Builder::new()
         .name("Turu Slot Status".into())

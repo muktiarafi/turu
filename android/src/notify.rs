@@ -82,7 +82,8 @@ pub(crate) struct Status {
     pub(crate) paused: bool,
     /// The active tab's script is loaded and can start (Start).
     pub(crate) startable: bool,
-    /// Some tab's script runs: the wake lock is held.
+    /// Some tab has background work (script, Auto, snippet, playlist, Butler follow, or relogin):
+    /// the wake lock is held.
     pub(crate) awake: bool,
     /// Held after kills for memory (`memory_kills`): Start again, not Start.
     pub(crate) held: bool,
@@ -112,6 +113,18 @@ fn tab_line(bot: &Bot, named: bool) -> String {
     } else {
         alone.to_owned()
     }
+}
+
+/// Whether this tab needs the CPU kept awake in the background: a script, Auto Attack / Auto Hunt,
+/// Console snippet, Scheduler playlist, Butler follow, or an auto-relogin under way (which stops
+/// the script while it reconnects).
+fn keep_awake(bot: &Bot) -> bool {
+    bot.scripts.is_running()
+        || bot.auto.is_running()
+        || bot.scripts.is_snippet_running()
+        || bot.scheduler.is_running()
+        || bot.servers.is_relogging()
+        || bot.butler.following().is_some()
 }
 
 /// The notification's title and text, and whether the CPU stays awake (a slot's too).
@@ -166,7 +179,7 @@ pub(crate) fn status() -> Status {
         paused,
         // Its Start would run the script at the login screen: Start again instead.
         startable: held.is_none() && can_start(&bot),
-        awake: tabs.iter().any(|(_, tab)| tab.scripts.is_running()),
+        awake: tabs.iter().any(|(_, tab)| keep_awake(tab)),
         held: held.is_some(),
     }
 }

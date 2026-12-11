@@ -1164,9 +1164,10 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
         let deadline = bot.control.now() + Duration::from_millis(server_list_timeout(bot));
         while !in_world(bot) && bot.control.now() < deadline {
             let detail = conn_detail(bot);
+            let lower = detail.to_ascii_lowercase();
             if ["lost", "banned", "closed"]
                 .iter()
-                .any(|w| detail.contains(w))
+                .any(|w| lower.contains(w))
             {
                 relogin_log(
                     bot,

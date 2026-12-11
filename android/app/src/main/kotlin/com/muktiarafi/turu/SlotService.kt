@@ -72,7 +72,8 @@ abstract class SlotService(private val slot: Int) : Service() {
             startForeground(NOTIFICATION + slot, build())
         }
         postSummary()
-        // Held while the tab's script runs (`status`), as the app's service does.
+        // Held while the tab has active background work (`status`: script, Auto, snippet,
+        // Scheduler, Butler follow, or relogin).
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "turu:slot$slot")
         wakeLock.setReferenceCounted(false)
@@ -491,7 +492,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         /**
          * The tab's notification: [running] and [paused] are its script's (Pause and Stop act on
          * it), [startable] says its loaded script can start (Start), [awake] whether the CPU stays
-         * awake (its script runs), [held] that it came back held after kills for memory (Start again).
+         * awake (active background work or relogin), [held] that it came back held after kills for memory (Start again).
          * Called from Rust.
          */
         @JvmStatic

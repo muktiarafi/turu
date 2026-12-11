@@ -131,7 +131,7 @@ class TuruActivity : GameActivity() {
             screens.cutout(left)
             view.onApplyWindowInsets(insets)
         }
-        askOnce()
+        if (savedInstanceState == null) askOnce()
     }
 
     /** The game's focused text field, above the keyboard (`game_field.rs`). */
@@ -319,6 +319,10 @@ class TuruActivity : GameActivity() {
         }
     }
 
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askBatteryOnce()
+    }
+
     private fun askOnce() {
         val asked = getSharedPreferences("asked", MODE_PRIVATE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -326,15 +330,26 @@ class TuruActivity : GameActivity() {
             !asked.getBoolean("notifications", false)
         ) {
             asked.edit().putBoolean("notifications", true).apply()
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-            return // the battery question next time: one dialog at a time
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
         }
+        askBatteryOnce()
+    }
+
+    private fun askBatteryOnce() {
+        val asked = getSharedPreferences("asked", MODE_PRIVATE)
         val power = getSystemService(PowerManager::class.java)
         if (!power.isIgnoringBatteryOptimizations(packageName) && !asked.getBoolean("battery", false)) {
             asked.edit().putBoolean("battery", true).apply()
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
-            )
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
+                )
+            } catch (e: ActivityNotFoundException) {
+                Log.w("turu", "No battery optimisation settings on this device: $e")
+            } catch (e: SecurityException) {
+                Log.w("turu", "Battery optimisation prompt refused on this device: $e")
+            }
         }
     }
 
@@ -403,7 +418,7 @@ class TuruActivity : GameActivity() {
     override fun onDestroy() {
         unregisterReceiver(quitReceiver)
         // The shell's screens exist only with the shell: reading them otherwise would make them.
-        shell?.let { it.stop(); screens.usage.stop() }
+        shell?.let { it.stop(); screens.stop() }
         displays().unregisterDisplayListener(displayListener)
         super.onDestroy()
     }
@@ -545,12 +560,6 @@ class TuruActivity : GameActivity() {
     /** The "save" picker's answer, as [documentPicked]. */
     private fun documentCreated(uri: String?, path: String?) {
         shell?.documentCreated(uri, path)
-    }
-
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, results)
-        askOnce()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

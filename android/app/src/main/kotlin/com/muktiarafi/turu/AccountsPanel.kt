@@ -45,35 +45,66 @@ class AccountsPanel(private val runActions: (List<ShellAction>) -> Unit) {
         private set
 
     private val work = Executors.newSingleThreadExecutor { Thread(it, "Turu Accounts") }
+    /** Server-list HTTPS fetches stay off [work] so slow networks never block mode/launch saves. */
+    private val serversWork = Executors.newSingleThreadExecutor { Thread(it, "Turu Servers") }
     private val main = Handler(Looper.getMainLooper())
+    /** Bumped on each optimistic [launch] update so an earlier [reload] cannot overwrite it. */
+    private var launchSeq = 0L
+    @Volatile
+    private var stopped = false
+
+    fun stop() {
+        stopped = true
+        main.removeCallbacksAndMessages(null)
+        work.shutdownNow()
+        serversWork.shutdownNow()
+    }
 
     fun reload() {
-        work.execute {
-            val read = runCatching { AccountList.from(JSON.decodeFromString(AccountsView.serializer().nullable, nativeAccounts())) }
-            main.post {
-                read.onSuccess {
-                    list = it
-                    starting = starting.filterTo(mutableSetOf()) { name ->
-                        it.accounts.none { a -> a.username.equals(name, true) && a.tab != null }
-                    }
-                }.onFailure { Log.w(TAG, "Accounts: couldn't read the list: $it") }
-                loaded = true
+        if (stopped) return
+        val seq = launchSeq
+        runCatching {
+            work.execute {
+                val read = runCatching { AccountList.from(JSON.decodeFromString(AccountsView.serializer().nullable, nativeAccounts())) }
+                main.post {
+                    if (stopped) return@post
+                    read.onSuccess {
+                        list = if (seq == launchSeq) {
+                            it
+                        } else {
+                            it.copy(
+                                server = list.server,
+                                script = list.script,
+                                autoStart = list.autoStart,
+                                mode = list.mode,
+                            )
+                        }
+                        starting = starting.filterTo(mutableSetOf()) { name ->
+                            it.accounts.none { a -> a.username.equals(name, true) && a.tab != null }
+                        }
+                    }.onFailure { Log.w(TAG, "Accounts: couldn't read the list: $it") }
+                    loaded = true
+                }
             }
         }
     }
 
     /** Fetches the servers (and starts measuring their pings); again later for the pings. */
     fun loadServers(tries: Int = 3) {
-        work.execute {
-            val read = runCatching { JSON.decodeFromString(ServersView.serializer(), nativeServers()) }
-            main.post {
-                val view = read.getOrElse { serversError = it.message; return@post }
-                view.error?.let { serversError = it; return@post }
-                servers = view.servers.map { Server(it.name, it.line, it.online) }
-                serversError = null
-                // The pings are measured in the background ("..." until then): read them again.
-                if (tries > 1 && servers.orEmpty().any { it.online && it.line.contains(" - ... ") }) {
-                    main.postDelayed({ loadServers(tries - 1) }, 4000)
+        if (stopped) return
+        runCatching {
+            serversWork.execute {
+                val read = runCatching { JSON.decodeFromString(ServersView.serializer(), nativeServers()) }
+                main.post {
+                    if (stopped) return@post
+                    val view = read.getOrElse { serversError = it.message; return@post }
+                    view.error?.let { serversError = it; return@post }
+                    servers = view.servers.map { Server(it.name, it.line, it.online) }
+                    serversError = null
+                    // The pings are measured in the background ("..." until then): read them again.
+                    if (tries > 1 && servers.orEmpty().any { it.online && it.line.contains(" - ... ") }) {
+                        main.postDelayed({ loadServers(tries - 1) }, 4000)
+                    }
                 }
             }
         }
@@ -132,26 +163,33 @@ class AccountsPanel(private val runActions: (List<ShellAction>) -> Unit) {
         ask(AccountsAsk.move(account.username, by)) {}
 
     fun launch(server: String, script: String?, autoStart: Boolean, mode: SlotMode = list.mode) {
-        ask(AccountsAsk.launch(server, script, autoStart, mode)) {}
+        val cleanScript = script?.takeIf { it.isNotBlank() }
+        launchSeq += 1
+        list = list.copy(server = server, script = cleanScript, autoStart = autoStart, mode = mode)
+        ask(AccountsAsk.launch(server, cleanScript, autoStart, mode)) {}
     }
 
     /** Sends `ask`; the answer's actions are the activity's (and `opened`'s), an error goes to `done`. */
     private fun ask(ask: AccountsAsk, opened: (List<ShellAction>) -> Unit = {}, done: (String?) -> Unit) {
-        work.execute {
-            val answer = runCatching {
-                val json = nativeAccountsDo(JSON.encodeToString(AccountsAsk.JsonSerializer, ask))
-                JSON.decodeFromString(AccountsAnswer.serializer(), json)
-            }.getOrElse { AccountsAnswer(error = it.message ?: it.toString(), actions = emptyList()) }
-            main.post {
-                val error = answer.error
-                if (answer.actions.isNotEmpty()) {
-                    runActions(answer.actions)
-                    opened(answer.actions)
-                } else if (error == null) {
-                    opened(answer.actions)
+        if (stopped) return
+        runCatching {
+            work.execute {
+                val answer = runCatching {
+                    val json = nativeAccountsDo(JSON.encodeToString(AccountsAsk.JsonSerializer, ask))
+                    JSON.decodeFromString(AccountsAnswer.serializer(), json)
+                }.getOrElse { AccountsAnswer(error = it.message ?: it.toString(), actions = emptyList()) }
+                main.post {
+                    if (stopped) return@post
+                    val error = answer.error
+                    if (answer.actions.isNotEmpty()) {
+                        runActions(answer.actions)
+                        opened(answer.actions)
+                    } else if (error == null) {
+                        opened(answer.actions)
+                    }
+                    done(error)
+                    reload()
                 }
-                done(error)
-                reload()
             }
         }
     }
