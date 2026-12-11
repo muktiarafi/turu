@@ -14,11 +14,13 @@ import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.android.core.SentryAndroid
+import io.sentry.protocol.SentryId
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Date
+import java.util.Locale
 
 /**
  * Crash reports sent to Turu's developers through Sentry, once the user said yes (the question
@@ -198,6 +200,53 @@ object CrashUploads {
                 CrashReports.ExitKind.RUNNING -> listOf("android-exit", reason)
             }
             scope.addAttachment(Attachment(report.absolutePath, report.name, "text/plain"))
+        }
+    }
+
+    /**
+     * User-initiated diagnostic report upload (Logs > Report). Must be called off the main thread:
+     * performs a best-effort Sentry flush for up to 5 s (offline devices queue the envelope on disk
+     * for retry). Returns the 8-character Sentry event ID prefix on success.
+     */
+    fun sendDiagnosticReport(
+        note: String,
+        fileName: String,
+        reportBytes: ByteArray,
+        tabMode: String? = null,
+    ): Result<String> {
+        if (!available()) {
+            return Result.failure(
+                IllegalStateException("This build has no crash reporting server configured. Use Share diagnostic report instead."),
+            )
+        }
+        if (!started) {
+            return Result.failure(
+                IllegalStateException("Turn on Send Crash Reports in Options > Application, or use Share diagnostic report instead."),
+            )
+        }
+        val cleanNote = note.trim()
+        val title = if (cleanNote.isNotEmpty()) {
+            "User report: ${cleanNote.take(120)}"
+        } else {
+            "User diagnostic report"
+        }
+        return runCatching {
+            val id = Sentry.captureMessage(title, SentryLevel.INFO) { scope ->
+                scope.setTag("user_report", "yes")
+                tabMode?.let { scope.setTag("tab_mode", it) }
+                if (cleanNote.isNotEmpty()) {
+                    scope.setExtra("note", cleanNote.take(500))
+                }
+                scope.fingerprint = listOf("user-report")
+                scope.addAttachment(Attachment(reportBytes, fileName, "text/plain"))
+            }
+            if (id == SentryId.EMPTY_ID) {
+                error("Sentry rejected the diagnostic report")
+            }
+            // Best-effort flush: waits up to 5 s for immediate delivery; if offline or slow,
+            // Sentry caches the envelope on disk and retries when connectivity returns.
+            Sentry.flush(5_000)
+            id.toString().take(8).uppercase(Locale.US)
         }
     }
 

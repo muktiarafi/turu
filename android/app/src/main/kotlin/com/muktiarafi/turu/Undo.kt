@@ -10,8 +10,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 
-/** A snackbar's message, and its Undo (null: a plain notice, gone after a few seconds). */
-class Notice(val text: String, val undo: (() -> Unit)? = null)
+/** A snackbar's message, and its action (null: a plain notice, gone after a few seconds). */
+class Notice(val text: String, val actionLabel: String = "Undo", val undo: (() -> Unit)? = null)
 
 /**
  * The page's snackbar (Material's transient feedback): what a Clear took, with Undo for a while,
@@ -25,11 +25,11 @@ fun NoticeHost(notice: Notice?, modifier: Modifier = Modifier, gone: () -> Unit)
         host.currentSnackbarData?.dismiss()
         val result = host.showSnackbar(
             message = n.text,
-            actionLabel = if (n.undo != null) "Undo" else null,
+            actionLabel = if (n.undo != null) n.actionLabel else null,
             duration = if (n.undo != null) SnackbarDuration.Long else SnackbarDuration.Short,
         )
-        if (result == SnackbarResult.ActionPerformed) n.undo?.invoke()
         gone()
+        if (result == SnackbarResult.ActionPerformed) n.undo?.invoke()
     }
     SnackbarHost(host, modifier) { data ->
         Snackbar(data, containerColor = Turu.RowHover, contentColor = Turu.Text, actionColor = Turu.Accent)

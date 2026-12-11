@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -95,6 +96,8 @@ import com.muktiarafi.turu.models.AutoView
 import com.muktiarafi.turu.models.Control
 import com.muktiarafi.turu.models.JumpAct
 import com.muktiarafi.turu.models.MenuItem
+import com.muktiarafi.turu.models.SlotMode
+import com.muktiarafi.turu.shared.CrashUploads
 
 /** Why a control is off, under it (a touch screen has no tooltips). */
 @Composable
@@ -401,13 +404,61 @@ fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: 
     val context = LocalContext.current
     var exporting by remember { mutableStateOf(false) }
     var exportGen by remember { mutableStateOf(0) }
+    var showSendDialog by remember { mutableStateOf(false) }
+    var sendNote by remember { mutableStateOf("") }
+    var sendError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<Notice?>(null) }
+    val canSend = CrashUploads.available()
     LaunchedEffect(state.tabs.active?.id, state.tabs.active?.api) {
         exportGen++
         exporting = false
+        showSendDialog = false
+        sendError = null
     }
     DisposableEffect(Unit) {
         onDispose { exportGen++ }
+    }
+    val sendReport = {
+        if (!exporting) {
+            exporting = true
+            sendError = null
+            val gen = ++exportGen
+            val active = state.tabs.active
+            val slot = active?.id
+            val tabMode = when (active?.mode) {
+                SlotMode.PROTOCOL -> "headless_lite"
+                SlotMode.HEADLESS -> "headless_standard"
+                SlotMode.NORMAL -> "normal"
+                null -> null
+            }
+            val noteText = sendNote
+            models.diagnostics(
+                onReport = { report ->
+                    if (gen != exportGen) return@diagnostics
+                    Diagnostics.send(context, report, slot, noteText, tabMode) { result ->
+                        if (gen != exportGen) return@send
+                        exporting = false
+                        result.onSuccess { id ->
+                            showSendDialog = false
+                            sendNote = ""
+                            notice = Notice("Report queued (ID: $id)", actionLabel = "Copy ID") {
+                                Diagnostics.copyReferenceId(context, id)
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                    notice = Notice("Report ID copied")
+                                }
+                            }
+                        }.onFailure { err ->
+                            sendError = err.message ?: "Couldn't send diagnostic report"
+                        }
+                    }
+                },
+                onError = { error ->
+                    if (gen != exportGen) return@diagnostics
+                    exporting = false
+                    sendError = error
+                },
+            )
+        }
     }
     val export = { share: Boolean ->
         if (!exporting) {
@@ -454,6 +505,16 @@ fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             PageBar("Logs", onBack = { state.back() }) {
+                if (canSend) {
+                    TextButton(
+                        onClick = {
+                            sendError = null
+                            showSendDialog = true
+                        },
+                        enabled = !exporting && state.tabs.active?.api != null,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Report") }
+                }
                 if (kind != "crashes") {
                     TextButton(onClick = { models.clearLog(kind) }, enabled = lines.isNotEmpty()) { Text("Clear") }
                 }
@@ -502,6 +563,61 @@ fun LogsPage(state: ShellState, models: TabModels, crashes: CrashesPanel, full: 
             }
         }
         NoticeHost(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) { notice = null }
+        if (showSendDialog) {
+            AlertDialog(
+                onDismissRequest = { if (!exporting) showSendDialog = false },
+                title = { Text("Send diagnostic report") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "Sends a redacted report (device and battery state, memory, and recent Script + Client logs) to the developer. Account names, house IDs, and API tokens are removed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Turu.Muted,
+                        )
+                        OutlinedTextField(
+                            value = sendNote,
+                            onValueChange = { if (it.length <= 200) sendNote = it },
+                            placeholder = { Text("What happened? (optional)") },
+                            singleLine = true,
+                            enabled = !exporting,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = fieldColors(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        sendError?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = Turu.Danger)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showSendDialog = false },
+                        enabled = !exporting,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Turu.Text),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Cancel") }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = sendReport,
+                        enabled = !exporting,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Turu.Accent),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            if (exporting) "Sending…" else "Send",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                },
+                containerColor = Turu.Card,
+                titleContentColor = Turu.Text,
+            )
+        }
     }
 }
 

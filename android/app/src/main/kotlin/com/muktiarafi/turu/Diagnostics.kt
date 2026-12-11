@@ -17,6 +17,7 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.muktiarafi.turu.models.DiagnosticReport
 import com.muktiarafi.turu.shared.CrashReports
+import com.muktiarafi.turu.shared.CrashUploads
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -121,6 +122,48 @@ object Diagnostics {
                 }
                 onDone(error)
             }
+        }
+    }
+
+    /**
+     * Assembles the redacted diagnostic report and uploads it directly to Sentry off the UI thread.
+     * Calls [onDone] on the main thread with the short reference ID or an error message.
+     */
+    fun send(
+        context: Context,
+        report: DiagnosticReport,
+        slot: Int?,
+        note: String,
+        tabMode: String?,
+        onDone: (Result<String>) -> Unit,
+    ) {
+        val appContext = context.applicationContext
+        thread(name = "Turu Diagnostics") {
+            val result = runCatching {
+                val fullText = assemble(appContext, report, slot)
+                val safeName = sanitizeFileName(report.fileName)
+                CrashUploads.sendDiagnosticReport(
+                    note = note,
+                    fileName = safeName,
+                    reportBytes = fullText.toByteArray(Charsets.UTF_8),
+                    tabMode = tabMode,
+                )
+            }.fold(
+                onSuccess = { it },
+                onFailure = { e ->
+                    Log.w(TAG, "Couldn't prepare diagnostic report: $e")
+                    Result.failure(e)
+                },
+            )
+            main.post { onDone(result) }
+        }
+    }
+
+    /** Copies a short report reference ID to the system clipboard. */
+    fun copyReferenceId(context: Context, id: String) {
+        runCatching {
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText("Turu report ID", id))
         }
     }
 
