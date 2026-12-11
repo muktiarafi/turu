@@ -14,6 +14,52 @@ pub const HOST_FRAME_RATE: i32 = 30;
 /// for turu.swf's own rate: its default, which every settings file saved with it holds.
 const OLD_DEFAULT_FRAME_RATE: i64 = 24;
 
+/// Which background animations `turu.swf` stops while playing (`Options > Application > Freeze
+/// Animations`, `setLever("stopAnimations", scope)`). Your own character and monsters keep
+/// moving in every mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FreezeAnimations {
+    #[default]
+    Off,
+    Others,
+    All,
+}
+
+impl FreezeAnimations {
+    pub const ALL: [(Self, &'static str); 3] = [
+        (Self::Off, "Off"),
+        (Self::Others, "Other Players"),
+        (Self::All, "Players & Map"),
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Others => "others",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "off" => Some(Self::Off),
+            "others" => Some(Self::Others),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// Scope string passed to `setLever("stopAnimations", scope)`.
+    pub fn swf_scope(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::Others => "others",
+            Self::All => "all",
+        }
+    }
+}
+
 // The derived impls are `AppSettings::serialize` and `AppSettings::deserialize`; the traits'
 // (below) carry over the setting a file saved before `startingFrameRate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +73,9 @@ pub struct AppSettings {
     pub starting_frame_rate: i32,
     /// VibeSkua's "Grandpa Mode" (`GrandpaMode`): larger text in the logs and the packet tools.
     pub grandpa_mode: bool,
+    /// Which background animations `turu.swf` stops while playing (`Options > Application > Freeze
+    /// Animations`).
+    pub freeze_animations: FreezeAnimations,
     // Auto Updates & Sync. Scripts (`repo::ScriptRepo::startup`) and skill sets
     // (`skills::startup_skill_sets`) are read at launch; the junk-item fields are kept only for
     // settings.json compatibility (VibeSkua never reads them either).
@@ -162,6 +211,7 @@ impl Default for AppSettings {
             show_username_in_title: true,
             starting_frame_rate: HOST_FRAME_RATE,
             grandpa_mode: false,
+            freeze_animations: FreezeAnimations::Off,
             check_bot_scripts_updates: true,
             auto_update_bot_scripts: true,
             check_advance_skill_sets_updates: true,
@@ -282,7 +332,34 @@ impl FastTravel {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, FastTravel, HOST_FRAME_RATE};
+    use super::{AppSettings, FastTravel, FreezeAnimations, HOST_FRAME_RATE};
+
+    #[test]
+    fn freeze_animations_defaults_round_trips_and_maps_keys() {
+        let omitted: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.freeze_animations, FreezeAnimations::Off);
+
+        for (mode, key, scope) in [
+            (FreezeAnimations::Off, "off", ""),
+            (FreezeAnimations::Others, "others", "others"),
+            (FreezeAnimations::All, "all", "all"),
+        ] {
+            assert_eq!(mode.key(), key);
+            assert_eq!(FreezeAnimations::from_key(key), Some(mode));
+            assert_eq!(mode.swf_scope(), scope);
+
+            let settings = AppSettings {
+                freeze_animations: mode,
+                ..AppSettings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["freezeAnimations"], key);
+            let parsed: AppSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(parsed.freeze_animations, mode);
+        }
+
+        assert_eq!(FreezeAnimations::from_key("invalid"), None);
+    }
 
     #[test]
     fn the_default_starting_rate_is_turus_swfs_own() {

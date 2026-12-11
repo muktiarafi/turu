@@ -50,6 +50,8 @@ pub struct Applied {
     magnetise: Option<bool>,
     aggro_monsters: Option<bool>,
     aggro_all_monsters: Option<bool>,
+    /// turu.swf's `stopAnimations` lever (`Options > Application > Freeze Animations`).
+    freeze_animations: Option<crate::settings::FreezeAnimations>,
 }
 
 impl Applied {
@@ -70,6 +72,22 @@ fn would_change(applied: Option<bool>, value: bool) -> bool {
     match applied {
         Some(old) => old != value,
         None => value,
+    }
+}
+
+fn freeze_animations_supported(bot: &Bot) -> bool {
+    bot.flash
+        .host_info()
+        .is_none_or(|info| info.callbacks.contains("setLever"))
+}
+
+fn would_change_freeze(
+    applied: Option<crate::settings::FreezeAnimations>,
+    wanted: crate::settings::FreezeAnimations,
+) -> bool {
+    match applied {
+        Some(old) => old != wanted,
+        None => wanted != crate::settings::FreezeAnimations::Off,
     }
 }
 
@@ -186,6 +204,7 @@ fn slow_fps_changed(
 /// calls on steady-state 250 ms ticks when nothing changed.
 pub fn needs_apply(bot: &Bot) -> bool {
     let o = bot.opts();
+    let freeze_animations = bot.settings.read().freeze_animations;
     let state = bot.state.lock();
     let a = &state.options_applied;
     let mods = &state.swf_modules;
@@ -231,6 +250,8 @@ pub fn needs_apply(bot: &Bot) -> bool {
             None => o.walk_speed != 8 || state.swf_walk_speed != 0,
         }
         || would_switch(a.untarget_lite, true, mods, "UntargetLite")
+        || (freeze_animations_supported(bot)
+            && would_change_freeze(a.freeze_animations, freeze_animations))
 }
 
 /// Runs every 250 ms while playing (VibeSkua `ScriptInterface.CheckOptions` and the
@@ -444,6 +465,19 @@ fn apply_with(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied) -> Bot
     // Lite's untarget-self and untarget-dead, always on (VibeSkua's CheckOptions sets them on
     // every pass): turu.swf keeps them so.
     switch(bot, "UntargetLite", true, &mut a.untarget_lite)?;
+    let freeze_animations = bot.settings.read().freeze_animations;
+    if freeze_animations_supported(bot)
+        && would_change_freeze(a.freeze_animations, freeze_animations)
+    {
+        bot.flash.call(
+            "setLever",
+            vec![
+                "stopAnimations".into(),
+                freeze_animations.swf_scope().into(),
+            ],
+        )?;
+        a.freeze_animations = Some(freeze_animations);
+    }
     Ok(())
 }
 
@@ -458,5 +492,57 @@ pub fn dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
             ok(())
         }
         _ => Err(BotError::UnknownMethod(format!("options.{name}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::would_change_freeze;
+    use crate::settings::FreezeAnimations;
+
+    #[test]
+    fn would_change_freeze_tracks_initial_and_subsequent_transitions() {
+        assert!(!would_change_freeze(None, FreezeAnimations::Off));
+        assert!(would_change_freeze(None, FreezeAnimations::Others));
+        assert!(would_change_freeze(None, FreezeAnimations::All));
+
+        assert!(!would_change_freeze(
+            Some(FreezeAnimations::Off),
+            FreezeAnimations::Off
+        ));
+        assert!(would_change_freeze(
+            Some(FreezeAnimations::Off),
+            FreezeAnimations::Others
+        ));
+        assert!(would_change_freeze(
+            Some(FreezeAnimations::Off),
+            FreezeAnimations::All
+        ));
+
+        assert!(would_change_freeze(
+            Some(FreezeAnimations::Others),
+            FreezeAnimations::Off
+        ));
+        assert!(!would_change_freeze(
+            Some(FreezeAnimations::Others),
+            FreezeAnimations::Others
+        ));
+        assert!(would_change_freeze(
+            Some(FreezeAnimations::Others),
+            FreezeAnimations::All
+        ));
+
+        assert!(would_change_freeze(
+            Some(FreezeAnimations::All),
+            FreezeAnimations::Off
+        ));
+        assert!(would_change_freeze(
+            Some(FreezeAnimations::All),
+            FreezeAnimations::Others
+        ));
+        assert!(!would_change_freeze(
+            Some(FreezeAnimations::All),
+            FreezeAnimations::All
+        ));
     }
 }

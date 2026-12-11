@@ -9,7 +9,8 @@ import flash.utils.getQualifiedClassName;
  * Switches for measuring what the game asks of the player (docs/HOST_SWF_PROPOSAL.md M7a),
  * turned on and off in turns by `TURU_LEVER_AB`: `setLever(name, on)`.
  *
- * - `stopAnimations`: [Animations] with the scope `all`, as for a tab nobody sees.
+ * - `stopAnimations`: [Animations] scope: `"others"`, `"all"`, `""`, or `true`/`false`
+ *   (`true` -> `"all"`, `false` -> `""`).
  * - `eventsOff`: pauses the event watcher ([Events]).
  * - `census` changes nothing: where the game's playing clips are.
  *
@@ -36,8 +37,9 @@ public class Levers {
     }
 
     /**
-     * Answers `{changed}`: for `stopAnimations`, how many clips it watches to stop (or played
-     * again); `census` answers where the clips that play are instead.
+     * Answers `{changed}`: for `stopAnimations` (accepts `"others"`, `"all"`, `""`, or
+     * `true`/`false`, where `true` -> `"all"` and `false` -> `""`), how many clips it watches to
+     * stop (or played again); `census` answers where the clips that play are instead.
      */
     private function setLever(name:*, enabled:*):String {
         failed = 0;
@@ -48,7 +50,8 @@ public class Levers {
                 events.paused = enabled == true;
                 return JSON.stringify({changed: 1});
             case "stopAnimations":
-                return JSON.stringify({changed: int(animations.setScope(enabled == true ? "all" : ""))});
+                var scope:String = enabled === true ? "all" : (enabled == "others" || enabled == "all" ? String(enabled) : "");
+                return JSON.stringify({changed: int(animations.setScope(scope))});
             case "refresh":
                 // Animations looks again by itself.
                 return JSON.stringify({changed: 0});

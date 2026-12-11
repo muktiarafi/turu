@@ -320,6 +320,17 @@ impl ApplicationOptionsWindow {
                                             }
                                         });
                                     }
+                                    Field::FreezeAnimations => {
+                                        let current = settings.freeze_animations;
+                                        ui.horizontal(|ui| {
+                                            for (mode, label) in turu_bot::settings::FreezeAnimations::ALL {
+                                                if widgets::chip(ui, label, current == mode) && current != mode {
+                                                    settings.freeze_animations = mode;
+                                                    settings_changed = true;
+                                                }
+                                            }
+                                        });
+                                    }
                                     Field::Cooling(switch) => {
                                         let platform = crate::host::host();
                                         let mut on = cooling_switches.is_some_and(|on| match switch {
@@ -405,6 +416,7 @@ impl ApplicationOptionsWindow {
         self.entries = entries;
         if settings_changed {
             crate::turu::apply_monitor(&settings);
+            crate::turu::apply_settings_to_tabs(&settings);
             *bot.settings.write() = settings;
             bot.save_settings();
         }
@@ -635,6 +647,7 @@ fn control_width(field: &Field) -> f32 {
         // Automatic, Vulkan, DirectX 12 (and OpenGL).
         Field::Graphics => 330.0,
         Field::Performance => 230.0,
+        Field::FreezeAnimations => 290.0,
         Field::FramePacing => 190.0,
         Field::FpsLimit => 330.0,
         Field::MemoryLimit => 330.0,

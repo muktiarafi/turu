@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use turu_bot::Bot;
 use turu_bot::options::BotOptions;
-use turu_bot::settings::AppSettings;
+use turu_bot::settings::{AppSettings, FreezeAnimations};
 use turu_bot::webhooks::Notice;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,8 @@ pub enum Field {
     FpsLimit,
     /// Mugetsu 2.0.0's Performance mode (`Host::performance`).
     Performance,
+    /// Which background animations turu.swf stops (`AppSettings::freeze_animations`).
+    FreezeAnimations,
     /// Cool Down When Hot or Draw Lightly in Battery Saver (`Host::cooling_switches`).
     Cooling(Switch),
     /// Mugetsu 2.0.0's memory limit (`Host::memory_limit_mb`).
@@ -230,6 +232,12 @@ pub fn entries() -> Vec<Entry> {
             Field::Performance
         ));
     }
+    entries.push(entry!(
+        General,
+        "Freeze Animations",
+        "Stops background animations in crowded rooms while keeping your character and monsters moving. Other Players stops other players' outfits and pets; Players & Map stops map scenery too",
+        Field::FreezeAnimations
+    ));
     if platform.cooling_switches().is_some() {
         entries.push(entry!(
             General,
@@ -564,6 +572,10 @@ fn choices(field: &Field) -> Option<Vec<(String, String)>> {
             list
         }
         Field::Performance => pairs(&[(0, "Off"), (1, "Balanced"), (2, "Fast")]),
+        Field::FreezeAnimations => FreezeAnimations::ALL
+            .into_iter()
+            .map(|(v, label)| (v.key().to_owned(), label.to_owned()))
+            .collect(),
         Field::MemoryLimit => pairs(&[(0, "Off"), (1024, "1 GB"), (2048, "2 GB"), (3072, "3 GB")]),
         _ => return None,
     })
@@ -592,11 +604,14 @@ fn kind(field: &Field) -> KindView {
         },
         Field::Text(_) => KindView::Text { hint: "" },
         Field::Secret(_) => KindView::Secret,
-        Field::Graphics | Field::FramePacing | Field::FpsLimit | Field::Performance | Field::MemoryLimit => {
-            KindView::Choice {
-                choices: choices(field).unwrap_or_default(),
-            }
-        }
+        Field::Graphics
+        | Field::FramePacing
+        | Field::FpsLimit
+        | Field::Performance
+        | Field::FreezeAnimations
+        | Field::MemoryLimit => KindView::Choice {
+            choices: choices(field).unwrap_or_default(),
+        },
         Field::Test => action("Test"),
         Field::ClearFlashCache => action("Clear"),
         Field::CheckClientUpdates => action("Check Now"),
@@ -638,6 +653,7 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
         ),
         Field::FpsLimit => OptionValue::Text(platform.frame_pacing().map_or(0, |(_, limit)| limit).to_string()),
         Field::Performance => OptionValue::Text(platform.performance().unwrap_or(0).to_string()),
+        Field::FreezeAnimations => OptionValue::Text(settings.freeze_animations.key().to_owned()),
         Field::MemoryLimit => OptionValue::Text(platform.memory_limit_mb().unwrap_or(0).to_string()),
         Field::Cooling(switch) => OptionValue::Switch(platform.cooling_switches().is_some_and(|on| match switch {
             Switch::Hot => on.hot,
@@ -782,12 +798,18 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
         Field::FramePacing => platform.set_uncapped(key()? == "1"),
         Field::FpsLimit => platform.set_fps_limit(key()?.parse().map_err(|_| wrong())?),
         Field::Performance => platform.set_performance(key()?.parse().map_err(|_| wrong())?),
+        Field::FreezeAnimations => {
+            let choice = key()?;
+            settings.freeze_animations = FreezeAnimations::from_key(&choice).ok_or_else(wrong)?;
+            settings_changed = true;
+        }
         Field::MemoryLimit => platform.set_memory_limit_mb(key()?.parse().map_err(|_| wrong())?),
         Field::Cooling(switch) => platform.set_cooling_switch(*switch, value.as_bool().ok_or_else(wrong)?),
         _ => return Err(format!("{label} is an action, not an option")),
     }
     if settings_changed {
         crate::turu::apply_monitor(&settings);
+        crate::turu::apply_settings_to_tabs(&settings);
         *bot.settings.write() = settings;
         bot.save_settings();
     }
@@ -859,5 +881,33 @@ pub fn act(bot: &Arc<Bot>, act: AppOptionsAct) -> Result<(), String> {
     match act {
         AppOptionsAct::Set { section, label, value } => set(bot, &section, &label, &value.to_json()),
         AppOptionsAct::Run { label } => run(bot, &label),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freeze_animations_sets_views_and_rejects_invalid_keys() {
+        let dir = std::env::temp_dir().join(format!("turu-app-options-freeze-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bot = Bot::with_paths(turu_bot::paths::Paths { root: dir.clone() });
+
+        set(&bot, "General", "Freeze Animations", &serde_json::json!("others")).unwrap();
+        assert_eq!(bot.settings.read().freeze_animations, FreezeAnimations::Others);
+
+        let current = view(&bot);
+        let option = current
+            .options
+            .iter()
+            .find(|o| o.section == "General" && o.label == "Freeze Animations")
+            .expect("Freeze Animations option present");
+        assert_eq!(option.value, OptionValue::Text("others".into()));
+
+        assert!(set(&bot, "General", "Freeze Animations", &serde_json::json!("invalid")).is_err());
+        assert_eq!(bot.settings.read().freeze_animations, FreezeAnimations::Others);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1618,6 +1618,14 @@ pub fn apply_monitor(settings: &turu_bot::settings::AppSettings) {
         });
 }
 
+/// Copies `settings` into every in-process tab's bot so per-tab in-game settings (such as
+/// Freeze Animations) reach open background tabs too.
+pub fn apply_settings_to_tabs(settings: &turu_bot::settings::AppSettings) {
+    for (_, tab_bot) in tabs() {
+        *tab_bot.settings.write() = settings.clone();
+    }
+}
+
 /// For the process that runs the app's once-only jobs while Options > Application is in other
 /// processes too (a desktop shell, Android's slot 1): reads `settings.json` again every 2 s and
 /// applies a change to the web monitor or Report To. With `adopt` (a process without Turu's UI)
@@ -1636,7 +1644,11 @@ pub fn follow_settings_file(adopt: bool) {
                 if settings != seen {
                     apply_monitor(&settings);
                     if adopt {
-                        *bot.settings.write() = settings.clone();
+                        apply_settings_to_tabs(&settings);
+                    } else {
+                        for (_, tab_bot) in tabs() {
+                            tab_bot.settings.write().freeze_animations = settings.freeze_animations;
+                        }
                     }
                     seen = settings;
                 }

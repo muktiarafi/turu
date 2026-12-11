@@ -1,6 +1,6 @@
 # Optimization Roadmap & Progress Tracker
 
-Status (2026-12-11): In progress (`15 / 16` items completed).
+Status (2026-12-11): Completed (`16 / 16` items completed).
 
 Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optimizations across:
 - **`host/` (`turu.swf`)** and **`bot/` (`turu_bot`)**
@@ -50,7 +50,7 @@ Before implementing or proposing changes, keep in mind what is already landed or
 |[x]|**O3**|A: `bot/`|Computed sleep in `wait.forActionCooldown` (`EVENT_WAITS` Phase 1)|All|1–2 Flash calls instead of up to 40 polling calls per cooldown wait|Implemented|
 |[x]|**O4**|A: `bot/`|Packet-woken waits (`COMBAT`, `DROPS`, `QUESTS`, `ITEMS`, `SELF`) (`EVENT_WAITS` Phase 3)|All|Cuts 20–100 ms poll latency per kill/drop/turn-in and lowers multi-tab idle polling|Implemented|
 |[x]|**O5a**|A: `host/` + `bot/`|Slim periodic JSON payloads (`snapshot` target summary & `questStates` summary) + `reset_on_target` snapshot reuse|All (esp. Turu Mas & phones)|Shrinks 10 Hz skill-timer and quest-watcher JSON serialization; eliminates 20/s `getTargetMonster` calls when `reset_on_target` is on|Implemented|
-|[ ]|**O5b**|A: `host/` + UI|Opt-in *Freeze Animations* (`stopAnimations`) setting across desktop + Android UI|All (esp. Turu Mas & phones)|Exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Proposed|
+|[x]|**O5b**|A: `host/` + UI|Opt-in *Freeze Animations* (`stopAnimations`) setting across desktop + Android UI|All (esp. Turu Mas & phones)|Exposes M7a's `0.67 -> 0.26 ms` crowded-room lever|Implemented|
 |[x]|**O6**|B: `egui_ui/` + `frontend/`|Replace 1 ms `device.poll(Poll)` client loop wakeups with GPU waiter wakeup|Desktop clients|Eliminates up to 1,000 engine-thread wakeups/s while shared pictures are in flight|Implemented|
 |[x]|**O7**|B: `frontend/` + `egui_ui/`|Feed `skipped` pictures into `Pacing` + add step-trial hysteresis (`LIMIT_TRIAL`)|Desktop + Android|Stops `Refresh` <-> `Frames` oscillation near 1.5x boundary and uneven GPU-saturated pacing|Implemented|
 |[x]|**O8**|B: `app/` + `android/`|Validate & enable `render-thread` where beneficial + Android ADPF `perf_hint` & `ANativeWindow_setFrameRate`|Windows, macOS, Linux, Android 13+|Unlocks `850 ms/s` separate render budget and stops untouched mobile CPU/display downclocking|Implemented|
@@ -135,13 +135,14 @@ Before implementing or proposing changes, keep in mind what is already landed or
      reusing `snap.target()`, eliminating 20/s `getTargetMonster` Flash calls and the lock-across-Flash
      when `reset_on_target` is enabled.
 
-### O5b: Optional *Freeze Animations* (`stopAnimations`) UI setting
-- **Files:** `host/as3/turu/host/Animations.as`, `bot/src/options.rs`, desktop + Android UI.
-- **Problem:** `Animations.as` (`stopAnimations`: `"others"` / `"all"`) cut crowded-room game logic
-  from `0.67 -> 0.26 ms/frame` in M7a (and keeps clips settled for `lean_render` / `LayerCache`),
-  but is only reachable via `TURU_LEVER_AB`.
-- **Design:** Expose *Freeze Animations* (`Off` / `Other Players` / `Other Players & Map`) as an
-  opt-in performance setting (off by default, automatically restored when turned off).
+### O5b: Expose `Animations.as` (`stopAnimations`) as a user-facing Performance option (Implemented)
+- **Files:** `host/as3/turu/host/Levers.as`, `bot/src/settings.rs`, `bot/src/api/options.rs`,
+  `frontend/src/turu.rs`, `frontend/src/models/application_options.rs`,
+  `egui_ui/src/gui/turu/application_options.rs`.
+- **Implemented:**
+  1. Extended `Levers.as` `setLever("stopAnimations", enabled)` to accept `"others"` and `"all"` scope strings alongside `true` (`"all"`) and `false`/`""` (`""`), keeping the 68-callback `turu.swf` set unchanged.
+  2. Added `FreezeAnimations` (`Off`, `Others`, `All`) and `AppSettings::freeze_animations` (default `Off`) in `bot/src/settings.rs`, and applied it on change via `setLever("stopAnimations", scope)` in `bot/src/api/options.rs` (`needs_apply` and `apply_with`) whenever `setLever` is supported by the host.
+  3. Added `apply_settings_to_tabs` and `freeze_animations` propagation in `follow_settings_file` (`frontend/src/turu.rs`), exposed `Freeze Animations` (`Off` / `Other Players` / `Players & Map`) as a typed `KindView::Choice` option in `frontend/src/models/application_options.rs` (rendered automatically by Android's `AppOptionsPage.kt`), and wired its chip selector in `egui_ui/src/gui/turu/application_options.rs`.
 
 ---
 
