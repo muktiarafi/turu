@@ -9,12 +9,18 @@ use ruffle_core::backend::audio::{
     SoundStreamInfo, SoundTransform, swf,
 };
 use ruffle_core::impl_audio_mixer_backend;
+use std::time::{Duration, Instant};
+
+/// Cooldown between retries in [`AAudioAudioBackend::recreate_stream_if_needed`] so a
+/// persistently unavailable audio device does not spam `open_stream()` every tick.
+const REOPEN_COOLDOWN: Duration = Duration::from_secs(2);
 
 pub struct AAudioAudioBackend {
     stream: Option<AudioStream>,
     mixer: AudioMixer,
     paused: bool,
     background_muted: bool,
+    last_reopen_attempt: Option<Instant>,
 }
 
 type Error = Box<dyn std::error::Error>;
@@ -29,12 +35,16 @@ impl AAudioAudioBackend {
             mixer: AudioMixer::new(2, 44100),
             paused: false,
             background_muted: false,
+            last_reopen_attempt: None,
         };
         backend.recreate_stream()?;
         Ok(backend)
     }
 
     fn recreate_stream(&mut self) -> Result<(), Error> {
+        // Drop any previous (e.g. disconnected) stream before opening a replacement so two
+        // LowLatency AudioTrack streams don't overlap on the same device.
+        self.stream = None;
         let proxy = self.mixer.proxy();
         let stream = AudioStreamBuilder::new()?
             .direction(AudioDirection::Output)
@@ -43,7 +53,10 @@ impl AAudioAudioBackend {
             .sample_rate(44100)
             .performance_mode(ndk::audio::AudioPerformanceMode::LowLatency)
             .data_callback(Box::new(move |_stream, data, frames| {
-                // SAFETY: AAudio hands a buffer of `frames` stereo f32 frames.
+                if frames <= 0 || data.is_null() {
+                    return ndk::audio::AudioCallbackResult::Continue;
+                }
+                // SAFETY: AAudio hands a non-null buffer of `frames` (> 0) stereo f32 frames.
                 let samples = unsafe {
                     std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * 2)
                 };
@@ -55,6 +68,7 @@ impl AAudioAudioBackend {
             stream.request_start()?;
         }
         self.stream = Some(stream);
+        self.last_reopen_attempt = None;
         Ok(())
     }
 
@@ -65,7 +79,15 @@ impl AAudioAudioBackend {
             return;
         }
         let state = self.stream.as_ref().map(|s| s.state());
-        if state == Some(AudioStreamState::Disconnected) {
+        if self.stream.is_none() || state == Some(AudioStreamState::Disconnected) {
+            let now = Instant::now();
+            if self
+                .last_reopen_attempt
+                .is_some_and(|at| now.saturating_duration_since(at) < REOPEN_COOLDOWN)
+            {
+                return;
+            }
+            self.last_reopen_attempt = Some(now);
             if let Err(e) = self.recreate_stream() {
                 tracing::warn!("Couldn't reopen the sound stream: {e}");
             }
@@ -101,7 +123,8 @@ impl AAudioAudioBackend {
         self.background_muted = false;
         self.mixer.leave_silent_mode();
         let state = self.stream.as_ref().map(|s| s.state());
-        if state == Some(AudioStreamState::Disconnected) {
+        if self.stream.is_none() || state == Some(AudioStreamState::Disconnected) {
+            self.last_reopen_attempt = Some(Instant::now());
             if let Err(e) = self.recreate_stream() {
                 tracing::warn!("Couldn't reopen the sound stream: {e}");
             }
@@ -173,7 +196,10 @@ fn play_beep() -> Result<(), Error> {
         .channel_count(1)
         .sample_rate(RATE as i32)
         .data_callback(Box::new(move |_stream, data, frames| {
-            // SAFETY: AAudio hands a buffer of `frames` mono f32 frames.
+            if frames <= 0 || data.is_null() {
+                return ndk::audio::AudioCallbackResult::Continue;
+            }
+            // SAFETY: AAudio hands a non-null buffer of `frames` (> 0) mono f32 frames.
             let samples =
                 unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize) };
             let mut frame = counter.load(Ordering::Relaxed);

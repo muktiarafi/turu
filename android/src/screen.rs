@@ -252,6 +252,10 @@ impl Screen {
         window: &NativeWindow,
         pixels_per_point: f32,
     ) -> Option<Self> {
+        if let Some(why) = ruffle_render_wgpu::device_lost() {
+            tracing::warn!("Skipping screen setup because the GPU device is lost: {why}");
+            return None;
+        }
         // SAFETY: the screen keeps a reference to the window (`window`) as long as the surface.
         let surface = match unsafe {
             descriptors
