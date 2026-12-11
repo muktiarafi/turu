@@ -369,13 +369,15 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      # Ruffle's playerglobal and Gradle (AGP 9 wants JDK 17 or newer). Gradle's downloads are
-      # cached: Maven Central turns runners away now and then (429 Too Many Requests).
+      # Ruffle's playerglobal and Gradle (AGP 9 wants JDK 17 or newer). Use setup-gradle instead of
+      # setup-java's `cache: gradle` so release builds cache their own lint/R8 artifacts instead of
+      # hitting ci.yml's immutable debug-only cache key and fetching from Maven Central every run.
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -499,7 +501,8 @@ jobs:
           java-version: |
             17
             21
-          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v4
 
       # Downloading the AIR SDK accepts its license (docs/TURU_MAS.md, "The AIR SDK's license"):
       # free tier, so the app starts with the SDK's splash screen. Sets AIR_HOME.

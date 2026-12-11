@@ -288,12 +288,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # AGP 9 wants JDK 17 or newer. Gradle's downloads are cached as in release.yml.
+      # AGP 9 wants JDK 17 or newer. Use setup-gradle instead of setup-java's `cache: gradle` so
+      # each job caches its own Gradle state without colliding with release.yml's immutable key.
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - uses: Swatinem/rust-cache@v2
         with:
