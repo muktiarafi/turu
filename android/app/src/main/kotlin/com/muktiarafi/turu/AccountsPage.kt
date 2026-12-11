@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +90,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.muktiarafi.turu.models.SlotMode
 
@@ -96,7 +98,9 @@ import com.muktiarafi.turu.models.SlotMode
  * An account's row: avatar, its name, the username muted, up to two group or tag chips, and at
  * the end Start or where it is ("On screen", Switch to its tab, "Starting..."; not its tab's
  * number: that's a slot, which the tab list doesn't show). `shown` is the tab on screen. `menu`
- * adds the ⋮ menu (Accounts).
+ * adds the ⋮ menu (Accounts). `tabMode` is how its open tab runs ("Headless Lite tab"): a tab
+ * keeps the mode it started in, so the row says it rather than leave the launch line to stand
+ * for every tab.
  * With `select` (Accounts) a tap checks it, as Army Control's rows (a long press too): only Start
  * starts; while `selecting`, its avatar turns to a check while selected, and Start and the menu
  * step aside. Without `select` (New tab) a tap starts it. `failed` is why it didn't start;
@@ -114,6 +118,7 @@ fun AccountRow(
     selecting: Boolean = false,
     selected: Boolean = false,
     shown: Int? = null,
+    tabMode: SlotMode? = null,
     failed: String? = null,
     onAddPassword: (() -> Unit)? = null,
 ) {
@@ -162,6 +167,9 @@ fun AccountRow(
             Column {
                 if (account.label != account.username && !account.masked) {
                     Text(account.username, color = Turu.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (account.tab != null && tabMode != null) {
+                    Text("${modeName(tabMode)} tab", style = MaterialTheme.typography.bodySmall, color = Turu.Muted, maxLines = 1)
                 }
                 when {
                     // Starts all the same: the tab opens at the login screen, typed by hand.
@@ -394,6 +402,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                             canMoveUp = index > 0,
                             canMoveDown = index < list.accounts.size - 1,
                             onEdit = { state.push(Page.AccountForm(account)) },
+                            onMode = { state.push(Page.LaunchOptions) },
                             onMove = { accounts.move(account, it) },
                             onRemove = { removing = account },
                         )
@@ -402,6 +411,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                     selecting = selecting,
                     selected = account.username in selected,
                     shown = state.tabs.shown,
+                    tabMode = account.tab?.let { id -> state.tabs.tabs.firstOrNull { it.id == id }?.mode },
                     failed = accounts.failed[account.username],
                     onAddPassword = { state.push(Page.AccountForm(account)) }.takeIf { list.keepsPasswords },
                 )
@@ -614,6 +624,7 @@ private fun AccountMenu(
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onEdit: () -> Unit,
+    onMode: () -> Unit,
     onMove: (Int) -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -624,6 +635,8 @@ private fun AccountMenu(
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Turu.Card) {
             DropdownMenuItem(text = { Text("Edit") }, onClick = { open = false; onEdit() })
+            // The mode is a launch option, not the account's: this leads there, where it's explained.
+            DropdownMenuItem(text = { Text("Change mode…") }, onClick = { open = false; onMode() })
             DropdownMenuItem(
                 text = { Text("Move up") },
                 leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null) },
@@ -641,7 +654,18 @@ private fun AccountMenu(
     }
 }
 
-/** What every Start uses, in a line above the list ("Starts on Twig · runs Gold farm"); a tap opens Launch options. */
+/** The launch mode's name, as Launch options lists it. */
+fun modeName(mode: SlotMode) = when (mode) {
+    SlotMode.NORMAL -> "Normal"
+    SlotMode.HEADLESS -> "Headless"
+    SlotMode.PROTOCOL -> "Headless Lite"
+}
+
+/**
+ * What every Start uses, in a line above the list ("Start as Normal · Twig · runs Gold farm"); a
+ * tap opens Launch options. The mode leads, named even when Normal, so it is the last thing cut
+ * at large text: it is the option people look for here.
+ */
 @Composable
 private fun LaunchRow(list: AccountList, open: () -> Unit) {
     val script = list.script?.substringAfterLast('/')?.removeSuffix(".ts")
@@ -650,22 +674,21 @@ private fun LaunchRow(list: AccountList, open: () -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClickLabel = "change the launch options", onClick = open)
+            .clickable(onClickLabel = "change the launch mode, server and script", onClick = open)
             .heightIn(min = 48.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(Icons.Rounded.Settings, contentDescription = null, tint = Turu.Muted, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
         // One line, so the rows keep the panel's height: the script's name is what gets cut.
         Text(
-            buildString {
-                append("Starts on ")
+            buildAnnotatedString {
+                append("Start as ")
+                withStyle(SpanStyle(color = Turu.Text, fontWeight = FontWeight.Medium)) { append(modeName(list.mode)) }
+                append(" · ")
                 append(list.server.ifEmpty { "any server" })
-                when (list.mode) {
-                    SlotMode.HEADLESS -> append(" · Headless")
-                    SlotMode.PROTOCOL -> append(" · Headless Lite")
-                    SlotMode.NORMAL -> {}
-                }
-                if (script != null) append(if (list.autoStart) " · runs " else " · loads ").append(script)
+                if (script != null) append((if (list.autoStart) " · runs " else " · loads ") + script)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = Turu.Muted,
@@ -749,11 +772,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
             Picker(
                 label = "Mode",
                 value = list.mode.name,
-                options = listOf(
-                    SlotMode.NORMAL.name to "Normal",
-                    SlotMode.HEADLESS.name to "Headless",
-                    SlotMode.PROTOCOL.name to "Headless Lite",
-                ),
+                options = SlotMode.entries.map { it.name to modeName(it) },
                 loading = false,
             ) { picked ->
                 val mode = SlotMode.entries.firstOrNull { it.name == picked } ?: SlotMode.NORMAL
@@ -764,7 +783,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                     SlotMode.NORMAL -> "Shows the game screen as usual."
                     SlotMode.HEADLESS -> "Hides the game to save GPU; tap Show game anytime."
                     SlotMode.PROTOCOL -> "Runs without Flash for lowest RAM and battery; no game view. Requires a saved password."
-                },
+                } + " Tabs already open keep their mode: close one and Start it again to change it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,
                 modifier = Modifier.padding(horizontal = 4.dp),

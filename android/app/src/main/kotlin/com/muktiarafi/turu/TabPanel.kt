@@ -777,6 +777,7 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                         state.close()
                     },
                     shown = state.tabs.shown,
+                    tabMode = account.tab?.let { id -> state.tabs.tabs.firstOrNull { it.id == id }?.mode },
                 )
             }
         }

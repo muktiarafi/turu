@@ -1014,9 +1014,13 @@ the egui Accounts window goes on Android, Turu Mas keeps it):
   without a password says so in amber with an "Add one" link to its form (Start stays: the tab
   opens at the login screen). Why a start failed (red) shows under the name ("No tab was free to
   start it in"). A ⋮ menu ("More for <account>"): Edit, Move up, Move down, Remove... (its dialog
-  says the saved password goes too).
+  says the saved password goes too). An account in a tab says how that tab runs under its name
+  ("Headless Lite tab"), and ⋮ has Change mode…, opening Launch options (2026-12-11: people looked
+  for the mode on the account).
 * Search in the top bar, and filter chips under it: All, each group, each tag. Under them, what
-  every Start uses, on one line ("Starts on Twig · runs <script>"), opening Launch options.
+  every Start uses, on one line after a settings icon ("Start as Normal · Twig · runs <script>"),
+  opening Launch options. The mode leads and is named even when Normal, in the text colour, so
+  it is the last thing cut at large text.
 * Above the rows, a box checking every shown account or none and the count ("5 accounts · 1 of
   4 tabs open", "2 of 5 selected"); with a group's chip on, **Start N** starts its accounts
   without a tab.
@@ -1029,7 +1033,9 @@ the egui Accounts window goes on Android, Turu Mas keeps it):
   Keystore), Display name, Tags. Typing in landscape uses Android's full-screen keyboard field,
   so the form needn't fit above the keyboard. A username already saved: "Hero is already in the
   list" with an "Edit it" link.
-* Launch options, a page of their own from the line above the list: Server (with its ping where the shell can measure
+* Launch options, a page of their own from the line above the list: Mode (Normal, Headless,
+  Headless Lite, each explained under it, with "Tabs already open keep their mode: close one and
+  Start it again to change it": a tab's mode is fixed when it starts), Server (with its ping where the shell can measure
   it, the names alone otherwise) and the script, from favourites and recent
   (`quick-scripts.json`) or none, and Search scripts… (Search Scripts, picking), with
   Auto-start. (The owner overruled "a script's full search stays the Script Loader's" on
