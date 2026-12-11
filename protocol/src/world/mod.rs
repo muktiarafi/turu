@@ -350,8 +350,11 @@ impl WorldState {
         let was_connected = self.connected;
         self.connected = false;
         self.uid = 0;
-        self.cur_room = 0;
-        self.area_id = 0;
+        self.cur_room = 1;
+        self.area_id = 1;
+        self.avatar_x = 0;
+        self.avatar_y = 0;
+        self.popup_label.clear();
         self.auto_attacking = false;
         self.art_loaded = false;
         self.map_load_in_progress = false;
@@ -3045,16 +3048,22 @@ mod tests {
         w.connected = true;
         w.uid = 42;
         w.cur_room = 100;
+        w.area_id = 100;
+        w.avatar_x = 480;
+        w.avatar_y = 320;
+        w.popup_label = "Bank".into();
         w.base_haste = 0.3;
         w.action_id = 17;
+        w.last_class_name = "Scarlet Sorceress".into();
         w.bank_items.push(json!({ "ItemID": 1 }));
         w.bank_loaded = true;
         w.factions.push(json!({ "FactionID": 12, "iRep": 1600 }));
         w.hair_shop_info = Some(json!({ "ShopID": 1 }));
         w.party_members.push("Questwalker".into());
         w.party_owner = "Questwalker".into();
-        w.locks.get_mut("acceptQuest").unwrap().ts = 10_000;
 
+        // Exercise the real outgoing acceptQuest path (records both accepted_quests and lock ts).
+        w.on_outgoing("%xt%zm%acceptQuest%100%802%", 10_000);
         let accept = wire::parse(
             &json!({
                 "t": "xt",
@@ -3064,6 +3073,7 @@ mod tests {
         );
         w.on_packet(&accept, 10_000);
         assert!(w.accepted_quests.contains(&802));
+        assert_eq!(w.locks.get("acceptQuest").unwrap().ts, 10_000);
 
         w.on_disconnected("reset");
         assert!(w.accepted_quests.is_empty());
@@ -3073,13 +3083,18 @@ mod tests {
         assert!(w.hair_shop_info.is_none());
         assert!(w.party_members.is_empty());
         assert!(w.party_owner.is_empty());
+        assert!(w.popup_label.is_empty());
+        assert!(w.last_class_name.is_empty());
         assert_eq!(w.uid, 0);
-        assert_eq!(w.cur_room, 0);
+        assert_eq!(w.cur_room, 1);
+        assert_eq!(w.area_id, 1);
+        assert_eq!(w.avatar_x, 0);
+        assert_eq!(w.avatar_y, 0);
         assert_eq!(w.base_haste, 0.0);
         assert_eq!(w.action_id, 0);
         assert!(w.locks.values().all(|l| l.ts == 0));
 
-        // Reloading quest 802 in the new session must not carry stale `"status": "p"`.
+        // Reloading quest 802 in the new session must not carry a stale `"status": "p"` stamp.
         let get_quests = wire::parse(
             &json!({
                 "t": "xt",
@@ -3096,6 +3111,7 @@ mod tests {
             .to_string(),
         );
         w.on_packet(&get_quests, 20_000);
+        assert!(w.quest_tree["802"].get("status").is_none());
         assert!(!w.is_quest_in_progress(802));
     }
 }

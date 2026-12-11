@@ -16,7 +16,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use turu_bot::Bot;
@@ -111,7 +111,7 @@ struct LiveDriverInner {
     login_gen: AtomicU64,
     area_join_gen: AtomicU64,
     respawn_gen: AtomicU64,
-    bank_fetch_in_flight: AtomicBool,
+    bank_fetch_gen: AtomicU64,
 }
 
 impl LiveDriver {
@@ -150,7 +150,7 @@ impl LiveDriver {
             login_gen: AtomicU64::new(0),
             area_join_gen: AtomicU64::new(0),
             respawn_gen: AtomicU64::new(0),
-            bank_fetch_in_flight: AtomicBool::new(false),
+            bank_fetch_gen: AtomicU64::new(0),
         });
         Ok(Arc::new(Self {
             rt: Some(rt),
@@ -374,18 +374,30 @@ impl LiveDriverInner {
         if (!force && already_loaded) || char_id <= 0 || token.is_empty() {
             return;
         }
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        if generation == 0 {
+            return;
+        }
+        // Dedupe within the same session while allowing a newer session to fetch immediately
+        // even if a previous session's slow HTTP request is still in flight.
         if self
-            .bank_fetch_in_flight
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .bank_fetch_gen
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                (cur != generation).then_some(generation)
+            })
             .is_err()
         {
             return;
         }
-        let generation = self.session_gen.load(Ordering::SeqCst);
         let inner = Arc::clone(self);
         self.rt_handle.spawn(async move {
             let res = auth::fetch_bank(&inner.http, &inner.auth_base_url, char_id, &token).await;
-            inner.bank_fetch_in_flight.store(false, Ordering::SeqCst);
+            let _ = inner.bank_fetch_gen.compare_exchange(
+                generation,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             if inner.session_gen.load(Ordering::SeqCst) != generation {
                 return;
             }
