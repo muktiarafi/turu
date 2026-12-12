@@ -1376,6 +1376,26 @@ above, and why:
   spinner) only while there is one. ⋮: Reset to Real Gear, Check catalog updates, Full window
   (Manual SWF, and the catalog beside its item, are the window's). With the keyboard up the
   segments and the foot step aside.
+* **Daily Tracker** (L5b; critique pass 2026-12-12), a page of the panel (440 dp) from More >
+  Plugins and wherever the slot would open its window, following the tab on screen, whose name is
+  under the title (with several accounts the list alone doesn't say whose it is). Refresh in the bar
+  (a spinner while it checks); ⋮: Add custom quest, Show hidden (n) and Unhide all while any is
+  hidden, Full window. Under the bar everything scrolls with the quests, as Cosmetics' does (pinned,
+  it left one quest row on a landscape phone): what's left ("20 left · 10 done") with **Queue
+  remaining** (tonal) and why it rests under it (logged out: "Log in to check progress. You can
+  still edit the list."); the model's note, or an action's error in red, with a dismiss; the search;
+  then Daily, Weekly and Ultra as filter chips beside Hide done (the window's All/Daily/Weekly/Ultra
+  tabs: the headings already group the quests, so a chip only narrows them; tapping the chosen one
+  again shows all). Nothing steps aside for the keyboard. The categories are sticky headings
+  (collapse, done of total, Queue with two or more runnable; Lord of Order has Run and folds once
+  done). A row: a star when pinned, the name, "#2098 · Mem · HardCoreMetals[Mem].ts", its state as a
+  word in its colour (Done, Left, Member, Locked, Checking), Run, and ⋮ (Queue in Scheduler, Search
+  scripts… picking its script, Reset script, Pin to top, Hide, Remove custom quest). Hide and Remove
+  leave a snackbar with Undo (Remove doesn't ask, as the window's doesn't; Undo adds the quest
+  back). Add custom quest is a page pushed in the panel: Quest ID (the keyboard's Search looks it
+  up, as Lookup does), its name, Weekly quest and Member only, the script with Search scripts…, and
+  Add in the bar. While the tab restarts: "This tab is restarting. Daily Tracker will be right
+  back."
 * **Script Options** (L5b, 2026-11-20; critique pass 2026-11-24), a page of the panel (440 dp)
   from the Script Loader's Options, More > Scripts > Edit Script Options, the Scheduler's Script
   options (a queued entry's) and whenever a script asks for its options (before a run,

@@ -3,25 +3,25 @@ package com.muktiarafi.turu
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,12 +33,12 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +95,9 @@ class DailyTrackerPanel {
     var error by mutableStateOf<String?>(null)
         private set
 
+    /** The snackbar: a quest hidden or a custom quest removed, with Undo. */
+    var notice by mutableStateOf<Notice?>(null)
+
     // UI filter state kept across Search Scripts navigation
     internal var cadenceTab by mutableStateOf(TrackerCadenceTab.All)
     var search by mutableStateOf("")
@@ -123,6 +127,8 @@ class DailyTrackerPanel {
         client = null
         view = null
         error = null
+        // An Undo left from the page before would act on whichever tab the panel follows next.
+        notice = null
         val api = tab?.api ?: return
         val token = tab.token ?: return
         client = ModelClient(
@@ -198,11 +204,10 @@ private fun tintColor(tint: Tint): Color = when (tint) {
 private const val AUTO_REFRESH_MS = 5L * 60L * 1000L
 
 /**
- * Plugins > Daily Tracker (docs/UI.md, "Native shells"): 440 dp side panel showing remaining
- * dailies, weeklies, and ultras with Refresh, Queue remaining, Search Scripts picking, and an
- * inline pushed Add Custom Quest sub-page.
+ * Plugins > Daily Tracker (docs/UI.md, "Android, as built", Daily Tracker): 440 dp side panel
+ * showing remaining dailies, weeklies, and ultras with Refresh, Queue remaining, Search Scripts
+ * picking, and an inline pushed Add Custom Quest sub-page.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DailyTrackerPage(state: ShellState, panel: DailyTrackerPanel, fullWindow: () -> Unit) {
     DisposableEffect(Unit) { onDispose { panel.follow(null) } }
@@ -288,220 +293,264 @@ fun DailyTrackerPage(state: ShellState, panel: DailyTrackerPanel, fullWindow: ()
         return
     }
 
-    Column(Modifier.fillMaxSize()) {
-        PageBar("Daily Tracker", onBack = { state.back() }) {
-            IconButton(
-                onClick = { panel.act(DailyTrackerAct.refresh) },
-                enabled = view?.loggedIn == true && view.refreshing == false,
-            ) {
-                if (view?.refreshing == true) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Turu.Accent)
-                } else {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh quests")
-                }
-            }
-            FullWindowMenu("View Daily Tracker in the desktop window", fullWindow) { close ->
-                DropdownMenuItem(
-                    text = { Text("Add custom quest") },
-                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                    onClick = { close(); panel.addingCustom = true },
-                )
-                if (view != null && view.hiddenCount > 0u) {
-                    DropdownMenuItem(
-                        text = { Text(if (panel.showHidden) "Hide hidden quests" else "Show hidden (${view.hiddenCount})") },
-                        onClick = { close(); panel.showHidden = !panel.showHidden },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Unhide all quests") },
-                        onClick = { close(); panel.showHidden = false; panel.act(DailyTrackerAct.unhide_all) },
-                    )
-                }
-                HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
-            }
-        }
-
-        if (view == null) {
-            Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))
-            return@Column
-        }
-
-        val typing = WindowInsets.isImeVisible
-
-        // Summary + primary Queue remaining action
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                val summary = when {
-                    !view.loggedIn -> "Logged out"
-                    view.refreshing && !view.checked -> "Checking quests…"
-                    view.remainingCount == 0u && view.checked -> "All done · ${view.completedCount} completed"
-                    else -> "${view.remainingCount} left · ${view.completedCount} done"
-                }
-                Text(summary, style = MaterialTheme.typography.titleSmall, color = Turu.Text)
-                if (!view.queueRemaining.enabled && view.queueRemaining.reason.isNotEmpty() && view.loggedIn) {
-                    Text(
-                        view.queueRemaining.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Turu.Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            FilledTonalButton(
-                onClick = { panel.act(DailyTrackerAct.queue_remaining(null)) },
-                enabled = view.queueRemaining.enabled,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Queue remaining")
-            }
-        }
-
-        // Note / error banner
-        val bannerText = panel.error ?: view.note?.text
-        val bannerColor = if (panel.error != null) Turu.Danger else view.note?.tint?.let(::tintColor) ?: Turu.Muted
-        if (bannerText != null) {
-            Surface(
-                color = Turu.Card,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, Turu.Edge),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // Whose quests these are: the page follows the tab on screen, and with several accounts
+            // open the list alone doesn't say which.
+            PageBar("Daily Tracker", onBack = { state.back() }, subtitle = state.tabs.active?.label) {
+                IconButton(
+                    onClick = { panel.act(DailyTrackerAct.refresh) },
+                    enabled = view?.loggedIn == true && view.refreshing == false,
                 ) {
-                    Text(bannerText, style = MaterialTheme.typography.bodySmall, color = bannerColor, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { panel.act(DailyTrackerAct.dismiss) }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = Turu.Muted)
-                    }
-                }
-            }
-        }
-
-        if (!view.loggedIn) {
-            Surface(
-                color = Turu.Card,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, Turu.Edge),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    "Log in to check daily, weekly, and ultra progress. You can still customize your list below.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Turu.Muted,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        if (!typing) {
-            ConnectedChoice(
-                TrackerCadenceTab.entries,
-                panel.cadenceTab,
-                { panel.cadenceTab = it },
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-                Text(it.label, maxLines = 1)
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = panel.search,
-                onValueChange = { panel.search = it },
-                placeholder = { Text("Search quests…") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = if (panel.search.isNotEmpty()) {
-                    { IconButton(onClick = { panel.search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
-                } else null,
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            FilterChip(
-                selected = panel.hideDone,
-                onClick = { panel.hideDone = !panel.hideDone },
-                label = { Text("Hide done") },
-                modifier = Modifier.heightIn(min = 48.dp),
-            )
-        }
-
-        val query = panel.search.trim().lowercase()
-        val categories = CategoryView.entries
-        val grouped = categories.mapNotNull { cat ->
-            val rows = view.quests.filter { q ->
-                q.category == cat &&
-                    (panel.showHidden || !q.hidden) &&
-                    panel.cadenceTab.matches(q) &&
-                    (query.isEmpty() || q.name.lowercase().contains(query) || q.id.toString().contains(query)) &&
-                    !(panel.hideDone && view.loggedIn && q.status == QuestStatusView.COMPLETED)
-            }
-            if (rows.isEmpty()) null else cat to rows
-        }
-
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (grouped.isEmpty()) {
-                item {
-                    val emptyMsg = if (panel.hideDone && view.loggedIn && view.remainingCount == 0u) {
-                        "All tracked quests are complete."
+                    if (view?.refreshing == true) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Turu.Accent)
                     } else {
-                        "No quests match the current filter."
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh quests")
                     }
-                    Text(emptyMsg, color = Turu.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp))
                 }
-            }
-            grouped.forEach { (category, rows) ->
-                val isLoo = category == CategoryView.LORDOFORDER
-                val isExpanded = if (isLoo) {
-                    panel.looExpandedOverride ?: !view.looDone
-                } else {
-                    category !in panel.collapsed
-                }
-                item(key = "header-${category.name}") {
-                    CategoryHeader(
-                        category = category,
-                        view = view,
-                        rows = rows,
-                        expanded = isExpanded,
-                        onToggle = {
-                            if (isLoo) panel.looExpandedOverride = !isExpanded
-                            else panel.collapsed = if (isExpanded) panel.collapsed + category else panel.collapsed - category
-                        },
-                        onRunLoo = { panel.act(DailyTrackerAct.run_lord_of_order) },
-                        onQueueCategory = { panel.act(DailyTrackerAct.queue_remaining(category)) },
+                FullWindowMenu("View Daily Tracker in the desktop window", fullWindow) { close ->
+                    DropdownMenuItem(
+                        text = { Text("Add custom quest") },
+                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        onClick = { close(); panel.addingCustom = true },
                     )
-                }
-                if (isExpanded) {
-                    items(rows, key = { "quest-${it.id}" }) { q ->
-                        QuestRow(
-                            q = q,
-                            view = view,
-                            showRun = !isLoo,
-                            onRun = { panel.act(DailyTrackerAct.run_quest(q.id)) },
-                            onQueue = { panel.act(DailyTrackerAct.queue_quest(q.id)) },
-                            onPickScript = {
-                                state.scriptPick = ScriptPick.DailyTrackerQuest(q.id, q.name)
-                                state.push(Page.Search)
-                            },
-                            onResetScript = { panel.act(DailyTrackerAct.set_script_override(q.id, null)) },
-                            onTogglePin = { panel.act(DailyTrackerAct.toggle_pin(q.id)) },
-                            onToggleHide = { panel.act(DailyTrackerAct.set_hidden(q.id, !q.hidden)) },
-                            onRemove = { panel.act(DailyTrackerAct.remove_custom(q.id)) },
+                    if (view != null && view.hiddenCount > 0u) {
+                        DropdownMenuItem(
+                            text = { Text(if (panel.showHidden) "Hide hidden quests" else "Show hidden (${view.hiddenCount})") },
+                            onClick = { close(); panel.showHidden = !panel.showHidden },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Unhide all quests") },
+                            onClick = { close(); panel.showHidden = false; panel.act(DailyTrackerAct.unhide_all) },
                         )
                     }
+                    // Full window follows, except in a protocol tab (FullWindowMenu leaves it out there).
+                    if (!LocalProtocolTab.current) HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
                 }
             }
-            item { Spacer(Modifier.height(16.dp)) }
+
+            if (view == null) {
+                val down = state.tabs.active?.down != null || state.tabs.active?.api == null
+                Text(
+                    if (down) "This tab is restarting. Daily Tracker will be right back." else "Loading…",
+                    color = Turu.Muted,
+                    modifier = Modifier.padding(20.dp),
+                )
+                return@Column
+            }
+
+            // Everything under the bar scrolls with the quests (docs/UI.md, Cosmetics: "a landscape
+            // phone has no height to pin them"); pinned, it left one quest row on screen. Nothing steps
+            // aside for the keyboard: rows added back above the search when it closes would leave the
+            // list scrolled past them.
+            val bannerText = panel.error ?: view.note?.text
+            val bannerColor = if (panel.error != null) Turu.Danger else view.note?.tint?.let(::tintColor) ?: Turu.Muted
+
+            val query = panel.search.trim().lowercase()
+            val categories = CategoryView.entries
+            val grouped = categories.mapNotNull { cat ->
+                val rows = view.quests.filter { q ->
+                    q.category == cat &&
+                        (panel.showHidden || !q.hidden) &&
+                        panel.cadenceTab.matches(q) &&
+                        (query.isEmpty() || q.name.lowercase().contains(query) || q.id.toString().contains(query)) &&
+                        !(panel.hideDone && view.loggedIn && q.status == QuestStatusView.COMPLETED)
+                }
+                if (rows.isEmpty()) null else cat to rows
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(key = "summary") { SummaryRow(view) { panel.act(DailyTrackerAct.queue_remaining(null)) } }
+                if (bannerText != null) {
+                    item(key = "note") { NoteBanner(bannerText, bannerColor) { panel.act(DailyTrackerAct.dismiss) } }
+                }
+                item(key = "search") {
+                    OutlinedTextField(
+                        value = panel.search,
+                        onValueChange = { panel.search = it },
+                        placeholder = { Text("Search quests…") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = if (panel.search.isNotEmpty()) {
+                            { IconButton(onClick = { panel.search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                }
+                // The cadence filters and Hide done as one row of chips, in place of the window's
+                // All/Daily/Weekly/Ultra tabs: the headings already group the quests, so the tabs only
+                // narrow them. Tapping the chosen cadence again shows them all.
+                item(key = "filters") {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TrackerCadenceTab.entries.filter { it != TrackerCadenceTab.All }.forEach { cadence ->
+                            FilterOption(cadence.label, panel.cadenceTab == cadence) {
+                                panel.cadenceTab = if (panel.cadenceTab == cadence) TrackerCadenceTab.All else cadence
+                            }
+                        }
+                        FilterOption("Hide done", panel.hideDone) { panel.hideDone = !panel.hideDone }
+                    }
+                }
+                if (grouped.isEmpty()) {
+                    item {
+                        val emptyMsg = if (panel.hideDone && view.loggedIn && view.remainingCount == 0u) {
+                            "All tracked quests are complete."
+                        } else {
+                            "No quests match the current filter."
+                        }
+                        Text(emptyMsg, color = Turu.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp))
+                    }
+                }
+                grouped.forEach { (category, rows) ->
+                    val isLoo = category == CategoryView.LORDOFORDER
+                    val isExpanded = if (isLoo) {
+                        panel.looExpandedOverride ?: !view.looDone
+                    } else {
+                        category !in panel.collapsed
+                    }
+                    // Sticky, so a scrolled row keeps its category in view.
+                    stickyHeader(key = "header-${category.name}") {
+                        CategoryHeader(
+                            category = category,
+                            view = view,
+                            rows = rows,
+                            expanded = isExpanded,
+                            onToggle = {
+                                if (isLoo) panel.looExpandedOverride = !isExpanded
+                                else panel.collapsed = if (isExpanded) panel.collapsed + category else panel.collapsed - category
+                            },
+                            onRunLoo = { panel.act(DailyTrackerAct.run_lord_of_order) },
+                            onQueueCategory = { panel.act(DailyTrackerAct.queue_remaining(category)) },
+                        )
+                    }
+                    if (isExpanded) {
+                        items(rows, key = { "quest-${it.id}" }) { q ->
+                            QuestRow(
+                                q = q,
+                                view = view,
+                                showRun = !isLoo,
+                                onRun = { panel.act(DailyTrackerAct.run_quest(q.id)) },
+                                onQueue = { panel.act(DailyTrackerAct.queue_quest(q.id)) },
+                                onPickScript = {
+                                    state.scriptPick = ScriptPick.DailyTrackerQuest(q.id, q.name)
+                                    state.push(Page.Search)
+                                },
+                                onResetScript = { panel.act(DailyTrackerAct.set_script_override(q.id, null)) },
+                                onTogglePin = { panel.act(DailyTrackerAct.toggle_pin(q.id)) },
+                                onToggleHide = {
+                                    panel.act(DailyTrackerAct.set_hidden(q.id, !q.hidden)) { failed ->
+                                        if (failed == null && !q.hidden) {
+                                            panel.notice = Notice("Hid “${q.name}”") { panel.act(DailyTrackerAct.set_hidden(q.id, false)) }
+                                        }
+                                    }
+                                },
+                                onRemove = {
+                                    // As the window, Remove doesn't ask; Undo adds it back as it was
+                                    // (its pin and hidden state aside).
+                                    panel.act(DailyTrackerAct.remove_custom(q.id)) { failed ->
+                                        if (failed == null) {
+                                            panel.notice = Notice("Removed “${q.name}”") {
+                                                panel.act(DailyTrackerAct.add_custom(q.id, q.name, q.cadence, q.script, q.memberOnly))
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+        }
+        NoticeHost(panel.notice, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) { panel.notice = null }
+    }
+}
+
+/** What's left today, with Queue remaining (and why it rests) beside it. */
+@Composable
+private fun SummaryRow(view: DailyTrackerView, onQueueRemaining: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            val summary = when {
+                !view.loggedIn -> "Logged out"
+                view.refreshing && !view.checked -> "Checking quests…"
+                view.remainingCount == 0u && view.checked -> "All done · ${view.completedCount} completed"
+                else -> "${view.remainingCount} left · ${view.completedCount} done"
+            }
+            Text(summary, style = MaterialTheme.typography.titleSmall, color = Turu.Text)
+            // Logged out, one line says why Queue remaining rests and what still works.
+            val why = if (!view.loggedIn) {
+                "Log in to check progress. You can still edit the list."
+            } else {
+                view.queueRemaining.reason.takeIf { !view.queueRemaining.enabled }.orEmpty()
+            }
+            if (why.isNotEmpty()) {
+                Text(
+                    why,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Turu.Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        FilledTonalButton(
+            onClick = onQueueRemaining,
+            enabled = view.queueRemaining.enabled,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Queue remaining")
+        }
+    }
+}
+
+/** A filter chip as Accounts' and App Options' are: the accent's tint when on. */
+@Composable
+private fun FilterOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, maxLines = 1) },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = Turu.AccentTint,
+            selectedLabelColor = Turu.Text,
+            labelColor = Turu.Muted,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = Turu.Edge,
+            selectedBorderColor = Turu.Accent.copy(alpha = 0.6f),
+        ),
+    )
+}
+
+/** The model's note, or the last action's error in red, with a dismiss. */
+@Composable
+private fun NoteBanner(text: String, color: Color, onDismiss: () -> Unit) {
+    Surface(
+        color = Turu.Card,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, Turu.Edge),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, style = MaterialTheme.typography.bodySmall, color = color, modifier = Modifier.weight(1f))
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = Turu.Muted)
+            }
         }
     }
 }
@@ -524,6 +573,7 @@ private fun CategoryHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(Turu.Panel) // sticky: the rows scroll under it
             .clickable(onClick = onToggle)
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .heightIn(min = 48.dp),
@@ -733,12 +783,19 @@ private fun AddCustomQuestSubPage(
                     onValueChange = onIdChange,
                     label = { Text("Quest ID") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    // The keyboard's action looks the name up, as Lookup does.
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onLookup() }),
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedButton(onClick = onLookup, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("Lookup")
                 }
+            }
+            // Under the ID, which every error here is about, so it shows above the keyboard. One
+            // Add, the bar's, for the same reason.
+            if (error != null) {
+                Text(error, style = MaterialTheme.typography.bodySmall, color = Turu.Danger)
             }
 
             OutlinedTextField(
@@ -779,16 +836,6 @@ private fun AddCustomQuestSubPage(
                 Text("Search scripts…")
             }
 
-            if (error != null) {
-                Text(error, style = MaterialTheme.typography.bodySmall, color = Turu.Danger)
-            }
-
-            Button(
-                onClick = onSave,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Text("Add quest")
-            }
         }
     }
 }
