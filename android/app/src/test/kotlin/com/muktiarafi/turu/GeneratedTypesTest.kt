@@ -1,7 +1,9 @@
 package com.muktiarafi.turu
 
+import com.muktiarafi.turu.models.ActivityMessage
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.ScriptsView
+import com.muktiarafi.turu.models.ShellAction
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -52,5 +54,16 @@ class GeneratedTypesTest {
         }
         assertTrue(failed.joinToString("\n"), failed.isEmpty())
         assertEquals("a sample for every model with a view", samples.listFiles()!!.count { it.extension == "json" }, decoded)
+    }
+
+    @Test
+    fun crashUploadsActivityMessageDecodes() {
+        for (on in listOf(true, false)) {
+            val action = json.decodeFromString(
+                ShellAction.serializer(),
+                """{"kind":"activity","slot":1,"message":{"type":"crash_uploads","on":$on}}""",
+            )
+            assertEquals(ShellAction.activity(1u, ActivityMessage.crash_uploads(on)), action)
+        }
     }
 }

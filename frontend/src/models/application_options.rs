@@ -755,6 +755,7 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
     let mut settings = bot.settings.read().clone();
     let mut options = bot.options.read().clone();
     let (mut settings_changed, mut options_changed) = (false, false);
+    let mut crash_uploads = None;
     let number = || value.as_i64().ok_or_else(wrong);
     let key = || value.as_str().map(str::to_owned).ok_or_else(wrong);
     match &entry.field {
@@ -786,7 +787,7 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
         Field::CrashReports => {
             let on = value.as_bool().ok_or_else(wrong)?;
             settings.send_crash_reports = Some(on);
-            platform.set_crash_uploads(on);
+            crash_uploads = Some(on);
             settings_changed = true;
         }
         Field::Graphics => {
@@ -812,6 +813,9 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
         crate::turu::apply_settings_to_tabs(&settings);
         *bot.settings.write() = settings;
         bot.save_settings();
+    }
+    if let Some(on) = crash_uploads {
+        platform.set_crash_uploads(on);
     }
     if options_changed {
         save_relogin_options(bot, &options);

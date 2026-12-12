@@ -23,7 +23,7 @@ use turu_frontend::slots::SlotRecord;
 use turu_frontend::turu;
 
 use crate::input::Touch;
-use crate::java::SlotService;
+use crate::java::{SlotService, TuruService};
 
 /// This process's slot (1 to 4), in a slot process.
 static SLOT: OnceLock<u32> = OnceLock::new();
@@ -442,6 +442,16 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeFromShell<'local>(
                 // Another tab turned Headless Mode on or off.
                 Ok(ToClient::HeadlessMode { on }) => {
                     turu_frontend::client_link::set_headless_mode(on);
+                }
+                // Another tab turned Send Crash Reports on or off: update this slot's Sentry state
+                // and in-memory setting without echoing back to the shell.
+                Ok(ToClient::CrashUploads { on }) => {
+                    if let Err(e) = TuruService::set_crash_uploads(env, on) {
+                        tracing::warn!("Slot {:?}: couldn't update crash uploads: {e}", slot());
+                    }
+                    for (_, tab_bot) in turu::tabs() {
+                        tab_bot.settings.write().send_crash_reports = Some(on);
+                    }
                 }
                 // What the soft keyboard committed without keys (voice, an emoji).
                 Ok(ToClient::Text { text }) => {

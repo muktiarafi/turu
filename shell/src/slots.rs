@@ -68,6 +68,8 @@ pub struct SlotShell {
     shown: Option<u32>,
     /// Headless Mode as a slot last turned it on or off (`None`: none has yet): every slot's.
     headless_mode: Option<bool>,
+    /// Send Crash Reports as a slot last turned it on or off (`None`: none has yet): every slot's.
+    crash_uploads: Option<bool>,
     /// Options > Application > Tab Limit, as the shell last read it (`None`: [`POOL`]).
     limit: Option<u32>,
 }
@@ -154,6 +156,9 @@ impl SlotShell {
             && let Some(on) = self.headless_mode
         {
             actions.push(Action::Send(slot, ToClient::HeadlessMode { on }));
+        }
+        if let Some(on) = self.crash_uploads {
+            actions.push(Action::Send(slot, ToClient::CrashUploads { on }));
         }
         actions
     }
@@ -269,6 +274,17 @@ impl SlotShell {
             | ToShell::PickFile { .. }
             | ToShell::SaveFile { .. }
             | ToShell::Install { .. }) => vec![Action::Activity(slot, call)],
+            ToShell::CrashUploads { on } => {
+                self.crash_uploads = Some(on);
+                let mut actions = vec![Action::Activity(slot, ToShell::CrashUploads { on })];
+                actions.extend(
+                    self.live
+                        .keys()
+                        .filter(|&&other| other != slot)
+                        .map(|&other| Action::Send(other, ToClient::CrashUploads { on })),
+                );
+                actions
+            }
             ToShell::Usage { usage } => vec![Action::Usage(slot, usage)],
             ToShell::UsageHour { minutes } => vec![Action::UsageHour(slot, minutes)],
             _ => Vec::new(),
@@ -297,6 +313,12 @@ impl SlotShell {
     /// How many tabs may be open: Tab Limit, within the slots.
     pub fn limit(&self) -> u32 {
         self.limit.unwrap_or(POOL).clamp(1, POOL)
+    }
+
+    /// Sets the latest Send Crash Reports choice as read from `settings.json` (on shell start,
+    /// before slots reconnect and say hello).
+    pub fn set_crash_uploads(&mut self, on: bool) {
+        self.crash_uploads = Some(on);
     }
 
     /// Tab Limit as read from the settings; whether it changed (the tab list then goes again,
@@ -1166,6 +1188,46 @@ mod tests {
         assert!(
             shell.message(3, ToShell::HeadlessMode { on: true }).is_empty(),
             "Protocol slot must not broadcast HeadlessMode to normal slots"
+        );
+    }
+
+    #[test]
+    fn crash_uploads_updates_activity_and_other_slots() {
+        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        shell.connected(1, &hello());
+        shell.open(Vec::new(), None);
+        shell.connected(2, &hello());
+
+        for on in [true, false] {
+            let actions = shell.message(1, ToShell::CrashUploads { on });
+            assert!(
+                actions.contains(&Action::Activity(1, ToShell::CrashUploads { on })),
+                "shell activity must receive CrashUploads({on})"
+            );
+            assert!(
+                actions.contains(&Action::Send(2, ToClient::CrashUploads { on })),
+                "other live slots must receive CrashUploads({on})"
+            );
+            assert!(
+                !actions.contains(&Action::Send(1, ToClient::CrashUploads { on })),
+                "originating slot must not receive CrashUploads echo"
+            );
+        }
+        // A slot that connects after a toggle receives the latest CrashUploads state.
+        shell.message(1, ToShell::CrashUploads { on: true });
+        shell.open(Vec::new(), None);
+        let connect_actions = shell.connected(3, &hello());
+        assert!(
+            connect_actions.contains(&Action::Send(3, ToClient::CrashUploads { on: true })),
+            "newly connected slot must receive latest CrashUploads state"
+        );
+        // A fresh shell seeded from settings.json replays the saved choice to rebinding slots.
+        let (mut fresh, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        fresh.set_crash_uploads(false);
+        let rebind_actions = fresh.connected(1, &hello());
+        assert!(
+            rebind_actions.contains(&Action::Send(1, ToClient::CrashUploads { on: false })),
+            "rebind after shell restart must receive seeded CrashUploads state"
         );
     }
 }

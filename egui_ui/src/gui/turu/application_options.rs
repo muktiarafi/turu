@@ -100,6 +100,7 @@ impl ApplicationOptionsWindow {
         let mut options = bot.options.read().clone();
         let mut settings_changed = false;
         let mut options_changed = false;
+        let mut crash_uploads = None;
         let lightens = crate::host::host().cooling_lightens();
         // Read once a frame: they're files.
         let cooling_switches = crate::host::host().cooling_switches();
@@ -382,7 +383,7 @@ impl ApplicationOptionsWindow {
                                         let mut on = settings.send_crash_reports == Some(true);
                                         if widgets::switch(ui, &mut on).changed() {
                                             settings.send_crash_reports = Some(on);
-                                            crate::host::host().set_crash_uploads(on);
+                                            crash_uploads = Some(on);
                                             settings_changed = true;
                                         }
                                     }
@@ -419,6 +420,9 @@ impl ApplicationOptionsWindow {
             crate::turu::apply_settings_to_tabs(&settings);
             *bot.settings.write() = settings;
             bot.save_settings();
+        }
+        if let Some(on) = crash_uploads {
+            crate::host::host().set_crash_uploads(on);
         }
         if options_changed {
             save_relogin_options(&bot, &options);

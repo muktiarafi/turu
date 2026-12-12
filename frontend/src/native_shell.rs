@@ -154,6 +154,10 @@ pub enum ActivityMessage {
     OpenScreen {
         screen: NativeScreen,
     },
+    /// Send Crash Reports turned on or off in a slot: update the shell process's Sentry state.
+    CrashUploads {
+        on: bool,
+    },
 }
 
 impl ActivityMessage {
@@ -208,6 +212,7 @@ impl ActivityMessage {
             ToShell::Install { id, path } => Self::Install { id, path },
             ToShell::PreferRefreshRate { hz } => Self::PreferRefreshRate { hz },
             ToShell::OpenScreen { screen } => Self::OpenScreen { screen },
+            ToShell::CrashUploads { on } => Self::CrashUploads { on },
             _ => return None,
         })
     }
@@ -574,6 +579,9 @@ mod tests {
         };
         let copy = serde_json::to_value(ActivityMessage::from_shell(picked.clone()).unwrap()).unwrap();
         assert_eq!(serde_json::from_value::<ToShell>(copy).unwrap(), picked);
+        let crash = ToShell::CrashUploads { on: true };
+        let copy = serde_json::to_value(ActivityMessage::from_shell(crash.clone()).unwrap()).unwrap();
+        assert_eq!(serde_json::from_value::<ToShell>(copy).unwrap(), crash);
         assert_eq!(ActivityMessage::from_shell(ToShell::CheckUpdates), None);
     }
 

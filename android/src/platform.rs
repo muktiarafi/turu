@@ -261,6 +261,11 @@ impl Host for AndroidHost {
             TuruService::set_crash_uploads(env, on)?;
             Ok(())
         });
+        // Process tabs: the shell (where Logs > Send report runs) and the other slots keep their
+        // own CrashUploads instances, so propagate the toggle through the shell.
+        if crate::slots::slot().is_some() {
+            crate::slots::to_shell(ToShell::CrashUploads { on });
+        }
     }
 
     fn beep(&self) {

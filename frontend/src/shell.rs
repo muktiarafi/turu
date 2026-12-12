@@ -205,6 +205,9 @@ pub enum ToClient {
     Usage,
     /// Android: the shell's Usage wants this tab's last hour ([`ToShell::UsageHour`]).
     UsageHour,
+    /// Android: another tab turned Send Crash Reports on or off (`ToShell::CrashUploads`): update
+    /// this slot's Sentry state and in-memory setting.
+    CrashUploads { on: bool },
     /// A message this client doesn't know.
     #[serde(other)]
     Unknown,
@@ -513,6 +516,10 @@ pub enum ToShell {
     /// This tab turned Headless Mode (the game option) on or off: the shell passes it on to the
     /// other tabs (`ToClient::HeadlessMode`).
     HeadlessMode { on: bool },
+    /// Android: this tab turned Send Crash Reports on or off (Options > Application, or the
+    /// first-start question): the shell updates its own Sentry state and passes it on to the other
+    /// tabs (`ToClient::CrashUploads`).
+    CrashUploads { on: bool },
     /// Android: this tab's process reading, the answer to [`ToClient::Usage`].
     Usage { usage: ProcessUsage },
     /// Android: this tab's last hour, a reading a minute, oldest first: the answer to

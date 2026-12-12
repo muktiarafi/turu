@@ -151,8 +151,11 @@ fn read_tab_limit(shell: &mut SlotShell, root: &std::path::Path) -> bool {
         return false;
     }
     *seen = Some(modified);
-    let limit = paths.load_settings().unwrap_or_default().tab_limit;
-    shell.set_limit(u32::try_from(limit).unwrap_or(1))
+    let settings = paths.load_settings().unwrap_or_default();
+    if let Some(on) = settings.send_crash_reports {
+        shell.set_crash_uploads(on);
+    }
+    shell.set_limit(u32::try_from(settings.tab_limit).unwrap_or(1))
 }
 
 /// Sends the slot on screen `messages` (keys the activity got): `TuruActivity.shellActions` posts

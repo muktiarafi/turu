@@ -1272,6 +1272,7 @@ impl<S: SharedSurface> Shell<S> {
             | ToShell::OpenScreen { .. }
             | ToShell::Usage { .. }
             | ToShell::UsageHour { .. }
+            | ToShell::CrashUploads { .. }
             | ToShell::Unknown => {}
         }
     }

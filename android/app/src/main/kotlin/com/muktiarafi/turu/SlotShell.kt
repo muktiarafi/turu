@@ -30,6 +30,7 @@ import com.muktiarafi.turu.models.FieldId
 import com.muktiarafi.turu.models.ShellAction
 import com.muktiarafi.turu.models.SlotMessage
 import com.muktiarafi.turu.models.TabRequest
+import com.muktiarafi.turu.shared.CrashUploads
 import com.muktiarafi.turu.shared.PackageUpdate
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -208,6 +209,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 detach()
             }
         })
+        CrashUploads.syncWithSettings()
         run(nativeShellStart(filesDir))
     }
 
@@ -388,6 +390,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             is ActivityMessage.prefer_refresh_rate -> activity.preferRefreshRate(message.hz.toFloat())
             // A window the shell has natively, opened in the slot's egui menus.
             is ActivityMessage.open_screen -> activity.screens.openScreen(message.screen.serialName)
+            is ActivityMessage.crash_uploads -> CrashUploads.setEnabled(message.on)
         }
     }
 

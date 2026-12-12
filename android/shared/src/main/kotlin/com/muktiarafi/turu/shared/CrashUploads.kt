@@ -21,6 +21,8 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Crash reports sent to Turu's developers through Sentry, once the user said yes (the question
@@ -38,8 +40,11 @@ import java.util.Locale
  */
 object CrashUploads {
     private const val TAG = "turu"
-    private val main = Handler(Looper.getMainLooper())
+    private const val SYNC_TIMEOUT_MS = 5_000L
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    private val exitsLock = Any()
 
+    @Volatile
     private var context: Context? = null
 
     /** The app ([start]). */
@@ -68,21 +73,86 @@ object CrashUploads {
 
     /** The user's answer, from the app's settings (any thread). */
     fun setEnabled(on: Boolean) {
-        main.post {
-            synchronized(this) {
-                val context = context
-                if (!available() || context == null) {
-                    return@post
-                }
-                if (on && !started) {
-                    init(context)
-                } else if (!on && started) {
-                    Sentry.close()
-                    started = false
-                    Log.i(TAG, "Crash reports: off")
+        main.post { applyEnabled(on) }
+    }
+
+    /**
+     * Re-reads `sendCrashReports` from `settings.json` and aligns this process's Sentry state
+     * (any thread). Used when a new shell starts in an already-running process where [start] is a
+     * no-op and settings may have changed while no shell was bound.
+     */
+    fun syncWithSettings() {
+        val ctx = context ?: return
+        setEnabled(consented(ctx))
+    }
+
+    @Synchronized
+    private fun applyEnabled(on: Boolean) {
+        val context = context
+        if (!available() || context == null) {
+            return
+        }
+        if (on && !started) {
+            runCatching { init(context) }
+                .onFailure { Log.w(TAG, "Couldn't start crash reports", it) }
+        } else if (!on && started) {
+            runCatching { Sentry.close() }
+                .onFailure { Log.w(TAG, "Couldn't close crash reports", it) }
+            started = false
+            Log.i(TAG, "Crash reports: off")
+        }
+    }
+
+    /**
+     * Reconciles this process's Sentry state with `sendCrashReports` in `settings.json` before
+     * sending a diagnostic report. With process tabs, the setting is toggled in a slot process
+     * while diagnostic reports are sent from the shell process; syncing from disk closes any race
+     * or missed message in either direction (enabling or disabling). Fails closed unless both
+     * `settings.json` consent and Sentry's live state are enabled.
+     */
+    private fun reconcileWithSettings(): Boolean {
+        val ctx = context ?: return false
+        return reconcileConsent(
+            want = consented(ctx),
+            isStarted = { started },
+            onMainThread = Looper.myLooper() == Looper.getMainLooper(),
+            apply = { applyEnabled(it) },
+            postToMain = { main.post(it) },
+        )
+    }
+
+    internal fun reconcileConsent(
+        want: Boolean,
+        isStarted: () -> Boolean,
+        onMainThread: Boolean,
+        apply: (Boolean) -> Unit,
+        postToMain: (Runnable) -> Boolean,
+        timeoutMs: Long = SYNC_TIMEOUT_MS,
+    ): Boolean {
+        if (want != isStarted()) {
+            if (onMainThread) {
+                apply(want)
+            } else {
+                val latch = CountDownLatch(1)
+                val posted = postToMain(
+                    Runnable {
+                        try {
+                            apply(want)
+                        } finally {
+                            latch.countDown()
+                        }
+                    },
+                )
+                if (posted) {
+                    try {
+                        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
                 }
             }
         }
+        return want && isStarted()
     }
 
     /**
@@ -205,8 +275,10 @@ object CrashUploads {
 
     /**
      * User-initiated diagnostic report upload (Logs > Report). Must be called off the main thread:
-     * performs a best-effort Sentry flush for up to 5 s (offline devices queue the envelope on disk
-     * for retry). Returns the 8-character Sentry event ID prefix on success.
+     * Reconciles consent with `settings.json` (waiting up to 5 s for main-thread init/close if
+     * out of sync), then sends the diagnostic report and performs a best-effort Sentry flush for
+     * up to 5 s (offline devices queue the envelope on disk for retry). Returns the 8-character
+     * Sentry event ID prefix on success.
      */
     fun sendDiagnosticReport(
         note: String,
@@ -219,7 +291,7 @@ object CrashUploads {
                 IllegalStateException("This build has no crash reporting server configured. Use Share diagnostic report instead."),
             )
         }
-        if (!started) {
+        if (!reconcileWithSettings()) {
             return Result.failure(
                 IllegalStateException("Turn on Send Crash Reports in Options > Application, or use Share diagnostic report instead."),
             )
@@ -289,19 +361,18 @@ object CrashUploads {
      * tombstone: one crash came 14 times (TURU-ANDROID-7, a tab's process on 0.4.0-beta.3). Here
      * the exit's time is claimed under a lock every process takes, and only the first sends it.
      */
-    @Synchronized
-    private fun firstToSend(context: Context, event: SentryEvent): Boolean {
-        val mechanism = event.exceptions?.firstNotNullOfOrNull { it.mechanism?.type } ?: return true
-        val kind = EXIT_MECHANISMS[mechanism] ?: return true
-        val at = event.timestamp?.time ?: return true
+    private fun firstToSend(context: Context, event: SentryEvent): Boolean = synchronized(exitsLock) {
+        val mechanism = event.exceptions?.firstNotNullOfOrNull { it.mechanism?.type } ?: return@synchronized true
+        val kind = EXIT_MECHANISMS[mechanism] ?: return@synchronized true
+        val at = event.timestamp?.time ?: return@synchronized true
         val key = "$kind $at"
-        return try {
+        try {
             RandomAccessFile(File(context.filesDir, "sentry-exits.txt"), "rw").use { file ->
                 file.channel.lock().use {
                     val sent = generateSequence { file.readLine() }.toMutableList()
                     if (key in sent) {
                         Log.i(TAG, "Crash reports: $kind of ${Date(at)} sent by another process already")
-                        return false
+                        return@synchronized false
                     }
                     sent.add(key)
                     file.setLength(0)
