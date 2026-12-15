@@ -222,6 +222,19 @@ impl<'a> ToolWindow<'a> {
         }
     }
 
+    /// The smallest it resizes to, if the app window has room for that; not for a sheet (which
+    /// fills the screen).
+    fn min_size(self, ctx: &Context, size: Vec2) -> Self {
+        if self.sheet {
+            return self;
+        }
+        let room = (window_area(ctx).size() - vec2(24.0, 24.0)).max(Vec2::ZERO);
+        Self {
+            window: self.window.min_size(size.min(room)),
+            ..self
+        }
+    }
+
     /// A fixed size, unless it's a sheet (which fills the screen).
     fn fixed_size(self, size: Vec2) -> Self {
         if self.sheet {

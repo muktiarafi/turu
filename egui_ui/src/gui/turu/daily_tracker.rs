@@ -10,13 +10,23 @@ use crate::models::daily_tracker::{
 };
 use crate::models::scheduler::Tint;
 use egui::{
-    Align, Color32, ComboBox, Context, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui,
-    vec2,
+    Align, Atom, Color32, ComboBox, Context, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea,
+    Shape, Stroke, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use turu_bot::Bot;
+
+/// The smallest the window resizes to, VibeSkua's: quest names keep room beside their buttons.
+const MIN_SIZE: Vec2 = vec2(440.0, 500.0);
+/// Queue remaining, Refresh and Add in a row; the summary goes above them when it has no room left.
+const HEADER_BUTTONS_WIDTH: f32 = 280.0;
+/// A message's ×.
+const DISMISS_WIDTH: f32 = 28.0;
+const ROW_HEIGHT: f32 = 26.0;
+/// A row narrower than this (an app window smaller than [`MIN_SIZE`]) leaves its quest ID to ⋯.
+const ROW_ID_MIN_WIDTH: f32 = 360.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum CadenceFilter {
@@ -220,7 +230,9 @@ impl DailyTrackerWindow {
         self.apply_lookup_result();
 
         let view = model::view(&bot);
-        let mut window = super::window(ctx, "Daily Tracker", [580.0, 620.0], 4).open(open);
+        let mut window = super::window(ctx, "Daily Tracker", [580.0, 620.0], 4)
+            .min_size(ctx, MIN_SIZE)
+            .open(open);
         let area = super::window_area(ctx);
         if widgets::touch() && (area.width() < 620.0 || area.height() < 520.0) {
             window = window.sheet(ctx);
@@ -265,60 +277,82 @@ impl DailyTrackerWindow {
             });
     }
 
-    fn header_bar(&mut self, ui: &mut Ui, bot: &Arc<Bot>, view: &DailyTrackerView) {
-        ui.horizontal_wrapped(|ui| {
-            let summary = if !view.logged_in {
-                "Logged out".to_owned()
-            } else if view.refreshing && !view.checked {
-                "Checking quests…".to_owned()
-            } else if view.remaining_count == 0 && view.checked {
-                format!("All done · {} completed", view.completed_count)
-            } else {
-                format!("{} left · {} done", view.remaining_count, view.completed_count)
-            };
-            ui.label(RichText::new(summary).strong().size(14.0).color(TEXT));
-
+    /// What's left, and the buttons on its right, or under it in a narrow window. Returns where
+    /// both are.
+    fn header_bar(&mut self, ui: &mut Ui, bot: &Arc<Bot>, view: &DailyTrackerView) -> (Rect, Rect) {
+        let summary = if !view.logged_in {
+            "Logged out".to_owned()
+        } else if view.refreshing && !view.checked {
+            "Checking quests…".to_owned()
+        } else if view.remaining_count == 0 && view.checked {
+            format!("All done · {} completed", view.completed_count)
+        } else {
+            format!("{} left · {} done", view.remaining_count, view.completed_count)
+        };
+        let summary = RichText::new(summary).strong().size(14.0).color(TEXT);
+        let summary = egui::WidgetText::from(summary).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        let room = ui.available_width() - HEADER_BUTTONS_WIDTH - ui.spacing().item_spacing.x;
+        let narrow = summary.size().x > room;
+        let buttons = |this: &mut Self, ui: &mut Ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let add_label = if self.form.open { "Close" } else { "+ Add" };
-                if widgets::button(ui, add_label, Kind::Outline, true, vec2(62.0, 26.0), "").clicked() {
-                    self.form.open = !self.form.open;
-                    self.form.error = None;
-                }
+                this.header_buttons(ui, bot, view);
+                ui.min_rect()
+            })
+            .inner
+        };
+        // In a row either way, or right-to-left would take all the height the window offers.
+        if narrow {
+            let text = ui.label(summary).rect;
+            (text, ui.horizontal(|ui| buttons(self, ui)).inner)
+        } else {
+            ui.horizontal(|ui| (ui.label(summary).rect, buttons(self, ui))).inner
+        }
+    }
 
-                let refresh_label = if view.refreshing { "Checking…" } else { "Refresh" };
-                let refresh_enabled = view.logged_in && !view.refreshing;
-                let refresh_tip = if !view.logged_in {
-                    "Log in first"
-                } else {
-                    "Refresh in progress"
-                };
-                if widgets::button(
-                    ui,
-                    refresh_label,
-                    Kind::Normal,
-                    refresh_enabled,
-                    vec2(76.0, 26.0),
-                    refresh_tip,
-                )
-                .clicked()
-                {
-                    let _ = model::act(bot, DailyTrackerAct::Refresh);
-                }
+    fn header_buttons(&mut self, ui: &mut Ui, bot: &Arc<Bot>, view: &DailyTrackerView) {
+        let add_label = if self.form.open { "Close" } else { "+ Add" };
+        if widgets::button(ui, add_label, Kind::Outline, true, vec2(62.0, 26.0), "").clicked() {
+            self.form.open = !self.form.open;
+            self.form.error = None;
+        }
 
-                if widgets::button(
-                    ui,
-                    "Queue remaining",
-                    Kind::Primary,
-                    view.queue_remaining.enabled,
-                    vec2(118.0, 26.0),
-                    &view.queue_remaining.reason,
-                )
-                .clicked()
-                {
-                    self.dispatch(bot, DailyTrackerAct::QueueRemaining { category: None });
-                }
-            });
-        });
+        let refresh_label = if view.refreshing { "Checking…" } else { "Refresh" };
+        let refresh_enabled = view.logged_in && !view.refreshing;
+        let refresh_tip = if !view.logged_in {
+            "Log in first"
+        } else {
+            "Refresh in progress"
+        };
+        if widgets::button(
+            ui,
+            refresh_label,
+            Kind::Normal,
+            refresh_enabled,
+            vec2(76.0, 26.0),
+            refresh_tip,
+        )
+        .clicked()
+        {
+            let _ = model::act(bot, DailyTrackerAct::Refresh);
+        }
+
+        if widgets::button(
+            ui,
+            "Queue remaining",
+            Kind::Primary,
+            view.queue_remaining.enabled,
+            vec2(118.0, 26.0),
+            &view.queue_remaining.reason,
+        )
+        .clicked()
+        {
+            self.dispatch(bot, DailyTrackerAct::QueueRemaining { category: None });
+        }
     }
 
     fn note_banner(&mut self, ui: &mut Ui, bot: &Arc<Bot>, text: &str, color: Color32) {
@@ -328,15 +362,17 @@ impl DailyTrackerWindow {
             .corner_radius(CornerRadius::same(SMALL_RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                // Lay out the fixed dismiss button on the right first so long text wraps cleanly.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // As tall as its text: right-to-left would take all the height the window offers.
+                ui.horizontal_top(|ui| {
+                    let width = (ui.available_width() - DISMISS_WIDTH - ui.spacing().item_spacing.x).max(0.0);
+                    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(width);
+                        ui.add(egui::Label::new(RichText::new(text).color(color).size(12.0)).wrap());
+                    });
                     if ui.small_button("×").on_hover_text("Dismiss").clicked() {
                         self.ui_error = None;
                         let _ = model::act(bot, DailyTrackerAct::Dismiss);
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(text).color(color).size(12.0)).wrap());
-                    });
                 });
             });
     }
@@ -362,7 +398,7 @@ impl DailyTrackerWindow {
     }
 
     fn filter_bar(&mut self, ui: &mut Ui, bot: &Arc<Bot>, view: &DailyTrackerView) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for tab in [
                 CadenceFilter::All,
                 CadenceFilter::Daily,
@@ -384,10 +420,18 @@ impl DailyTrackerWindow {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            // The search gives way to the checkboxes beside it; what still doesn't fit wraps.
+            let others = if view.hidden_count == 0 {
+                100.0
+            } else if self.show_hidden {
+                270.0
+            } else {
+                190.0
+            };
             ui.add(
                 TextEdit::singleline(&mut self.search)
-                    .desired_width(180.0)
+                    .desired_width((ui.available_width() - others).clamp(120.0, 180.0))
                     .hint_text("Search quests…"),
             );
             ui.checkbox(&mut self.hide_done, "Hide done");
@@ -591,18 +635,8 @@ impl DailyTrackerWindow {
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let toggle = if expanded { "▾" } else { "▸" };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!("{toggle} Lord of Order"))
-                                    .strong()
-                                    .color(if view.loo_done { MUTED } else { ACCENT }),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
+                    let color = if view.loo_done { MUTED } else { ACCENT };
+                    if section_heading(ui, expanded, "Lord of Order", color) {
                         self.loo_expanded_override = Some(!expanded);
                     }
 
@@ -668,18 +702,7 @@ impl DailyTrackerWindow {
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let toggle = if collapsed { "▸" } else { "▾" };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!("{toggle} {}", category.label()))
-                                    .strong()
-                                    .color(ACCENT),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
+                    if section_heading(ui, !collapsed, category.label(), ACCENT) {
                         if collapsed {
                             self.collapsed.remove(&category);
                         } else {
@@ -744,9 +767,16 @@ impl DailyTrackerWindow {
 
         // Lay out fixed right-side controls first so long quest names truncate cleanly without
         // clipping the status badge, Run button, or overflow menu off the right edge.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.set_min_height(26.0);
+        // At a height of its own: right-to-left takes all the height it is offered, which made the
+        // first row as tall as the list.
+        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let show_id = size.x >= ROW_ID_MIN_WIDTH;
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            ui.set_min_height(ROW_HEIGHT);
             ui.menu_button("⋯", |ui| {
+                if !show_id {
+                    ui.label(RichText::new(format!("#{}", q.id)).color(MUTED).size(11.0));
+                }
                 if let Some(script) = &q.script {
                     ui.label(RichText::new(script).color(MUTED).size(11.0));
                     ui.separator();
@@ -829,7 +859,9 @@ impl DailyTrackerWindow {
             if q.member_only {
                 status_pill(ui, "Mem", if q.member_locked { MUTED } else { ACCENT });
             }
-            ui.label(RichText::new(format!("#{}", q.id)).color(MUTED).size(11.0));
+            if show_id {
+                ui.label(RichText::new(format!("#{}", q.id)).color(MUTED).size(11.0));
+            }
 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if q.pinned {
@@ -839,6 +871,26 @@ impl DailyTrackerWindow {
             });
         });
     }
+}
+
+/// A category's name with its arrow, drawn (no font Turu ships has ▸). Whether it was clicked.
+fn section_heading(ui: &mut Ui, expanded: bool, label: &str, color: Color32) -> bool {
+    let arrow = Id::new("daily_tracker_arrow");
+    let text = RichText::new(label).strong().color(color);
+    let shown = egui::Button::new((Atom::custom(arrow, vec2(10.0, 10.0)), text))
+        .frame(false)
+        .atom_ui(ui);
+    if let Some(rect) = shown.rect(arrow) {
+        let c = rect.center();
+        let points = if expanded {
+            [(-4.0, -2.5), (4.0, -2.5), (0.0, 3.0)]
+        } else {
+            [(-2.5, -4.0), (3.0, 0.0), (-2.5, 4.0)]
+        };
+        let points = points.iter().map(|(x, y)| pos2(c.x + x, c.y + y)).collect();
+        ui.painter().add(Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+    shown.response.clicked()
 }
 
 fn status_pill(ui: &mut Ui, label: &str, color: Color32) {
@@ -859,5 +911,90 @@ fn tint_color(tint: Tint) -> Color32 {
         Tint::Success => SUCCESS,
         Tint::Warning => WARNING,
         Tint::Danger => DANGER,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lays `add` out in a room `width` wide and 600 tall, as the window offers.
+    fn lay_out<R>(width: f32, mut add: impl FnMut(&mut Ui) -> R) -> R {
+        let ctx = Context::default();
+        super::super::theme::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0))),
+            ..Default::default()
+        };
+        let mut result = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.allocate_ui(vec2(width, 600.0), |ui| result = Some(add(ui)));
+        });
+        output.textures_delta.clear();
+        result.expect("laid out")
+    }
+
+    /// The tracker of a character logged in, with quests left.
+    fn logged_in() -> (Arc<Bot>, DailyTrackerView) {
+        let bot = crate::turu::bot();
+        let mut view = model::view(&bot);
+        view.logged_in = true;
+        view.checked = true;
+        view.remaining_count = 21;
+        view.completed_count = 11;
+        for q in &mut view.quests {
+            q.status = QuestStatusView::Incomplete;
+        }
+        (bot, view)
+    }
+
+    /// Right-to-left rows take all the height they are offered unless told not to.
+    #[test]
+    fn rows_and_messages_are_as_tall_as_their_content() {
+        let (bot, view) = logged_in();
+        let mut window = DailyTrackerWindow::default();
+        for width in [276.0, 416.0, 556.0, 1076.0] {
+            let row = lay_out(width, |ui| {
+                window.quest_row(ui, &bot, &view, &view.quests[0], true);
+                ui.min_rect().height()
+            });
+            assert!(row <= ROW_HEIGHT + 4.0, "at {width}: a row {row} tall");
+            let message = "Couldn't download dailies/MineCrafting.ts: connection refused. Try again.";
+            let banner = lay_out(width, |ui| {
+                window.note_banner(ui, &bot, message, DANGER);
+                ui.min_rect()
+            });
+            assert!(
+                banner.height() <= 80.0,
+                "at {width}: a message {} tall",
+                banner.height()
+            );
+            assert!(
+                banner.width() <= width + 1.0,
+                "at {width}: a message {} wide",
+                banner.width()
+            );
+        }
+    }
+
+    /// The buttons never cover what's left, and the filters never widen the window.
+    #[test]
+    fn controls_fit_narrow_windows() {
+        let (bot, mut view) = logged_in();
+        view.hidden_count = 3;
+        let mut window = DailyTrackerWindow {
+            show_hidden: true,
+            ..Default::default()
+        };
+        for width in [280.0, 356.0, 416.0, 556.0] {
+            let (text, buttons) = lay_out(width, |ui| window.header_bar(ui, &bot, &view));
+            assert!(!text.intersects(buttons), "at {width}: {text:?} under {buttons:?}");
+            assert!(buttons.width() <= width + 1.0, "at {width}: buttons {buttons:?}");
+            let filters = lay_out(width, |ui| {
+                window.filter_bar(ui, &bot, &view);
+                ui.min_rect().width()
+            });
+            assert!(filters <= width + 1.0, "at {width}: filters {filters} wide");
+        }
     }
 }
