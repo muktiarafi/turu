@@ -12,6 +12,8 @@ const ITEM = "NO BOTS Armor";
 
 export default function main(): void {
     Core.bankingBlackList.push("Synderes' Souvenir ");
+    // Recorded before `setOptions` checked the mailbox: the tape has no answer to it.
+    Core.claimMail = () => {};
     Core.setOptions();
     bot.log(`Before: ${ITEM} ${Core.checkInventory(ITEM)}, gold ${bot.player.gold}`);
     new SynderesMerge().buyAllMerge(ITEM);

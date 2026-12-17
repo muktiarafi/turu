@@ -7,6 +7,8 @@ import { Core } from "../../../scripts/core/CoreBots";
 const ITEM = "Gear of Doom";
 
 export default function main(): void {
+    // Recorded before `setOptions` checked the mailbox: the tape has no answer to it.
+    Core.claimMail = () => {};
     Core.setOptions();
     Core.toBank(ITEM);
     bot.log(`Banked: in the bank ${bot.bank.contains(ITEM)}, in the inventory ${bot.inventory.contains(ITEM)}`);

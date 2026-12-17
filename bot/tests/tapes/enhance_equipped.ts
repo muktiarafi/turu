@@ -16,6 +16,8 @@ function equipped(): string {
 }
 
 export default function main(): void {
+    // Recorded before `setOptions` checked the mailbox: the tape has no answer to it.
+    Core.claimMail = () => {};
     Core.setOptions();
     bot.log(`Before: ${equipped()}`);
     Adv.enhanceEquipped(EnhancementType.Lucky);

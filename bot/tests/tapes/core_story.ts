@@ -32,6 +32,8 @@ function storyLine(): void {
 }
 
 export default function main(): void {
+    // Recorded before `setOptions` checked the mailbox: the tape has no answer to it.
+    Core.claimMail = () => {};
     Core.setOptions();
     bot.quests.load(3538, 3539);
     storyLine();

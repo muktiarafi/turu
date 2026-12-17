@@ -14,6 +14,8 @@ function owned(): number {
 }
 
 export default function main(): void {
+    // Recorded before `setOptions` checked the mailbox: the tape has no answer to it.
+    Core.claimMail = () => {};
     Core.setOptions();
     Core.unbank(ITEM);
     const before = owned();

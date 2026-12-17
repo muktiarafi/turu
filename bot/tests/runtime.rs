@@ -570,7 +570,7 @@ fn potions_declares_its_csharp_options() {
         .unwrap()
         .expect("Potions declares options");
     assert_eq!(declaration.storage, "Potionv2");
-    assert_eq!(declaration.options.len(), 21);
+    assert_eq!(declaration.options.len(), 22);
     assert_eq!(declaration.options[0].name, "BuyReagents");
     assert_eq!(declaration.options[1].name, "PotionQuant");
     assert_eq!(declaration.options[3].name, "SkipOption");
