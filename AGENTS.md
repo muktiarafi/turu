@@ -20,6 +20,8 @@ here: state, next milestone, how the work is done, traps), and
 `docs/AQW_MCP_PROPOSAL.md` (design, milestones M0 to M7, measurements, review log).
 Running an independent multi-round review loop on a milestone or proposal: `docs/REVIEW_LOOP.md`
 (also the `review-loop` skill).
+Porting Skua's C# scripts, or catching up with upstream's changes to them: the `port-skua-scripts`
+skill (`.agents/skills/port-skua-scripts/SKILL.md`), with `scripts/docs/PORTING.md`.
 The Flashless wire-protocol headless host (`protocol/`, `turu-headless`):
 `docs/PROTOCOL_HOST_PROPOSAL.md`.
 Turu Mas, the Android app on Adobe AIR: `docs/TURU_MAS.md` (build, release,
