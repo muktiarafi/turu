@@ -16,6 +16,7 @@ import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * How the last runs ended, from Android's own record (ActivityManager's historical exit
@@ -40,27 +41,37 @@ object CrashReports {
     /** An ANR's trace can be several MB; the start has the main thread. */
     private const val MAX_TRACE_BYTES = 512 * 1024
 
-    private var collected = false
+    private val collected = AtomicBoolean(false)
 
     /** The app the reports are about ([collect]). */
+    @Volatile
     private var app = CrashApp("Turu", "", "turu", null, "")
 
-    /** Writes reports for the exits of `app` since the last call (in an earlier process). */
-    @Synchronized
+    /**
+     * Writes reports for the exits of `app` since the last call (in an earlier process). Runs on a
+     * background thread so `TuruActivity.onCreate` and `SlotService.onCreate` never block Android's
+     * main thread on cross-process file locks, exit-trace I/O, or `SharedPreferences.commit()`
+     * (Sentry TURU-ANDROID-1A).
+     */
     fun collect(context: Context, app: CrashApp) {
-        if (collected) {
-            return
-        }
-        collected = true
-        this.app = app
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return
         }
-        try {
-            collectNow(context)
-        } catch (e: Throwable) {
-            Log.w(TAG, "Couldn't read how the last runs ended", e)
+        if (!collected.compareAndSet(false, true)) {
+            return
         }
+        this.app = app
+        val appContext = context.applicationContext ?: context
+        Thread(
+            {
+                try {
+                    collectNow(appContext)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Couldn't read how the last runs ended", e)
+                }
+            },
+            "Turu CrashReports",
+        ).start()
     }
 
     private fun collectNow(context: Context) {
