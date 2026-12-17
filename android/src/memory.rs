@@ -63,14 +63,19 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// How often shapes not drawn for [`SWEEP_UNUSED_SECS`] are freed.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 const SWEEP_UNUSED_SECS: u32 = 300;
-/// Shapes not drawn for this long are freed by a [`trim`].
+/// Shapes not drawn for this long are freed by a normal [`trim`] (window detached, UI hidden).
 const TRIM_UNUSED_SECS: u32 = 120;
+/// Shapes not drawn for this long are freed by an urgent [`trim_with`] (over budget, over the
+/// memory limit, low phone memory, or critical Android trim): matches desktop's high-pressure
+/// eviction window (`app/src/memory.rs`, `free_now`) so early-session GPU/RSS spikes (Sentry
+/// TURU-ANDROID-B) still reclaim unused shapes.
+const URGENT_TRIM_UNUSED_SECS: u32 = 30;
 /// Low memory: less than this share of the phone's memory available.
 const LOW_PERCENT: u64 = 15;
 /// The least time between two trims for low memory (each waits for the GPU to finish).
 const TRIM_EVERY: Duration = Duration::from_secs(30);
 /// The least time between two trims for Turu's own memory (it may stay over its budget).
-const OWN_TRIM_EVERY: Duration = Duration::from_secs(120);
+const OWN_TRIM_EVERY: Duration = Duration::from_secs(30);
 /// How often the process's memory is logged.
 const LOG_EVERY: Duration = Duration::from_secs(60);
 /// Every this many readings, the largest mappings are logged too and the reading goes to Sentry.
@@ -233,7 +238,7 @@ pub fn tick(player: &mut Player) {
                 .is_none_or(|t| now.duration_since(t) >= TRIM_EVERY)
         {
             watch.last_trim = Some(now);
-            trim(player, "the phone is low on memory");
+            trim_with(player, TrimUrgency::Urgent, "the phone is low on memory");
         }
         check_own_budget(watch, player, total, now);
         check_memory_limit(watch, player, now);
@@ -260,8 +265,9 @@ fn check_memory_limit(watch: &mut Watch, player: &mut Player, now: Instant) {
         return;
     }
     watch.last_limit_trim = Some(now);
-    trim(
+    trim_with(
         player,
+        TrimUrgency::Urgent,
         &format!("over the memory limit: {rss_mb} of {limit_mb} MB"),
     );
 }
@@ -290,7 +296,7 @@ fn check_own_budget(watch: &mut Watch, player: &mut Player, phone_memory: u64, n
             .is_none_or(|t| now.duration_since(t) >= OWN_TRIM_EVERY)
     {
         watch.last_own_trim = Some(now);
-        trim(player, &why);
+        trim_with(player, TrimUrgency::Urgent, &why);
     }
 }
 
@@ -389,18 +395,56 @@ fn restart_times(text: &str, now: u64) -> Option<Vec<u64>> {
     Some(times)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrimUrgency {
+    Normal,
+    Urgent,
+}
+
+impl TrimUrgency {
+    fn unused_secs(self) -> u32 {
+        match self {
+            Self::Normal => TRIM_UNUSED_SECS,
+            Self::Urgent => URGENT_TRIM_UNUSED_SECS,
+        }
+    }
+}
+
+/// Maps Android's `ComponentCallbacks2.TRIM_MEMORY_*` level to [`TrimUrgency`].
+/// `RUNNING_LOW` (10), `RUNNING_CRITICAL` (15), `MODERATE` (60), and `COMPLETE` (80) signal
+/// genuine memory pressure; `RUNNING_MODERATE` (5), `UI_HIDDEN` (20), and `BACKGROUND` (40) use
+/// the normal eviction window.
+fn trim_urgency_for_level(level: i32) -> TrimUrgency {
+    const TRIM_MEMORY_RUNNING_LOW: i32 = 10;
+    const TRIM_MEMORY_RUNNING_CRITICAL: i32 = 15;
+    const TRIM_MEMORY_MODERATE: i32 = 60;
+    if level == TRIM_MEMORY_RUNNING_LOW
+        || level == TRIM_MEMORY_RUNNING_CRITICAL
+        || level >= TRIM_MEMORY_MODERATE
+    {
+        TrimUrgency::Urgent
+    } else {
+        TrimUrgency::Normal
+    }
+}
+
 /// Frees the idle pooled textures (waiting for the GPU to let them go) and the shapes not drawn
 /// for [`TRIM_UNUSED_SECS`]. On the engine thread.
 pub fn trim(player: &mut Player, why: &str) {
+    trim_with(player, TrimUrgency::Normal, why);
+}
+
+fn trim_with(player: &mut Player, urgency: TrimUrgency, why: &str) {
     let before_mb = shape_geometry().1;
-    let shapes = ruffle_core::evict_unused_shapes(TRIM_UNUSED_SECS);
+    let unused_secs = urgency.unused_secs();
+    let shapes = ruffle_core::evict_unused_shapes(unused_secs);
     ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
         player.renderer_mut(),
         |renderer| renderer.aqw_trim_memory(),
     );
     tracing::info!(
         target: "ruffle_aqw_perf",
-        "freed spare textures and {shapes} unused shapes (shape geometry: {before_mb} -> {} MB): {why}",
+        "freed spare textures and {shapes} unused shapes (>{unused_secs} s; shape geometry: {before_mb} -> {} MB): {why}",
         shape_geometry().1
     );
 }
@@ -586,7 +630,11 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeTrimMemory(
 /// Frees what the engine can spare, as Android asked at `level`.
 fn trim_asked(level: jni::sys::jint) {
     crate::run_on_engine(move |player| {
-        trim(player, &format!("Android asked (trim level {level})"))
+        trim_with(
+            player,
+            trim_urgency_for_level(level),
+            &format!("Android asked (trim level {level})"),
+        )
     });
 }
 
@@ -618,5 +666,20 @@ mod tests {
         let text = "MemTotal:        3798016 kB\nMemFree:          212340 kB\nMemAvailable:    1273856 kB\n";
         assert_eq!(parse_meminfo(text), Some((1273856 * 1024, 3798016 * 1024)));
         assert_eq!(parse_meminfo("MemTotal: 10 kB\n"), None);
+    }
+
+    #[test]
+    fn urgent_trim_uses_shorter_eviction_window() {
+        assert_eq!(TrimUrgency::Normal.unused_secs(), 120);
+        assert_eq!(TrimUrgency::Urgent.unused_secs(), 30);
+        // Normal backgrounding / UI hidden stay Normal.
+        assert_eq!(trim_urgency_for_level(5), TrimUrgency::Normal);
+        assert_eq!(trim_urgency_for_level(20), TrimUrgency::Normal);
+        assert_eq!(trim_urgency_for_level(40), TrimUrgency::Normal);
+        // Low / critical / moderate / complete memory pressure use Urgent.
+        assert_eq!(trim_urgency_for_level(10), TrimUrgency::Urgent);
+        assert_eq!(trim_urgency_for_level(15), TrimUrgency::Urgent);
+        assert_eq!(trim_urgency_for_level(60), TrimUrgency::Urgent);
+        assert_eq!(trim_urgency_for_level(80), TrimUrgency::Urgent);
     }
 }
