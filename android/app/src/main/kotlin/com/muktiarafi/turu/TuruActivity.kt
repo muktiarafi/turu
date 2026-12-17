@@ -49,7 +49,7 @@ import kotlin.concurrent.thread
  */
 class TuruActivity : GameActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Before super.onCreate starts the Rust side, which shows a notice for new reports.
+        // Start crash uploads and kick off background exit-report collection early.
         CrashUploads.start(applicationContext, CRASH_APP)
         CrashReports.collect(applicationContext, CRASH_APP)
         super.onCreate(savedInstanceState)

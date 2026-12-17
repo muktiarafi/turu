@@ -27,10 +27,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * report. The engine's memory log of that process (`crash/memory-<pid>.log`, Turu's
  * `android/src/memory.rs`; Turu Mas keeps none) is added to its report, and the logs of older
  * processes are then deleted. The Rust side lists the reports (Diagnostics > Logs > Crashes,
- * `turu_frontend::crash_reports`) and shows a notice for new ones. Runs once per process, before
- * the engine starts, after [CrashUploads.start]: exits Sentry doesn't catch itself go to it
- * ([CrashUploads.exit]). Turu's process tabs run it in each slot's process too, which can start at
- * once: a file lock makes one process at a time read and mark the exits, so each is reported once.
+ * `turu_frontend::crash_reports`) and shows a notice for new ones. Runs once per process on a
+ * background thread (so startup callbacks never block Android's main thread), after
+ * [CrashUploads.start]: exits Sentry doesn't catch itself go to it ([CrashUploads.exit]). Turu's
+ * process tabs run it in each slot's process too, which can start at once: a file lock makes one
+ * process at a time read and mark the exits, so each is reported once.
  */
 object CrashReports {
     private const val TAG = "turu"
@@ -286,12 +287,21 @@ object CrashReports {
             }
         }
         val file = File(dir, "$name.txt")
-        file.writeText(report.toString())
+        // Write to a hidden temp file (ignored by `list_in`) and mark silent exits seen before
+        // publishing via atomic rename, so concurrent `take_unseen_in()` scans never read a
+        // partial summary or flash a notice for a WINDOW_ALONE/IDLE report.
+        val tmp = File(dir, ".tmp-$name.txt")
+        tmp.writeText(report.toString())
         // The list sorts by this: the exit's time, not the report's.
-        file.setLastModified(`when`)
+        tmp.setLastModified(`when`)
         // Nothing to tell the person about when the tabs played on, or nothing ran: listed,
         // without the notice (`turu_frontend::crash_reports`' seen list).
         if (kind != ExitKind.RUNNING) markSeen(dir, file.name)
+        if (!tmp.renameTo(file)) {
+            file.writeText(report.toString())
+            file.setLastModified(`when`)
+            tmp.delete()
+        }
         // Sentry reports crashes and ANRs itself (with more detail); the rest goes from here.
         if (reason != ApplicationExitInfo.REASON_CRASH && reason != ApplicationExitInfo.REASON_CRASH_NATIVE &&
             reason != ApplicationExitInfo.REASON_ANR
@@ -500,7 +510,7 @@ object CrashReports {
     /** Adds report `name` to the list of those a notice was shown for. */
     private fun markSeen(dir: File, name: String) {
         try {
-            File(dir, ".seen").appendText("\n$name")
+            File(dir, ".seen").appendText("\n$name\n")
         } catch (e: IOException) {
             Log.w(TAG, "Couldn't mark $name seen", e)
         }

@@ -213,7 +213,7 @@ unsafe extern "system" fn crash_filter(
     let record = format!(
         "fatal native crash: exception 0x{code:08X} in {module_path} at offset 0x{offset:X} \
         (thread {thread}, {}, Vulkan starting: {vulkan_starting}, DirectX 12 starting: \
-        {dx12_starting})",
+        {dx12_starting}, DirectX 12 active: {dx12_active})",
         crate::mugetsu::exit_phase()
     );
     // AQW build (Mugetsu 2.0.0): the record goes into the report in the crash folder right here,
@@ -439,7 +439,15 @@ impl CrashModule {
         let path = self.path.to_string_lossy().to_ascii_lowercase();
         let file = path.rsplit('\\').next().unwrap_or_default();
         path.contains(r"\driverstore\filerepository\")
-            || ["igvk64.dll", "nvoglv64.dll", "amdvlk64.dll"].contains(&file)
+            || [
+                "igvk64.dll",
+                "nvoglv64.dll",
+                "amdvlk64.dll",
+                "nvwgf2umx.dll",
+                "atidxx64.dll",
+            ]
+            .contains(&file)
+            || file.starts_with("igd12")
             || std::env::var("RUFFLE_TEST_DRIVER_FILE")
                 .is_ok_and(|test| test.eq_ignore_ascii_case(file))
     }

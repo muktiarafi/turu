@@ -9,14 +9,15 @@
 //! * every minute, the geometry of shapes not drawn for 5 minutes is freed (other maps, the gear
 //!   of players who left; AQW keeps every SWF it loaded, so it otherwise grows all session);
 //! * when Turu itself grows past its budget ([`process_memory::over_budget`]: RSS over the larger
-//!   of 1 GB and 20% of the phone's memory, or 30 000 mappings), it trims too, at most every 2
-//!   minutes: a Pixel 8 aborted at 1.9 GB with 3 GB of the phone free, so the phone's free memory
-//!   alone never said so;
+//!   of 1 GB and 20% of the phone's memory, or 30 000 mappings), it trims urgently (shapes not
+//!   drawn for 30 s) at most every 30 seconds: a Pixel 8 aborted at 1.9 GB with 3 GB of the phone
+//!   free, so the phone's free memory alone never said so;
 //! * every 10 s, finished GPU work is let go ([`release_finished_gpu_work`]), so its command
 //!   buffers are freed though the game submits nothing new (wgpu only looks after a submit);
-//! * when the phone runs low on memory ([`MemAvailable`](read_meminfo) under 15%), when Android
-//!   says so (`TuruService.onTrimMemory`), and when the window goes away (nothing is drawn then),
-//!   the idle textures and the shapes not drawn for 2 minutes are freed too ([`trim`]).
+//! * when the phone runs low on memory ([`MemAvailable`](read_meminfo) under 15%) or Android asks
+//!   at a critical trim level, idle textures and shapes not drawn for 30 s are freed; when the
+//!   window goes away or Android sends a non-critical trim, shapes not drawn for 2 minutes are
+//!   freed ([`trim`]).
 //!
 //! It also logs the process's own memory every minute ([`log_memory`]), with its share of a CPU
 //! core since the reading before and the busiest threads' shares (ColorOS closed Turu "for using
@@ -237,12 +238,20 @@ pub fn tick(player: &mut Player) {
                 .last_trim
                 .is_none_or(|t| now.duration_since(t) >= TRIM_EVERY)
         {
-            watch.last_trim = Some(now);
+            record_urgent_trim(watch, now);
             trim_with(player, TrimUrgency::Urgent, "the phone is low on memory");
         }
         check_own_budget(watch, player, total, now);
         check_memory_limit(watch, player, now);
     });
+}
+
+/// Records that an urgent trim just ran at `now` so low-memory, own-budget, and memory-limit
+/// checks don't fire multiple back-to-back GPU-stalling trims in the same tick.
+fn record_urgent_trim(watch: &mut Watch, now: Instant) {
+    watch.last_trim = Some(now);
+    watch.last_own_trim = Some(now);
+    watch.last_limit_trim = Some(now);
 }
 
 /// Mugetsu 2.0.0's memory limit (Options > Application > Memory Limit, `crate::memory_limit_mb`):
@@ -264,7 +273,7 @@ fn check_memory_limit(watch: &mut Watch, player: &mut Player, now: Instant) {
     if rss_mb <= limit_mb {
         return;
     }
-    watch.last_limit_trim = Some(now);
+    record_urgent_trim(watch, now);
     trim_with(
         player,
         TrimUrgency::Urgent,
@@ -295,7 +304,7 @@ fn check_own_budget(watch: &mut Watch, player: &mut Player, phone_memory: u64, n
             .last_own_trim
             .is_none_or(|t| now.duration_since(t) >= OWN_TRIM_EVERY)
     {
-        watch.last_own_trim = Some(now);
+        record_urgent_trim(watch, now);
         trim_with(player, TrimUrgency::Urgent, &why);
     }
 }

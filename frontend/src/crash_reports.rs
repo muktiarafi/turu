@@ -5,6 +5,7 @@
 //! native crash's (`crash_uploads::write_native_report`). Each is a text file whose first line says what
 //! happened. Diagnostics > Logs lists them, and the first frame after a new one shows a notice.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -44,9 +45,13 @@ pub fn list_in(dir: &Path) -> Vec<Report> {
                 .metadata()
                 .and_then(|m| m.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            let summary = std::fs::read_to_string(&path)
+            let summary = std::fs::File::open(&path)
                 .ok()
-                .and_then(|text| text.lines().next().map(str::to_owned))
+                .and_then(|file| {
+                    let mut line = String::new();
+                    BufReader::new(file).read_line(&mut line).ok()?;
+                    Some(line.trim_end_matches(['\r', '\n']).to_owned())
+                })
                 .unwrap_or_default();
             Some(Report {
                 path,
@@ -74,17 +79,30 @@ pub fn take_unseen_in(dir: &Path) -> Vec<Report> {
     }
     let reports: Vec<Report> = reports.into_iter().take(KEEP).collect();
     let seen_file = dir.join(SEEN_FILE);
-    let seen = std::fs::read_to_string(&seen_file).unwrap_or_default();
-    let seen: Vec<&str> = seen.lines().collect();
+    let seen_text = std::fs::read_to_string(&seen_file).unwrap_or_default();
+    let seen: Vec<&str> = seen_text.lines().collect();
     let unseen: Vec<Report> = reports
         .iter()
         .filter(|r| !seen.contains(&r.name.as_str()))
         .cloned()
         .collect();
     if !unseen.is_empty() {
-        let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
-        if let Err(e) = std::fs::write(&seen_file, names.join("\n")) {
-            tracing::warn!("Couldn't write {}: {e}", seen_file.display());
+        // Append only newly-seen names instead of rewriting `.seen`, so concurrent `markSeen()`
+        // appends from Android's background `CrashReports` thread are never clobbered. Always
+        // bracket with leading and trailing newlines so concurrent `O_APPEND` writes never glue
+        // two filenames onto one line (blank lines are ignored on read).
+        let mut append = String::from("\n");
+        for report in &unseen {
+            append.push_str(&report.name);
+            append.push('\n');
+        }
+        let result = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&seen_file)
+            .and_then(|mut file| file.write_all(append.as_bytes()));
+        if let Err(e) = result {
+            tracing::warn!("Couldn't append {}: {e}", seen_file.display());
         }
     }
     unseen

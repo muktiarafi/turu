@@ -55,6 +55,14 @@ struct CrashNotice {
     unseen: Vec<Report>,
     started: Option<Instant>,
     last_check: Option<Instant>,
+    /// Set once the user dismisses the notice, or when no further startup re-scans are needed.
+    answered: bool,
+}
+
+enum ScanKind {
+    None,
+    Initial,
+    Rescan,
 }
 
 impl CrashNotice {
@@ -63,39 +71,61 @@ impl CrashNotice {
             unseen: Vec::new(),
             started: None,
             last_check: None,
+            answered: false,
         }
     }
 
-    fn refresh(&mut self, dir: &Path, now: Instant) -> Vec<Report> {
+    fn plan_scan(&mut self, now: Instant) -> ScanKind {
         match self.started {
             None => {
                 self.started = Some(now);
                 self.last_check = Some(now);
-                self.unseen = crash_reports::take_unseen_in(dir);
-                // What a Delete kept aside for Undo last run.
-                super::crashes::purge_in(dir);
+                ScanKind::Initial
             }
             Some(started)
-                if self.unseen.is_empty()
+                if !self.answered
+                    && self.unseen.is_empty()
                     && now.saturating_duration_since(started) < CRASH_SCAN_WINDOW
                     && self
                         .last_check
                         .is_none_or(|last| now.saturating_duration_since(last) >= CRASH_SCAN_EVERY) =>
             {
                 self.last_check = Some(now);
-                let more = crash_reports::take_unseen_in(dir);
-                if !more.is_empty() {
-                    self.unseen = more;
-                }
+                ScanKind::Rescan
             }
-            Some(_) => {}
+            Some(_) => ScanKind::None,
+        }
+    }
+
+    fn record_scan(&mut self, more: Vec<Report>) -> Vec<Report> {
+        if !self.answered && self.unseen.is_empty() && !more.is_empty() {
+            self.unseen = more;
         }
         self.unseen.clone()
     }
 
     fn answer(&mut self) -> Option<Report> {
+        self.answered = true;
         std::mem::take(&mut self.unseen).into_iter().next()
     }
+}
+
+/// Refreshes `notice` against `dir` without holding the mutex during disk I/O.
+fn refresh_crash_notice(notice: &Mutex<CrashNotice>, dir: &Path, now: Instant) -> Vec<Report> {
+    let scan = {
+        let mut guard = lock(notice);
+        let scan = guard.plan_scan(now);
+        if matches!(scan, ScanKind::None) {
+            return guard.unseen.clone();
+        }
+        scan
+    };
+    let more = crash_reports::take_unseen_in(dir);
+    if matches!(scan, ScanKind::Initial) {
+        // What a Delete kept aside for Undo last run.
+        super::crashes::purge_in(dir);
+    }
+    lock(notice).record_scan(more)
 }
 
 static CRASH_NOTICE: Mutex<CrashNotice> = Mutex::new(CrashNotice::new());
@@ -107,7 +137,7 @@ pub fn unseen_crashes() -> Vec<Report> {
         return Vec::new();
     }
     let dir = crash_reports::dir();
-    lock(&CRASH_NOTICE).refresh(&dir, Instant::now())
+    refresh_crash_notice(&CRASH_NOTICE, &dir, Instant::now())
 }
 
 /// The notice was answered: the reports are no longer unseen. Returns the newest, which Show
@@ -572,27 +602,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp crash dir");
 
-        let mut notice = CrashNotice::new();
+        let notice = Mutex::new(CrashNotice::new());
         let t0 = Instant::now();
         // Initial scan before async CrashReports.collect() finishes sees nothing.
-        assert!(notice.refresh(&dir, t0).is_empty());
+        assert!(refresh_crash_notice(&notice, &dir, t0).is_empty());
 
         // Async collector writes a report shortly after.
         std::fs::write(dir.join("exit-2026-12-17.txt"), "Turu closed\n").expect("write report");
         // Within CRASH_SCAN_EVERY, re-scan is throttled.
-        assert!(notice.refresh(&dir, t0 + Duration::from_secs(1)).is_empty());
+        assert!(refresh_crash_notice(&notice, &dir, t0 + Duration::from_secs(1)).is_empty());
         // After CRASH_SCAN_EVERY, the report is picked up.
-        let found = notice.refresh(&dir, t0 + CRASH_SCAN_EVERY);
+        let found = refresh_crash_notice(&notice, &dir, t0 + CRASH_SCAN_EVERY);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "exit-2026-12-17.txt");
 
-        // Answering clears the notice and does not re-show the already-seen report.
-        assert!(notice.answer().is_some());
-        assert!(notice.refresh(&dir, t0 + CRASH_SCAN_EVERY * 2).is_empty());
+        // Answering clears the notice and stops further re-scans for this run.
+        assert!(lock(&notice).answer().is_some());
+        std::fs::write(dir.join("exit-2026-12-17-after-answer.txt"), "Second\n").expect("write second report");
+        assert!(refresh_crash_notice(&notice, &dir, t0 + CRASH_SCAN_EVERY * 2).is_empty());
 
-        // After CRASH_SCAN_WINDOW expires, newly written files are not scanned until next run.
-        std::fs::write(dir.join("exit-2026-12-17-late.txt"), "Late\n").expect("write late report");
-        assert!(notice.refresh(&dir, t0 + CRASH_SCAN_WINDOW).is_empty());
+        // A fresh notice with no unseen reports (answered == false) stops scanning after
+        // CRASH_SCAN_WINDOW expires.
+        let empty_dir = std::env::temp_dir().join(format!("turu-crash-notice-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty_dir);
+        std::fs::create_dir_all(&empty_dir).expect("create temp expired dir");
+        let expired = Mutex::new(CrashNotice::new());
+        assert!(refresh_crash_notice(&expired, &empty_dir, t0).is_empty());
+        std::fs::write(empty_dir.join("exit-2026-12-17-late.txt"), "Late\n").expect("write late report");
+        assert!(refresh_crash_notice(&expired, &empty_dir, t0 + CRASH_SCAN_WINDOW).is_empty());
+        let _ = std::fs::remove_dir_all(&empty_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

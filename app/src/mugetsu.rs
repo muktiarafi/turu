@@ -230,6 +230,10 @@ const DX12_CRASH_MARKER: &str = "mugetsu-dx12-crashed.txt";
 const DX12_RUNTIME_CRASH_MARKER: &str = "mugetsu-dx12-runtime-crash.txt";
 #[cfg(any(windows, test))]
 const DX12_RUNTIME_CRASH_WINDOW_SECS: u64 = 24 * 60 * 60;
+/// Minimum separation between two runtime crashes so a simultaneous multi-tab GPU TDR/reset
+/// counts as one event instead of immediately promoting to Vulkan.
+#[cfg(any(windows, test))]
+const DX12_RUNTIME_CRASH_MIN_GAP_SECS: u64 = 5;
 
 /// Remembers that DirectX 12 crashed in `module` (full path of the crashed file) while
 /// starting. Only Windows has the crash handler that calls this.
@@ -264,29 +268,47 @@ pub fn record_dx12_runtime_crash(module: &Path) -> bool {
 
 #[cfg(any(windows, test))]
 fn record_dx12_runtime_crash_in(dir: &Path, module: &Path, now_secs: u64) -> bool {
+    if now_secs == 0 {
+        return false;
+    }
     let Some(modified) = modified_secs(module) else {
         return false;
     };
     let marker = dir.join(DX12_RUNTIME_CRASH_MARKER);
-    let same_recent = std::fs::read_to_string(&marker).ok().is_some_and(|text| {
+    let prev = std::fs::read_to_string(&marker).ok().and_then(|text| {
         let mut lines = text.lines();
-        let prev_module = lines.next().map(PathBuf::from);
-        let prev_modified = lines.next().and_then(|s| s.parse::<u64>().ok());
-        let prev_at = lines.next().and_then(|s| s.parse::<u64>().ok());
-        prev_module.as_deref() == Some(module)
-            && prev_modified == Some(modified)
-            && prev_at
-                .is_some_and(|at| now_secs.saturating_sub(at) <= DX12_RUNTIME_CRASH_WINDOW_SECS)
+        let prev_module = PathBuf::from(lines.next()?);
+        let prev_modified = lines.next()?.parse::<u64>().ok()?;
+        let prev_at = lines.next()?.parse::<u64>().ok()?;
+        Some((prev_module, prev_modified, prev_at))
     });
-    if same_recent {
-        let _ = std::fs::remove_file(&marker);
-        return true;
+    if let Some((prev_module, prev_modified, prev_at)) = prev
+        && prev_module == module
+        && prev_modified == modified
+        && now_secs >= prev_at
+    {
+        let elapsed = now_secs - prev_at;
+        if elapsed < DX12_RUNTIME_CRASH_MIN_GAP_SECS {
+            // Simultaneous crash across shell/tabs from the same GPU reset: keep the first
+            // record without promoting yet.
+            return false;
+        }
+        if elapsed <= DX12_RUNTIME_CRASH_WINDOW_SECS {
+            let _ = std::fs::remove_file(&marker);
+            return true;
+        }
     }
     let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(
-        &marker,
-        format!("{}\n{modified}\n{now_secs}\n", module.display()),
-    );
+    let contents = format!("{}\n{modified}\n{now_secs}\n", module.display());
+    let tmp = dir.join(format!(
+        "{DX12_RUNTIME_CRASH_MARKER}.{}.tmp",
+        std::process::id()
+    ));
+    if std::fs::write(&tmp, &contents).is_ok() && std::fs::rename(&tmp, &marker).is_ok() {
+        return false;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::write(&marker, contents);
     false
 }
 
@@ -1448,10 +1470,16 @@ mod tests {
         std::fs::write(&driver_b, b"driver-b").expect("write driver b");
 
         let t0 = 1_700_000_000;
+        // Zero timestamp (failed clock read) is ignored.
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, 0));
         // First runtime crash is recorded, not yet promoted.
         assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0));
         assert!(dir.join(DX12_RUNTIME_CRASH_MARKER).is_file());
-        // Second crash in the same driver within 24 hours promotes and clears the pending file.
+        // Simultaneous multi-tab crash within DX12_RUNTIME_CRASH_MIN_GAP_SECS does not promote.
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0 + 2));
+        // Backwards clock jump does not promote (resets marker to t0 - 10).
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0 - 10));
+        // A second crash in the same driver within 24 hours promotes and clears the pending file.
         assert!(record_dx12_runtime_crash_in(&dir, &driver_a, t0 + 3600));
         assert!(!dir.join(DX12_RUNTIME_CRASH_MARKER).exists());
 
@@ -1474,6 +1502,15 @@ mod tests {
             &driver_b,
             t0 + 4000 + DX12_RUNTIME_CRASH_WINDOW_SECS + 20
         ));
+        // A driver update (changed mtime for the same path) resets instead of promoting.
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0 + 100_000));
+        let marker_path = dir.join(DX12_RUNTIME_CRASH_MARKER);
+        std::fs::write(
+            &marker_path,
+            format!("{}\n1\n{}\n", driver_a.display(), t0 + 100_000),
+        )
+        .expect("rewrite marker with stale mtime");
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0 + 100_060));
         // Missing driver file cannot be tracked.
         assert!(!record_dx12_runtime_crash_in(
             &dir,
