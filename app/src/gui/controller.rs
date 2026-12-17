@@ -110,6 +110,7 @@ impl GuiController {
             })?;
         let adapter_info = adapter.get_info();
         crate::crash_uploads::set_gpu_info(&adapter_info);
+        crate::mugetsu::set_active_graphics(adapter_info.backend);
         crate::mugetsu::set_adapter_ids(adapter_info.vendor, adapter_info.device);
         #[cfg(not(windows))]
         crate::mugetsu::set_video_memory_adapter(adapter.clone());
@@ -121,9 +122,9 @@ impl GuiController {
         if !off.is_empty() {
             tracing::info!("Drawing speed-ups switched off: {off:?}");
         }
-        ruffle_render_wgpu::set_transient_textures_enabled(
-            !crate::mugetsu::exe_flag("no-transient-memory"),
-        );
+        ruffle_render_wgpu::set_transient_textures_enabled(!crate::mugetsu::exe_flag(
+            "no-transient-memory",
+        ));
         tracing::info!(
             "Using graphics API {} on {} (type: {:?})",
             adapter_info.backend.to_str(),
@@ -302,7 +303,10 @@ impl GuiController {
         let (mode, got) = if vsync {
             (wgpu::PresentMode::Fifo, "in step with the monitor (v-sync)")
         } else {
-            let has = self.surface.get_capabilities(&self.descriptors.adapter).present_modes;
+            let has = self
+                .surface
+                .get_capabilities(&self.descriptors.adapter)
+                .present_modes;
             let got = if has.contains(&wgpu::PresentMode::Immediate) {
                 "at once (immediate)"
             } else if has.contains(&wgpu::PresentMode::Mailbox) {
@@ -465,10 +469,7 @@ impl GuiController {
 
     /// Draws the window: the active tab's movie, or with `tiles` (Grid View: each tab's picture
     /// and its tile, below the top bar) every tab's; then the UI.
-    pub fn render(
-        &mut self,
-        mut player: Option<MutexGuard<Player>>,
-    ) {
+    pub fn render(&mut self, mut player: Option<MutexGuard<Player>>) {
         use crate::thread_perf::{Phase, add}; // Turu: `TURU_PERF_LOG`.
         // Turu: the GPU dropped the device (a driver reset: TURU-DESKTOP-5, two clients at once).
         // It can't come back, and the game's shapes and bitmaps lived on it, so the window stops
@@ -814,7 +815,9 @@ pub(crate) fn select_wgpu_backend(
         wgpu::Backends::METAL,
         wgpu::Backends::GL,
     ];
-    let rest = native.iter().fold(remaining, |rest, backend| rest - *backend);
+    let rest = native
+        .iter()
+        .fold(remaining, |rest, backend| rest - *backend);
     let ordered = native
         .into_iter()
         .filter(|b| remaining.contains(*b))

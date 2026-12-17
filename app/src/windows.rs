@@ -202,6 +202,7 @@ unsafe extern "system" fn crash_filter(
     );
     let vulkan_starting = crate::mugetsu::vulkan_starting();
     let dx12_starting = crate::mugetsu::dx12_starting();
+    let dx12_active = crate::mugetsu::dx12_active();
     let module_path = module.as_ref().map_or_else(
         || "an unknown module".to_string(),
         |m| m.path.display().to_string(),
@@ -250,12 +251,18 @@ unsafe extern "system" fn crash_filter(
         if let Some(module) = module.as_ref() {
             if vulkan_starting && module.is_graphics_driver() {
                 crate::mugetsu::save_vulkan_crash(&module.path);
-            } else if dx12_starting
-                && !crate::mugetsu::exiting()
+            } else if !crate::mugetsu::exiting()
                 && crate::mugetsu::vulkan_crashed_before().is_none()
                 && (module.is_graphics_driver() || module.is_direct3d())
             {
-                crate::mugetsu::save_dx12_crash(&module.path);
+                if dx12_starting {
+                    crate::mugetsu::save_dx12_crash(&module.path);
+                } else if dx12_active {
+                    // Turu: TURU-DESKTOP-9 — Intel's Kaby Lake DX12 driver (`igd12um64kbl.dll`)
+                    // crashes mid-session after the startup window. Switch to Vulkan on the second
+                    // runtime crash in the same driver file within 24 hours.
+                    crate::mugetsu::record_dx12_runtime_crash(&module.path);
+                }
             }
         }
     } else if code == EXCEPTION_ILLEGAL_INSTRUCTION && in_mugetsu {
@@ -299,6 +306,27 @@ unsafe extern "system" fn crash_filter(
         let restart = message_box(
             &format!(
                 "The graphics driver crashed while Turu was starting DirectX 12 (in {file_name}).\n\n\
+                Turu will use Vulkan on this PC instead, which runs about as well but needs \
+                more memory. Turu tries DirectX 12 again by itself after you update your \
+                graphics driver or Windows.\n\n\
+                Click OK to start Turu again."
+            ),
+            true,
+        );
+        if restart {
+            start_again();
+        }
+    } else if dx12_active
+        && !crate::mugetsu::exiting()
+        && crate::mugetsu::vulkan_crashed_before().is_none()
+        && let Some(module) = module
+            .as_ref()
+            .filter(|module| module.is_graphics_driver() || module.is_direct3d())
+        && crate::mugetsu::record_dx12_runtime_crash(&module.path)
+    {
+        let restart = message_box(
+            &format!(
+                "The graphics driver crashed repeatedly while using DirectX 12 (in {file_name}).\n\n\
                 Turu will use Vulkan on this PC instead, which runs about as well but needs \
                 more memory. Turu tries DirectX 12 again by itself after you update your \
                 graphics driver or Windows.\n\n\
@@ -356,7 +384,12 @@ fn raw_stack() -> String {
     let mut frames = [std::ptr::null_mut::<std::ffi::c_void>(); 62];
     // SAFETY: the buffer and its length match; the hash is optional.
     let count = unsafe {
-        RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut())
+        RtlCaptureStackBackTrace(
+            0,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
     };
     let mut text = String::from("stack (module+offset):\n");
     for frame in &frames[..count as usize] {
@@ -522,8 +555,8 @@ mod graphics_menu {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CallWindowProcW, CheckMenuItem, GWLP_WNDPROC, GetSystemMenu, IDOK,
-        MB_ICONQUESTION, MB_OKCANCEL, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
-        MF_STRING, MF_UNCHECKED, MessageBoxW, SetWindowLongPtrW, WM_SYSCOMMAND, WNDPROC,
+        MB_ICONQUESTION, MB_OKCANCEL, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        MF_UNCHECKED, MessageBoxW, SetWindowLongPtrW, WM_SYSCOMMAND, WNDPROC,
     };
 
     // System-menu command ids must keep their low 4 bits clear and stay below 0xF000.
@@ -544,9 +577,21 @@ mod graphics_menu {
         }
         let current = mugetsu::saved_graphics();
         let items = [
-            (AUTOMATIC, "Graphics: Automatic (recommended)", current.is_none()),
-            (VULKAN, "Graphics: Vulkan", current == Some(Graphics::Vulkan)),
-            (DX12, "Graphics: DirectX 12", current == Some(Graphics::Dx12)),
+            (
+                AUTOMATIC,
+                "Graphics: Automatic (recommended)",
+                current.is_none(),
+            ),
+            (
+                VULKAN,
+                "Graphics: Vulkan",
+                current == Some(Graphics::Vulkan),
+            ),
+            (
+                DX12,
+                "Graphics: DirectX 12",
+                current == Some(Graphics::Dx12),
+            ),
         ];
         // SAFETY: `hwnd` is our live window, on its own thread; the strings outlive the calls.
         // The replaced window procedure is kept and called for everything else.
@@ -634,7 +679,12 @@ mod graphics_menu {
         let title = wide("Turu");
         // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
         let answer = unsafe {
-            MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_OKCANCEL | MB_ICONQUESTION)
+            MessageBoxW(
+                hwnd,
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OKCANCEL | MB_ICONQUESTION,
+            )
         };
         if answer != IDOK {
             return;

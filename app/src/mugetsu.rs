@@ -85,6 +85,10 @@ const VULKAN_STARTUP_WINDOW: Duration = Duration::from_secs(10);
 static VULKAN_STARTING: AtomicBool = AtomicBool::new(false);
 /// Mugetsu 2.0.0: the same while DirectX 12 is starting (see `save_dx12_crash`).
 static DX12_STARTING: AtomicBool = AtomicBool::new(false);
+/// Turu: whether this process is actively drawing with DirectX 12 (set once `open_gpu` picks an
+/// adapter), so repeated runtime crashes in a DX12 driver (`TURU-DESKTOP-9`: `igd12um64kbl.dll`)
+/// can also fall back to Vulkan.
+static DX12_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FIRST_PRESENT: OnceLock<Instant> = OnceLock::new();
 
 /// Called before the graphics API is started (again when another one is tried after it).
@@ -113,6 +117,17 @@ pub fn dx12_starting() -> bool {
     DX12_STARTING.load(Ordering::SeqCst)
 }
 
+/// Turu: remembers the graphics backend this process actually opened, so runtime driver crashes
+/// know whether DirectX 12 is active (`dx12_active`).
+pub fn set_active_graphics(backend: wgpu::Backend) {
+    DX12_ACTIVE.store(backend == wgpu::Backend::Dx12, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+pub fn dx12_active() -> bool {
+    DX12_ACTIVE.load(Ordering::SeqCst)
+}
+
 /// Mugetsu 2.0.0: opens the GPU with `open`, given the backends to try. DirectX 12 is the
 /// default on Windows; where it is there but cannot be started (an old graphics chip or
 /// driver), Vulkan is tried before giving up. `open` calls `graphics_startup_begin` again with
@@ -128,13 +143,12 @@ pub fn open_gpu<T>(
         wanted.contains(wgpu::Backends::VULKAN),
         wanted.contains(wgpu::Backends::DX12),
     );
-    let first = if wanted == wgpu::Backends::DX12
-        && std::env::var_os("RUFFLE_TEST_DX12_FAILS").is_some()
-    {
-        Err(anyhow::anyhow!("RUFFLE_TEST_DX12_FAILS is set"))
-    } else {
-        open(wanted)
-    };
+    let first =
+        if wanted == wgpu::Backends::DX12 && std::env::var_os("RUFFLE_TEST_DX12_FAILS").is_some() {
+            Err(anyhow::anyhow!("RUFFLE_TEST_DX12_FAILS is set"))
+        } else {
+            open(wanted)
+        };
     match first {
         Err(error) if wanted == wgpu::Backends::DX12 => {
             tracing::warn!("DirectX 12 could not be started ({error}); trying Vulkan");
@@ -164,7 +178,12 @@ pub fn note_dx12_fallback(wanted: wgpu::Backends, backend: wgpu::Backend) -> boo
 /// When the driver file was last changed (installed), as seconds since 1970.
 fn modified_secs(file: &Path) -> Option<u64> {
     let modified = std::fs::metadata(file).ok()?.modified().ok()?;
-    Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+    Some(
+        modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
 }
 
 /// Remembers that the Vulkan driver crashed in `module` (full path of the crashed file).
@@ -204,6 +223,13 @@ fn write_crash_marker(marker: &str, module: &Path) {
 // changes (a driver or Windows update).
 
 const DX12_CRASH_MARKER: &str = "mugetsu-dx12-crashed.txt";
+/// Turu: records a runtime DirectX 12 driver crash (after `VULKAN_STARTUP_WINDOW`) so a second
+/// crash in the same driver file within [`DX12_RUNTIME_CRASH_WINDOW_SECS`] promotes it to
+/// `DX12_CRASH_MARKER` and switches Automatic graphics to Vulkan (TURU-DESKTOP-9).
+#[cfg(any(windows, test))]
+const DX12_RUNTIME_CRASH_MARKER: &str = "mugetsu-dx12-runtime-crash.txt";
+#[cfg(any(windows, test))]
+const DX12_RUNTIME_CRASH_WINDOW_SECS: u64 = 24 * 60 * 60;
 
 /// Remembers that DirectX 12 crashed in `module` (full path of the crashed file) while
 /// starting. Only Windows has the crash handler that calls this.
@@ -214,6 +240,54 @@ pub fn save_dx12_crash(module: &Path) {
         save_graphics(None);
     }
     write_crash_marker(DX12_CRASH_MARKER, module);
+}
+
+/// Turu: records a runtime crash in a DirectX 12 driver `module` (after the startup window).
+/// Returns `true` on the second crash in the same driver file (matching path and mtime) within
+/// 24 hours, promoting it to `DX12_CRASH_MARKER` so Turu switches to Vulkan until the driver
+/// updates.
+#[cfg(windows)]
+pub fn record_dx12_runtime_crash(module: &Path) -> bool {
+    let Some(dir) = config_dir() else {
+        return false;
+    };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if record_dx12_runtime_crash_in(&dir, module, now_secs) {
+        save_dx12_crash(module);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(any(windows, test))]
+fn record_dx12_runtime_crash_in(dir: &Path, module: &Path, now_secs: u64) -> bool {
+    let Some(modified) = modified_secs(module) else {
+        return false;
+    };
+    let marker = dir.join(DX12_RUNTIME_CRASH_MARKER);
+    let same_recent = std::fs::read_to_string(&marker).ok().is_some_and(|text| {
+        let mut lines = text.lines();
+        let prev_module = lines.next().map(PathBuf::from);
+        let prev_modified = lines.next().and_then(|s| s.parse::<u64>().ok());
+        let prev_at = lines.next().and_then(|s| s.parse::<u64>().ok());
+        prev_module.as_deref() == Some(module)
+            && prev_modified == Some(modified)
+            && prev_at
+                .is_some_and(|at| now_secs.saturating_sub(at) <= DX12_RUNTIME_CRASH_WINDOW_SECS)
+    });
+    if same_recent {
+        let _ = std::fs::remove_file(&marker);
+        return true;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(
+        &marker,
+        format!("{}\n{modified}\n{now_secs}\n", module.display()),
+    );
+    false
 }
 
 /// The file DirectX 12 crashed in on this PC while starting, if that still applies (see
@@ -302,7 +376,10 @@ impl Graphics {
 
     /// The choice `arg` names (`Graphics::arg`).
     pub fn from_arg(arg: &str) -> Option<Graphics> {
-        Graphics::ALL.iter().copied().find(|graphics| graphics.arg() == arg)
+        Graphics::ALL
+            .iter()
+            .copied()
+            .find(|graphics| graphics.arg() == arg)
     }
 
     pub fn arg(self) -> &'static str {
@@ -453,9 +530,11 @@ static MEMORY_LIMIT_MB: AtomicU32 = AtomicU32::new(0);
 
 /// Reads the saved limit. (`RUFFLE_TEST_MEMORY_LIMIT_MB=<n>`, testing: instead of it.)
 pub fn load_memory_limit() {
-    let saved = std::env::var("RUFFLE_TEST_MEMORY_LIMIT_MB").ok().or_else(|| {
-        config_dir().and_then(|dir| std::fs::read_to_string(dir.join(MEMORY_LIMIT_FILE)).ok())
-    });
+    let saved = std::env::var("RUFFLE_TEST_MEMORY_LIMIT_MB")
+        .ok()
+        .or_else(|| {
+            config_dir().and_then(|dir| std::fs::read_to_string(dir.join(MEMORY_LIMIT_FILE)).ok())
+        });
     let mb = saved
         .and_then(|text| text.trim().parse::<u32>().ok())
         .unwrap_or(0);
@@ -626,7 +705,9 @@ pub fn load_performance() {
     let saved = std::env::var("RUFFLE_TEST_PERFORMANCE").ok().or_else(|| {
         config_dir().and_then(|dir| std::fs::read_to_string(dir.join(PERFORMANCE_FILE)).ok())
     });
-    let level = saved.as_deref().map_or(Performance::Off, Performance::from_saved);
+    let level = saved
+        .as_deref()
+        .map_or(Performance::Off, Performance::from_saved);
     PERFORMANCE.store(level as u8, Ordering::Relaxed);
 }
 
@@ -753,7 +834,10 @@ impl FpsLimit {
 pub fn load_pacing() {
     let dir = config_dir();
     let test = std::env::var_os("RUFFLE_TEST_UNCAPPED").is_some();
-    let on = test || dir.as_ref().is_some_and(|dir| dir.join(UNCAPPED_FILE).exists());
+    let on = test
+        || dir
+            .as_ref()
+            .is_some_and(|dir| dir.join(UNCAPPED_FILE).exists());
     UNCAPPED.store(on, Ordering::Relaxed);
     let limit = std::env::var("RUFFLE_TEST_FPS_LIMIT")
         .ok()
@@ -835,7 +919,10 @@ pub fn open_log_folder() {
 /// Opens a folder in the file manager.
 pub fn open_folder(folder: &std::path::Path) {
     #[cfg(windows)]
-    let result = std::process::Command::new("explorer").arg(folder).spawn().map(|_| ());
+    let result = std::process::Command::new("explorer")
+        .arg(folder)
+        .spawn()
+        .map(|_| ());
     #[cfg(not(windows))]
     let result = webbrowser::open(&folder.to_string_lossy());
     if let Err(e) = result {
@@ -903,7 +990,8 @@ fn preferred_adapter(low_power: bool) -> Option<(u32, String)> {
     unsafe {
         let factory: IDXGIFactory6 = CreateDXGIFactory1().ok()?;
         for index in 0.. {
-            let adapter: IDXGIAdapter1 = factory.EnumAdapterByGpuPreference(index, preference).ok()?;
+            let adapter: IDXGIAdapter1 =
+                factory.EnumAdapterByGpuPreference(index, preference).ok()?;
             let desc = adapter.GetDesc1().ok()?;
             if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
                 continue;
@@ -1200,7 +1288,11 @@ pub fn note_graphics_chip(chosen: &wgpu::AdapterInfo) {
 /// Mugetsu asks for the fast graphics card, but on laptops the graphics driver's or Windows'
 /// per-program setting can still put it on the built-in graphics, which is many times slower.
 /// If that happened and the PC has a dedicated card, says so (once) and how to switch.
-pub fn check_gpu_choice(window: Arc<Window>, chosen: &wgpu::AdapterInfo, power: wgpu::PowerPreference) {
+pub fn check_gpu_choice(
+    window: Arc<Window>,
+    chosen: &wgpu::AdapterInfo,
+    power: wgpu::PowerPreference,
+) {
     note_graphics_chip(chosen);
     // The tip below is about Windows' per-program graphics setting, which macOS doesn't have.
     if cfg!(target_os = "macos") {
@@ -1229,10 +1321,11 @@ pub fn check_gpu_choice(window: Arc<Window>, chosen: &wgpu::AdapterInfo, power: 
                 backends,
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
-            let Some(dedicated) = futures::executor::block_on(instance.enumerate_adapters(backends))
-                .into_iter()
-                .map(|adapter| adapter.get_info())
-                .find(|info| info.device_type == wgpu::DeviceType::DiscreteGpu)
+            let Some(dedicated) =
+                futures::executor::block_on(instance.enumerate_adapters(backends))
+                    .into_iter()
+                    .map(|adapter| adapter.get_info())
+                    .find(|info| info.device_type == wgpu::DeviceType::DiscreteGpu)
             else {
                 return;
             };
@@ -1270,8 +1363,13 @@ pub fn check_gpu_choice(window: Arc<Window>, chosen: &wgpu::AdapterInfo, power: 
 
 #[cfg(test)]
 mod tests {
-    use super::{AutomaticGraphics, FpsLimit, Performance, automatic_graphics, open_gpu, render_thread_wanted};
+    use super::{
+        AutomaticGraphics, DX12_ACTIVE, DX12_RUNTIME_CRASH_MARKER, DX12_RUNTIME_CRASH_WINDOW_SECS,
+        FpsLimit, Performance, automatic_graphics, open_gpu, record_dx12_runtime_crash_in,
+        render_thread_wanted, set_active_graphics,
+    };
     use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn the_render_thread_needs_its_file_and_the_shape_uploads() {
@@ -1299,7 +1397,10 @@ mod tests {
         assert_eq!(opened.ok(), Some(wgpu::Backends::VULKAN));
         assert_eq!(tried, [wgpu::Backends::DX12, wgpu::Backends::VULKAN]);
         // Anything else wanted: its error comes back, with nothing else tried.
-        for wanted in [wgpu::Backends::VULKAN, wgpu::Backends::DX12 | wgpu::Backends::VULKAN] {
+        for wanted in [
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+        ] {
             let mut calls = 0;
             let opened = open_gpu(wanted, |_| -> anyhow::Result<()> {
                 calls += 1;
@@ -1324,12 +1425,71 @@ mod tests {
         assert!(matches!(chosen, AutomaticGraphics::Dx12Crashed(_)));
         // Intel: DirectX 12, said so in the log.
         let chosen = automatic_graphics(None, || None, intel);
-        assert_eq!(chosen, AutomaticGraphics::Intel("Intel(R) UHD Graphics 620".to_owned()));
+        assert_eq!(
+            chosen,
+            AutomaticGraphics::Intel("Intel(R) UHD Graphics 620".to_owned())
+        );
         assert_eq!(chosen.arg(), "dx12");
         // Otherwise the system's default: DirectX 12 on Windows, Vulkan on Linux.
         let chosen = automatic_graphics(None, || None, || None);
         assert_eq!(chosen, AutomaticGraphics::Default);
         assert_eq!(chosen.arg(), if cfg!(windows) { "dx12" } else { "vulkan" });
+    }
+
+    #[test]
+    fn dx12_runtime_crash_promotes_on_second_crash_within_window() {
+        let dir =
+            std::env::temp_dir().join(format!("turu-dx12-runtime-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let driver_a = dir.join("igd12um64kbl.dll");
+        let driver_b = dir.join("d3d12core.dll");
+        std::fs::write(&driver_a, b"driver-a").expect("write driver a");
+        std::fs::write(&driver_b, b"driver-b").expect("write driver b");
+
+        let t0 = 1_700_000_000;
+        // First runtime crash is recorded, not yet promoted.
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0));
+        assert!(dir.join(DX12_RUNTIME_CRASH_MARKER).is_file());
+        // Second crash in the same driver within 24 hours promotes and clears the pending file.
+        assert!(record_dx12_runtime_crash_in(&dir, &driver_a, t0 + 3600));
+        assert!(!dir.join(DX12_RUNTIME_CRASH_MARKER).exists());
+
+        // After a promotion (or fresh start), a crash after the 24-hour window does not promote.
+        assert!(!record_dx12_runtime_crash_in(&dir, &driver_a, t0 + 4000));
+        assert!(!record_dx12_runtime_crash_in(
+            &dir,
+            &driver_a,
+            t0 + 4000 + DX12_RUNTIME_CRASH_WINDOW_SECS + 1
+        ));
+        // A crash in a different driver replaces the pending record instead of promoting.
+        assert!(!record_dx12_runtime_crash_in(
+            &dir,
+            &driver_b,
+            t0 + 4000 + DX12_RUNTIME_CRASH_WINDOW_SECS + 10
+        ));
+        // A second crash in driver_b within the window promotes.
+        assert!(record_dx12_runtime_crash_in(
+            &dir,
+            &driver_b,
+            t0 + 4000 + DX12_RUNTIME_CRASH_WINDOW_SECS + 20
+        ));
+        // Missing driver file cannot be tracked.
+        assert!(!record_dx12_runtime_crash_in(
+            &dir,
+            &dir.join("missing.dll"),
+            t0
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_active_graphics_tracks_dx12_backend() {
+        set_active_graphics(wgpu::Backend::Dx12);
+        assert!(DX12_ACTIVE.load(Ordering::SeqCst));
+        set_active_graphics(wgpu::Backend::Vulkan);
+        assert!(!DX12_ACTIVE.load(Ordering::SeqCst));
     }
 
     #[test]

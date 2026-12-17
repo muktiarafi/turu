@@ -850,6 +850,7 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
     };
     let info = adapter.get_info();
     crate::crash_uploads::set_gpu_info(&info);
+    crate::mugetsu::set_active_graphics(info.backend);
     crate::mugetsu::set_adapter_ids(info.vendor, info.device);
     #[cfg(not(windows))]
     crate::mugetsu::set_video_memory_adapter(adapter.clone());
