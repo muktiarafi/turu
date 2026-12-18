@@ -67,6 +67,11 @@ impl Travel {
         }
     }
 
+    /// Whether a location poll would run now.
+    pub fn poll_due(&self) -> bool {
+        self.model().poll_due()
+    }
+
     /// Reads where every client is, once a second, on another thread; new visits go to the
     /// history.
     pub fn poll(&mut self, peers: &[Peer]) {

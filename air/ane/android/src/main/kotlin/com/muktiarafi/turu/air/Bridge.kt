@@ -75,6 +75,10 @@ object Bridge {
     @JvmStatic
     external fun nativeSurface(surface: android.view.Surface?, density: Float)
 
+    /** Whether AIR's activity is visible (false once stopped: the UI thread parks). */
+    @JvmStatic
+    external fun nativeVisible(visible: Boolean)
+
     /** A finger on the UI: 0 down, 1 move, 2 up, 3 cancelled; pixels. */
     @JvmStatic
     external fun nativeTouch(phase: Int, x: Float, y: Float)
@@ -268,6 +272,7 @@ object Bridge {
      */
     fun attachOverlay(activity: Activity) {
         this.activity = activity
+        nativeVisible(true)
         if (!following) {
             following = true
             follow(activity)
@@ -295,8 +300,22 @@ object Bridge {
     private fun follow(first: Activity) {
         val air = first.javaClass
         first.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(a: Activity) {
+                if (a.javaClass == air && activity === a) nativeVisible(true)
+            }
+
             override fun onActivityResumed(a: Activity) {
-                if (a.javaClass == air && overlay?.context !== a) attachOverlay(a)
+                if (a.javaClass == air) {
+                    if (overlay?.context !== a) {
+                        attachOverlay(a)
+                    } else if (activity === a) {
+                        nativeVisible(true)
+                    }
+                }
+            }
+
+            override fun onActivityStopped(a: Activity) {
+                if (activity === a) nativeVisible(false)
             }
 
             override fun onActivityDestroyed(a: Activity) {
@@ -304,13 +323,14 @@ object Bridge {
                     overlay = null
                     airView = null
                 }
-                if (activity === a) activity = null
+                if (activity === a) {
+                    activity = null
+                    nativeVisible(false)
+                }
             }
 
             override fun onActivityCreated(a: Activity, savedInstanceState: Bundle?) {}
-            override fun onActivityStarted(a: Activity) {}
             override fun onActivityPaused(a: Activity) {}
-            override fun onActivityStopped(a: Activity) {}
             override fun onActivitySaveInstanceState(a: Activity, outState: Bundle) {}
         })
     }

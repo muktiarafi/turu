@@ -21,9 +21,9 @@ use ndk::native_window::NativeWindow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use turu_frontend::crash_reports::{SHARE_BYTES, shareable};
 use turu_egui::gui::turu::TuruUi;
 use turu_egui::gui::turu::native_field::{self, Change, Contents, Kind, NativeField};
+use turu_frontend::crash_reports::{SHARE_BYTES, shareable};
 use wgpu::rwh::{AndroidDisplayHandle, HasWindowHandle, RawDisplayHandle};
 
 /// The longest the UI goes undrawn: its logs and status change without input.
@@ -39,6 +39,8 @@ struct Shared {
     pixels_per_point: f32,
     events: Vec<egui::Event>,
     wake: bool,
+    /// Whether AIR's activity is visible (false once stopped: the drawing thread parks).
+    visible: bool,
     /// The soft keyboard's height, and the display cutout's left and right insets, in pixels.
     keyboard: f32,
     cutout: (f32, f32),
@@ -66,6 +68,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     pixels_per_point: 1.0,
     events: Vec::new(),
     wake: false,
+    visible: true,
     keyboard: 0.0,
     cutout: (0.0, 0.0),
     field: Vec::new(),
@@ -113,6 +116,20 @@ pub(crate) fn set_window(window: Option<NativeWindow>, pixels_per_point: f32) {
             .unwrap_or_else(|e| e.into_inner())
             .0;
     }
+}
+
+/// Whether AIR's activity is visible to the user (false once stopped: the drawing thread parks
+/// instead of running egui and wgpu in the background).
+pub(crate) fn set_visible(visible: bool) {
+    {
+        let mut shared = shared();
+        if shared.visible == visible {
+            return;
+        }
+        shared.visible = visible;
+        shared.wake = true;
+    }
+    WAKE.notify_one();
 }
 
 /// The window's insets changed: the soft keyboard's height and the display cutout's sides, in
@@ -267,10 +284,16 @@ fn run() {
     let mut panned: Option<(egui::LayerId, f32)> = None;
     let mut field = NativeField::default();
     loop {
-        // Wait for input, a new window, or the next frame.
-        let (events, ppp, window, keyboard, cutout, actions, field_place) = {
+        // Wait for input, a new window, or the next frame (park indefinitely when off-screen or
+        // without a surface so the UI thread never wakes in the background).
+        let has_target = gpu.is_some() && target.is_some();
+        let (events, ppp, window, visible, keyboard, cutout, actions, field_place) = {
             let mut shared = shared();
             while !shared.wake {
+                if !has_target || !shared.visible {
+                    shared = WAKE.wait(shared).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
                 let now = Instant::now();
                 if now >= next {
                     break;
@@ -289,6 +312,7 @@ fn run() {
                 std::mem::take(&mut shared.events),
                 shared.pixels_per_point,
                 window,
+                shared.visible,
                 shared.keyboard,
                 shared.cutout,
                 std::mem::take(&mut shared.field),
@@ -308,13 +332,19 @@ fn run() {
             // process kept by the service), whose game view has no margins yet: send them again.
             sent_insets = (u32::MAX, u32::MAX);
             if let Some(window) = window {
+                if DEVICE_LOST.swap(false, Ordering::SeqCst) {
+                    gpu = None;
+                }
                 target = make_target(&mut gpu, window);
             }
             let mut shared = shared();
             shared.applied = target_for;
             APPLIED.notify_all();
         }
-        if DEVICE_LOST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if !visible {
+            continue;
+        }
+        if DEVICE_LOST.swap(false, Ordering::SeqCst) {
             // A new device in the same window (its surface first, then the old device).
             let window = target.take().map(|old| {
                 let window = old._window.clone();
@@ -327,7 +357,6 @@ fn run() {
             }
         }
         let (Some(gpu), Some(target)) = (gpu.as_mut(), target.as_mut()) else {
-            next = Instant::now() + IDLE_FRAME;
             continue;
         };
 
@@ -552,7 +581,13 @@ fn make_gpu(target: &wgpu::SurfaceTargetUnsafe) -> Option<Gpu> {
             Ok((device, queue)) => {
                 device.set_device_lost_callback(|reason, message| {
                     tracing::warn!("The UI's GPU device was lost ({reason:?}): {message}");
-                    DEVICE_LOST.store(true, std::sync::atomic::Ordering::SeqCst);
+                    DEVICE_LOST.store(true, Ordering::SeqCst);
+                    let mut shared = shared();
+                    if shared.visible {
+                        shared.wake = true;
+                        drop(shared);
+                        WAKE.notify_one();
+                    }
                 });
                 let info = adapter.get_info();
                 tracing::info!(

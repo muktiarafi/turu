@@ -381,6 +381,17 @@ pub extern "C" fn Java_com_muktiarafi_turu_air_Bridge_nativeSurface<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `Bridge.nativeVisible(visible)`: whether AIR's activity is visible (false once stopped: the UI
+/// thread parks until it comes back).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_air_Bridge_nativeVisible<'local>(
+    _unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    visible: jni::sys::jboolean,
+) {
+    crate::overlay::set_visible(visible);
+}
+
 /// `Bridge.nativeTouch(phase, x, y)`: a finger on the overlay's UI (0 down, 1 move, 2 up, 3
 /// cancelled), in pixels.
 #[unsafe(no_mangle)]

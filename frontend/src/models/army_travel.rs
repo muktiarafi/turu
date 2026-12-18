@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
@@ -100,10 +101,19 @@ struct Inner {
     cleared: Option<Vec<Destination>>,
 }
 
+struct PollJob {
+    tabs: Vec<(String, Arc<Bot>)>,
+    found: Vec<(String, Location)>,
+    keys: Vec<String>,
+}
+
 pub struct Travel {
     file: PathBuf,
     inner: Arc<Mutex<Inner>>,
     polling: Arc<AtomicBool>,
+    /// Persistent `"Turu Army Travel"` worker, spawned lazily on the first poll that needs it.
+    /// Dropping `Travel` drops the sender, which exits the worker loop cleanly.
+    worker: Mutex<Option<SyncSender<PollJob>>>,
 }
 
 /// The process's travel. A test build never touches the real data folder's file.
@@ -123,7 +133,14 @@ impl Travel {
             file,
             inner: Arc::default(),
             polling: Arc::default(),
+            worker: Mutex::new(None),
         }
+    }
+
+    /// Whether a location poll would run now (not already in flight, and [`POLL_EVERY`] has
+    /// passed).
+    pub fn poll_due(&self) -> bool {
+        !self.polling.load(Ordering::Acquire) && lock(&self.inner).polled.is_none_or(|t| t.elapsed() >= POLL_EVERY)
     }
 
     /// The settings, read from the file the first time.
@@ -150,8 +167,8 @@ impl Travel {
         result
     }
 
-    /// Reads where every client is, once a second, on another thread; new visits go to the
-    /// history.
+    /// Reads where every client is, once a second, on a persistent background thread; new visits
+    /// go to the history.
     pub fn poll(&self, peers: &[Peer]) {
         {
             let mut inner = lock(&self.inner);
@@ -166,7 +183,11 @@ impl Travel {
         let mut found = Vec::new();
         for peer in peers {
             match &peer.bot {
-                Some(bot) => tabs.push((peer.key.clone(), bot.clone())),
+                Some(bot) => {
+                    if bot.flash.has_host() && bot.state.lock().in_game {
+                        tabs.push((peer.key.clone(), bot.clone()));
+                    }
+                }
                 None => {
                     let location = peer
                         .hub_id
@@ -181,22 +202,53 @@ impl Travel {
             }
         }
         let keys: Vec<String> = peers.iter().map(|p| p.key.clone()).collect();
+        if tabs.is_empty() && found.is_empty() {
+            record(&self.inner, &self.file, &keys, found);
+            self.polling.store(false, Ordering::Release);
+            return;
+        }
+        if !self.dispatch_poll(PollJob { tabs, found, keys }) {
+            self.polling.store(false, Ordering::Release);
+        }
+    }
+
+    fn dispatch_poll(&self, job: PollJob) -> bool {
+        let mut worker = lock(&self.worker);
+        if let Some(tx) = worker.as_ref() {
+            match tx.try_send(job) {
+                Ok(()) => return true,
+                Err(TrySendError::Full(_)) => return false,
+                Err(TrySendError::Disconnected(job)) => {
+                    *worker = None;
+                    return self.spawn_worker(&mut worker, job);
+                }
+            }
+        }
+        self.spawn_worker(&mut worker, job)
+    }
+
+    fn spawn_worker(&self, slot: &mut Option<SyncSender<PollJob>>, job: PollJob) -> bool {
+        let (tx, rx) = sync_channel::<PollJob>(1);
         let (inner, polling, file) = (self.inner.clone(), self.polling.clone(), self.file.clone());
         let spawned = std::thread::Builder::new()
             .name("Turu Army Travel".into())
             .spawn(move || {
-                // Flash calls: off the UI and control API threads.
-                for (key, bot) in tabs {
-                    if let Some(location) = Location::read(&bot) {
-                        found.push((key, location));
+                while let Ok(mut job) = rx.recv() {
+                    // Flash calls: off the UI and control API threads.
+                    for (key, bot) in job.tabs {
+                        if let Some(location) = Location::read(&bot) {
+                            job.found.push((key, location));
+                        }
                     }
+                    record(&inner, &file, &job.keys, job.found);
+                    polling.store(false, Ordering::Release);
                 }
-                record(&inner, &file, &keys, found);
-                polling.store(false, Ordering::Release);
             });
-        if spawned.is_err() {
-            self.polling.store(false, Ordering::Release);
+        if spawned.is_err() || tx.try_send(job).is_err() {
+            return false;
         }
+        *slot = Some(tx);
+        true
     }
 
     /// The current location of the client `key`, while fresh.
@@ -655,5 +707,89 @@ mod tests {
             .collect();
         assert_eq!(maps, ["battleon", "yulgar"]);
         assert!(travel.location("gone").is_none());
+    }
+
+    struct CountingHost {
+        calls: std::sync::atomic::AtomicUsize,
+        reply: Mutex<String>,
+    }
+
+    impl CountingHost {
+        fn new(reply: impl Into<String>) -> Self {
+            Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                reply: Mutex::new(reply.into()),
+            }
+        }
+    }
+
+    impl turu_bot::FlashHost for CountingHost {
+        fn call(&self, _name: &str, _args: Vec<turu_bot::FlashArg>) -> Result<String, turu_bot::HostError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(lock(&self.reply).clone())
+        }
+    }
+
+    #[test]
+    fn poll_due_skips_unlogged_and_records_consecutive_visits_via_worker() {
+        let (travel, file) = travel();
+        let bot_dir = file.parent().unwrap().join("bot");
+        let bot = Bot::with_paths(turu_bot::paths::Paths { root: bot_dir });
+        let host = Arc::new(CountingHost::new(
+            r#"{"connected":true,"loading":false,"screen":null,"map":"battleon","area":"battleon-1","cell":"Enter","pad":"Spawn"}"#,
+        ));
+        bot.flash.set_host(Some(host.clone()));
+        {
+            let mut state = bot.state.lock();
+            state.game_loaded = true;
+            state.in_game = false;
+            state.username = Some("Questwalker".into());
+        }
+        let peers = vec![Peer {
+            key: "tab:0".into(),
+            bot: Some(bot.clone()),
+            username: "Questwalker".into(),
+            hub_id: None,
+            player: Some("Questwalker".into()),
+        }];
+
+        // Unlogged tab: poll runs synchronously with 0 Flash calls and spawns no worker.
+        assert!(travel.poll_due());
+        travel.poll(&peers);
+        assert!(!travel.poll_due());
+        assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+        assert!(travel.location("tab:0").is_none());
+        assert!(lock(&travel.worker).is_none());
+
+        // Logged-in tab: worker is spawned lazily and records the first visit.
+        bot.state.lock().in_game = true;
+        lock(&travel.inner).polled = None;
+        assert!(travel.poll_due());
+        travel.poll(&peers);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while travel.polling.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "first poll did not finish in time");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(travel.location("tab:0").unwrap().map, "battleon");
+        assert!(lock(&travel.worker).is_some());
+
+        // Second poll reuses the persistent worker and records the new map.
+        *lock(&host.reply) =
+            r#"{"connected":true,"loading":false,"screen":null,"map":"yulgar","area":"yulgar-2","cell":"Enter","pad":"Spawn"}"#
+                .into();
+        lock(&travel.inner).polled = None;
+        assert!(travel.poll_due());
+        travel.poll(&peers);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while travel.polling.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "second poll did not finish in time");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(host.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(travel.location("tab:0").unwrap().map, "yulgar");
+        let maps: Vec<String> = JumpSettings::load(&file).history.into_iter().map(|d| d.map).collect();
+        assert_eq!(maps, ["yulgar", "battleon"]);
     }
 }

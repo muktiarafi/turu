@@ -104,14 +104,29 @@ impl ArmyWindow {
             if self.travel.is_open() {
                 crate::turu::army_control_drawn();
             }
-            let rows = Self::rows();
-            self.travel.poll(&travel_peers(&rows));
-            let targets = self.targets(&rows).len();
-            let current = self.current_key(&rows);
-            self.travel.show(ctx, current.as_deref(), targets);
-            for command in std::mem::take(&mut self.travel.commands) {
-                self.send(&rows, command);
+            let need_rows =
+                *open || self.travel.is_open() || !self.travel.commands.is_empty() || self.travel.poll_due();
+            if need_rows {
+                let rows = Self::rows();
+                self.travel.poll(&travel_peers(&rows));
+                let (targets, current) = if self.travel.is_open() {
+                    (self.targets(&rows).len(), self.current_key(&rows))
+                } else {
+                    (0, None)
+                };
+                self.travel.show(ctx, current.as_deref(), targets);
+                for command in std::mem::take(&mut self.travel.commands) {
+                    self.send(&rows, command);
+                }
+                if *open {
+                    self.window(ctx, open, &rows);
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+            } else {
+                // Still render `self.travel`'s notice modal if one is open.
+                self.travel.show(ctx, None, 0);
             }
+            return;
         }
         if !*open {
             return;

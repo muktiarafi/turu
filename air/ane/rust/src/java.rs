@@ -80,6 +80,10 @@ jni::bind_java_type! {
             sig = (surface: android.view.Surface, density: jfloat) -> void,
             fn = crate::android::Java_com_muktiarafi_turu_air_Bridge_nativeSurface,
         },
+        static raw fn native_visible {
+            sig = (visible: jboolean) -> void,
+            fn = crate::android::Java_com_muktiarafi_turu_air_Bridge_nativeVisible,
+        },
         static raw fn native_touch {
             sig = (phase: jint, x: jfloat, y: jfloat) -> void,
             fn = crate::android::Java_com_muktiarafi_turu_air_Bridge_nativeTouch,

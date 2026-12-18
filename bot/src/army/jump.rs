@@ -144,18 +144,16 @@ impl Location {
     pub fn read(bot: &Bot) -> Option<Self> {
         {
             let state = bot.state.lock();
-            if !state.game_loaded || !bot.flash.has_host() {
+            if !state.game_loaded || !state.in_game || !bot.flash.has_host() {
                 return None;
             }
-        }
-        if !player::logged_in(bot).ok()? {
-            return None;
         }
         // One call (turu.swf's `getMany`); the loading screen is up when its stage is (a number
         // to read: JSON can't write the stage itself).
         let read = bot
             .flash
             .get_many(&[
+                ("connected", "sfc.isConnected"),
                 ("loading", "world.mapLoadInProgress"),
                 ("screen", "mcConnDetail.stage.frameRate"),
                 ("map", "world.strMapName"),
@@ -165,7 +163,8 @@ impl Location {
             ])
             .ok()?;
         let text = |key: &str| read.get(key).and_then(Value::as_str).unwrap_or_default();
-        if read.get("loading").and_then(Value::as_bool) == Some(true)
+        if read.get("connected").and_then(Value::as_bool) == Some(false)
+            || read.get("loading").and_then(Value::as_bool) == Some(true)
             || !read.get("screen").is_none_or(Value::is_null)
         {
             return None;
@@ -406,5 +405,109 @@ impl Visits {
     /// Forgets the clients that are gone.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.last.retain(|client, _| keep(client));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{FlashArg, FlashHost, HostError};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingHost {
+        calls: AtomicUsize,
+        last_name: Mutex<Option<String>>,
+        reply: String,
+    }
+
+    impl CountingHost {
+        fn new(reply: impl Into<String>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                last_name: Mutex::new(None),
+                reply: reply.into(),
+            }
+        }
+    }
+
+    impl FlashHost for CountingHost {
+        fn call(&self, name: &str, _args: Vec<FlashArg>) -> Result<String, HostError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_name.lock() = Some(name.to_owned());
+            Ok(self.reply.clone())
+        }
+    }
+
+    fn test_bot(host: Arc<CountingHost>, game_loaded: bool, in_game: bool) -> Arc<Bot> {
+        let dir = std::env::temp_dir().join(format!(
+            "turu-jump-read-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let bot = Bot::with_paths(crate::paths::Paths { root: dir });
+        bot.flash.set_host(Some(host));
+        let mut state = bot.state.lock();
+        state.game_loaded = game_loaded;
+        state.in_game = in_game;
+        state.username = Some("Questwalker".into());
+        drop(state);
+        bot
+    }
+
+    #[test]
+    fn location_read_gates_on_in_game_and_uses_one_get_many() {
+        let valid_reply = r#"{"connected":true,"loading":false,"screen":null,"map":"battleon","area":"battleon-1234","cell":"Enter","pad":"Spawn"}"#;
+
+        // Login screen (`in_game = false`): 0 Flash calls.
+        let host = Arc::new(CountingHost::new(valid_reply));
+        let bot = test_bot(host.clone(), true, false);
+        assert!(Location::read(&bot).is_none());
+        assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+
+        // In game: 1 Flash call (`getMany`) and full Location returned.
+        let host = Arc::new(CountingHost::new(valid_reply));
+        let bot = test_bot(host.clone(), true, true);
+        assert_eq!(
+            Location::read(&bot),
+            Some(Location {
+                map: "battleon".into(),
+                room: "1234".into(),
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+                username: "Questwalker".into(),
+            })
+        );
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(host.last_name.lock().as_deref(), Some("getMany"));
+
+        // `connected: null` (e.g. WorldFake / ReplayHost): still succeeds when `in_game` is true.
+        let null_connected = r#"{"connected":null,"loading":false,"screen":null,"map":"yulgar","area":"yulgar-5","cell":"Enter","pad":"Spawn"}"#;
+        let host = Arc::new(CountingHost::new(null_connected));
+        let bot = test_bot(host.clone(), true, true);
+        assert_eq!(Location::read(&bot).unwrap().map, "yulgar");
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+
+        // Disconnected (`sfc.isConnected == false`): None with 1 Flash call.
+        let disconnected = r#"{"connected":false,"loading":false,"screen":null,"map":"battleon","area":"battleon-1234","cell":"Enter","pad":"Spawn"}"#;
+        let host = Arc::new(CountingHost::new(disconnected));
+        let bot = test_bot(host.clone(), true, true);
+        assert!(Location::read(&bot).is_none());
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+
+        // Map loading (`world.mapLoadInProgress == true`): None with 1 Flash call.
+        let loading = r#"{"connected":true,"loading":true,"screen":null,"map":"battleon","area":"battleon-1234","cell":"Enter","pad":"Spawn"}"#;
+        let host = Arc::new(CountingHost::new(loading));
+        let bot = test_bot(host.clone(), true, true);
+        assert!(Location::read(&bot).is_none());
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+
+        // Loading screen up (`mcConnDetail.stage.frameRate == 24`): None with 1 Flash call.
+        let screen_up = r#"{"connected":true,"loading":false,"screen":24,"map":"battleon","area":"battleon-1234","cell":"Enter","pad":"Spawn"}"#;
+        let host = Arc::new(CountingHost::new(screen_up));
+        let bot = test_bot(host.clone(), true, true);
+        assert!(Location::read(&bot).is_none());
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
     }
 }
