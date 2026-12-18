@@ -144,7 +144,13 @@ pub struct AppSettings {
     /// Where it was dragged to, as [`AppSettings::player_hud_pos`]; `None` on the right, under
     /// the game's portrait of your target.
     pub target_auras_pos: Option<[f32; 2]>,
-    /// The Player HUD's and Target Auras' size, in percent ([`HUD_SIZE_MIN`] to [`HUD_SIZE_MAX`]).
+    /// Combat > Monster HUD (Turu): the HP of the monsters in your cell, over the game, with the
+    /// gap between those of one name (Ultra Gramiel's two Grace Crystals).
+    pub show_monster_hud: bool,
+    /// Where it was dragged to, as [`AppSettings::player_hud_pos`]; `None` on the right, under
+    /// the Target Auras panel's first place.
+    pub monster_hud_pos: Option<[f32; 2]>,
+    /// The Player HUD's, Target Auras' and Monster HUD's size, in percent ([`HUD_SIZE_MIN`] to [`HUD_SIZE_MAX`]).
     /// Turu: smaller on Android, where a phone has about 400 points of game height and the panels
     /// drawn at the desktop's size cover half of it.
     pub hud_size: i32,
@@ -247,6 +253,8 @@ impl Default for AppSettings {
             player_hud_pos: None,
             show_target_auras: false,
             target_auras_pos: None,
+            show_monster_hud: false,
+            monster_hud_pos: None,
             hud_size: if cfg!(target_os = "android") { 70 } else { 100 },
             army_queue_help_dismissed: false,
             tab_limit: 4,

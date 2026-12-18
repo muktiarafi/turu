@@ -86,6 +86,11 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 };
                 bot.target_auras.on_room(&branch);
             }
+            // The Monster HUD: the room's monsters and your cell.
+            if bot.monster_hud.is_active() {
+                let me = bot.state.lock().username.clone();
+                bot.monster_hud.on_room(data, me.as_deref());
+            }
             bot.events.emit(BotEvent::MapChanged { map });
             bot.control.fire(Topics::MAP | Topics::MONSTERS);
         }
@@ -114,6 +119,17 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             });
             if is_me {
                 crate::events::forget_shared_reads(bot);
+                if bot.monster_hud.is_active()
+                    && let Some(fields) = fields
+                {
+                    // A respawn can carry both: the state first, then the cell it puts you in.
+                    if let Some(state) = num(fields.get("intState")) {
+                        bot.monster_hud.on_my_state(state);
+                    }
+                    if let Some(cell) = fields.get("strFrame").and_then(Value::as_str) {
+                        bot.monster_hud.on_my_cell(cell);
+                    }
+                }
                 let topics = if fields.is_some_and(|f| f.contains_key("strFrame")) {
                     Topics::SELF | Topics::CELL
                 } else {
@@ -122,15 +138,20 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 bot.control.fire(topics);
             }
         }
-        // A monster's HP and max, its respawn (the Target Auras HUD).
+        // A monster's HP and max, its respawn (the Target Auras and Monster HUDs).
         "mtls" => {
-            if bot.target_auras.is_active()
+            if (bot.target_auras.is_active() || bot.monster_hud.is_active())
                 && let (Some(id), Some(fields)) = (
                     num(data.get("id")),
                     data.get("o").and_then(Value::as_object),
                 )
             {
-                bot.target_auras.on_monster(id, fields);
+                if bot.target_auras.is_active() {
+                    bot.target_auras.on_monster(id, fields);
+                }
+                if bot.monster_hud.is_active() {
+                    bot.monster_hud.on_monster(id, fields);
+                }
             }
             bot.control.fire(Topics::MONSTERS | Topics::COMBAT);
         }
@@ -324,6 +345,11 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
             bot.target_auras.on_monsters(monsters);
         }
     }
+    if bot.monster_hud.is_active()
+        && let Some(monsters) = data.get("m").and_then(Value::as_object)
+    {
+        bot.monster_hud.on_monsters(monsters);
+    }
     let username = bot.state.lock().username.clone();
     let me = username.and_then(|name| {
         let players = data.get("p")?.as_object()?;
@@ -333,6 +359,16 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
             .map(|(_, v)| v)
     });
     let has_me = me.is_some();
+    // The Monster HUD reads the room when you come back to life (the spawn cell).
+    if bot.monster_hud.is_active()
+        && let Some(me) = me
+    {
+        if num(me.get("intHP")) == Some(0) {
+            bot.monster_hud.on_my_state(0);
+        } else if let Some(state) = num(me.get("intState")) {
+            bot.monster_hud.on_my_state(state);
+        }
+    }
     if let Some(me) = me
         && me.get("intHP").is_some()
         && num(me.get("intHP")) == Some(0)
@@ -400,6 +436,22 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
                 .username
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(&who));
+            if is_me && bot.monster_hud.is_active() {
+                let value = |key: &str| {
+                    update
+                        .split(',')
+                        .filter_map(|p| p.split_once(':'))
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| v.trim())
+                };
+                // A respawn can carry both: the state first, then the cell it puts you in.
+                if let Some(state) = value("intState").and_then(|v| v.parse().ok()) {
+                    bot.monster_hud.on_my_state(state);
+                }
+                if let Some(cell) = value("strFrame") {
+                    bot.monster_hud.on_my_cell(cell);
+                }
+            }
             if is_me {
                 let afk = update == "afk:true";
                 bot.state.lock().afk = afk;
@@ -415,7 +467,18 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
                 bot.control.fire(topics);
             }
         }
-        "mtls" | "respawnMon" | "spcs" => bot.control.fire(Topics::MONSTERS | Topics::COMBAT),
+        "mtls" | "respawnMon" | "spcs" => {
+            // `mtls`, -1, the map ID, `intHP:400,intState:1,...`: the Monster HUD's respawns; the
+            // others it reads the game for.
+            if bot.monster_hud.is_active() {
+                if field(0) == "mtls" {
+                    bot.monster_hud.on_monster_text(&field(2), &field(3));
+                } else {
+                    bot.monster_hud.on_respawn();
+                }
+            }
+            bot.control.fire(Topics::MONSTERS | Topics::COMBAT)
+        }
         "gtc" | "dungeonMTC" => bot.control.fire(Topics::CELL),
         // `exitArea`, -1, the player's ID, their name: they left the room.
         "exitArea" => {
@@ -496,11 +559,17 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
             if bot.target_auras.is_active() {
                 bot.target_auras.on_attack(part(5));
             }
+            if bot.monster_hud.is_active() {
+                bot.monster_hud.on_attack(part(5));
+            }
         }
         "moveToCell" => {
             // The server tells the others, not you: the Player HUD learns your cell here.
             if bot.vitals.is_active() {
                 bot.vitals.on_my_cell(part(4));
+            }
+            if bot.monster_hud.is_active() {
+                bot.monster_hud.on_my_cell(part(4));
             }
             let map = bot.state.lock().map_name.clone().unwrap_or_default();
             bot.events.emit(BotEvent::CellChanged {

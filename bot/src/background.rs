@@ -171,6 +171,7 @@ fn timer(weak: Weak<Bot>) {
     let mut last_gameplay = Instant::now();
     let mut last_vitals = Instant::now();
     let mut last_target_auras = Instant::now();
+    let mut last_monster_hud = Instant::now();
     let mut load = LoadWatch::default();
     // The events when the game and the loading screen were last checked.
     let mut game_mark = None;
@@ -250,6 +251,9 @@ fn timer(weak: Weak<Bot>) {
         }
         if !in_game && was_in_game && bot.target_auras.is_active() {
             bot.target_auras.clear();
+        }
+        if !in_game && was_in_game && bot.monster_hud.is_active() {
+            bot.monster_hud.clear();
         }
         if !in_game
             && (was_in_game || bot.scripts.is_running())
@@ -366,6 +370,27 @@ fn timer(weak: Weak<Bot>) {
                 bot.logs
                     .debug
                     .push(format!("Target Auras: reading the game failed: {e}"));
+            }
+        }
+        // The Monster HUD, the same way: packets keep it, the game is read for the room when it
+        // is switched on in one, a gap, and where your cell's pairs stand.
+        let monsters_shown = in_game && bot.settings.read().show_monster_hud;
+        if monsters_shown != bot.monster_hud.is_active() {
+            if monsters_shown {
+                bot.monster_hud.start();
+            } else {
+                bot.monster_hud.clear();
+            }
+        }
+        if monsters_shown
+            && bot.monster_hud.refresh_due()
+            && last_monster_hud.elapsed() >= Duration::from_secs(1)
+        {
+            last_monster_hud = Instant::now();
+            if let Err(e) = bot.monster_hud.refresh(&bot) {
+                bot.logs
+                    .debug
+                    .push(format!("Monster HUD: reading the game failed: {e}"));
             }
         }
 

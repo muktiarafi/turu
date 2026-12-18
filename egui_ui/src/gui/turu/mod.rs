@@ -31,6 +31,7 @@ mod junk_items;
 mod loader;
 mod loadouts;
 mod logs;
+mod monster_hud;
 pub mod native_field;
 mod nav_bar;
 mod notifications;
@@ -378,6 +379,7 @@ impl TuruUi {
         grid_overlay::show(ctx);
         player_hud::show(ctx);
         target_auras::show(ctx);
+        monster_hud::show(ctx);
         // Army Control is one per process, open while its egui window is (a Full window stays).
         let army_open = self.army_open;
         let tab = self.active();

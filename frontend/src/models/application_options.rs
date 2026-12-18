@@ -201,8 +201,14 @@ pub fn entries() -> Vec<Entry> {
     ));
     entries.push(entry!(
         General,
+        "Monster HUD",
+        "A small panel over the game with the HP of the monsters in your cell, and the gap between two of one name (Ultra Gramiel's crystals). Tap a row to target it. Also in Combat > Monster HUD",
+        Field::Bool(|s| &mut s.show_monster_hud)
+    ));
+    entries.push(entry!(
+        General,
         "HUD Size",
-        "How big the Player HUD and Target Auras are drawn over the game, in percent",
+        "How big the Player HUD, Target Auras and Monster HUD are drawn over the game, in percent",
         Field::Int(
             |s| &mut s.hud_size,
             "%",

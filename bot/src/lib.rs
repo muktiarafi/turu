@@ -32,6 +32,7 @@ pub mod map_items;
 pub mod map_scripts;
 pub mod models;
 pub mod monitor;
+pub mod monster_hud;
 pub mod notifications;
 pub mod options;
 pub mod packet_filters;
@@ -164,6 +165,8 @@ pub struct Bot {
     pub vitals: vitals::Vitals,
     /// The Target Auras HUD's auras on your target and who cast them.
     pub target_auras: target_auras::TargetAuras,
+    /// The Monster HUD's HP of the monsters in your cell.
+    pub monster_hud: monster_hud::MonsterHud,
     pub paths: paths::Paths,
 }
 
@@ -240,6 +243,7 @@ impl Bot {
             notifications: notifications::Feed::default(),
             vitals: vitals::Vitals::default(),
             target_auras: target_auras::TargetAuras::default(),
+            monster_hud: monster_hud::MonsterHud::default(),
             paths,
         });
         if let Some((target, from_start)) = tape::startup_target()

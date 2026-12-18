@@ -1397,6 +1397,34 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   `strUsername`, so the room's casters need no read; an arrival's JSON `uotls` wasn't seen, so a
   player who came later is named by a read if it lacks `entID`. Hidden in Grid View and Headless
   Mode; not in Turu Mas.
+- **Monster HUD** (2026-12-18, Turu's own: VibeSkua has none; `turu_bot::monster_hud`,
+  `egui_ui/src/gui/turu/monster_hud.rs`): Combat > Monster HUD (also Options > Application, and the
+  ToggleMonsterHud hotkey) shows the HP of the monsters in your cell, made for Ultra Gramiel, whose
+  two Grace Crystals (400 HP each) have to go down together: when one breaks, the other goes
+  unstable and explodes 5 s later, killing the party. Rows keep the map's order (a monster keeps its
+  line); a monster's figure is whole under 10,000 max HP ("280 / 400") and short with its percent
+  above ("6.8m 91%"); its bar is one colour whatever its HP (low isn't danger here). Monsters of one
+  name sit next to each other with a bracket: the gap between their HP ("Δ 34", the higher one's
+  figure strong; yellow past 5 % of their max, 20 for a crystal, where the Lone Wolf script starts
+  balancing them), or once one died while another lives, "broke" and the seconds since, in red for
+  10 s, then a quiet "broke" (two monsters of one name in a farming cell die apart all the time).
+  They are called Left and Right (Middle for three) by where they stand, read once per cell
+  (`world.monsters[i].pMC.x`, only the paired monsters'; up to 5 tries while one isn't drawn yet),
+  else by map ID ("#2"). Your target (the `gar` you send) has a tint and a strong name. A click on a
+  living monster's row targets it (`combat::attack` by map ID, through `spawn_action`); a running
+  script may switch back on its next attack. It can be dragged (saved, `monsterHudPos`), and a
+  double-click on its header puts it back; it starts on the right, below where Target Auras start
+  (two thirds down). On a touch screen each row is 48 points high, a finger's. It follows the
+  packets: `moveToArea` (`monmap` cells, `mondef` names, `monBranch` HP, your `uoBranch` entry's
+  cell), `ct`'s `m`, `mtls` (JSON and string: a respawn after a wipe), the `moveToCell` you send and
+  your own `uotls`' `strFrame`; dead monsters keep their row. The game is read (`getMonsters`,
+  `world.strFrame`, at most once a second) when it is switched on in a room, a packet names a
+  monster it doesn't know, you come back to life, a `respawnMon` comes, or a string `mtls` of a
+  shape it doesn't know. A monster coming back with only its state is put back at its max HP; your
+  target dying drops the mark. `moveToArea`'s monster fields were checked against a capture of a
+  boss room (2026-11-25); the crystals' places, the string `mtls` and the fight itself weren't seen
+  in a Gramiel fight yet. Hidden in Grid View and Headless Mode, and in a cell without monsters; not
+  in Turu Mas.
 - **Installing an update waits for every tab** (2026-11-22, `models::client_update`): VibeSkua is
   one process; Turu's tabs are processes of their own (Android's slots, a desktop shell's
   clients) and an update closes them all, so Download & install (and Download & restart) wait

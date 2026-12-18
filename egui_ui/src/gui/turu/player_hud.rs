@@ -217,6 +217,35 @@ pub(super) fn movable(
     default: [f32; 2],
     draw: impl FnOnce(&Painter, Rect),
 ) -> Option<Option<[f32; 2]>> {
+    let events = movable_panel(ctx, id, area, size, saved, default, draw);
+    match events.double_click {
+        Some(_) => Some(None),
+        None => events.dropped.map(Some),
+    }
+}
+
+/// What happened to a [`movable_panel`] this frame.
+pub(super) struct PanelEvents {
+    /// A drag ended: the spot to save.
+    pub dropped: Option<[f32; 2]>,
+    /// A click (not a drag) landed here.
+    pub click: Option<Pos2>,
+    /// A double-click landed here, and where the panel is: the caller decides whether it puts the
+    /// panel back.
+    pub double_click: Option<(Pos2, Rect)>,
+}
+
+/// [`movable`] for a panel whose parts do something: where a click landed, and a double-click
+/// left to the caller.
+pub(super) fn movable_panel(
+    ctx: &Context,
+    id: Id,
+    area: Rect,
+    size: Vec2,
+    saved: Option<[f32; 2]>,
+    default: [f32; 2],
+    draw: impl FnOnce(&Painter, Rect),
+) -> PanelEvents {
     let mut panel = egui::Area::new(id)
         .order(Order::Middle)
         .movable(true)
@@ -232,26 +261,36 @@ pub(super) fn movable(
         draw(ui.painter(), rect);
     });
     let response = shown.response;
+    let clicked = response.clicked().then(|| response.interact_pointer_pos()).flatten();
     if response.dragged() {
         ctx.data_mut(|d| d.insert_temp(held_id, response.rect.min));
         ctx.set_cursor_icon(CursorIcon::Grabbing);
     } else if response.hovered() {
         ctx.set_cursor_icon(CursorIcon::Grab);
     }
-    if response.double_clicked() {
+    let double_click = response.double_clicked().then(|| {
         ctx.data_mut(|d| d.remove::<Pos2>(held_id));
-        Some(None)
+        let at = response.interact_pointer_pos().unwrap_or(response.rect.min);
+        (at, response.rect)
+    });
+    let dropped = if double_click.is_some() {
+        None
     } else if response.drag_stopped() {
         let at = held.unwrap_or(response.rect.min);
         ctx.data_mut(|d| d.remove::<Pos2>(held_id));
-        Some(Some(spot(Rect::from_min_size(at, size), area)))
+        Some(spot(Rect::from_min_size(at, size), area))
     } else if let Some(at) = held.filter(|_| !response.dragged()) {
         // The drag ended while the panel was hidden (the Target Auras HUD's monster died
         // mid-drag): no `drag_stopped` came, so the spot is saved now.
         ctx.data_mut(|d| d.remove::<Pos2>(held_id));
-        Some(Some(spot(Rect::from_min_size(at, size), area)))
+        Some(spot(Rect::from_min_size(at, size), area))
     } else {
         None
+    };
+    PanelEvents {
+        dropped,
+        click: clicked,
+        double_click,
     }
 }
 

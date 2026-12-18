@@ -43,6 +43,7 @@ mod journal;
 mod junk;
 mod loader_grabber;
 mod monitor;
+mod monster_hud;
 mod notifications;
 mod player_packets;
 mod protocol_audit;

@@ -706,6 +706,16 @@ fn menu_contents(ui: &mut Ui, windows: &mut Windows, menu: Menu) {
                 turu_bot::target_auras::set_shown(&bot, on);
                 ui.close();
             }
+            // Turu's: the HP of the monsters in your cell, pairs' gaps (`monster_hud`).
+            let mut on = bot.settings.read().show_monster_hud;
+            let toggle = ui.add(egui::Checkbox::new(&mut on, "Monster HUD")).on_hover_text(
+                "The HP of the monsters in your cell over the game, and the gap between two of one name \
+                     (Ultra Gramiel's crystals). Click a row to target it; a running script may switch back",
+            );
+            if toggle.changed() {
+                turu_bot::monster_hud::set_shown(&bot, on);
+                ui.close();
+            }
         }
         Menu::Diagnostics => {
             if item(ui, "Notification Center") {
