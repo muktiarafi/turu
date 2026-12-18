@@ -312,6 +312,92 @@ fn record_dx12_runtime_crash_in(dir: &Path, module: &Path, now_secs: u64) -> boo
     false
 }
 
+/// Turu: PCI vendor IDs for DirectX 12 user-mode driver DLL matching (`select_dx12_driver_module`).
+#[cfg(any(windows, test))]
+const VENDOR_INTEL: u32 = 0x8086;
+#[cfg(any(windows, test))]
+const VENDOR_NVIDIA: u32 = 0x10de;
+#[cfg(any(windows, test))]
+const VENDOR_AMD: u32 = 0x1002;
+#[cfg(any(windows, test))]
+const VENDOR_QUALCOMM_PCI: u32 = 0x5143;
+#[cfg(any(windows, test))]
+const VENDOR_QUALCOMM_ACPI: u32 = 0x4d4f_4351;
+
+#[cfg(any(windows, test))]
+fn normalize_vendor(vendor: u32) -> u32 {
+    if vendor == VENDOR_QUALCOMM_ACPI {
+        VENDOR_QUALCOMM_PCI
+    } else {
+        vendor
+    }
+}
+
+#[cfg(any(windows, test))]
+fn dx12_umd_vendor(file_lower: &str) -> Option<u32> {
+    if !file_lower.ends_with(".dll") {
+        return None;
+    }
+    if file_lower.starts_with("igd12") {
+        Some(VENDOR_INTEL)
+    } else if file_lower.starts_with("nvwgf2um") {
+        Some(VENDOR_NVIDIA)
+    } else if file_lower.starts_with("amdxc") || file_lower.starts_with("atidxx") {
+        Some(VENDOR_AMD)
+    } else if file_lower.starts_with("qcdx12") {
+        Some(VENDOR_QUALCOMM_PCI)
+    } else {
+        None
+    }
+}
+
+/// Turu: picks the loaded DirectX 12 user-mode driver DLL from `loaded`, preferring the UMD that
+/// matches `vendor` on dual-GPU systems and ignoring unrelated `DriverStore` DLLs and Vulkan ICDs.
+/// Honors `RUFFLE_TEST_DRIVER_FILE` when set.
+#[cfg(any(windows, test))]
+pub fn select_dx12_driver_module<'a>(
+    loaded: impl IntoIterator<Item = &'a Path>,
+    vendor: Option<u32>,
+) -> Option<&'a Path> {
+    let test_file = std::env::var("RUFFLE_TEST_DRIVER_FILE")
+        .ok()
+        .filter(|s| !s.is_empty());
+    select_dx12_driver_module_with_override(loaded, vendor, test_file.as_deref())
+}
+
+#[cfg(any(windows, test))]
+fn select_dx12_driver_module_with_override<'a>(
+    loaded: impl IntoIterator<Item = &'a Path>,
+    vendor: Option<u32>,
+    test_driver_file: Option<&str>,
+) -> Option<&'a Path> {
+    let wanted_vendor = vendor.map(normalize_vendor);
+    let mut vendor_match: Option<&'a Path> = None;
+    let mut fallback: Option<&'a Path> = None;
+    for path in loaded {
+        let s = path.to_string_lossy();
+        let file = s.rsplit(['\\', '/']).next().unwrap_or_default();
+        if test_driver_file.is_some_and(|test| test.eq_ignore_ascii_case(file)) {
+            return Some(path);
+        }
+        let file_lower = file.to_ascii_lowercase();
+        let Some(umd_vendor) = dx12_umd_vendor(&file_lower) else {
+            continue;
+        };
+        if wanted_vendor == Some(umd_vendor) {
+            if test_driver_file.is_none() {
+                return Some(path);
+            }
+            if vendor_match.is_none() {
+                vendor_match = Some(path);
+            }
+        } else if fallback.is_none() {
+            fallback = Some(path);
+        }
+    }
+    vendor_match.or(fallback)
+}
+
 /// The file DirectX 12 crashed in on this PC while starting, if that still applies (see
 /// `vulkan_crashed_before`).
 pub fn dx12_crashed_before() -> Option<PathBuf> {
@@ -1387,10 +1473,12 @@ pub fn check_gpu_choice(
 mod tests {
     use super::{
         AutomaticGraphics, DX12_ACTIVE, DX12_RUNTIME_CRASH_MARKER, DX12_RUNTIME_CRASH_WINDOW_SECS,
-        FpsLimit, Performance, automatic_graphics, open_gpu, record_dx12_runtime_crash_in,
-        render_thread_wanted, set_active_graphics,
+        FpsLimit, Performance, VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, VENDOR_QUALCOMM_ACPI,
+        VENDOR_QUALCOMM_PCI, automatic_graphics, open_gpu, record_dx12_runtime_crash_in,
+        render_thread_wanted, select_dx12_driver_module, select_dx12_driver_module_with_override,
+        set_active_graphics,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -1527,6 +1615,89 @@ mod tests {
         assert!(DX12_ACTIVE.load(Ordering::SeqCst));
         set_active_graphics(wgpu::Backend::Vulkan);
         assert!(!DX12_ACTIVE.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn select_dx12_driver_module_ignores_unrelated_driverstore_and_vulkan() {
+        let loaded = [
+            Path::new(r"C:\Windows\System32\DriverStore\FileRepository\realtek.inf\realtekapo.dll"),
+            Path::new(r"C:\Windows\System32\DriverStore\FileRepository\igdlh64.inf\igvk64.dll"),
+            Path::new(r"C:\Windows\System32\nvoglv64.dll"),
+            Path::new(r"C:\Windows\System32\amdvlk64.dll"),
+            Path::new(
+                r"C:\Windows\System32\DriverStore\FileRepository\igdlh64.inf\igd12um64kbl.dll",
+            ),
+        ];
+        assert_eq!(
+            select_dx12_driver_module(loaded, None),
+            Some(Path::new(
+                r"C:\Windows\System32\DriverStore\FileRepository\igdlh64.inf\igd12um64kbl.dll"
+            ))
+        );
+    }
+
+    #[test]
+    fn select_dx12_driver_module_prefers_active_vendor_on_dual_gpu() {
+        let intel = Path::new(
+            r"C:\Windows\System32\DriverStore\FileRepository\igdlh64.inf\igd12um64xel.dll",
+        );
+        let nvidia =
+            Path::new(r"C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf\nvwgf2umx.dll");
+        let amd =
+            Path::new(r"C:\Windows\System32\DriverStore\FileRepository\u0400.inf\amdxc64.dll");
+        let qualcomm =
+            Path::new(r"C:\Windows\System32\DriverStore\FileRepository\qcdx8380.inf\qcdx12um.dll");
+        let loaded = [intel, nvidia, amd, qualcomm];
+
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(VENDOR_NVIDIA), None),
+            Some(nvidia)
+        );
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(VENDOR_INTEL), None),
+            Some(intel)
+        );
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(VENDOR_AMD), None),
+            Some(amd)
+        );
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(VENDOR_QUALCOMM_PCI), None),
+            Some(qualcomm)
+        );
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(VENDOR_QUALCOMM_ACPI), None),
+            Some(qualcomm)
+        );
+        // Unknown vendor falls back to the first loaded DX12 UMD.
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(0x1414), None),
+            Some(intel)
+        );
+        // Test override wins over vendor match.
+        let custom = Path::new(r"C:\Windows\System32\ntdll.dll");
+        assert_eq!(
+            select_dx12_driver_module_with_override(
+                [intel, custom],
+                Some(VENDOR_INTEL),
+                Some("NTDLL.DLL")
+            ),
+            Some(custom)
+        );
+    }
+
+    #[test]
+    fn select_dx12_driver_module_returns_none_when_no_dx12_umd_loaded() {
+        let loaded = [
+            Path::new(r"C:\Windows\System32\DriverStore\FileRepository\realtek.inf\realtekapo.dll"),
+            Path::new(r"C:\Windows\System32\igvk64.dll"),
+            Path::new(r"C:\Windows\System32\D3D12Core.dll"),
+            Path::new(r"C:\Windows\System32\d3d12.dll"),
+        ];
+        assert_eq!(
+            select_dx12_driver_module_with_override(loaded, Some(VENDOR_INTEL), None),
+            None
+        );
     }
 
     #[test]

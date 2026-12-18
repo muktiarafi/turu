@@ -36,6 +36,10 @@ const PANIC_PREFIX: &str = "panic-";
 /// The reports [`send_pending`] has sent, one name a line (hidden from the crash list).
 const SENT_FILE: &str = ".sent-to-sentry";
 
+/// Anonymous installation UUID stored inside the crash folder (hidden from the crash list),
+/// created only when the user has enabled crash reporting.
+const INSTALL_ID_FILE: &str = ".sentry-id";
+
 /// Whether the user said yes: events are dropped while it's false.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -44,6 +48,10 @@ static CLIENT: OnceLock<sentry::ClientInitGuard> = OnceLock::new();
 
 /// The active graphics adapter's metadata, attached to Sentry scopes and [`gpu_lost`] reports.
 static GPU_INFO: Mutex<Option<GpuInfo>> = Mutex::new(None);
+
+/// The active anonymous installation UUID while crash reporting is enabled, applied by [`scrub`]
+/// so events from every thread carry it even when toggled mid-session.
+static INSTALL_USER_ID: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct GpuInfo {
@@ -136,6 +144,7 @@ pub fn start() {
     }));
     let _ = CLIENT.set(sentry::init(options));
     if consented {
+        apply_install_user(true);
         tracing::info!("Crash reports: on");
         std::thread::spawn(send_pending);
     }
@@ -146,16 +155,142 @@ pub fn set_enabled(on: bool) {
     if !available() || ENABLED.swap(on, Ordering::SeqCst) == on {
         return;
     }
+    apply_install_user(on);
     tracing::info!("Crash reports: {}", if on { "on" } else { "off" });
     if on {
         std::thread::spawn(send_pending);
     }
 }
 
-/// Without the computer's name, and with the home folder's path (which holds the user's name)
-/// replaced with `~` wherever it appears: messages, loaded libraries' paths, attachments' names.
-fn scrub(mut event: sentry::protocol::Event<'static>) -> sentry::protocol::Event<'static> {
+/// Generates a random RFC 4122 version 4 UUID as lowercase `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`.
+fn generate_uuid_v4() -> String {
+    let mut bytes = rand::random::<[u8; 16]>();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
+/// Whether `s` has the 36-character lowercase hex-and-hyphens UUID shape.
+fn is_valid_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, &b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+    })
+}
+
+/// Reads a valid anonymous install UUID from `path`, if present.
+fn read_install_id(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    is_valid_uuid(trimmed).then(|| trimmed.to_owned())
+}
+
+/// Persists `id` into `dir/.sentry-id` without clobbering a valid ID written concurrently by a
+/// sibling process (e.g. another process tab starting at the same time). Returns the winning ID.
+fn persist_install_id_in(dir: &Path, path: &Path, id: String) -> String {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        tracing::warn!("Couldn't create {}: {e}", dir.display());
+        return id;
+    }
+    let nonce: u64 = rand::random();
+    let tmp = dir.join(format!("{INSTALL_ID_FILE}.{}-{nonce:016x}.tmp", std::process::id()));
+    let contents = format!("{id}\n");
+    if std::fs::write(&tmp, &contents).is_ok() {
+        // Atomic link-without-clobber: succeeds only if `path` does not exist yet, publishing the
+        // full 37-byte file with no 0-byte window.
+        if std::fs::hard_link(&tmp, path).is_ok() {
+            let _ = std::fs::remove_file(&tmp);
+            return id;
+        }
+        // `hard_link` failed: either a sibling process just created `path`, a corrupt file was
+        // already on disk, or the filesystem does not support hard links. Adopt a valid ID if one
+        // is now present.
+        if let Some(existing) = read_install_id(path) {
+            let _ = std::fs::remove_file(&tmp);
+            return existing;
+        }
+        // Existing file is corrupt/empty, or hard links are unsupported: atomically replace it.
+        if std::fs::rename(&tmp, path).is_ok() {
+            return id;
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    if let Some(existing) = read_install_id(path) {
+        return existing;
+    }
+    if let Err(e) = std::fs::write(path, &contents) {
+        tracing::warn!("Couldn't write {}: {e}", path.display());
+    }
+    id
+}
+
+/// Reads the anonymous install UUID from `dir/.sentry-id`, or creates and persists a new one if
+/// the file is missing, empty or corrupt.
+fn load_or_create_install_id_in(dir: &Path) -> String {
+    let path = dir.join(INSTALL_ID_FILE);
+    if let Some(existing) = read_install_id(&path) {
+        return existing;
+    }
+    persist_install_id_in(dir, &path, generate_uuid_v4())
+}
+
+/// Sets Sentry's user scope and [`INSTALL_USER_ID`] to the anonymous install ID when crash
+/// reporting is enabled, or clears them when disabled. Never touches `.sentry-id` on disk while
+/// disabled.
+fn apply_install_user(enabled: bool) {
+    let user_id = enabled.then(|| load_or_create_install_id_in(&turu_bot::paths::Paths::new().crash_dir()));
+    if let Ok(mut slot) = INSTALL_USER_ID.lock() {
+        *slot = user_id.clone();
+    }
+    let make_user = || {
+        user_id.as_ref().map(|id| sentry::User {
+            id: Some(id.clone()),
+            ..Default::default()
+        })
+    };
+    sentry::Hub::main().configure_scope(|scope| scope.set_user(make_user()));
+    sentry::configure_scope(|scope| scope.set_user(make_user()));
+}
+
+/// Without the computer's name, without any user fields other than the anonymous install ID, and
+/// with the home folder's path (which holds the user's name) replaced with `~` wherever it
+/// appears: messages, loaded libraries' paths, attachments' names.
+fn scrub(event: sentry::protocol::Event<'static>) -> sentry::protocol::Event<'static> {
+    let install_id = INSTALL_USER_ID.lock().ok().and_then(|slot| slot.clone());
+    scrub_with_user(event, install_id.as_deref())
+}
+
+fn scrub_with_user(
+    mut event: sentry::protocol::Event<'static>,
+    install_id: Option<&str>,
+) -> sentry::protocol::Event<'static> {
     event.server_name = None;
+    event.user = install_id.map(|id| sentry::User {
+        id: Some(id.to_owned()),
+        ..Default::default()
+    });
     let Some(home) = dirs::home_dir() else {
         return event;
     };
@@ -281,6 +416,8 @@ fn format_memory_breadcrumb((working_set_mb, commit_mb): (u64, u64), vram: Optio
 /// clients panicked on the same reset).
 pub fn gpu_lost(why: &str) {
     let gpu = GPU_INFO.lock().ok().and_then(|slot| slot.clone());
+    #[cfg(windows)]
+    crate::windows::record_dx12_gpu_loss(gpu.as_ref().map(|g| g.vendor));
     let mem = format_memory_breadcrumb(crate::mugetsu::process_memory_mb(), crate::mugetsu::video_memory());
     sentry::with_scope(
         |scope| {
@@ -423,5 +560,129 @@ mod tests {
             format_memory_breadcrumb((412, 580), None),
             "working set 412 MB, commit 580 MB"
         );
+    }
+
+    #[test]
+    fn install_id_is_valid_uuid_v4_and_persists() {
+        let dir = folder("install-id");
+        let id = load_or_create_install_id_in(&dir);
+        assert!(is_valid_uuid(&id), "invalid UUID: {id}");
+        assert_eq!(id.as_bytes()[14], b'4', "expected RFC 4122 version 4: {id}");
+        assert!(
+            matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+            "expected RFC 4122 variant: {id}"
+        );
+        assert!(dir.join(INSTALL_ID_FILE).is_file());
+        // Persists across reloads and stays hidden from the crash report list.
+        assert_eq!(load_or_create_install_id_in(&dir), id);
+        assert!(turu_frontend::crash_reports::list_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_id_regenerates_when_empty_or_corrupt() {
+        let dir = folder("install-id-corrupt");
+        let path = dir.join(INSTALL_ID_FILE);
+
+        std::fs::write(&path, "").unwrap();
+        let id1 = load_or_create_install_id_in(&dir);
+        assert!(is_valid_uuid(&id1), "invalid UUID after empty file: {id1}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), id1);
+
+        std::fs::write(&path, "not-a-valid-uuid\n").unwrap();
+        let id2 = load_or_create_install_id_in(&dir);
+        assert!(is_valid_uuid(&id2), "invalid UUID after corrupt file: {id2}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), id2);
+
+        // Uppercase UUID is rejected and regenerated in lowercase.
+        std::fs::write(&path, "550E8400-E29B-41D4-A716-446655440000\n").unwrap();
+        let id3 = load_or_create_install_id_in(&dir);
+        assert!(is_valid_uuid(&id3), "invalid UUID after uppercase file: {id3}");
+        assert_ne!(id3, "550E8400-E29B-41D4-A716-446655440000");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), id3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_id_adopts_preexisting_winner_without_clobbering() {
+        let dir = folder("install-id-race");
+        let path = dir.join(INSTALL_ID_FILE);
+        let winner = "550e8400-e29b-41d4-a716-446655440000";
+        let loser = "660f9511-f3ac-42e5-b827-557766551111";
+
+        // Simulate a sibling process winning the creation race just before `persist_install_id_in`.
+        std::fs::write(&path, format!("{winner}\n")).unwrap();
+        let chosen = persist_install_id_in(&dir, &path, loser.to_owned());
+        assert_eq!(chosen, winner);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), winner);
+        // No stray temporary files left behind.
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+
+        // Concurrent creation across multiple threads converges on one valid UUID.
+        let _ = std::fs::remove_file(&path);
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    load_or_create_install_id_in(&dir)
+                })
+            })
+            .collect();
+        let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(is_valid_uuid(&ids[0]));
+        assert!(ids.iter().all(|id| id == &ids[0]));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), ids[0]);
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scrub_with_user_populates_strips_pii_and_clears_when_disabled() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+
+        // Populates missing `event.user` when enabled (e.g. event from another thread).
+        let missing_user = scrub_with_user(sentry::protocol::Event::default(), Some(id));
+        let user = missing_user.user.expect("install id should populate user");
+        assert_eq!(user.id.as_deref(), Some(id));
+        assert_eq!(user.username, None);
+        assert_eq!(user.email, None);
+        assert_eq!(user.ip_address, None);
+
+        // Strips PII fields from an existing `event.user` and enforces the active install ID.
+        let with_pii = sentry::protocol::Event {
+            user: Some(sentry::User {
+                id: Some("stale-id".to_owned()),
+                username: Some("Questwalker".to_owned()),
+                email: Some("questwalker@example.com".to_owned()),
+                ip_address: Some(sentry::protocol::IpAddress::Auto),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let scrubbed = scrub_with_user(with_pii, Some(id));
+        let user = scrubbed.user.expect("anonymous user id should be preserved");
+        assert_eq!(user.id.as_deref(), Some(id));
+        assert_eq!(user.username, None);
+        assert_eq!(user.email, None);
+        assert_eq!(user.ip_address, None);
+
+        // Clears `event.user` completely to `None` when disabled (no stale or empty `User {}`).
+        let with_stale = sentry::protocol::Event {
+            user: Some(sentry::User {
+                id: Some(id.to_owned()),
+                username: Some("Questwalker".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let cleared = scrub_with_user(with_stale, None);
+        assert_eq!(cleared.user, None);
     }
 }

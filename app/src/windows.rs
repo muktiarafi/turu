@@ -444,10 +444,12 @@ impl CrashModule {
                 "nvoglv64.dll",
                 "amdvlk64.dll",
                 "nvwgf2umx.dll",
+                "amdxc64.dll",
                 "atidxx64.dll",
             ]
             .contains(&file)
             || file.starts_with("igd12")
+            || file.starts_with("qcdx12")
             || std::env::var("RUFFLE_TEST_DRIVER_FILE")
                 .is_ok_and(|test| test.eq_ignore_ascii_case(file))
     }
@@ -457,7 +459,135 @@ impl CrashModule {
     fn is_direct3d(&self) -> bool {
         let path = self.path.to_string_lossy().to_ascii_lowercase();
         let file = path.rsplit('\\').next().unwrap_or_default();
-        ["d3d12core.dll", "d3d12.dll"].contains(&file)
+        DIRECT3D_MODULES
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(file))
+    }
+}
+
+/// Windows' own Direct3D 12 runtime DLLs, checked both for SEH crashes (`CrashModule::is_direct3d`)
+/// and as fallbacks when recording a DX12 GPU device loss (`loaded_dx12_module`).
+const DIRECT3D_MODULES: [&str; 2] = ["D3D12Core.dll", "d3d12.dll"];
+
+/// Turu: collects the paths of all loaded `MEM_IMAGE` modules in the current process via
+/// `VirtualQuery`.
+fn loaded_image_modules() -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::System::Memory::{MEM_IMAGE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+
+    let mut modules = Vec::new();
+    let mut address: usize = 0;
+    let mut last_alloc_base: usize = 0;
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is plain data for which all-zero is valid.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let info_size = size_of::<MEMORY_BASIC_INFORMATION>();
+    loop {
+        // SAFETY: `info` is a valid writable `MEMORY_BASIC_INFORMATION` of `info_size` bytes.
+        let written = unsafe { VirtualQuery(address as *const _, &mut info, info_size) };
+        if written == 0 {
+            break;
+        }
+        if info.Type == MEM_IMAGE {
+            let alloc_base = info.AllocationBase as usize;
+            if alloc_base != 0 && alloc_base != last_alloc_base {
+                last_alloc_base = alloc_base;
+                if let Some(module) = module_at(alloc_base) {
+                    modules.push(module.path);
+                }
+            }
+        }
+        if info.RegionSize == 0 {
+            break;
+        }
+        let Some(next) = (info.BaseAddress as usize).checked_add(info.RegionSize) else {
+            break;
+        };
+        if next <= address {
+            break;
+        }
+        address = next;
+    }
+    modules
+}
+
+/// Turu: full path of a module already loaded in this process by DLL name.
+fn loaded_module_path(name: &str) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = [0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated UTF-16 that outlives `GetModuleHandleW`; `buffer` and its
+    // length match `GetModuleFileNameW`.
+    let length = unsafe {
+        let module = GetModuleHandleW(wide.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) as usize
+    };
+    if length == 0 {
+        return None;
+    }
+    Some(std::ffi::OsString::from_wide(&buffer[..length.min(buffer.len())]).into())
+}
+
+/// Turu: resolves the loaded DX12 driver or runtime DLL so `DX12_CRASH_MARKER` expires
+/// automatically when the user updates their graphics driver or Windows.
+fn loaded_dx12_module(vendor: Option<u32>) -> Option<std::path::PathBuf> {
+    let loaded = loaded_image_modules();
+    crate::mugetsu::select_dx12_driver_module(
+        loaded.iter().map(std::path::PathBuf::as_path),
+        vendor,
+    )
+    .map(std::path::Path::to_path_buf)
+    .or_else(|| {
+        DIRECT3D_MODULES
+            .iter()
+            .find_map(|name| loaded_module_path(name))
+    })
+}
+
+/// Turu: TURU-DESKTOP-6 — wgpu catches `DXGI_ERROR_DEVICE_REMOVED` / `Out of memory` on DirectX 12
+/// through its device-lost callback without raising an SEH crash, so `crash_filter` never ran and
+/// the shell restarted the tab straight back onto DirectX 12. Record the loss against the loaded
+/// graphics driver (or D3D12 runtime) using the same startup and runtime markers as `crash_filter`
+/// so repeated DX12 losses fall back to Vulkan until the driver or Windows updates.
+pub fn record_dx12_gpu_loss(vendor: Option<u32>) {
+    if crate::mugetsu::exiting()
+        || crate::mugetsu::vulkan_crashed_before().is_some()
+        || std::env::var_os("TURU_TEST_GPU_LOSS").is_some()
+    {
+        return;
+    }
+    let dx12_starting = crate::mugetsu::dx12_starting();
+    let dx12_active = crate::mugetsu::dx12_active();
+    if !dx12_starting && !dx12_active {
+        return;
+    }
+    let Some(module) = loaded_dx12_module(vendor) else {
+        tracing::warn!(
+            "DirectX 12 GPU loss could not be recorded for Vulkan fallback: \
+             no loaded graphics driver or D3D12 module found"
+        );
+        return;
+    };
+    if dx12_starting {
+        crate::mugetsu::save_dx12_crash(&module);
+        tracing::warn!(
+            "DirectX 12 GPU loss during startup ({}); switching to Vulkan on next start",
+            module.display()
+        );
+    } else if crate::mugetsu::record_dx12_runtime_crash(&module) {
+        tracing::warn!(
+            "Repeated DirectX 12 GPU loss ({}); switching to Vulkan on next start",
+            module.display()
+        );
+    } else {
+        tracing::warn!(
+            "Recorded DirectX 12 runtime GPU loss ({}); \
+             another within 24 hours will switch to Vulkan",
+            module.display()
+        );
     }
 }
 

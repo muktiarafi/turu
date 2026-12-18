@@ -1,6 +1,6 @@
 # Privacy policy
 
-For Turu (Windows, macOS, Linux, Android) and Turu Mas (Android). Last changed 2026-12-12.
+For Turu (Windows, macOS, Linux, Android) and Turu Mas (Android). Last changed 2026-12-19.
 
 Turu and Turu Mas are free, open-source programs made by one developer, with no accounts, no
 ads and no analytics. They collect nothing about you, except crash reports, and only if you
@@ -24,10 +24,11 @@ the developer unless you choose to send a diagnostic report yourself.
 * **Crash reports, only if you say yes.** At the first start Turu asks "Send crash reports?". If
   you say yes, a crash sends a report to the developer through [Sentry](https://sentry.io): what
   crashed (the program's stack trace and error message), the device model and system version,
-  and Turu's version. Turu on Android also sends how the app last ended (for example, stopped by
-  the system for low memory), how many game tabs were open and what each was doing (logged in,
-  running a script; no names), and counts sessions under an anonymous install ID. Reports carry no
-  IP address, no account name, password or game data, no screenshots and no logs. Change your
+  Turu's version, and a random anonymous install ID kept in Turu's data folder (created only when
+  crash reporting is on). Turu on Android also sends how the app last ended (for example, stopped
+  by the system for low memory), how many game tabs were open and what each was doing (logged in,
+  running a script; no names), and counts sessions under that anonymous install ID. Reports carry
+  no IP address, no account name, password or game data, no screenshots and no logs. Change your
   answer any time in Options > Application > Send Crash Reports. Builds made without crash
   reporting never ask.
 * **Diagnostic reports, only when you tap Send.** In Logs on Android, you can choose **Report**
