@@ -29,6 +29,12 @@ pub(crate) fn set_last_exit(time: i64, reason: i32, status: i32) {
     let _ = LAST_EXIT.set((time, reason, status));
 }
 
+/// How this slot's process last ended (`SlotService`): `(timestamp_ms, reason, status)`, or
+/// `(0, 0, 0)` when there's no record.
+pub(crate) fn last_exit() -> (i64, i32, i32) {
+    LAST_EXIT.get().copied().unwrap_or_default()
+}
+
 /// Held after this many kills for memory, if the slot is.
 pub(crate) fn held() -> Option<usize> {
     Some(HELD.load(Ordering::Relaxed)).filter(|kills| *kills > 0)
@@ -45,7 +51,7 @@ pub(crate) fn at_start(slot: u32, any_kill: bool) -> Start {
     let Some(dir) = crate::CRASH_DIR.get() else {
         return Start::Plain;
     };
-    let (time, reason, status) = LAST_EXIT.get().copied().unwrap_or_default();
+    let (time, reason, status) = last_exit();
     let kill = (time > 0
         && memory_kills::memory_kill(reason, status, crate::memory::phone_low(), any_kill))
     .then_some(time as u64 / 1000);

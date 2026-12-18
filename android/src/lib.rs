@@ -664,6 +664,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // Tokio runtime; a single worker suffices for the control API alongside `ProtocolHost`'s own
     // runtime.
     if turu::is_protocol_tab() {
+        gl_guard::clear_active(root, slot);
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("Turu Async")
@@ -759,16 +760,26 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             return;
         }
     };
-    // Automatic tries Vulkan first where OpenGL ES stopped Turu in its last starts
-    // (`gl_guard`); a start on OpenGL ES under Automatic is watched.
-    let vulkan_first = graphics == Graphics::Auto && gl_guard::vulkan_first(root);
+    // Automatic tries Vulkan first where OpenGL ES stopped Turu in its last starts or crashed
+    // natively while running (`gl_guard`); a start on OpenGL ES under Automatic is watched.
+    let vulkan_first = if graphics == Graphics::Auto {
+        let (exit_time_ms, exit_reason, _) = memory_kills::last_exit();
+        gl_guard::vulkan_first(root, slot, (exit_time_ms, exit_reason))
+    } else {
+        gl_guard::clear_active(root, slot);
+        false
+    };
     // turu.swf's stage until a window sets the game's size.
     let Some((descriptors, blit, renderer)) = screen::gpu(graphics, vulkan_first, engine::STAGE)
     else {
         tracing::error!("No graphics API worked; the game can't start");
         return;
     };
-    gl_guard::started(graphics == Graphics::Auto && descriptors.backend == wgpu::Backend::Gl);
+    gl_guard::started(
+        root,
+        slot,
+        graphics == Graphics::Auto && descriptors.backend == wgpu::Backend::Gl,
+    );
     // In the debug log (Diagnostics > Logs) after the GPU's line, for a report of misdrawing.
     if safe_drawing {
         turu::bot()

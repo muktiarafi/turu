@@ -425,6 +425,7 @@ jobs:
         env:
           TURU_VERSION: ${{ needs.version.outputs.version }}
           CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           TURU_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           TURU_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           TURU_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}

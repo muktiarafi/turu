@@ -385,6 +385,26 @@ impl Screen {
         }
     }
 
+    /// Drains in-flight GPU work and drops the surface before its window, while holding
+    /// `render_thread::reconfiguring()` so drivers (Mali / PowerVR / Adreno) don't race
+    /// `eglDestroySurface` / `vkDestroySurfaceKHR` with submitted command buffers referencing
+    /// swapchain images.
+    fn drop_surface(&mut self) {
+        if self.surface.is_none() && self.window.is_none() {
+            return;
+        }
+        wait_for_paints(&self.paints);
+        let _gate = ruffle_render_wgpu::render_thread::reconfiguring();
+        if self.surface.is_some() && ruffle_render_wgpu::device_lost().is_none() {
+            let _ = self.descriptors.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_millis(500)),
+            });
+        }
+        self.surface = None;
+        self.window = None;
+    }
+
     /// Draws in `window` from now on (unless it already does: Vulkan allows one surface a window).
     pub fn attach(&mut self, window: &NativeWindow) {
         if self.surface.is_some()
@@ -395,9 +415,11 @@ impl Screen {
         {
             return;
         }
-        wait_for_paints(&self.paints);
-        self.surface = None;
-        self.window = None;
+        self.drop_surface();
+        if let Some(why) = ruffle_render_wgpu::device_lost() {
+            tracing::warn!("Not attaching new window: GPU device was lost ({why})");
+            return;
+        }
         // SAFETY: the surface is kept beside a reference to the window (`self.window`), dropped
         // only after it.
         match unsafe {
@@ -437,11 +459,10 @@ impl Screen {
         if let Some(window) = &self.window {
             crate::perf_hint::set_window_frame_rate(window, 0.0);
         }
+        self.drop_surface();
         self.asked_surface_fps = None;
         self.perf_hint_draw = None;
         self.last_draw_skipped = false;
-        self.surface = None;
-        self.window = None;
         self.surface_dirty = false;
         self.keyboard_shown = false;
     }

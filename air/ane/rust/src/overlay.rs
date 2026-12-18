@@ -327,7 +327,11 @@ fn run() {
             }
         }
         if let Some(window) = window {
-            target = None;
+            drop_target(
+                gpu.as_ref(),
+                &mut target,
+                DEVICE_LOST.load(Ordering::SeqCst),
+            );
             // A new view may be in a new activity (the app swiped away and opened again, the
             // process kept by the service), whose game view has no margins yet: send them again.
             sent_insets = (u32::MAX, u32::MAX);
@@ -470,6 +474,21 @@ fn follow_text_field(
     }
     ctx.request_repaint();
     wanted
+}
+
+/// Drains in-flight GPU work before destroying the overlay's surface so drivers
+/// (Mali / PowerVR / Adreno) don't race `eglDestroySurface` / `vkDestroySurfaceKHR` with
+/// submitted command buffers referencing swapchain images.
+fn drop_target(gpu: Option<&Gpu>, target: &mut Option<Target>, device_lost: bool) {
+    if target.is_some() {
+        if !device_lost && let Some(gpu) = gpu {
+            let _ = gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_millis(500)),
+            });
+        }
+        *target = None;
+    }
 }
 
 fn make_target(gpu: &mut Option<Gpu>, window: NativeWindow) -> Option<Target> {
