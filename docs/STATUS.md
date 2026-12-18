@@ -1372,8 +1372,8 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   `egui_ui/src/gui/turu/target_auras.rs`): Combat > Target Auras (also Options > Application, and
   the ToggleTargetAuras hotkey) shows the auras on the monster you last attacked and **who put
   each one on**, for party fights (Ultras): its name and HP, then a "Focus" line (Scroll of
-  Enrage's Focus: who cast it and the seconds it has left, or while it is off, "Down"/"Cleansed
-  Ns ago", the gap to cover; Reckless, which outlasts it, is listed under its caster), then each caster's auras (you first, the others by name, the boss's own last and in
+  Enrage's Focus: who cast it and the seconds it has left, or while it is off, "Down Ns ago",
+  the gap to cover; Reckless, which outlasts it, is listed under its caster), then each caster's auras (you first, the others by name, the boss's own last and in
   grey) with their stacks and a bar for the time left, yellow in its last 2 s; 9 lines of auras (4
   on a short screen) and "+N more". It starts on the right, can be dragged (saved,
   `targetAurasPos`), and a double-click puts it back. Each aura has its icon as the game draws it:
@@ -1384,9 +1384,10 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   shows, once per name; one the game can't find yet (its class file not loaded) shows the game's
   own stand-in, `isp2`, and is tried again 3 times, 5 s apart, and again in the next room. Until
   an icon is drawn its place is an empty square, so the line doesn't move when it comes.
-  It follows the packets: `ct`'s `a` list (`aura+`/`aura++` with the caster in `cInf`,
-  `aura-`/`aura--` by name, `aura*` a boss's cleanse, also sent alone), `ct`'s `m` (a monster's
-  death clears it), `mtls`, `moveToArea`'s `uoBranch` (players' `entID`s), and the `gar` you send
+  It follows the packets: `ct`/`cb`'s `a` list (`aura+`/`aura++` with the caster in `cInf`,
+  `aura-`/`aura--` by name or stack decrement when `stk > 0`, `aura=` stack sync; `aura*` is only
+  the game's `* IMMUNE *` floating text and leaves auras alone), `ct`/`cb`'s `m` (a monster's
+  death clears it, `intState != 2` clears its auras on combat reset), `mtls` (JSON and string), `moveToArea`'s `uoBranch` (players' `entID`s), and the `gar` you send
   (your target). The server keeps one aura of a name per monster, so a second caster's `aura+`
   takes it over and the HUD names the latest. It sends no time stamp: the time left counts from
   the packet, and an aura of 3600 s or more (boss mechanics send 7200) has no countdown; a timed one

@@ -187,10 +187,7 @@ fn pinned(hud: &Hud, left: f32, right: f32, top: f32, pin: &PinView) {
     // In words too, so the colour isn't the only sign.
     let (status, color) = match pin.state {
         PinState::Up => (pin.caster.clone().unwrap_or_default(), TEXT),
-        PinState::Down { ago, cleansed } => {
-            let word = if cleansed { "Cleansed" } else { "Down" };
-            (format!("{word} {}s ago", ago.as_secs()), DANGER)
-        }
+        PinState::Down { ago } => (format!("Down {}s ago", ago.as_secs()), DANGER),
         PinState::Never => ("Not on yet".into(), MUTED),
     };
     let status_left = inner.left() + hud.px(64.0);

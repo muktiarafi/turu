@@ -2,12 +2,16 @@
 //! room, who put each one there, its stacks and the time it has left, kept from the packets
 //! without polling the game:
 //!
-//! * `ct`'s `a` list (and the same entries sent alone): `aura+` / `aura++` put an aura on
-//!   `tInf` (`m:<map id>`), cast by `cInf` (`p:<entID>` a player, `m:<map id>` a monster), with
-//!   `nam`, `dur` (seconds), `stk` (stacks, missing for one); `aura-` / `aura--` take one off by
-//!   name (no caster); `aura*` takes every one off (a boss's cleanse);
-//! * `ct`'s `m`: a monster's HP, its death (`intHP` 0 or `intState` 0);
-//! * `mtls`: a monster's HP and max, its respawn;
+//! * `ct`/`cb`'s `a` list (and the same entries sent alone): `aura+` / `aura++` put an aura on
+//!   `tInf` (`m:<map id>`, or comma-separated targets), cast by `cInf` (`p:<entID>` a player,
+//!   `m:<map id>` a monster), with `nam`, `dur` (seconds), `stk` (stacks, missing for one);
+//!   `aura-` / `aura--` take one off by name (no caster) or lower its stacks when `stk > 0`;
+//!   `aura=` updates stacks; `aura*` is only the game's `"* IMMUNE *"` floating text and does not
+//!   touch auras;
+//! * `ct`/`cb`'s `m`: a monster's HP, its death (`intHP` <= 0 or `intState` 0), or combat reset
+//!   (`intState != 2`, clearing auras);
+//! * `mtls` (JSON and string): a monster's HP and max, its reset out of combat (`intState != 2`,
+//!   clearing auras) and respawn;
 //! * `moveToArea`: a new room, its players' `entID`s from `uoBranch`;
 //! * the `gar` you send: the monster you attack is the one the HUD shows.
 //!
@@ -119,8 +123,8 @@ struct Monster {
     hp: Option<i64>,
     max_hp: i64,
     auras: Vec<Live>,
-    /// When each aura last came off, and whether a cleanse (`aura*`) took it.
-    gone: HashMap<String, (Instant, bool)>,
+    /// When each aura last came off.
+    gone: HashMap<String, Instant>,
     /// Its auras were read from the game once (those put on before the HUD saw it).
     seeded: bool,
 }
@@ -131,21 +135,21 @@ impl Monster {
         let gone = &mut self.gone;
         self.auras.retain(|aura| match aura.ends() {
             Some(end) if end + GRACE <= now => {
-                gone.insert(aura.name.to_lowercase(), (end, false));
+                gone.insert(aura.name.to_lowercase(), end);
                 false
             }
             _ => true,
         });
     }
 
-    /// Takes `name` off. An `aura-` for one already off (it ran out, a cleanse took it) keeps
-    /// when and how it came off: a late one would reset the downtime and lose "Cleansed".
-    fn remove(&mut self, name: &str, at: Instant, cleansed: bool) {
+    /// Takes `name` off. An `aura-` for one already off (it ran out) keeps when it came off:
+    /// a late one would reset the downtime.
+    fn remove(&mut self, name: &str, at: Instant) {
         let key = name.to_lowercase();
         let before = self.auras.len();
         self.auras.retain(|a| a.name.to_lowercase() != key);
         if self.auras.len() < before || !self.gone.contains_key(&key) {
-            self.gone.insert(key, (at, cleansed));
+            self.gone.insert(key, at);
         }
     }
 }
@@ -193,8 +197,8 @@ pub struct PinView {
 pub enum PinState {
     /// At least one of its auras is on.
     Up,
-    /// None is on; the last came off `ago` (a cleanse when `cleansed`).
-    Down { ago: Duration, cleansed: bool },
+    /// None is on; the last came off `ago`.
+    Down { ago: Duration },
     /// None was seen on this monster.
     Never,
 }
@@ -336,7 +340,7 @@ impl TargetAuras {
         }
     }
 
-    /// `ct`'s `a` entries, or one sent alone (`{"cmd": "aura*", "tInf": "m:1"}`).
+    /// `ct`/`cb`'s `a` entries, or an aura packet sent alone.
     pub fn on_auras(&self, entries: &[Value], now: Instant) {
         if !self.is_active() {
             return;
@@ -347,11 +351,26 @@ impl TargetAuras {
             let Some(cmd) = entry.get("cmd").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(('m', id)) = entry.get("tInf").and_then(Value::as_str).and_then(id_ref) else {
+            let Some(target_spec) = entry.get("tInf").and_then(Value::as_str) else {
                 continue;
             };
+            let ids: Vec<i64> = target_spec
+                .split(',')
+                .filter_map(|part| id_ref(part.trim()))
+                .filter_map(|(kind, id)| (kind == 'm').then_some(id))
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
             match cmd {
+                // In AQW (`World/handleAuraEvent` + `World/hudAuraSync`), `aura++` is only the
+                // `forceShow` flag for displaying off-target aura changes; stack counts come from
+                // `stk` (defaulting to 1 when omitted, e.g. boss buffs refreshed via `aura++`).
                 "aura+" | "aura++" => {
+                    let items = aura_items(entry);
+                    if items.is_empty() {
+                        continue;
+                    }
                     let caster = Caster::parse(entry.get("cInf"));
                     if let Caster::Player(p) = caster
                         && !table.players.contains_key(&p)
@@ -359,79 +378,136 @@ impl TargetAuras {
                     {
                         table.pending.insert(p);
                     }
-                    let monster = table.monsters.entry(id).or_default();
-                    for aura in entry
-                        .get("auras")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let Some(name) = aura.get("nam").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let stacks = num(aura.get("stk")).unwrap_or(1).max(1);
-                        let icon = aura.get("icon").and_then(Value::as_str).and_then(icon_link);
-                        let duration = float(aura.get("dur")).unwrap_or(0.0);
-                        let key = name.to_lowercase();
-                        monster.gone.remove(&key);
-                        match monster
-                            .auras
-                            .iter_mut()
-                            .find(|a| a.name.to_lowercase() == key)
-                        {
-                            Some(live) => {
-                                live.caster = caster;
-                                live.stacks = stacks;
-                                live.duration = duration;
-                                live.since = now;
-                                if icon.is_some() {
-                                    live.icon = icon;
+                    for id in ids {
+                        let monster = table.monsters.entry(id).or_default();
+                        for aura in items {
+                            let Some(name) = aura
+                                .get("nam")
+                                .and_then(Value::as_str)
+                                .filter(|n| !n.trim().is_empty())
+                            else {
+                                continue;
+                            };
+                            let stacks = num(aura.get("stk")).unwrap_or(1).max(1);
+                            let icon = aura.get("icon").and_then(Value::as_str).and_then(icon_link);
+                            let duration = float(aura.get("dur")).unwrap_or(0.0);
+                            let key = name.to_lowercase();
+                            monster.gone.remove(&key);
+                            match monster
+                                .auras
+                                .iter_mut()
+                                .find(|a| a.name.to_lowercase() == key)
+                            {
+                                Some(live) => {
+                                    live.caster = caster;
+                                    live.stacks = stacks;
+                                    live.duration = duration;
+                                    live.since = now;
+                                    if icon.is_some() {
+                                        live.icon = icon;
+                                    }
                                 }
-                            }
-                            None => {
-                                table.next_order += 1;
-                                monster.auras.push(Live {
-                                    name: name.to_owned(),
-                                    caster,
-                                    stacks,
-                                    duration,
-                                    since: now,
-                                    order: table.next_order,
-                                    icon,
-                                });
+                                None => {
+                                    table.next_order += 1;
+                                    monster.auras.push(Live {
+                                        name: name.to_owned(),
+                                        caster,
+                                        stacks,
+                                        duration,
+                                        since: now,
+                                        order: table.next_order,
+                                        icon,
+                                    });
+                                }
                             }
                         }
                     }
                 }
                 "aura-" | "aura--" => {
-                    let name = entry
-                        .get("aura")
-                        .and_then(|a| a.get("nam"))
-                        .and_then(Value::as_str);
-                    if let (Some(name), Some(monster)) = (name, table.monsters.get_mut(&id)) {
-                        // One that ran out came off then, not now.
-                        monster.expire(now);
-                        monster.remove(name, now, false);
+                    let items = aura_items(entry);
+                    if items.is_empty() {
+                        continue;
                     }
-                }
-                "aura*" => {
-                    if let Some(monster) = table.monsters.get_mut(&id) {
-                        // Those that ran out weren't cleansed: they're down since their end.
+                    for id in ids {
+                        let Some(monster) = table.monsters.get_mut(&id) else {
+                            continue;
+                        };
+                        // Expire stale auras once up front so both partial-stack updates and
+                        // removals behave the same whether or not the UI snapshotted in between.
                         monster.expire(now);
-                        let names: Vec<String> =
-                            monster.auras.iter().map(|a| a.name.clone()).collect();
-                        for name in names {
-                            monster.remove(&name, now, true);
+                        for aura in items {
+                            let Some(name) = aura
+                                .get("nam")
+                                .and_then(Value::as_str)
+                                .filter(|n| !n.trim().is_empty())
+                            else {
+                                continue;
+                            };
+                            let key = name.to_lowercase();
+                            // AQW's `World/hudAuraSync`: `aura-`/`aura--` with `stk > 0` updates
+                            // the remaining stack count rather than removing the aura.
+                            if let Some(stacks) = num(aura.get("stk")).filter(|&s| s > 0) {
+                                if let Some(live) = monster
+                                    .auras
+                                    .iter_mut()
+                                    .find(|a| a.name.to_lowercase() == key)
+                                {
+                                    live.stacks = stacks;
+                                    if let Some(duration) =
+                                        float(aura.get("dur")).filter(|&d| d > 0.0 && d < PERMANENT)
+                                        && live.ends().is_some()
+                                    {
+                                        live.duration = duration;
+                                        live.since = now;
+                                    }
+                                }
+                                continue;
+                            }
+                            monster.remove(name, now);
                         }
                     }
                 }
+                "aura=" => {
+                    let items = aura_items(entry);
+                    if items.is_empty() {
+                        continue;
+                    }
+                    for id in ids {
+                        let Some(monster) = table.monsters.get_mut(&id) else {
+                            continue;
+                        };
+                        for aura in items {
+                            let Some(name) = aura
+                                .get("nam")
+                                .and_then(Value::as_str)
+                                .filter(|n| !n.trim().is_empty())
+                            else {
+                                continue;
+                            };
+                            let Some(stacks) = num(aura.get("stk")) else {
+                                continue;
+                            };
+                            let key = name.to_lowercase();
+                            if let Some(live) = monster
+                                .auras
+                                .iter_mut()
+                                .find(|a| a.name.to_lowercase() == key)
+                            {
+                                live.stacks = stacks.max(1);
+                            }
+                        }
+                    }
+                }
+                // `aura*` is only AQW's `"* IMMUNE *"` floating combat text (`World/showAuraChange`);
+                // it never clears or modifies any aura.
                 _ => {}
             }
         }
     }
 
-    /// `ct`'s `m` object: each monster's changed `intHP`, `intState`. One at 0 died: its
-    /// auras go, and the HUD with it if it was your target.
+    /// `ct`/`cb`'s `m` object: each monster's changed `intHP`, `intState`. One at `<= 0` HP or
+    /// state 0 died (its auras go, and the HUD with it if it was your target); `intState != 2`
+    /// clears its auras on combat reset.
     pub fn on_monsters(&self, monsters: &Map<String, Value>) {
         if !self.is_active() {
             return;
@@ -444,12 +520,30 @@ impl TargetAuras {
         }
     }
 
-    /// An `mtls` packet: monster `id`'s fields (`intHP`, `intHPMax`, `intState`).
+    /// A JSON `mtls` packet: monster `id`'s fields (`intHP`, `intHPMax`, `intState`).
     pub fn on_monster(&self, id: i64, fields: &Map<String, Value>) {
         if !self.is_active() {
             return;
         }
         update_monster(&mut self.table.lock(), id, fields);
+    }
+
+    /// A string `mtls` packet (`mtls`, -1, the map ID, `intHP:400,intState:1,...`).
+    pub fn on_monster_text(&self, id: &str, update_text: &str) {
+        if !self.is_active() {
+            return;
+        }
+        let Ok(id) = id.trim().parse::<i64>() else {
+            return;
+        };
+        let fields: Map<String, Value> = update_text
+            .split(',')
+            .filter_map(|pair| pair.split_once(':'))
+            .map(|(k, v)| (k.trim().to_owned(), Value::String(v.trim().to_owned())))
+            .collect();
+        if !fields.is_empty() {
+            update_monster(&mut self.table.lock(), id, &fields);
+        }
     }
 
     /// A `gar` you sent (`a1>m:1,a1>m:2`): the first monster it hits becomes your target.
@@ -692,10 +786,9 @@ impl TargetAuras {
                     pin.auras
                         .iter()
                         .filter_map(|name| monster.gone.get(&name.to_lowercase()))
-                        .max_by_key(|(at, _)| *at)
-                        .map_or(PinState::Never, |(at, cleansed)| PinState::Down {
+                        .max()
+                        .map_or(PinState::Never, |at| PinState::Down {
                             ago: now.saturating_duration_since(*at),
-                            cleansed: *cleansed,
                         })
                 };
                 PinView {
@@ -777,11 +870,14 @@ impl TargetAuras {
     }
 }
 
-/// Monster `id`'s changed fields (`intHP`, `intHPMax`, `intState`). One at 0 died: its auras
-/// go, and the HUD with it if it was your target.
+/// Monster `id`'s changed fields (`intHP`, `intHPMax`, `intState`). One at `<= 0` HP or state 0
+/// died: its auras go, and the HUD with it if it was your target. One leaving combat
+/// (`intState != 2`, e.g. a reset to idle after a wipe) clears its auras, matching AQW's
+/// `monsterTreeWrite`.
 fn update_monster(table: &mut Table, id: i64, fields: &Map<String, Value>) {
     let hp = num(fields.get("intHP"));
-    let dead = hp == Some(0) || num(fields.get("intState")) == Some(0);
+    let state = num(fields.get("intState"));
+    let dead = hp.is_some_and(|h| h <= 0) || state == Some(0);
     if dead {
         table.monsters.remove(&id);
         if table.target == Some(id) {
@@ -792,11 +888,26 @@ fn update_monster(table: &mut Table, id: i64, fields: &Map<String, Value>) {
     let Some(monster) = table.monsters.get_mut(&id) else {
         return;
     };
+    if state.is_some_and(|s| s != 2) {
+        monster.auras.clear();
+        monster.gone.clear();
+    }
     if hp.is_some() {
         monster.hp = hp;
     }
     if let Some(max) = num(fields.get("intHPMax")) {
         monster.max_hp = max;
+    }
+}
+
+/// The aura objects carried by an aura packet (`"auras": [...]` or `"aura": {...}`).
+fn aura_items(entry: &Value) -> &[Value] {
+    if let Some(arr) = entry.get("auras").and_then(Value::as_array) {
+        arr.as_slice()
+    } else if let Some(one) = entry.get("aura").filter(|v| v.is_object()) {
+        std::slice::from_ref(one)
+    } else {
+        &[]
     }
 }
 
@@ -885,10 +996,20 @@ fn float(value: Option<&Value>) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|f| f.is_finite())
 }
 
 fn num(value: Option<&Value>) -> Option<i64> {
-    float(value).map(|n| n as i64)
+    let value = value?;
+    if let Some(n) = value.as_i64() {
+        return Some(n);
+    }
+    if let Some(s) = value.as_str()
+        && let Ok(n) = s.trim().parse::<i64>()
+    {
+        return Some(n);
+    }
+    float(Some(value)).map(|n| n as i64)
 }
 
 #[cfg(test)]
@@ -956,7 +1077,6 @@ mod tests {
             view.pins[0].state,
             PinState::Down {
                 ago: Duration::from_secs(3),
-                cleansed: false
             }
         );
         assert_eq!(view.casters[0].auras[0].name, "Reckless");
@@ -1042,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cleanse_takes_everything_off() {
+    fn aura_star_immune_leaves_active_focus_and_debuffs_alone() {
         let hud = room();
         let t0 = Instant::now();
         hud.on_auras(
@@ -1052,62 +1172,192 @@ mod tests {
             ])),
             t0,
         );
+        // `aura*` is only `* IMMUNE *` floating text in AQW (`World/showAuraChange`).
         hud.on_auras(&a(json!([{"cmd": "aura*", "tInf": "m:1"}])), after(t0, 1.0));
         let view = hud.snapshot(None, after(t0, 3.0)).unwrap();
-        assert!(view.casters.is_empty());
+        assert_eq!(view.pins[0].state, PinState::Up);
+        assert_eq!(view.pins[0].caster.as_deref(), Some("Moonfarer"));
         assert_eq!(
-            view.pins[0].state,
-            PinState::Down {
-                ago: Duration::from_secs(2),
-                cleansed: true
-            }
+            view.pins[0].auras[0]
+                .1
+                .as_ref()
+                .unwrap()
+                .left
+                .map(f32::round),
+            Some(3.0)
         );
+        assert_eq!(view.casters.len(), 1);
+        assert_eq!(view.casters[0].auras[0].name, "Bruised");
+        assert_eq!(view.casters[0].auras[0].stacks, 5);
     }
 
     #[test]
-    fn a_cleanse_after_focus_ran_out_leaves_it_down_since_its_end() {
+    fn a_late_aura_minus_keeps_when_focus_ran_out() {
         let hud = room();
         let t0 = Instant::now();
         hud.on_auras(
             &a(json!([{"cmd": "aura+", "tInf": "m:1", "cInf": "p:70177", "auras": [{"nam": "Focus", "dur": 6, "t": "s"}]}])),
             t0,
         );
-        // No view read between (another target shown): the cleanse finds it still listed.
+        // Focus ran out at t0 + 6 s; a late aura- at t0 + 8 s keeps t0 + 6 s as the end time.
         hud.on_auras(
-            &a(json!([{"cmd": "aura*", "tInf": "m:1"}])),
-            after(t0, 20.0),
+            &a(json!([{"cmd": "aura-", "tInf": "m:1", "aura": {"nam": "Focus"}}])),
+            after(t0, 8.0),
         );
-        let view = hud.snapshot(None, after(t0, 21.0)).unwrap();
+        let view = hud.snapshot(None, after(t0, 9.0)).unwrap();
         assert_eq!(
             view.pins[0].state,
             PinState::Down {
-                ago: Duration::from_secs(15),
-                cleansed: false
+                ago: Duration::from_secs(3),
             }
         );
     }
 
     #[test]
-    fn a_late_aura_minus_keeps_when_and_how_it_came_off() {
+    fn aura_minus_supports_arrays_and_partial_stacks_and_aura_eq_updates_stacks() {
         let hud = room();
         let t0 = Instant::now();
         hud.on_auras(
-            &a(json!([{"cmd": "aura+", "tInf": "m:1", "cInf": "p:70177", "auras": [{"nam": "Focus", "dur": 6, "t": "s"}]}])),
+            &a(json!([
+                {"cmd": "aura+", "tInf": "m:1", "cInf": "p:70177",
+                    "auras": [
+                        {"nam": "Seared", "dur": 12, "t": "s", "stk": 5},
+                        {"nam": "Decay", "dur": 10, "t": "s"},
+                        {"nam": "Order", "dur": 10, "t": "s"},
+                    ]},
+            ])),
             t0,
         );
-        hud.on_auras(&a(json!([{"cmd": "aura*", "tInf": "m:1"}])), after(t0, 1.0));
+        // Partial stack removal on `aura-` lowers stacks and refreshes duration instead of removing.
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura-", "tInf": "m:1", "aura": {"nam": "Seared", "stk": 3, "dur": 12}},
+            ])),
+            after(t0, 4.0),
+        );
+        let view = hud.snapshot(None, after(t0, 5.0)).unwrap();
+        let seared = view.casters[0]
+            .auras
+            .iter()
+            .find(|a| a.name == "Seared")
+            .unwrap();
+        assert_eq!(seared.stacks, 3);
+        assert_eq!(seared.left.map(f32::round), Some(11.0));
+
+        // `aura=` updates stacks without resetting the timer.
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura=", "tInf": "m:1", "aura": {"nam": "Seared", "stk": 2}},
+            ])),
+            after(t0, 6.0),
+        );
+        let view = hud.snapshot(None, after(t0, 6.0)).unwrap();
+        let seared = view.casters[0]
+            .auras
+            .iter()
+            .find(|a| a.name == "Seared")
+            .unwrap();
+        assert_eq!(seared.stacks, 2);
+        assert_eq!(seared.left.map(f32::round), Some(10.0));
+
+        // `aura-` with an `auras` array removes every listed aura.
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura-", "tInf": "m:1", "auras": [{"nam": "Decay"}, {"nam": "Order"}]},
+            ])),
+            after(t0, 6.0),
+        );
+        let view = hud.snapshot(None, after(t0, 6.0)).unwrap();
+        let names: Vec<&str> = view.casters[0]
+            .auras
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, ["Seared"]);
+    }
+
+    #[test]
+    fn combat_reset_clears_monster_auras_and_downtime() {
+        let hud = room();
+        let t0 = Instant::now();
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura++", "tInf": "m:1", "cInf": "m:1", "auras": [{"nam": "Vindication", "dur": 20000, "t": "s"}]},
+                {"cmd": "aura+", "tInf": "m:1", "cInf": "p:70177", "auras": [{"nam": "Focus", "dur": 6, "t": "s"}]},
+            ])),
+            t0,
+        );
         hud.on_auras(
             &a(json!([{"cmd": "aura-", "tInf": "m:1", "aura": {"nam": "Focus"}}])),
             after(t0, 6.0),
         );
-        let view = hud.snapshot(None, after(t0, 6.0)).unwrap();
-        assert_eq!(
-            view.pins[0].state,
-            PinState::Down {
-                ago: Duration::from_secs(5),
-                cleansed: true
-            }
+        // Party wipe: boss resets to idle (`intState: 1`, full HP).
+        hud.on_monster(
+            1,
+            json!({"intState": 1, "intHP": 10_000_000})
+                .as_object()
+                .unwrap(),
         );
+        let view = hud.snapshot(None, after(t0, 7.0)).unwrap();
+        assert!(view.casters.is_empty());
+        assert_eq!(view.pins[0].state, PinState::Never);
+        assert_eq!(view.hp, Some(10_000_000));
+    }
+
+    #[test]
+    fn aoe_tinf_updates_every_monster_and_malformed_fields_are_ignored() {
+        let hud = room();
+        let t0 = Instant::now();
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura+", "tInf": "m:1,m:2", "cInf": "p:70177",
+                    "auras": [
+                        {"nam": "", "dur": 10},
+                        {"nam": "Decay", "dur": 10, "t": "s", "stk": 4},
+                        {"nam": "Aria", "dur": 7200, "t": "s", "stk": 3},
+                    ]},
+            ])),
+            t0,
+        );
+        // Malformed NaN / Infinity fields must not drop the target, clear auras, or clobber stacks.
+        hud.on_monster(
+            1,
+            json!({"intHP": "NaN", "intState": "Infinity"})
+                .as_object()
+                .unwrap(),
+        );
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura=", "tInf": "m:1", "aura": {"nam": "Decay", "stk": "NaN"}},
+                {"cmd": "aura=", "tInf": "m:1", "aura": {"nam": "Decay", "stk": "Infinity"}},
+                // Partial-stack `aura-` on a permanent aura updates stacks without giving it a timer.
+                {"cmd": "aura-", "tInf": "m:1", "aura": {"nam": "Aria", "stk": 2, "dur": 10}},
+            ])),
+            after(t0, 1.0),
+        );
+        let view = hud.snapshot(None, after(t0, 1.0)).unwrap();
+        let names: Vec<(&str, i64, bool)> = view.casters[0]
+            .auras
+            .iter()
+            .map(|a| (a.name.as_str(), a.stacks, a.left.is_some()))
+            .collect();
+        assert_eq!(names, [("Decay", 4, true), ("Aria", 2, false)]);
+
+        // m:2 also received the AoE aura; an expired aura isn't resurrected by a late partial aura-.
+        hud.on_attack("a1>m:2");
+        hud.on_auras(
+            &a(json!([
+                {"cmd": "aura-", "tInf": "m:2", "aura": {"nam": "Decay", "stk": 2, "dur": 10}},
+            ])),
+            after(t0, 12.0),
+        );
+        let view = hud.snapshot(None, after(t0, 12.0)).unwrap();
+        let names: Vec<&str> = view.casters[0]
+            .auras
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, ["Aria"]);
     }
 
     #[test]

@@ -95,7 +95,17 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             bot.control.fire(Topics::MAP | Topics::MONSTERS);
         }
         "ct" => on_combat_tick(bot, data),
-        "cb" => bot.control.fire(Topics::COMBAT),
+        "cb" => {
+            if bot.target_auras.is_active() {
+                if let Some(auras) = data.get("a").and_then(Value::as_array) {
+                    bot.target_auras.on_auras(auras, std::time::Instant::now());
+                }
+                if let Some(monsters) = data.get("m").and_then(Value::as_object) {
+                    bot.target_auras.on_monsters(monsters);
+                }
+            }
+            bot.control.fire(Topics::COMBAT);
+        }
         // A player arriving (their whole entry) or their max HP changing with their gear.
         "uotls" => {
             let name = data.get("unm").and_then(Value::as_str);
@@ -155,8 +165,8 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             }
             bot.control.fire(Topics::MONSTERS | Topics::COMBAT);
         }
-        // An aura change sent alone (`aura*`: a boss's cleanse), not in a `ct`.
-        "aura+" | "aura++" | "aura-" | "aura--" | "aura*" => {
+        // An aura change sent alone, not in a `ct` (`aura*` is only `* IMMUNE *` floating text).
+        "aura+" | "aura++" | "aura-" | "aura--" | "aura=" => {
             if bot.target_auras.is_active() {
                 bot.target_auras
                     .on_auras(std::slice::from_ref(data), std::time::Instant::now());
@@ -468,8 +478,11 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
             }
         }
         "mtls" | "respawnMon" | "spcs" => {
-            // `mtls`, -1, the map ID, `intHP:400,intState:1,...`: the Monster HUD's respawns; the
-            // others it reads the game for.
+            // `mtls`, -1, the map ID, `intHP:400,intState:1,...`: string monster updates (respawn
+            // or combat reset); `respawnMon`/`spcs` make the Monster HUD read the room again.
+            if field(0) == "mtls" && bot.target_auras.is_active() {
+                bot.target_auras.on_monster_text(&field(2), &field(3));
+            }
             if bot.monster_hud.is_active() {
                 if field(0) == "mtls" {
                     bot.monster_hud.on_monster_text(&field(2), &field(3));
@@ -666,8 +679,19 @@ fn first_item(items: Option<&Value>) -> Option<ItemBase> {
 /// A number, numeric string or bool as an integer (the game mixes them).
 pub(crate) fn num(value: Option<&Value>) -> Option<i64> {
     match value? {
-        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Value::String(s) => s.trim().parse::<f64>().ok().map(|f| f as i64),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f as i64)),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            trimmed.parse::<i64>().ok().or_else(|| {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f as i64)
+            })
+        }
         Value::Bool(b) => Some(*b as i64),
         _ => None,
     }

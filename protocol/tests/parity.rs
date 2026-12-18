@@ -153,8 +153,9 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
                     "cmd": "ct",
                     "a": [
                         {"cmd": "aura+", "tInf": "p:42", "aura": {"nam": "Feeding", "val": "1", "dur": 10}},
-                        {"cmd": "aura*", "tInf": "p:42", "aura": {"nam": "Feeding", "val": "1", "dur": 10}},
-                        {"cmd": "aura+", "tInf": "m:1,m:999", "aura": {"nam": "Focus", "val": 1, "dur": 6}}
+                        {"cmd": "aura++", "tInf": "p:42", "aura": {"nam": "Feeding", "val": "1", "dur": 10, "stk": 2}},
+                        {"cmd": "aura+", "tInf": "m:1,m:999", "aura": {"nam": "Focus", "val": 1, "dur": 6}},
+                        {"cmd": "aura*", "tInf": "m:1"}
                     ]
                 }
             }
@@ -204,7 +205,8 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     );
 
     // Advance past Focus & Feeding duration (10 s + 2 s grace) -> Focus expires and re-applying
-    // Feeding starts back at stack 1 (not 3).
+    // Feeding without `stk` starts back at stack 1 (not 3), and a second `aura++` without `stk`
+    // stays at stack 1 with `val == 1.0` (`++` is only the `forceShow` flag).
     clock.advance(13_000);
     assert_eq!(
         host.call("HasAnyActiveAura", vec!["Target".into(), "Focus".into()])
@@ -215,7 +217,16 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
         &json!({
             "t": "xt",
             "b": {"r": 7, "o": {"cmd": "ct", "a": [
-                {"cmd": "aura*", "tInf": "p:42", "aura": {"nam": "feeding", "val": 1, "dur": 10}}
+                {"cmd": "aura++", "tInf": "p:42", "aura": {"nam": "feeding", "val": 1, "dur": 10}}
+            ]}}
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": 7, "o": {"cmd": "ct", "a": [
+                {"cmd": "aura++", "tInf": "p:42", "aura": {"nam": "feeding", "val": 1, "dur": 10}}
             ]}}
         })
         .to_string(),
@@ -229,6 +240,11 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
         .find(|a| a["nam"].as_str().unwrap().eq_ignore_ascii_case("feeding"))
         .unwrap();
     assert_eq!(feeding2["n"], 1);
+    assert_eq!(
+        host.call("GetAurasValue", vec!["Self".into(), "feeding".into()])
+            .unwrap(),
+        "1"
+    );
 
     // Self (`tgt: "s"`) skill casts without a monster target and targets `p:42`.
     host.call("callGameFunction", vec!["world.cancelTarget".into()])

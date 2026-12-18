@@ -608,12 +608,14 @@ impl WorldState {
                 }
             }
             "respawnMon" => {
-                if let Some(id) = args.first().and_then(|s| s.parse::<i64>().ok())
-                    && let Some(leaf) = self.mon_tree.get_mut(&id).and_then(Value::as_object_mut)
-                {
-                    let max_hp = val_i64(leaf.get("intHPMax"));
-                    leaf.insert("intHP".into(), json!(max_hp));
-                    leaf.insert("intState".into(), json!(1));
+                if let Some(id) = args.first().and_then(|s| s.parse::<i64>().ok()) {
+                    if let Some(leaf) = self.mon_tree.get_mut(&id).and_then(Value::as_object_mut) {
+                        let max_hp = val_i64(leaf.get("intHPMax"));
+                        leaf.insert("intHP".into(), json!(max_hp));
+                        leaf.insert("intState".into(), json!(1));
+                    }
+                    self.mon_auras.remove(&id);
+                    self.mon_hud_auras.remove(&id);
                 }
             }
             "spcs" => {
@@ -650,6 +652,8 @@ impl WorldState {
                         leaf.insert("intHP".into(), json!(0));
                         leaf.insert("intState".into(), json!(0));
                     }
+                    self.mon_auras.remove(&map_id);
+                    self.mon_hud_auras.remove(&map_id);
                     if self.target_mon_map_id == Some(map_id) {
                         self.target_mon_map_id = None;
                     }
@@ -1028,6 +1032,12 @@ impl WorldState {
             }
             Some("ct") | Some("cb") => {
                 self.apply_combat_batch(data, now_ms);
+            }
+            Some("aura+") | Some("aura++") | Some("aura-") | Some("aura--") | Some("aura=") => {
+                self.apply_aura_event(data, now_ms);
+            }
+            Some("clearAuras") => {
+                self.clear_self_non_persistent_auras();
             }
             Some("loadInventoryBig") => {
                 if let Some(items) = data.get("items").and_then(Value::as_array) {
@@ -1723,6 +1733,15 @@ impl WorldState {
 
     fn apply_aura_event(&mut self, ev: &Value, now_ms: i64) {
         let cmd = val_str(ev.get("cmd"));
+        if cmd == "clearAuras" {
+            self.clear_self_non_persistent_auras();
+            return;
+        }
+        // `aura*` is only AQW's `"* IMMUNE *"` floating combat text (`World/showAuraChange`);
+        // it never adds, stacks, or removes any aura.
+        if cmd == "aura*" {
+            return;
+        }
         let target_spec = val_str(ev.get("tInf"));
         // `tInf` can be comma-separated for AoE auras: `"p:42,p:43"` or `"m:1,m:2"`.
         let mut targets = Vec::new();
@@ -1745,20 +1764,6 @@ impl WorldState {
         }
 
         for target in &targets {
-            if cmd == "clearAuras" {
-                match target {
-                    AuraTarget::Player(k) => {
-                        self.player_auras.remove(k);
-                        self.player_hud_auras.remove(k);
-                    }
-                    AuraTarget::Monster(id) => {
-                        self.mon_auras.remove(id);
-                        self.mon_hud_auras.remove(id);
-                    }
-                }
-                continue;
-            }
-
             let aura_list: Vec<&Value> =
                 if let Some(arr) = ev.get("auras").and_then(Value::as_array) {
                     arr.iter().collect()
@@ -1775,11 +1780,32 @@ impl WorldState {
                 }
                 match cmd {
                     "aura-" | "aura--" => {
-                        self.remove_aura(target, &name);
+                        if let Some(stk) = opt_i64(aura.get("stk")).filter(|&s| s > 0) {
+                            self.update_aura_stacks(target, &name, stk, aura.get("dur"), now_ms);
+                        } else {
+                            self.remove_aura(target, &name);
+                        }
                     }
-                    "aura+" | "aura*" | "aura++" | "aura+p" => {
-                        let is_stack = cmd == "aura*" || cmd == "aura++";
-                        self.upsert_aura(target, aura, is_stack, now_ms);
+                    "aura=" => {
+                        if let Some(stk) = opt_i64(aura.get("stk")) {
+                            self.update_aura_stacks(target, &name, stk.max(1), None, now_ms);
+                        }
+                    }
+                    // `aura+p` (class passives) goes to `leaf.passives` in `Game4000r10.swf`,
+                    // never `leaf.auras` or `leaf.hudAuras`, and `Auras.as` ignores `passives`.
+                    "aura+" | "aura++" => {
+                        // Mirror AQW's `World/hudAuraSync`: ignore auras landing on a dead
+                        // monster (`intState == 0` or `intHP <= 0`, e.g. on a killing blow in
+                        // the same `ct`).
+                        if let AuraTarget::Monster(mid) = target
+                            && self.mon_tree.get(mid).is_some_and(|m| {
+                                opt_i64(m.get("intState")) == Some(0)
+                                    || opt_i64(m.get("intHP")).is_some_and(|hp| hp <= 0)
+                            })
+                        {
+                            continue;
+                        }
+                        self.upsert_aura(target, aura, now_ms);
                     }
                     _ => {}
                 }
@@ -1787,10 +1813,74 @@ impl WorldState {
         }
     }
 
-    fn upsert_aura(&mut self, target: &AuraTarget, aura: &Value, is_stack: bool, now_ms: i64) {
+    /// Mirrors AQW's `clearAuras` handler: drops non-persistent auras on `myAvatar`.
+    fn clear_self_non_persistent_auras(&mut self) {
+        let me = self.username.to_lowercase();
+        if me.is_empty() {
+            return;
+        }
+        if let Some(list) = self.player_auras.get_mut(&me) {
+            list.retain(|a| is_truthy_flag(a.get("persist")));
+        }
+        if let Some(hud) = self.player_hud_auras.get_mut(&me) {
+            hud.retain(|_, a| a.persist);
+        }
+    }
+
+    /// Updates an existing aura's stack count (and optional remaining duration) in both
+    /// `hudAuras` and raw `leaf.auras` for `aura=` and partial-stack `aura-`/`aura--`, matching
+    /// AQW's `World/hudAuraSync` while keeping raw `is_aura_live` in sync.
+    fn update_aura_stacks(
+        &mut self,
+        target: &AuraTarget,
+        name: &str,
+        stacks: i64,
+        dur: Option<&Value>,
+        now_ms: i64,
+    ) {
+        let stacks = stacks.max(1);
+        let dur_sec = dur
+            .and_then(|v| val_f64(Some(v)))
+            .filter(|&d| d.is_finite() && d > 0.0);
+        let name_key = name.to_lowercase();
+        let hud_map = match target {
+            AuraTarget::Player(k) => self.player_hud_auras.get_mut(k),
+            AuraTarget::Monster(id) => self.mon_hud_auras.get_mut(id),
+        };
+        let mut refreshed_timed = false;
+        if let Some(existing) = hud_map.and_then(|m| m.get_mut(&name_key)) {
+            existing.stacks = stacks;
+            if let Some(dur_sec) = dur_sec
+                && existing.end_ms > 0
+            {
+                existing.end_ms = now_ms.saturating_add((dur_sec * 1000.0) as i64);
+                if existing.dur < dur_sec {
+                    existing.dur = dur_sec;
+                }
+                refreshed_timed = true;
+            }
+        }
+        let raw_list = match target {
+            AuraTarget::Player(k) => self.player_auras.get_mut(k),
+            AuraTarget::Monster(id) => self.mon_auras.get_mut(id),
+        };
+        if let Some(raw) = raw_list.and_then(|list| {
+            list.iter_mut()
+                .find(|a| val_str(a.get("nam")).eq_ignore_ascii_case(name))
+        }) && let Some(obj) = raw.as_object_mut()
+        {
+            obj.insert("stk".into(), json!(stacks));
+            if refreshed_timed && let Some(dur_sec) = dur_sec {
+                obj.insert("ts".into(), json!(now_ms));
+                obj.insert("dur".into(), json!(dur_sec));
+            }
+        }
+    }
+
+    fn upsert_aura(&mut self, target: &AuraTarget, aura: &Value, now_ms: i64) {
         let name = val_str(aura.get("nam")).to_owned();
         let name_key = name.to_lowercase();
-        let dur_sec = val_f64(aura.get("dur")).unwrap_or(0.0);
+        let dur_sec = val_f64(aura.get("dur")).filter(|d| *d > 0.0).unwrap_or(0.0);
         let add_val = val_f64(aura.get("val")).unwrap_or(1.0);
         let mut stored = aura.clone();
         if let Some(obj) = stored.as_object_mut() {
@@ -1807,27 +1897,23 @@ impl WorldState {
             .iter_mut()
             .find(|a| val_str(a.get("nam")).eq_ignore_ascii_case(&name))
         {
-            let prev_dur = val_f64(existing.get("dur")).unwrap_or(0.0);
-            let prev_ts = val_i64(existing.get("ts"));
-            let expired = prev_dur > 0.0
-                && prev_ts > 0
-                && prev_ts.saturating_add((prev_dur * 1000.0) as i64) < now_ms;
-            if is_stack && !expired {
-                let prev_val = val_f64(existing.get("val")).unwrap_or(1.0);
-                if let Some(obj) = stored.as_object_mut() {
-                    obj.insert("val".into(), json!(prev_val + add_val));
-                }
-            }
             *existing = stored;
         } else {
             raw_list.push(stored);
         }
 
-        // Update AQW 5.0 `hudAuras` stack model (keyed by lowercase name).
+        // Update AQW 5.0 `hudAuras` stack model (keyed by lowercase name). In
+        // `Game4000r10.swf` (`World/hudAuraSync`), `++` is only the `forceShow` flag and both
+        // `aura+` and `aura++` set `entry.n = (aura.stk != null) ? int(aura.stk) : 1`.
         let seq = self.next_aura_seq;
         self.next_aura_seq += 1;
-        let end_ms = now_ms.saturating_add((dur_sec * 1000.0) as i64);
-        let persist = dur_sec <= 0.0;
+        let end_ms = if dur_sec > 0.0 {
+            now_ms.saturating_add((dur_sec * 1000.0) as i64)
+        } else {
+            0
+        };
+        let stacks = opt_i64(aura.get("stk")).filter(|&s| s > 0).unwrap_or(1);
+        let persist = is_truthy_flag(aura.get("persist"));
         let icon = val_str(aura.get("icon")).to_owned();
         let desc = val_str(aura.get("desc")).to_owned();
         let hud_map = match target {
@@ -1835,21 +1921,16 @@ impl WorldState {
             AuraTarget::Monster(id) => self.mon_hud_auras.entry(*id).or_default(),
         };
         if let Some(existing) = hud_map.get_mut(&name_key) {
-            let expired = !existing.persist && now_ms > existing.end_ms;
             existing.dur = dur_sec;
             existing.end_ms = end_ms;
             existing.persist = persist;
-            if is_stack && !expired {
-                existing.stacks = existing.stacks.saturating_add(1);
-            } else {
-                existing.stacks = 1;
-            }
+            existing.stacks = stacks;
         } else {
             hud_map.insert(
                 name_key,
                 HudAura {
                     name,
-                    stacks: 1,
+                    stacks,
                     dur: dur_sec,
                     end_ms,
                     persist,
@@ -1890,11 +1971,20 @@ impl WorldState {
         let mut dead = false;
         if let Some(obj) = entry.as_object_mut() {
             for (k, v) in patch {
-                if !v.is_null() {
-                    obj.insert(k.clone(), v.clone());
+                if v.is_null() {
+                    continue;
                 }
+                if matches!(k.as_str(), "intHP" | "intState") {
+                    if let Some(n) = opt_i64(Some(v)) {
+                        obj.insert(k.clone(), json!(n));
+                    }
+                    continue;
+                }
+                obj.insert(k.clone(), v.clone());
             }
-            if val_i64(obj.get("intHP")) <= 0 || val_i64(obj.get("intState")) == 0 {
+            if opt_i64(obj.get("intHP")).is_some_and(|hp| hp <= 0)
+                || opt_i64(obj.get("intState")) == Some(0)
+            {
                 dead = true;
             }
         }
@@ -1902,7 +1992,7 @@ impl WorldState {
             self.target_mon_map_id = None;
             self.auto_attacking = false;
         }
-        if matches!(patch.get("intState").map(|v| val_i64(Some(v))), Some(0 | 1)) {
+        if dead || opt_i64(patch.get("intState")).is_some_and(|s| s != 2) {
             self.mon_auras.remove(&mon_map_id);
             self.mon_hud_auras.remove(&mon_map_id);
         }
@@ -2629,10 +2719,10 @@ impl WorldState {
         entries
             .into_iter()
             .map(|a| {
-                let remaining = if a.persist {
-                    0.0
-                } else {
+                let remaining = if a.end_ms > 0 {
                     (a.end_ms.saturating_sub(now_ms).max(0) as f64) / 1000.0
+                } else {
+                    0.0
                 };
                 json!({
                     "dur": a.dur,
@@ -2773,6 +2863,34 @@ fn val_f64(v: Option<&Value>) -> Option<f64> {
         _ => None,
     }
     .filter(|f| f.is_finite())
+}
+
+fn opt_i64(v: Option<&Value>) -> Option<i64> {
+    let v = v?;
+    if let Some(n) = v.as_i64() {
+        return Some(n);
+    }
+    if let Some(s) = v.as_str()
+        && let Ok(n) = s.trim().parse::<i64>()
+    {
+        return Some(n);
+    }
+    val_f64(Some(v)).map(|f| f as i64)
+}
+
+fn is_truthy_flag(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => {
+            n.as_i64().is_some_and(|i| i != 0)
+                || n.as_f64().is_some_and(|f| f.is_finite() && f != 0.0)
+        }
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+        }
+        _ => false,
+    }
 }
 
 fn parse_scalar(v: &str) -> Value {
@@ -3146,5 +3264,432 @@ mod tests {
 
         w.on_disconnected("Account banned");
         assert_eq!(w.conn_detail_text, "Account banned");
+    }
+
+    #[test]
+    fn aura_star_is_immune_noop_and_clear_auras_keeps_persistent_self_and_monster_auras() {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 42;
+        w.uo_tree.insert(
+            "questwalker".into(),
+            json!({ "entID": 42, "strUsername": "Questwalker" }),
+        );
+        w.target_mon_map_id = Some(1);
+
+        let apply = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [
+                            {
+                                "cmd": "aura+",
+                                "tInf": "p:42",
+                                "auras": [
+                                    { "nam": "Tonic", "dur": 900, "persist": true, "stk": 1 },
+                                    { "nam": "Seared", "dur": 12, "stk": 5 }
+                                ]
+                            },
+                            {
+                                "cmd": "aura+",
+                                "tInf": "m:1",
+                                "auras": [{ "nam": "Focus", "dur": 6 }]
+                            }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&apply, 10_000);
+
+        // `aura*` (`* IMMUNE *`) must not mutate or remove any aura on self or target.
+        let immune = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [
+                            { "cmd": "aura*", "tInf": "m:1" },
+                            { "cmd": "aura*", "tInf": "p:42", "aura": { "nam": "Seared", "dur": 12 } }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&immune, 11_000);
+        assert!(w.has_any_active_aura("Target", "Focus", 11_000));
+        let self_snaps = w.aura_snapshots("Self", 11_000);
+        let seared = self_snaps.iter().find(|a| a["nam"] == "Seared").unwrap();
+        assert_eq!(seared["n"], 5);
+
+        // Partial-stack `aura-` lowers stacks without deleting; `aura=` updates stacks only.
+        let dec = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "aura-",
+                        "tInf": "p:42",
+                        "aura": { "nam": "Seared", "stk": 3, "dur": 12 }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&dec, 12_000);
+        let self_snaps = w.aura_snapshots("Self", 13_000);
+        let seared = self_snaps.iter().find(|a| a["nam"] == "Seared").unwrap();
+        assert_eq!(seared["n"], 3);
+        assert_eq!(seared["remaining"], 11.0);
+
+        let sync = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "aura=",
+                        "tInf": "p:42",
+                        "aura": { "nam": "Seared", "stk": 2 }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&sync, 13_000);
+        let self_snaps = w.aura_snapshots("Self", 13_000);
+        let seared = self_snaps.iter().find(|a| a["nam"] == "Seared").unwrap();
+        assert_eq!(seared["n"], 2);
+        assert_eq!(seared["remaining"], 11.0);
+
+        // Bare standalone `clearAuras` (no `tInf`) drops non-persistent self auras only.
+        let clear = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": { "r": -1, "o": { "cmd": "clearAuras" } }
+            })
+            .to_string(),
+        );
+        w.on_packet(&clear, 14_000);
+        assert!(!w.has_any_active_aura("Self", "Seared", 14_000));
+        assert!(w.has_any_active_aura("Self", "Tonic", 14_000));
+        assert!(w.has_any_active_aura("Target", "Focus", 14_000));
+        let self_snaps = w.aura_snapshots("Self", 14_000);
+        assert_eq!(self_snaps.len(), 1);
+        assert_eq!(self_snaps[0]["nam"], "Tonic");
+        assert_eq!(self_snaps[0]["persist"], true);
+        assert_eq!(self_snaps[0]["remaining"], 896.0);
+    }
+
+    #[test]
+    fn partial_aura_minus_keeps_raw_and_hud_in_sync_and_dead_monster_drops_auras() {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 42;
+        w.uo_tree.insert(
+            "questwalker".into(),
+            json!({ "entID": 42, "strUsername": "Questwalker" }),
+        );
+        w.mon_tree.insert(
+            1,
+            json!({ "MonMapID": 1, "intHP": 1000, "intHPMax": 1000, "intState": 2 }),
+        );
+        w.target_mon_map_id = Some(1);
+
+        // Apply Seared (12 s, 5 stacks) and a numerically-encoded persistent Elixir (`persist: 1`).
+        let apply = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura+",
+                            "tInf": "p:42",
+                            "auras": [
+                                { "nam": "Seared", "dur": 12, "stk": 5 },
+                                { "nam": "Elixir", "dur": 900, "persist": 1 }
+                            ]
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&apply, 10_000);
+
+        // Partial-stack `aura-` with float-string `stk: "3.0"` refreshes both HUD and raw `ts`/`dur`.
+        let dec = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "aura-",
+                        "tInf": "p:42",
+                        "aura": { "nam": "Seared", "stk": "3.0", "dur": 12 }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&dec, 20_000);
+        // At t=25 s (past the original 10+12+2=24 s raw expiry), both HUD and raw queries agree.
+        assert!(w.has_any_active_aura("Self", "Seared", 25_000));
+        let snaps = w.aura_snapshots("Self", 25_000);
+        let seared = snaps.iter().find(|a| a["nam"] == "Seared").unwrap();
+        assert_eq!(seared["n"], 3);
+        assert_eq!(seared["remaining"], 7.0);
+
+        // Malformed `aura=` (`stk: null` / `"bad"`), `intState: null` / `"bad"`, and float-string
+        // `intHP: "500.0"` must not clobber state or falsely kill a live monster.
+        let malformed = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "m": { "1": { "intState": null } },
+                        "a": [
+                            { "cmd": "aura=", "tInf": "p:42", "aura": { "nam": "Seared", "stk": null } },
+                            { "cmd": "aura=", "tInf": "p:42", "aura": { "nam": "Seared", "stk": "bad" } },
+                            { "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "Focus", "dur": 6 }] }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&malformed, 25_000);
+        let malformed_mon = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "m": { "1": { "intState": "bad", "intHP": "500.0" } }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&malformed_mon, 25_500);
+        assert_eq!(w.target_mon_map_id, Some(1));
+        assert_eq!(w.mon_tree[&1]["intHP"], 500);
+        assert_eq!(w.mon_tree[&1]["intState"], 2);
+        let snaps = w.aura_snapshots("Self", 25_500);
+        assert_eq!(snaps.iter().find(|a| a["nam"] == "Seared").unwrap()["n"], 3);
+        assert!(w.has_any_active_aura("Target", "Focus", 25_500));
+
+        // `clearAuras` inside `ct.a` preserves `persist: 1` Elixir and leaves monster Focus intact.
+        let ct_clear = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": { "r": -1, "o": { "cmd": "ct", "a": [{ "cmd": "clearAuras" }] } }
+            })
+            .to_string(),
+        );
+        w.on_packet(&ct_clear, 26_000);
+        assert!(!w.has_any_active_aura("Self", "Seared", 26_000));
+        assert!(w.has_any_active_aura("Self", "Elixir", 26_000));
+        assert!(w.has_any_active_aura("Target", "Focus", 26_000));
+
+        // Killing blow (`intHP: 0, intState: 0`) plus a trailing aura in the same `ct` must be
+        // ignored immediately by the dead-monster guard (verified BEFORE `respawnMon`).
+        let kill_tick = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "m": { "1": { "intHP": 0, "intState": 0 } },
+                        "a": [{ "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "Stale", "dur": 10 }] }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&kill_tick, 27_000);
+        assert!(w.monster_auras_by_id(1, 27_000).is_empty());
+        assert!(!w.mon_hud_auras.contains_key(&1));
+
+        // `respawnMon` independently clears any active auras still on the monster.
+        w.mon_tree.insert(
+            1,
+            json!({ "MonMapID": 1, "intHP": 500, "intHPMax": 1000, "intState": 2 }),
+        );
+        w.target_mon_map_id = Some(1);
+        w.on_packet(
+            &wire::parse(
+                &json!({
+                    "t": "xt",
+                    "b": { "r": -1, "o": { "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "Stale", "dur": 10 }] } }
+                })
+                .to_string(),
+            ),
+            27_500,
+        );
+        assert!(w.has_any_active_aura("Target", "Stale", 27_500));
+        w.on_packet(&wire::parse("%xt%respawnMon%-1%1%"), 28_000);
+        assert!(w.monster_auras_by_id(1, 28_000).is_empty());
+        assert!(!w.mon_hud_auras.contains_key(&1));
+        assert!(!w.has_any_active_aura("Target", "Stale", 28_000));
+        assert!(w.aura_snapshots("Target", 28_000).is_empty());
+
+        // `spcs` (phase swap) independently clears active monster auras.
+        w.mon_tree.insert(
+            1,
+            json!({ "MonMapID": 1, "intHP": 500, "intHPMax": 1000, "intState": 2 }),
+        );
+        w.target_mon_map_id = Some(1);
+        w.on_packet(
+            &wire::parse(
+                &json!({
+                    "t": "xt",
+                    "b": { "r": -1, "o": { "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "PhaseDebuff", "dur": 10 }] } }
+                })
+                .to_string(),
+            ),
+            28_500,
+        );
+        assert!(w.has_any_active_aura("Target", "PhaseDebuff", 28_500));
+        w.on_packet(&wire::parse("%xt%spcs%-1%1%99%"), 28_750);
+        assert!(w.monster_auras_by_id(1, 28_750).is_empty());
+        assert!(!w.mon_hud_auras.contains_key(&1));
+
+        // `intHP: 0` without `intState` also clears monster auras.
+        w.mon_tree.insert(
+            1,
+            json!({ "MonMapID": 1, "intHP": 500, "intHPMax": 1000, "intState": 2 }),
+        );
+        w.target_mon_map_id = Some(1);
+        w.on_packet(
+            &wire::parse(
+                &json!({
+                    "t": "xt",
+                    "b": { "r": -1, "o": { "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "Focus", "dur": 6 }] } }
+                })
+                .to_string(),
+            ),
+            29_000,
+        );
+        assert!(w.has_any_active_aura("Target", "Focus", 29_000));
+        w.on_packet(
+            &wire::parse(
+                &json!({
+                    "t": "xt",
+                    "b": { "r": -1, "o": { "cmd": "ct", "m": { "1": { "intHP": 0 } } } }
+                })
+                .to_string(),
+            ),
+            29_500,
+        );
+        w.target_mon_map_id = Some(1);
+        assert!(!w.has_any_active_aura("Target", "Focus", 29_500));
+    }
+
+    #[test]
+    fn aura_plus_plus_without_stk_does_not_climb_and_aura_plus_p_is_ignored() {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 42;
+        w.uo_tree.insert(
+            "questwalker".into(),
+            json!({ "entID": 42, "strUsername": "Questwalker" }),
+        );
+        w.mon_tree.insert(
+            1,
+            json!({ "MonMapID": 1, "intHP": 1000, "intHPMax": 1000, "intState": 2 }),
+        );
+        w.target_mon_map_id = Some(1);
+
+        // Live Ultra Speaker pattern: `aura++` refreshes Scintillation without `stk`.
+        // Neither `hudAuras` stack count nor raw `val` may climb across refreshes.
+        let refresh = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura++",
+                            "tInf": "m:1",
+                            "auras": [{ "nam": "Scintillation", "dur": 24, "t": "s" }]
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&refresh, 10_000);
+        w.on_packet(&refresh, 15_000);
+        w.on_packet(&refresh, 20_000);
+
+        let target_snaps = w.aura_snapshots("Target", 21_000);
+        let scint = target_snaps
+            .iter()
+            .find(|a| a["nam"] == "Scintillation")
+            .expect("Scintillation in target hudAuras");
+        assert_eq!(scint["n"], 1);
+        assert_eq!(scint["remaining"], 23.0);
+        let raw_scint = w
+            .monster_auras_by_id(1, 21_000)
+            .into_iter()
+            .find(|a| a["nam"] == "Scintillation")
+            .expect("Scintillation in raw monster auras");
+        assert_eq!(raw_scint["val"], 1.0);
+
+        // Standalone and combat `aura+p` (class passives) must NOT populate `player_auras`
+        // or `player_hud_auras`.
+        let standalone_passive = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "aura+p",
+                        "tInf": "p:42",
+                        "auras": [{ "nam": "Class Passive", "dur": 0 }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&standalone_passive, 21_000);
+        let ct_passive = wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": -1,
+                    "o": {
+                        "cmd": "ct",
+                        "a": [{
+                            "cmd": "aura+p",
+                            "tInf": "p:42",
+                            "auras": [{ "nam": "Combat Passive", "dur": 0 }]
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        w.on_packet(&ct_passive, 21_500);
+        assert!(w.aura_snapshots("Self", 21_500).is_empty());
+        assert!(w.player_auras_live("Questwalker", 21_500).is_empty());
+        assert!(!w.has_any_active_aura("Self", "Class Passive", 21_500));
+        assert!(!w.has_any_active_aura("Self", "Combat Passive", 21_500));
     }
 }

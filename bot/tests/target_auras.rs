@@ -117,16 +117,81 @@ fn packets_name_the_casters_of_the_targets_auras() {
     assert_eq!(view.casters[0].kind, CasterKind::Me);
     assert_eq!(view.casters[0].auras[0].stacks, 10);
 
-    // A cleanse, sent alone.
+    // `aura*` is AQW's `* IMMUNE *` floating text: active Focus and debuffs stay on.
     receive(
         &bot,
         r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"aura*","tInf":"m:1"}}}"#,
     );
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"ct","m":{"1":{"intHP":8500000}}}}}"#,
+    );
+    let view = view_when(&bot, |v| v.as_ref().is_some_and(|v| v.hp == Some(8500000))).unwrap();
+    assert_eq!(view.pins[0].state, PinState::Up);
+    assert_eq!(view.casters[0].auras[0].stacks, 10);
+
+    // Focus ends via `aura-`, sent alone.
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"aura-","tInf":"m:1","aura":{"nam":"Focus"}}}}"#,
+    );
+    let view = view_when(&bot, |v| {
+        v.as_ref()
+            .is_some_and(|v| matches!(v.pins[0].state, PinState::Down { .. }))
+    })
+    .unwrap();
+    assert!(matches!(view.pins[0].state, PinState::Down { .. }));
+    assert_eq!(view.casters[0].auras[0].stacks, 10);
+
+    // Standalone `aura=` lowers stacks without dropping the aura, and `cb` carries `a`/`m` too.
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"aura=","tInf":"m:1","aura":{"nam":"Seared","stk":4}}}}"#,
+    );
+    let view = view_when(&bot, |v| {
+        v.as_ref()
+            .is_some_and(|v| v.casters[0].auras[0].stacks == 4)
+    })
+    .unwrap();
+    assert_eq!(view.casters[0].auras[0].stacks, 4);
+
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"cb","m":{"1":{"intHP":8400000}},
+            "a":[{"cmd":"aura+","tInf":"m:1","cInf":"p:70177","auras":[{"nam":"Focus","dur":6,"t":"s"}]}]}}}"#,
+    );
+    let view = view_when(&bot, |v| {
+        v.as_ref()
+            .is_some_and(|v| v.hp == Some(8400000) && v.pins[0].state == PinState::Up)
+    })
+    .unwrap();
+    assert_eq!(view.pins[0].caster.as_deref(), Some("Moonfarer"));
+
+    // String `%xt%mtls%` combat reset (`intState:1`, e.g. party wipe) clears auras and downtime.
+    receive(&bot, "%xt%mtls%-1%1%intHP:10000000,intState:1%");
+    let view = view_when(&bot, |v| {
+        v.as_ref().is_some_and(|v| {
+            v.hp == Some(10_000_000) && v.casters.is_empty() && v.pins[0].state == PinState::Never
+        })
+    })
+    .unwrap();
+    assert_eq!(view.hp, Some(10_000_000));
+    assert!(view.casters.is_empty());
+    assert_eq!(view.pins[0].state, PinState::Never);
+
+    // JSON `mtls` combat reset also clears auras and downtime.
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"ct","a":[
+            {"cmd":"aura+","tInf":"m:1","cInf":"p:70171","auras":[{"nam":"Decay","dur":10,"t":"s"}]}]}}}"#,
+    );
+    view_when(&bot, |v| v.as_ref().is_some_and(|v| !v.casters.is_empty()));
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"mtls","id":1,"o":{"intHP":10000000,"intState":1}}}}"#,
+    );
     let view = view_when(&bot, |v| v.as_ref().is_some_and(|v| v.casters.is_empty())).unwrap();
-    assert!(matches!(
-        view.pins[0].state,
-        PinState::Down { cleansed: true, .. }
-    ));
+    assert!(view.casters.is_empty());
 
     // The boss dies: the HUD goes.
     receive(
