@@ -318,3 +318,37 @@ fn status_updates_waits_and_activity_and_restart_clears_them() {
     assert_eq!(tab.waits, None);
     assert_eq!(tab.activity, TabActivity::Idle);
 }
+
+#[test]
+fn monitor_event_is_broadcast_to_connected_tabs() {
+    let mut shell = shell();
+    let (tab, mut theirs) = running_tab(1);
+    shell.tabs.push(tab);
+
+    let info = shell::MonitorInfo {
+        monitor: shell::MonitorState::Serving {
+            addr: "127.0.0.1:9021".parse().expect("valid addr"),
+        },
+        report: shell::ReportInfo::Off,
+    };
+    shell.handle(Event::Monitor(info.clone()));
+
+    let Some(ToClient::Monitor { monitor }) =
+        turu_frontend::shell::read::<ToClient>(&mut theirs).expect("reads monitor")
+    else {
+        panic!("expected ToClient::Monitor");
+    };
+    assert_eq!(*monitor, info);
+    assert_eq!(shell.monitor, info);
+
+    // Turning the monitor back off must also broadcast and update the cached state.
+    let off = shell::MonitorInfo::default();
+    shell.handle(Event::Monitor(off.clone()));
+    let Some(ToClient::Monitor { monitor }) =
+        turu_frontend::shell::read::<ToClient>(&mut theirs).expect("reads monitor off")
+    else {
+        panic!("expected ToClient::Monitor off");
+    };
+    assert_eq!(*monitor, off);
+    assert_eq!(shell.monitor, off);
+}

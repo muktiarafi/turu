@@ -194,6 +194,10 @@ pub enum ToClient {
     /// installs them, its clients don't): the client shows it as its own (Menu, Options). Sent
     /// when it changes, and to a client that connects.
     Updates { updates: Box<UpdateInfo> },
+    /// Desktop: the shell's web monitor and Report To state (the shell serves the monitor and
+    /// reports, its clients don't): the client shows it in Options > Application. Sent when it
+    /// changes, and to a client that connects.
+    Monitor { monitor: Box<MonitorInfo> },
     /// Desktop: the accounts the shell's Army launched in processes of their own (Army >
     /// Accounts' "In its own window" and "Headless", asked from any tab: [`ToShell::Launch`]), for
     /// the tab's Army Control and monitor hub. Sent when they change, and to a tab that connects.
@@ -683,6 +687,102 @@ impl UpdateInfo {
             state.checking = self.checking;
             state.install = self.install;
         });
+    }
+}
+
+/// The shell's web monitor and Report To state as it goes to a client (Options > Application).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    #[serde(default)]
+    pub monitor: MonitorState,
+    #[serde(default)]
+    pub report: ReportInfo,
+}
+
+/// Serializable form of [`crate::turu::MonitorStatus`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MonitorState {
+    #[default]
+    Off,
+    Serving {
+        addr: std::net::SocketAddr,
+    },
+    Failed {
+        error: String,
+    },
+    LaunchedByArmy,
+}
+
+/// Serializable form of [`crate::turu::ReportState`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReportInfo {
+    #[default]
+    Off,
+    Failed {
+        error: String,
+    },
+    Reporting {
+        machine: String,
+        /// Whether at least one report succeeded (the UI only checks connected vs. connecting, so
+        /// omitting the timestamp avoids broadcasting on every push).
+        #[serde(default)]
+        connected: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+}
+
+impl MonitorInfo {
+    /// Captures this process's current web monitor and Report To status.
+    pub fn current() -> Self {
+        Self::from_status(&crate::turu::monitor_status(), &crate::turu::report_state())
+    }
+
+    pub fn from_status(monitor: &crate::turu::MonitorStatus, report: &crate::turu::ReportState) -> Self {
+        let monitor = match monitor {
+            crate::turu::MonitorStatus::Off => MonitorState::Off,
+            crate::turu::MonitorStatus::Serving(addr) => MonitorState::Serving { addr: *addr },
+            crate::turu::MonitorStatus::Failed(error) => MonitorState::Failed { error: error.clone() },
+            crate::turu::MonitorStatus::LaunchedByArmy => MonitorState::LaunchedByArmy,
+        };
+        let report = match report {
+            crate::turu::ReportState::Off => ReportInfo::Off,
+            crate::turu::ReportState::Failed(error) => ReportInfo::Failed { error: error.clone() },
+            crate::turu::ReportState::Reporting(machine, status) => ReportInfo::Reporting {
+                machine: machine.clone(),
+                connected: status.last_ok.is_some(),
+                error: status.error.clone(),
+            },
+        };
+        Self { monitor, report }
+    }
+
+    /// Applies the shell's web monitor and Report To status to this client process.
+    pub fn apply(self) {
+        let monitor = match self.monitor {
+            MonitorState::Off => crate::turu::MonitorStatus::Off,
+            MonitorState::Serving { addr } => crate::turu::MonitorStatus::Serving(addr),
+            MonitorState::Failed { error } => crate::turu::MonitorStatus::Failed(error),
+            MonitorState::LaunchedByArmy => crate::turu::MonitorStatus::LaunchedByArmy,
+        };
+        let report = match self.report {
+            ReportInfo::Off => crate::turu::ReportState::Off,
+            ReportInfo::Failed { error } => crate::turu::ReportState::Failed(error),
+            ReportInfo::Reporting {
+                machine,
+                connected,
+                error,
+            } => crate::turu::ReportState::Reporting(
+                machine,
+                turu_bot::monitor::push::ReportStatus {
+                    last_ok: connected.then_some(1),
+                    error,
+                },
+            ),
+        };
+        crate::turu::set_shell_monitor(monitor, report);
     }
 }
 
@@ -1652,6 +1752,60 @@ mod tests {
         assert!(read::<ToClient>(&mut bytes.as_slice()).is_err());
     }
 
+    #[test]
+    fn monitor_info_round_trips_and_collapses_report_timestamps() {
+        use crate::turu::{MonitorStatus, ReportState};
+        use turu_bot::monitor::push::ReportStatus;
+
+        let addr: std::net::SocketAddr = "127.0.0.1:9021".parse().unwrap();
+        let first = MonitorInfo::from_status(
+            &MonitorStatus::Serving(addr),
+            &ReportState::Reporting(
+                "questbox".into(),
+                ReportStatus {
+                    last_ok: Some(1_000),
+                    error: None,
+                },
+            ),
+        );
+        let later = MonitorInfo::from_status(
+            &MonitorStatus::Serving(addr),
+            &ReportState::Reporting(
+                "questbox".into(),
+                ReportStatus {
+                    last_ok: Some(2_000),
+                    error: None,
+                },
+            ),
+        );
+        assert_eq!(first, later, "succeeding pushes must not churn ToClient::Monitor");
+
+        let json = serde_json::to_string(&first).unwrap();
+        let decoded: MonitorInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, first);
+
+        decoded.apply();
+        assert_eq!(crate::turu::monitor_status(), MonitorStatus::Serving(addr));
+        assert_eq!(
+            crate::turu::report_state(),
+            ReportState::Reporting(
+                "questbox".into(),
+                ReportStatus {
+                    last_ok: Some(1),
+                    error: None,
+                },
+            )
+        );
+
+        MonitorInfo::from_status(&MonitorStatus::LaunchedByArmy, &ReportState::Off).apply();
+        assert_eq!(crate::turu::monitor_status(), MonitorStatus::LaunchedByArmy);
+        assert_eq!(crate::turu::report_state(), ReportState::Off);
+
+        MonitorInfo::default().apply();
+        assert_eq!(crate::turu::monitor_status(), MonitorStatus::Off);
+        crate::turu::clear_shell_monitor();
+    }
+
     #[derive(Default)]
     struct Recorder(Vec<ToClient>);
 
@@ -1746,6 +1900,18 @@ mod tests {
                         error: None,
                         checking: false,
                         install: turu_bot::updates::Install::Busy("Downloading Turu 0.3.1…".into()),
+                    }),
+                },
+                ToClient::Monitor {
+                    monitor: Box::new(MonitorInfo {
+                        monitor: MonitorState::Serving {
+                            addr: "127.0.0.1:9021".parse().unwrap(),
+                        },
+                        report: ReportInfo::Reporting {
+                            machine: "questbox".into(),
+                            connected: true,
+                            error: None,
+                        },
                     }),
                 },
                 ToClient::NoSurfaces {

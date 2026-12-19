@@ -39,7 +39,7 @@ pub struct ReportTo {
 }
 
 /// How reporting goes, for Options > Application.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportStatus {
     /// ms since 1970 of the last report the monitor took.
     pub last_ok: Option<u64>,

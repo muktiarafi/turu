@@ -467,6 +467,10 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
                     (*updates).apply();
                     let _ = self.tx.send(ProtocolEvent::Repaint);
                 }
+                ToClient::Monitor { monitor } => {
+                    (*monitor).apply();
+                    let _ = self.tx.send(ProtocolEvent::Repaint);
+                }
                 ToClient::ArmyClients { clients } => {
                     turu_frontend::client_link::set_army_clients(clients);
                     let _ = self.tx.send(ProtocolEvent::Repaint);
@@ -765,6 +769,16 @@ impl ClientEnd for Forward {
             ToClient::HeadlessMode { on } => turu_frontend::client_link::set_headless_mode(on),
             ToClient::FullScreen { on } => FULL_SCREEN.store(on, Ordering::Relaxed),
             ToClient::Updates { updates } => (*updates).apply(),
+            ToClient::Monitor { monitor } => {
+                (*monitor).apply();
+                let _ = self.sender.send(EngineEvent::Run(Box::new(|_| {
+                    SCREEN.with_borrow_mut(|screen| {
+                        if let Some(screen) = screen {
+                            screen.request_repaint();
+                        }
+                    })
+                })));
+            }
             ToClient::ArmyClients { clients } => turu_frontend::client_link::set_army_clients(clients),
             // A file dialog the shell showed, answered by its request's ID.
             ToClient::Answer { id, answer } => {

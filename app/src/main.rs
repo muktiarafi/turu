@@ -547,15 +547,17 @@ fn main() -> Result<(), Error> {
     // hook above, so Sentry's runs first), the control API (`--api`), the web monitor, the client
     // update checks and `TURU_PERF_LOG`, now that their messages can be logged.
     // Turu: a window's shell plays no game, so its bots record no tape (`TURU_TAPE`,
-    // `--record-tape`): its tabs' clients do. Before `configure_startup`, which makes the first bot.
-    if turu::client_of().is_none() && (turu::shell() || shell::runs_as_shell()) {
+    // `--record-tape`) and its monitor hub has no local tab of its own: its tabs' clients do.
+    // Mark it as a shell before `configure_startup` and `start_monitor`.
+    let runs_shell = turu::client_of().is_none() && (turu::shell() || shell::runs_as_shell());
+    if runs_shell {
+        turu::mark_shell();
         turu_bot::tape::disable_startup();
     }
     turu::configure_startup();
     crash_uploads::start();
     // A process tabs' shell serves `--api` over its tabs' own (`shell::run`); its clients, which
     // see the same Options switch, serve their own.
-    let runs_shell = turu::client_of().is_none() && (turu::shell() || shell::runs_as_shell());
     if !runs_shell {
         turu::start_api();
     }

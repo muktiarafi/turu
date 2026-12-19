@@ -875,6 +875,7 @@ impl ClientScreen {
             | ToClient::AndroidKey { .. }
             | ToClient::HeadlessMode { .. }
             | ToClient::Updates { .. }
+            | ToClient::Monitor { .. }
             | ToClient::ArmyClients { .. }
             | ToClient::FullScreen { .. }
             | ToClient::OpenWindow { .. }

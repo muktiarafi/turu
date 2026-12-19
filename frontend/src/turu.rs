@@ -679,7 +679,7 @@ pub fn start_updates() {
 /// (the desktop's shell, whose clients leave them to it).
 pub fn start_app_updates() {
     start_skill_set_updates();
-    if headless() || LAUNCHED_BY_ARMY.load(Ordering::Relaxed) {
+    if headless() || LAUNCHED_BY_ARMY.load(Ordering::Relaxed) || client_of().is_some() {
         return;
     }
     let settings = bot().settings.read().clone();
@@ -1080,7 +1080,7 @@ pub fn apply_pending_update() {
 /// AdvanceSkill Sets Updates and Auto Update AdvanceSkill Sets on, adds the community's new skill
 /// sets to the user's (`turu_bot::skills::startup_skill_sets`).
 fn start_skill_set_updates() {
-    if LAUNCHED_BY_ARMY.load(Ordering::Relaxed) {
+    if LAUNCHED_BY_ARMY.load(Ordering::Relaxed) || client_of().is_some() {
         return;
     }
     let settings = bot().settings.read().clone();
@@ -1240,7 +1240,12 @@ pub fn take_startup_args(args: &mut Vec<OsString>) {
         turu_bot::tape::set_startup_path(path.into(), from_start);
     }
     if exit_with_parent {
-        LAUNCHED_BY_ARMY.store(true, Ordering::Relaxed);
+        // Turu: the desktop shell also passes `--exit-with-parent` to its `--client` tabs so
+        // they quit if it crashes; only a top-level process (not `--client`) was launched by
+        // Army > Accounts.
+        if is_army_launch(exit_with_parent, client.as_deref()) {
+            LAUNCHED_BY_ARMY.store(true, Ordering::Relaxed);
+        }
         turu_bot::army::exit_with_parent(|| {
             close_butlers();
             std::process::exit(0)
@@ -1276,6 +1281,12 @@ pub fn take_startup_args(args: &mut Vec<OsString>) {
         exit_on_script_stop(startup.playlist.is_some());
     }
     *STARTUP.lock().unwrap_or_else(|e| e.into_inner()) = Some(startup);
+}
+
+/// Only a top-level `--exit-with-parent` process (not a desktop shell's `--client` tab) was
+/// launched by Army > Accounts.
+fn is_army_launch(exit_with_parent: bool, client: Option<&str>) -> bool {
+    exit_with_parent && client.is_none()
 }
 
 /// Hands the startup flags to the bot, once logging is up. A script or a playlist entry given
@@ -1569,7 +1580,23 @@ fn monitor_lock() -> std::sync::MutexGuard<'static, Monitor> {
     MONITOR.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The web monitor and Report To status reported by the desktop shell (`ToClient::Monitor`),
+/// which serves the monitor for its tab clients.
+static SHELL_MONITOR: Mutex<Option<(MonitorStatus, ReportState)>> = Mutex::new(None);
+
+/// Records the shell's web monitor and Report To status for this tab client (Options >
+/// Application).
+pub fn set_shell_monitor(monitor: MonitorStatus, report: ReportState) {
+    *SHELL_MONITOR.lock().unwrap_or_else(|e| e.into_inner()) = Some((monitor, report));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_shell_monitor() {
+    *SHELL_MONITOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// What the web monitor is doing, for Options > Application.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MonitorStatus {
     Off,
     /// Served here; for this computer and, with Allow Other Devices, for others.
@@ -1580,6 +1607,9 @@ pub enum MonitorStatus {
 }
 
 pub fn monitor_status() -> MonitorStatus {
+    if let Some((status, _)) = SHELL_MONITOR.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return status.clone();
+    }
     if LAUNCHED_BY_ARMY.load(Ordering::Relaxed) {
         return MonitorStatus::LaunchedByArmy;
     }
@@ -1592,6 +1622,7 @@ pub fn monitor_status() -> MonitorStatus {
 }
 
 /// How reporting to another machine's monitor goes, for Options > Application.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportState {
     Off,
     Failed(String),
@@ -1600,6 +1631,9 @@ pub enum ReportState {
 }
 
 pub fn report_state() -> ReportState {
+    if let Some((_, report)) = SHELL_MONITOR.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return report.clone();
+    }
     let monitor = monitor_lock();
     match (&monitor.reporter, &monitor.reporting, &monitor.report_error) {
         (Some(reporter), Some(to), _) => ReportState::Reporting(to.machine.clone(), reporter.status()),
@@ -2091,6 +2125,13 @@ pub fn client_of() -> Option<String> {
     CLIENT_OF.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Marks this process as the desktop shell (with or without `--shell`, since M6), so
+/// [`monitor_hub`] leaves its tabs to its clients (`set_peers`) instead of registering a local
+/// bot.
+pub fn mark_shell() {
+    SHELL.store(true, Ordering::Relaxed);
+}
+
 /// `--shell`: this process owns the window and runs each tab in a client process (`turu_shell`,
 /// behind `app/src/shell.rs`).
 pub fn shell() -> bool {
@@ -2518,6 +2559,25 @@ mod tests {
         assert_eq!(flags.report_to.as_deref(), Some("http://pc:9021"));
         let mut args: Vec<OsString> = ["turu", "--monitor=0.0.0.0:9000"].into_iter().map(Into::into).collect();
         assert_eq!(parse_startup_args(&mut args).monitor.as_deref(), Some("0.0.0.0:9000"));
+    }
+
+    #[test]
+    fn shell_client_with_exit_with_parent_is_not_an_army_launch() {
+        let mut args: Vec<OsString> = ["turu", "--client=127.0.0.1:50000", "--exit-with-parent"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let flags = parse_startup_args(&mut args);
+        assert!(flags.exit_with_parent);
+        assert_eq!(flags.client.as_deref(), Some("127.0.0.1:50000"));
+        assert!(!is_army_launch(flags.exit_with_parent, flags.client.as_deref()));
+
+        let mut army_args: Vec<OsString> = ["turu", "--exit-with-parent"].into_iter().map(Into::into).collect();
+        let army_flags = parse_startup_args(&mut army_args);
+        assert!(is_army_launch(
+            army_flags.exit_with_parent,
+            army_flags.client.as_deref()
+        ));
     }
 
     #[test]

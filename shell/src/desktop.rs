@@ -127,6 +127,8 @@ pub enum Event<S> {
     SurfaceArrived { pid: u32, id: u64, surface: S },
     /// Turu's update state changed (a check, an install's progress): to every tab.
     Updates(turu_bot::updates::State),
+    /// The shell's web monitor or Report To state changed: to every tab.
+    Monitor(shell::MonitorInfo),
     /// The shell's Army clients changed (launched, ended, closed): to every tab.
     ArmyClients(Vec<shell::ArmyClientInfo>),
     /// A file dialog a tab's client asked for was answered (tab, process id, its id, the path).
@@ -449,6 +451,9 @@ pub struct Shell<S: SharedSurface> {
     config: Config,
     /// The tabs' control APIs, for the monitor hub (`turu::monitor_hub`).
     peers: Arc<Mutex<Vec<PeerSource>>>,
+    /// Last web monitor and Report To state from `watch_monitor` (cached so connecting tabs
+    /// never lock `MONITOR` on the event-loop thread).
+    monitor: shell::MonitorInfo,
     address: String,
     token: String,
     sink: Sink<S>,
@@ -553,6 +558,7 @@ impl<S: SharedSurface> Shell<S> {
             never_covered: false,
             ime_applied: None,
             focused: true,
+            monitor: shell::MonitorInfo::default(),
         })
     }
 
@@ -566,6 +572,7 @@ impl<S: SharedSurface> Shell<S> {
         // update checks (`main.rs`); what the checks find goes to them to show.
         turu::start_app_updates();
         watch_updates(self.sink.clone());
+        watch_monitor(self.sink.clone());
         // The tabs' processes of their own (Army > Accounts) are launched here: the list to them.
         watch_army(self.sink.clone());
         let listed = self.peers.clone();
@@ -673,6 +680,15 @@ impl<S: SharedSurface> Shell<S> {
             Event::Updates(state) => {
                 let message = ToClient::Updates {
                     updates: Box::new(shell::UpdateInfo::from_state(&state)),
+                };
+                for tab in &mut self.tabs {
+                    send(tab, &message);
+                }
+            }
+            Event::Monitor(monitor) => {
+                self.monitor = monitor.clone();
+                let message = ToClient::Monitor {
+                    monitor: Box::new(monitor),
                 };
                 for tab in &mut self.tabs {
                     send(tab, &message);
@@ -1061,6 +1077,14 @@ impl<S: SharedSurface> Shell<S> {
                 tab,
                 &ToClient::Updates {
                     updates: Box::new(shell::UpdateInfo::from_state(&updates)),
+                },
+            );
+        }
+        if self.monitor != shell::MonitorInfo::default() {
+            send(
+                tab,
+                &ToClient::Monitor {
+                    monitor: Box::new(self.monitor.clone()),
                 },
             );
         }
@@ -2251,6 +2275,29 @@ fn watch_updates<S: SharedSurface>(sink: Sink<S>) {
         });
     if let Err(e) = spawned {
         tracing::warn!("Shell: couldn't watch for updates: {e}");
+    }
+}
+
+/// Sends the shell's web monitor and Report To state to the event loop whenever it changes
+/// (checked every second).
+fn watch_monitor<S: SharedSurface>(sink: Sink<S>) {
+    let spawned = std::thread::Builder::new()
+        .name("Turu Shell Monitor".into())
+        .spawn(move || {
+            let mut seen = shell::MonitorInfo::default();
+            loop {
+                let now = shell::MonitorInfo::current();
+                if now != seen {
+                    seen = now.clone();
+                    if !sink(Event::Monitor(now)) {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("Shell: couldn't watch the web monitor: {e}");
     }
 }
 
