@@ -505,7 +505,11 @@ Debug, and its Share) starts with the GPU and its driver, as
 plus a `Graphics: ... failed` line for each API that couldn't start.
 
 MSAA isn't the cause there: Android always draws with Flash-style edge smoothing (no MSAA, at
-any of AQW's Quality settings). Safe Drawing (Options > Application, or `--safe-drawing` in
+any of AQW's Quality settings). On PowerVR GPUs using OpenGL ES (such as OPPO A1k and Infinix Hot
+30i, PowerVR Rogue GE8320), `base_vertex` draws and `RUFFLE_GL_LEVERS` automatically default off
+while keeping `RenderThread`, `BufferArena` (per-slice sub-buffers), and Mugetsu's drawing
+speed-ups active; both can still be overridden for testing (`--env RUFFLE_BASE_VERTEX=1`,
+`--env RUFFLE_GL_LEVERS=...`). Safe Drawing (Options > Application, or `--safe-drawing` in
 `turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off and ruffle-aqw's
 skipped OpenGL calls (`RUFFLE_GL_LEVERS`), and the debug log says so after the GPU's line. If the
 game then draws right, a speed-up is at fault: `--env` lines find which (`--env RUFFLE_LEAN_RENDER=1`

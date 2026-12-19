@@ -985,12 +985,14 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 
 - `RUFFLE_GL_STATS=1`: a `GL replay` line every 5 s (calls by kind, skipped calls, uploads,
   submit time, context locks by thread and how long they waited for the lock).
-- `RUFFLE_GL_LEVERS=none` (or a list of `fbo`, `state`, `current`, `recycle`): the levers on;
-  unset, `fbo` and `state` (the replay's skipping). `none` for A/B runs and when GL misdraws.
-  `current` (G5b: the GL context kept current through a frame) and `recycle` (G5c: command
-  buffers reused) are off unless named: no gain measured on a phone (ANGLE over Vulkan). G6's
-  `upload` (staging copies replayed as uploads) gained nothing either and isn't in this build:
-  ruffle-aqw's branch `gl-g6-upload` (docs/GL_RENDERER_PROPOSAL.md, G5).
+- `RUFFLE_GL_LEVERS=none` (or a list of `fbo`, `state`, `current`, `recycle`, `share_cb`): the
+  levers on; unset, `fbo`, `state`, and `share_cb` (or all off on PowerVR OpenGL ES GPUs such as
+  OPPO A1k / Infinix Hot 30i, PowerVR Rogue GE8320, while keeping `RenderThread`, `BufferArena`,
+  and Mugetsu's drawing speed-ups active; pass an explicit list to override for testing). `none`
+  for A/B runs and when GL misdraws. `current` (G5b: the GL context kept current through a frame)
+  and `recycle` (G5c: command buffers reused) are off unless named: no gain measured on a phone
+  (ANGLE over Vulkan). G6's `upload` (staging copies replayed as uploads) gained nothing either and
+  isn't in this build: ruffle-aqw's branch `gl-g6-upload` (docs/GL_RENDERER_PROPOSAL.md, G5).
 - `RUFFLE_GL_AB=<lever>,<seconds>`: one lever flipped in every other window, each switch logged
   (`GL A/B: ...`): an A/B run in one session, in the same room (a new session lands in another).
 - `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).
@@ -1005,7 +1007,10 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 Android's Automatic tries Vulkan first after OpenGL ES stopped Turu in 2 starts in a row
 (`gl-starts.txt` in the data folder; Options > Application > Graphics, or a new version, gives
 OpenGL ES its tries again: docs/GL_RENDERER_PROPOSAL.md, "Step 1").
-- `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1).
+- `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1). On
+  PowerVR OpenGL ES GPUs (such as PowerVR Rogue GE8320), `base_vertex` defaults off automatically
+  while keeping `BufferArena`, `RenderThread`, and Mugetsu's drawing speed-ups active; set
+  `RUFFLE_BASE_VERTEX=1` to force it back on for testing.
 
 G5 (2026-11-28, branch `gl-g5`) ran on a real phone, a Galaxy S24 FE whose OpenGL ES is ANGLE
 over Vulkan (GLES 3.2: the `base_vertex` path): the whole picture draws, Battleon at ~12-16
