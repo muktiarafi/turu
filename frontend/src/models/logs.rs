@@ -151,6 +151,23 @@ pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
         opts.load_timeout,
         opts.lag_killer
     );
+    if !crate::turu::is_protocol_tab() {
+        let host = crate::host::host();
+        let switches_off = crate::host::drawing_switches_off();
+        let drawing = format_drawing_summary(&DrawingSummary {
+            performance: host.performance(),
+            render_scale: host.render_scale(),
+            cooling: host.cooling_lightens(),
+            drawn_movie: crate::layout::drawn_movie(),
+            frame_interpolation: host.frame_interpolation(),
+            render_thread_active: host.render_thread_active(),
+            render_thread_saved: host.render_thread(),
+            safe_drawing_saved: host.safe_drawing(),
+            freeze_animations: bot.settings.read().freeze_animations,
+            switches_off: &switches_off,
+        });
+        let _ = writeln!(header, "{drawing}");
+    }
 
     if let Some(mem) = memory_log_tail(&crate::crash_reports::dir(), std::process::id()) {
         header.push_str("\n=== Process memory ===\n");
@@ -162,11 +179,13 @@ pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
 
     let (script_lines, script_total) = recent_lines(&bot.logs.script, DIAGNOSTIC_LOG_LINES);
     let (client_lines, client_total) = recent_lines(&bot.logs.debug, DIAGNOSTIC_LOG_LINES);
+    let client_startup = bot.logs.debug.startup();
     let (accounts, token) = collect_secrets(bot, username);
     let (text, cut) = assemble_diagnostic_text(
         &header,
         (&script_lines, script_total),
         (&client_lines, client_total),
+        &client_startup,
         &accounts,
         token.as_deref(),
         DIAGNOSTIC_MAX_BYTES,
@@ -180,6 +199,94 @@ pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
     }
 }
 
+/// Active rendering/drawing state recorded in a [`DiagnosticReport`]'s `Drawing:` header line.
+struct DrawingSummary<'a> {
+    performance: Option<u8>,
+    render_scale: f64,
+    cooling: crate::cooling::Lightens,
+    drawn_movie: Option<((u32, u32), f64)>,
+    frame_interpolation: bool,
+    render_thread_active: Option<bool>,
+    render_thread_saved: Option<bool>,
+    safe_drawing_saved: Option<bool>,
+    freeze_animations: turu_bot::settings::FreezeAnimations,
+    switches_off: &'a [&'static str],
+}
+
+fn format_drawing_summary(summary: &DrawingSummary<'_>) -> String {
+    let perf_label = match summary.performance {
+        Some(0) => "off",
+        Some(1) => "balanced",
+        Some(2) => "fast",
+        _ => "n/a",
+    };
+    let requested_pct = summary.render_scale * 100.0;
+    let perf_str = if summary.cooling.render_scale {
+        let reason = if summary.cooling.battery_saver {
+            "battery_saver"
+        } else {
+            "hot"
+        };
+        format!("{perf_label} ({requested_pct:.0}%, cooling: {reason})")
+    } else {
+        format!("{perf_label} ({requested_pct:.0}%)")
+    };
+
+    let viewport = match summary.drawn_movie {
+        Some(((area_w, area_h), eff_scale)) => {
+            let scale_axis = |len: u32| {
+                if eff_scale == 1.0 {
+                    len
+                } else {
+                    ((f64::from(len) * eff_scale).round() as u32).max(1)
+                }
+            };
+            let drawn_w = scale_axis(area_w);
+            let drawn_h = scale_axis(area_h);
+            format!("{drawn_w}x{drawn_h} in {area_w}x{area_h} ({:.0}%)", eff_scale * 100.0)
+        }
+        None => "not_drawn".to_owned(),
+    };
+
+    let interp = if summary.cooling.interpolation {
+        format!("{} (held off by cooling)", summary.frame_interpolation)
+    } else {
+        summary.frame_interpolation.to_string()
+    };
+
+    let render_thread = {
+        let active = match summary.render_thread_active {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "unknown",
+        };
+        if let Some(saved) = summary.render_thread_saved
+            && summary.render_thread_active != Some(saved)
+        {
+            format!("{active} (saved={saved})")
+        } else {
+            active.to_owned()
+        }
+    };
+
+    let safe_drawing = match summary.safe_drawing_saved {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "n/a",
+    };
+
+    let switches_off = if summary.switches_off.is_empty() {
+        "none".to_owned()
+    } else {
+        format!("[{}]", summary.switches_off.join(", "))
+    };
+
+    format!(
+        "Drawing: performance={perf_str}, viewport={viewport}, frameInterpolation={interp}, renderThread={render_thread}, safeDrawingSaved={safe_drawing}, freezeAnimations={}, switchesOff={switches_off}",
+        summary.freeze_animations.key()
+    )
+}
+
 /// Clones only the newest `max_lines` from `buffer` without snapshotting the entire ring buffer.
 fn recent_lines(buffer: &turu_bot::log::LogBuffer, max_lines: usize) -> (Vec<LogLine>, usize) {
     let total = buffer.len();
@@ -189,22 +296,32 @@ fn recent_lines(buffer: &turu_bot::log::LogBuffer, max_lines: usize) -> (Vec<Log
 }
 
 /// Redacts and assembles `header` + `Script log` + `Client log` within `max_bytes`, keeping the
-/// header and memory summary intact and splitting remaining byte budget across both log sections.
+/// header, memory summary, and pinned client startup lines intact and splitting remaining byte
+/// budget across both log sections.
 fn assemble_diagnostic_text(
     header: &str,
     script: (&[LogLine], usize),
     client: (&[LogLine], usize),
+    client_startup: &[LogLine],
     accounts: &[String],
     token: Option<&str>,
     max_bytes: usize,
 ) -> (String, bool) {
     let header_redacted = redact_diagnostics(header, accounts, token);
-    let (mut script_text, mut cut) = format_log_section("Script log", script.0, script.1);
-    let (mut client_text, client_cut) = format_log_section("Client log", client.0, client.1);
+    let (mut script_text, mut cut) = format_log_section("Script log", &[], script.0, script.1);
+    let (mut client_text, client_cut) = format_log_section("Client log", client_startup, client.0, client.1);
     cut |= client_cut;
 
     script_text = redact_diagnostics(&script_text, accounts, token);
     client_text = redact_diagnostics(&client_text, accounts, token);
+    let client_pinned: Vec<String> = client_startup
+        .iter()
+        .map(|line| {
+            let mut formatted = redact_diagnostics(&line.formatted(), accounts, token);
+            formatted.push('\n');
+            formatted
+        })
+        .collect();
 
     let remaining = max_bytes.saturating_sub(header_redacted.len());
     if script_text.len() + client_text.len() > remaining {
@@ -217,11 +334,11 @@ fn assemble_diagnostic_text(
             (half, remaining.saturating_sub(half))
         };
         if script_text.len() > script_budget {
-            script_text = truncate_section_tail(&script_text, script_budget);
+            script_text = truncate_section_tail(&script_text, &[], script_budget);
             cut = true;
         }
         if client_text.len() > client_budget {
-            client_text = truncate_section_tail(&client_text, client_budget);
+            client_text = truncate_section_tail(&client_text, &client_pinned, client_budget);
             cut = true;
         }
     }
@@ -233,13 +350,19 @@ fn assemble_diagnostic_text(
     (text, cut)
 }
 
-/// Formats a single log section (`\n=== <title> ... ===\n...`); returns whether older lines were
-/// omitted by the line limit.
-fn format_log_section(title: &str, lines: &[LogLine], total: usize) -> (String, bool) {
+/// Formats a single log section (`\n=== <title> ... ===\n...`), placing any `pinned` startup lines
+/// not already in `lines` right after the heading; returns whether older lines were omitted by the
+/// line limit.
+fn format_log_section(title: &str, pinned: &[LogLine], lines: &[LogLine], total: usize) -> (String, bool) {
     let shown = lines.len();
     let skip = total.saturating_sub(shown);
     let mut out = String::new();
     let _ = writeln!(out, "\n=== {title} ({shown} of {total} lines) ===");
+    for line in pinned {
+        if !lines.iter().any(|l| line.time == l.time && line.text == l.text) {
+            let _ = writeln!(out, "{}", line.formatted());
+        }
+    }
     if skip > 0 {
         let _ = writeln!(out, "... ({skip} older lines omitted)");
     }
@@ -398,9 +521,10 @@ fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &st
     out
 }
 
-/// Truncates a log section to `max_bytes`, preserving its `\n=== <title> ===\n` heading and the
-/// newest lines on a clean UTF-8 line boundary.
-fn truncate_section_tail(section: &str, max_bytes: usize) -> String {
+/// Truncates a log section to `max_bytes`, preserving its `\n=== <title> ===\n` heading, any
+/// `pinned` startup lines (each ending with `\n`), and the newest lines on a clean UTF-8 line
+/// boundary.
+fn truncate_section_tail(section: &str, pinned: &[String], max_bytes: usize) -> String {
     if section.len() <= max_bytes {
         return section.to_owned();
     }
@@ -409,11 +533,21 @@ fn truncate_section_tail(section: &str, max_bytes: usize) -> String {
         .and_then(|rest| rest.find('\n').map(|idx| idx + 2))
         .unwrap_or(0);
     let heading = &section[..heading_end];
+    if max_bytes < heading.len() {
+        return String::new();
+    }
     let body = &section[heading_end..];
     let marker = "... (truncated to most recent lines)\n";
-    let prefix_len = heading.len() + marker.len();
+    let pinned_bytes: usize = pinned.iter().map(String::len).sum();
+    let prefix_len = heading.len() + pinned_bytes + marker.len();
     if max_bytes <= prefix_len {
-        return heading.to_owned();
+        let mut out = heading.to_owned();
+        for line in pinned {
+            if out.len() + line.len() <= max_bytes {
+                out.push_str(line);
+            }
+        }
+        return out;
     }
     let keep = max_bytes - prefix_len;
     let mut start = body.len().saturating_sub(keep);
@@ -423,7 +557,18 @@ fn truncate_section_tail(section: &str, max_bytes: usize) -> String {
     if let Some(nl) = body[start..].find('\n') {
         start += nl + 1;
     }
-    format!("{heading}{marker}{}", &body[start..])
+    let tail = &body[start..];
+    let mut out = String::with_capacity(max_bytes.min(section.len()));
+    out.push_str(heading);
+    for line in pinned {
+        let trimmed = line.trim_end_matches('\n');
+        if !tail.lines().any(|t| t == trimmed) {
+            out.push_str(line);
+        }
+    }
+    out.push_str(marker);
+    out.push_str(tail);
+    out
 }
 
 /// The logs' actions (`POST /models/logs/do`).
@@ -521,6 +666,7 @@ mod tests {
             (&script, script.len()),
             (&client, client.len()),
             &[],
+            &[],
             None,
             600,
         );
@@ -536,9 +682,170 @@ mod tests {
     fn truncate_section_tail_preserves_heading_utf8_and_line_boundary() {
         let section =
             "\n=== Client log (4 of 4 lines) ===\nline1-padding-0123456789\nline2-ééé-0123456789\nline3\nline4\n";
-        let cut = truncate_section_tail(section, 90);
+        let cut = truncate_section_tail(section, &[], 90);
         assert!(cut.starts_with("\n=== Client log (4 of 4 lines) ===\n... (truncated"));
         assert!(cut.ends_with("line4\n"));
         assert!(cut.len() <= 90);
+
+        // When max_bytes is smaller than the heading itself, return empty so len <= max_bytes holds.
+        assert_eq!(truncate_section_tail(section, &[], 10), "");
+
+        // Exact line comparison: a suffix match inside a longer tail line does not suppress a pinned line.
+        let pinned = vec!["Graphics: gl\n".to_owned()];
+        let section_with_suffix = "\n=== Client log (3 of 3 lines) ===\nGraphics: gl\npadding-0123456789-0123456789-0123456789-0123456789\nnote: Graphics: gl\n";
+        let cut_pinned = truncate_section_tail(section_with_suffix, &pinned, 115);
+        assert!(cut_pinned.len() <= 115);
+        assert!(cut_pinned.starts_with("\n=== Client log (3 of 3 lines) ===\nGraphics: gl\n... (truncated"));
+        assert!(cut_pinned.ends_with("note: Graphics: gl\n"));
+    }
+
+    #[test]
+    fn format_drawing_summary_covers_viewport_cooling_and_switches() {
+        use crate::cooling::Lightens;
+        use turu_bot::settings::FreezeAnimations;
+
+        let floored = format_drawing_summary(&DrawingSummary {
+            performance: Some(2),
+            render_scale: 0.70,
+            cooling: Lightens::default(),
+            drawn_movie: Some(((1380, 720), 550.0 / 720.0)),
+            frame_interpolation: false,
+            render_thread_active: Some(false),
+            render_thread_saved: Some(true),
+            safe_drawing_saved: Some(false),
+            freeze_animations: FreezeAnimations::Others,
+            switches_off: &[],
+        });
+        assert_eq!(
+            floored,
+            "Drawing: performance=fast (70%), viewport=1054x550 in 1380x720 (76%), frameInterpolation=false, renderThread=false (saved=true), safeDrawingSaved=false, freezeAnimations=others, switchesOff=none"
+        );
+
+        let cooling_saver = format_drawing_summary(&DrawingSummary {
+            performance: Some(0),
+            render_scale: 0.85,
+            cooling: Lightens {
+                render_scale: true,
+                interpolation: true,
+                battery_saver: true,
+            },
+            drawn_movie: None,
+            frame_interpolation: true,
+            render_thread_active: Some(true),
+            render_thread_saved: Some(true),
+            safe_drawing_saved: None,
+            freeze_animations: FreezeAnimations::All,
+            switches_off: &["RUFFLE_NO_ATLAS", "lean-render"],
+        });
+        assert_eq!(
+            cooling_saver,
+            "Drawing: performance=off (85%, cooling: battery_saver), viewport=not_drawn, frameInterpolation=true (held off by cooling), renderThread=true, safeDrawingSaved=n/a, freezeAnimations=all, switchesOff=[RUFFLE_NO_ATLAS, lean-render]"
+        );
+
+        let cooling_hot = format_drawing_summary(&DrawingSummary {
+            performance: Some(1),
+            render_scale: 0.70,
+            cooling: Lightens {
+                render_scale: true,
+                interpolation: false,
+                battery_saver: false,
+            },
+            drawn_movie: Some(((1920, 1080), 1.0)),
+            frame_interpolation: false,
+            render_thread_active: None,
+            render_thread_saved: None,
+            safe_drawing_saved: Some(true),
+            freeze_animations: FreezeAnimations::Off,
+            switches_off: &[],
+        });
+        assert_eq!(
+            cooling_hot,
+            "Drawing: performance=balanced (70%, cooling: hot), viewport=1920x1080 in 1920x1080 (100%), frameInterpolation=false, renderThread=unknown, safeDrawingSaved=true, freezeAnimations=off, switchesOff=none"
+        );
+    }
+
+    #[test]
+    fn diagnostics_includes_drawing_line() {
+        let bot = Bot::new();
+        let report = diagnostics(&bot);
+        assert!(report.text.contains("Drawing: performance="));
+        assert!(report.text.contains("viewport="));
+        assert!(report.text.contains("freezeAnimations=off"));
+        assert!(report.text.contains("switchesOff="));
+    }
+
+    #[test]
+    fn diagnostics_preserves_pinned_startup_lines_past_limit_and_truncation() {
+        // Under DIAGNOSTIC_LOG_LINES: startup lines appear once, not duplicated.
+        let small = Bot::new();
+        small.logs.debug.push("Graphics: gl on PowerVR Rogue GE8320");
+        small.logs.debug.push("Device: OpenGL ES 3.2");
+        small.logs.debug.push("Game client loaded");
+        let small_report = diagnostics(&small);
+        assert_eq!(
+            small_report
+                .text
+                .matches("Graphics: gl on PowerVR Rogue GE8320")
+                .count(),
+            1
+        );
+        assert_eq!(small_report.text.matches("Device: OpenGL ES 3.2").count(), 1);
+
+        // Over DIAGNOSTIC_LOG_LINES: pinned startup lines stay at the top of Client log above the
+        // omitted-lines marker and are redacted like the rest of the report.
+        let bot = Bot::new();
+        bot.state.lock().username = Some("Questwalker".to_owned());
+        bot.logs
+            .debug
+            .push("Graphics: gl on PowerVR Rogue GE8320 (Questwalker)");
+        bot.logs.debug.push("Device: OpenGL ES 3.2");
+        for i in 0..300 {
+            bot.logs.debug.push(format!("debug-line-{i:03}"));
+        }
+        let report = diagnostics(&bot);
+        assert!(report.cut);
+        assert!(!report.text.contains("Questwalker"));
+        let heading_pos = report
+            .text
+            .find("=== Client log (250 of 302 lines) ===")
+            .expect("client log heading");
+        let gfx_pos = report
+            .text
+            .find("Graphics: gl on PowerVR Rogue GE8320 (<account>)")
+            .expect("pinned graphics line");
+        let dev_pos = report.text.find("Device: OpenGL ES 3.2").expect("pinned device line");
+        let omitted_pos = report
+            .text
+            .find("... (52 older lines omitted)")
+            .expect("omitted lines marker");
+        assert!(heading_pos < gfx_pos && gfx_pos < dev_pos && dev_pos < omitted_pos);
+        assert!(report.text.contains("debug-line-299"));
+
+        // Tight max_bytes tail truncation still keeps heading + pinned startup lines intact.
+        let (recent, total) = recent_lines(&bot.logs.debug, DIAGNOSTIC_LOG_LINES);
+        let startup = bot.logs.debug.startup();
+        let (tight, cut) = assemble_diagnostic_text(
+            "Turu test header\n",
+            (&[], 0),
+            (&recent, total),
+            &startup,
+            &["Questwalker".to_owned()],
+            None,
+            450,
+        );
+        assert!(cut);
+        assert!(tight.len() <= 450, "tight len was {}", tight.len());
+        let tight_heading = tight
+            .find("=== Client log (250 of 302 lines) ===")
+            .expect("tight heading");
+        let tight_gfx = tight
+            .find("Graphics: gl on PowerVR Rogue GE8320 (<account>)")
+            .expect("tight pinned graphics line");
+        let tight_dev = tight.find("Device: OpenGL ES 3.2").expect("tight pinned device line");
+        let tight_trunc = tight
+            .find("... (truncated to most recent lines)")
+            .expect("tight truncation marker");
+        assert!(tight_heading < tight_gfx && tight_gfx < tight_dev && tight_dev < tight_trunc);
+        assert!(tight.contains("debug-line-299"));
     }
 }

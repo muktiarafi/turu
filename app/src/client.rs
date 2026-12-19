@@ -970,6 +970,10 @@ impl Host for ClientHost {
         crate::mugetsu::render_scale()
     }
 
+    fn render_thread_active(&self) -> Option<bool> {
+        Some(ruffle_render_wgpu::render_thread::enabled())
+    }
+
     fn memory_limit_mb(&self) -> Option<u32> {
         Some(crate::mugetsu::memory_limit_mb())
     }

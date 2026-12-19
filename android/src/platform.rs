@@ -137,6 +137,10 @@ impl Host for AndroidHost {
         );
     }
 
+    fn render_thread_active(&self) -> Option<bool> {
+        Some(ruffle_render_wgpu::render_thread::enabled())
+    }
+
     fn frame_interpolation(&self) -> bool {
         crate::user_interpolation()
     }

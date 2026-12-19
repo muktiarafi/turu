@@ -315,6 +315,13 @@ pub trait Host: Send + Sync {
 
     /// Saves Render Thread for the next start (read once at startup, ignored under Safe Drawing).
     fn set_render_thread(&self, _on: bool) {}
+
+    /// Whether the render thread is active in this process right now (as opposed to
+    /// [`Host::render_thread`], which is the setting saved for the next start), or `None` where
+    /// unknown / not applicable.
+    fn render_thread_active(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// Mugetsu 2.0.0's speed-ups, which its player turns on when AQW is played: the switch, and

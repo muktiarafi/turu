@@ -26,9 +26,28 @@ impl LogLine {
     }
 }
 
+/// Maximum number of startup hardware/drawing lines pinned in [`LogBuffer`] so long sessions or
+/// log clears don't lose GPU/driver identification in diagnostic reports.
+const MAX_STARTUP_LINES: usize = 8;
+
+const STARTUP_DEBUG_PREFIXES: [&str; 4] = [
+    "Graphics: ",
+    "Device: ",
+    "Safe Drawing: ",
+    "Render Thread: ",
+];
+
+fn is_startup_debug_line(text: &str) -> bool {
+    STARTUP_DEBUG_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 pub struct LogBuffer {
     name: &'static str,
     lines: Mutex<VecDeque<LogLine>>,
+    /// Pinned startup hardware/drawing lines (populated only for the `"debug"` buffer).
+    startup: Mutex<Vec<LogLine>>,
     capacity: usize,
     /// Bumped on every change, so the UI can tell when to scroll.
     version: AtomicU64,
@@ -41,6 +60,7 @@ impl LogBuffer {
         Self {
             name,
             lines: Mutex::new(VecDeque::new()),
+            startup: Mutex::new(Vec::new()),
             capacity,
             version: AtomicU64::new(0),
             pushed: AtomicU64::new(0),
@@ -52,14 +72,21 @@ impl LogBuffer {
         if self.name == "debug" {
             tracing::info!(target: "turu", "{text}");
         }
+        let line = LogLine {
+            time: chrono::Local::now(),
+            text,
+        };
+        if self.name == "debug" && is_startup_debug_line(&line.text) {
+            let mut startup = self.startup.lock();
+            if startup.len() < MAX_STARTUP_LINES {
+                startup.push(line.clone());
+            }
+        }
         let mut lines = self.lines.lock();
         if lines.len() >= self.capacity {
             lines.pop_front();
         }
-        lines.push_back(LogLine {
-            time: chrono::Local::now(),
-            text,
-        });
+        lines.push_back(line);
         self.version.fetch_add(1, Ordering::Relaxed);
         self.pushed.fetch_add(1, Ordering::Relaxed);
     }
@@ -91,6 +118,12 @@ impl LogBuffer {
 
     pub fn snapshot(&self) -> Vec<LogLine> {
         self.lines.lock().iter().cloned().collect()
+    }
+
+    /// Snapshot of pinned startup hardware/drawing lines (non-empty only for the `"debug"` buffer).
+    /// Survives ring-buffer eviction, [`Self::clear`], and [`Self::take`].
+    pub fn startup(&self) -> Vec<LogLine> {
+        self.startup.lock().clone()
     }
 
     /// The lines numbered `from` and later that are still kept, and the next line's number.
@@ -214,5 +247,55 @@ mod tests {
         let (lines, next) = buffer.since(1);
         assert_eq!(next, 4);
         assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn pins_startup_debug_lines_across_eviction_and_clear() {
+        let debug = LogBuffer::new("debug", 3);
+        debug.push("Graphics: gl on PowerVR Rogue GE8320");
+        debug.push("Device: OpenGL ES 3.2");
+        debug.push("Safe Drawing: off");
+        debug.push("Render Thread: pictures are drawn on a render thread");
+        debug.push("Game client loaded");
+        debug.push("You joined \"battleon\"");
+
+        // Ring buffer evicted the earliest lines, but startup() still holds all 4 pinned lines.
+        assert_eq!(
+            texts(&debug),
+            [
+                "Render Thread: pictures are drawn on a render thread",
+                "Game client loaded",
+                "You joined \"battleon\"",
+            ]
+        );
+        let pinned = |b: &LogBuffer| b.startup().into_iter().map(|l| l.text).collect::<Vec<_>>();
+        assert_eq!(
+            pinned(&debug),
+            [
+                "Graphics: gl on PowerVR Rogue GE8320",
+                "Device: OpenGL ES 3.2",
+                "Safe Drawing: off",
+                "Render Thread: pictures are drawn on a render thread",
+            ]
+        );
+
+        // clear() and take() do not drop pinned startup lines.
+        debug.clear();
+        assert!(debug.is_empty());
+        assert_eq!(pinned(&debug).len(), 4);
+        let _ = debug.take();
+        assert_eq!(pinned(&debug).len(), 4);
+
+        // Capped at MAX_STARTUP_LINES.
+        for i in 0..10 {
+            debug.push(format!("Graphics: extra-{i}"));
+        }
+        assert_eq!(pinned(&debug).len(), super::MAX_STARTUP_LINES);
+
+        // Non-debug buffers ignore matching prefixes.
+        let script = LogBuffer::new("script", 8);
+        script.push("Graphics: ignored");
+        script.push("Device: ignored");
+        assert!(script.startup().is_empty());
     }
 }
