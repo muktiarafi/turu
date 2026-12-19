@@ -78,6 +78,18 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url) -> Result<(), Error> 
     Ok(())
 }
 
+/// How often `--headless` hands mimalloc's free pages back to the OS (`release_free_memory`).
+const COLLECT_EVERY: Duration = Duration::from_secs(60);
+
+/// Computes how long `run_protocol` should sleep until the next memory collection or perf log.
+fn next_protocol_sleep(now: Instant, last_collect: Instant, memory_log: Option<(Duration, Instant)>) -> Duration {
+    let next_collect = last_collect + COLLECT_EVERY;
+    let next_wake = memory_log
+        .and_then(|(every, last)| last.checked_add(every))
+        .map_or(next_collect, |next_log| next_collect.min(next_log));
+    next_wake.saturating_duration_since(now)
+}
+
 /// Runs the Flashless wire-protocol host (`--headless --backend=protocol`) without Ruffle, a
 /// window, GPU, or audio, until stopped by SIGINT/SIGTERM or `--exit-on-script-stop`.
 pub fn run_protocol() -> Result<(), Error> {
@@ -99,15 +111,19 @@ pub fn run_protocol() -> Result<(), Error> {
     let mut memory_log = turu::perf_log_every().map(|every| (every, Instant::now()));
     let mut last_collect = Instant::now();
     loop {
-        std::thread::sleep(Duration::from_secs(1));
-        if last_collect.elapsed() >= Duration::from_secs(60) {
-            last_collect = Instant::now();
+        let sleep_for = next_protocol_sleep(Instant::now(), last_collect, memory_log);
+        if !sleep_for.is_zero() {
+            std::thread::sleep(sleep_for);
+        }
+        let now = Instant::now();
+        if now.saturating_duration_since(last_collect) >= COLLECT_EVERY {
+            last_collect = now;
             crate::release_free_memory();
         }
         if let Some((every, last)) = &mut memory_log
-            && last.elapsed() >= *every
+            && now.saturating_duration_since(*last) >= *every
         {
-            *last = Instant::now();
+            *last = now;
             log_protocol_memory();
         }
     }
@@ -320,4 +336,46 @@ pub(crate) fn build_player(
         locked.fetch_root_movie(movie_url.to_string(), opt.player.parameters, Box::new(|_| {}));
     }
     player
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_protocol_sleep_uses_collect_interval_when_perf_log_unset() {
+        let t0 = Instant::now();
+        assert_eq!(next_protocol_sleep(t0, t0, None), COLLECT_EVERY);
+        assert_eq!(
+            next_protocol_sleep(t0 + Duration::from_secs(15), t0, None),
+            Duration::from_secs(45),
+        );
+        assert_eq!(
+            next_protocol_sleep(t0 + Duration::from_secs(65), t0, None),
+            Duration::ZERO,
+        );
+    }
+
+    #[test]
+    fn next_protocol_sleep_picks_earliest_deadline_without_drift() {
+        let t0 = Instant::now();
+        // Shorter perf log interval (10 s) wakes before 60 s collect.
+        assert_eq!(
+            next_protocol_sleep(t0, t0, Some((Duration::from_secs(10), t0))),
+            Duration::from_secs(10),
+        );
+        // Non-divisor perf log interval (45 s): after logging at t+45s, next wake is 15s for collect at t+60s.
+        let t45 = t0 + Duration::from_secs(45);
+        assert_eq!(
+            next_protocol_sleep(t45, t0, Some((Duration::from_secs(45), t45))),
+            Duration::from_secs(15),
+        );
+        // Longer perf log interval (120 s): wakes at 60 s for collect first.
+        assert_eq!(
+            next_protocol_sleep(t0, t0, Some((Duration::from_secs(120), t0))),
+            COLLECT_EVERY,
+        );
+        // Overflowing perf log duration falls back to collect deadline without panicking.
+        assert_eq!(next_protocol_sleep(t0, t0, Some((Duration::MAX, t0))), COLLECT_EVERY);
+    }
 }
