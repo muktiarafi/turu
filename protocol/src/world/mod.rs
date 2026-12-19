@@ -1596,6 +1596,18 @@ impl WorldState {
                     self.my_obj_data.insert("intExpToLevel".into(), req.clone());
                 }
             }
+            Some("setAchievement") => {
+                if let Some(field) = data.get("field").and_then(Value::as_str)
+                    && let Some(index) = data.get("index").and_then(|v| match v {
+                        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+                        Value::String(s) => s.trim().parse::<i64>().ok(),
+                        _ => None,
+                    })
+                {
+                    let value = val_i64(data.get("value"));
+                    self.set_achievement(field, index, value);
+                }
+            }
             Some("loadPrefs") => {
                 if let Some(obj) = data.get("data").and_then(Value::as_object) {
                     for (k, v) in obj {
@@ -2023,6 +2035,13 @@ impl WorldState {
                 patched.insert("ItemID".into(), json!(key_id));
                 self.apply_single_item_grant(&Value::Object(patched));
             }
+        }
+    }
+
+    /// Applies a client-side item grant (used by `world.myAvatar.addItem`).
+    pub fn add_item(&mut self, item: &Value) {
+        if item.is_object() {
+            self.apply_single_item_grant(item);
         }
     }
 
@@ -2717,6 +2736,62 @@ impl WorldState {
         };
         let str_quests = val_str(self.my_obj_data.get(&key));
         inv_cat::quest_value(str_quests, offset as i64)
+    }
+
+    /// Reads bit `index` (`0..=31`) of achievement bitfield `field` on `myAvatar.objData`
+    /// (`world.getAchievement(field, index)`).
+    #[must_use]
+    pub fn achievement(&self, field: &str, index: i64) -> i64 {
+        if field.is_empty() || !(0..=31).contains(&index) {
+            return 0;
+        }
+        let bits = val_i64(self.my_obj_data.get(field)) as u32;
+        i64::from((bits >> (index as u32)) & 1)
+    }
+
+    /// Updates bit `index` (`0..=31`) of achievement bitfield `field` on `myAvatar.objData`
+    /// from an inbound `setAchievement` packet.
+    fn set_achievement(&mut self, field: &str, index: i64, value: i64) {
+        if field.is_empty() || !(0..=31).contains(&index) {
+            return;
+        }
+        let cur = val_i64(self.my_obj_data.get(field)) as u32;
+        let mask = 1_u32 << (index as u32);
+        let next = if value != 0 { cur | mask } else { cur & !mask };
+        self.my_obj_data.insert(field.to_owned(), json!(next));
+    }
+
+    /// Returns cumulative class points (`iQty`) for inventory item `item_id`, or `0` if absent
+    /// (`world.myAvatar.getCPByID(itemId)`).
+    #[must_use]
+    pub fn cp_by_id(&self, item_id: i64) -> i64 {
+        if item_id <= 0 {
+            return 0;
+        }
+        self.items
+            .iter()
+            .find(|it| val_i64(it.get("ItemID")) == item_id)
+            .map_or(0, |it| val_i64(it.get("iQty")))
+    }
+
+    /// Returns reputation points (`iRep`) for `faction_id`, or `0` if unknown
+    /// (`world.myAvatar.getRep(factionId)`).
+    #[must_use]
+    pub fn faction_rep(&self, faction_id: i64) -> i64 {
+        if faction_id <= 0 {
+            return 0;
+        }
+        self.factions
+            .iter()
+            .find(|f| val_i64(f.get("FactionID")) == faction_id)
+            .map_or(0, |f| val_i64(f.get("iRep")))
+    }
+
+    /// Returns whether the player's email is verified (`intActivationFlag == 5`,
+    /// `world.myAvatar.isEmailVerified()`).
+    #[must_use]
+    pub fn is_email_verified(&self) -> bool {
+        val_i64(self.my_obj_data.get("intActivationFlag")) == 5
     }
 
     /// Computes `world.maximumQuestTurnIns(questId)` from `questTree[id].turnin` against bags.

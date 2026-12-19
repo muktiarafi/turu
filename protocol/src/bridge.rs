@@ -111,6 +111,7 @@ pub trait PacketSink: Send + Sync {
     fn on_reset_connection(&self) {}
     fn on_start(&self) {}
     fn on_load_client(&self) {}
+    fn load_map_meta(&self, _map_name: &str, _file_name: &str) {}
     fn wait_for_map_meta(&self, _file_name: &str, _timeout: Duration) {}
     fn loaded_swf(&self, _path: &str) -> Option<Vec<u8>> {
         None
@@ -123,6 +124,8 @@ pub struct RecordingSink {
     pub sent: Mutex<Vec<String>>,
     pub injected: Mutex<Vec<String>>,
     pub events: Mutex<Vec<WorldEvent>>,
+    pub loaded_maps: Mutex<Vec<(String, String)>>,
+    pub waited_maps: Mutex<Vec<String>>,
 }
 
 impl PacketSink for RecordingSink {
@@ -137,6 +140,16 @@ impl PacketSink for RecordingSink {
 
     fn on_world_events(&self, events: &[WorldEvent]) {
         self.events.lock().extend(events.iter().cloned());
+    }
+
+    fn load_map_meta(&self, map_name: &str, file_name: &str) {
+        self.loaded_maps
+            .lock()
+            .push((map_name.to_owned(), file_name.to_owned()));
+    }
+
+    fn wait_for_map_meta(&self, file_name: &str, _timeout: Duration) {
+        self.waited_maps.lock().push(file_name.to_owned());
     }
 }
 
@@ -299,6 +312,89 @@ impl ProtocolHost {
             "world.getQuestValue" => {
                 let slot = arg_i64(args, 0);
                 return self.world.read().quest_value(slot).to_string();
+            }
+            "world.getAchievement" => {
+                let field = arg_str(args, 0);
+                let index = arg_i64_or(args, 1, -1);
+                return self.world.read().achievement(&field, index).to_string();
+            }
+            "world.myAvatar.getCPByID" => {
+                let item_id = arg_i64(args, 0);
+                return self.world.read().cp_by_id(item_id).to_string();
+            }
+            "world.myAvatar.getRep" => {
+                let faction_id = arg_i64(args, 0);
+                return self.world.read().faction_rep(faction_id).to_string();
+            }
+            "world.myAvatar.isEmailVerified" => {
+                return self.world.read().is_email_verified().to_string();
+            }
+            "world.testAction" => {
+                if let Some(action) = parse_json_arg(args, 0) {
+                    let skill_ref = inv_cat::val_str(action.get("ref"));
+                    if !skill_ref.is_empty() {
+                        let pkt = {
+                            let mut w = self.world.write();
+                            let slot = match skill_ref {
+                                "aa" => Some(0),
+                                "a1" => Some(1),
+                                "a2" => Some(2),
+                                "a3" => Some(3),
+                                "a4" => Some(4),
+                                "i1" => Some(5),
+                                other => w
+                                    .active_skills
+                                    .iter()
+                                    .position(|s| inv_cat::val_str(s.get("ref")) == other),
+                            };
+                            slot.and_then(|s| w.use_skill(s, now))
+                        };
+                        if let Some(pkt) = pkt {
+                            self.sink.send_packet(pkt);
+                        }
+                    }
+                }
+                return "null".into();
+            }
+            "world.loadHouseInventory" => {
+                let pkt = {
+                    let mut w = self.world.write();
+                    if w.connected && w.cur_room > 0 && w.uid > 0 {
+                        let uid_s = w.uid.to_string();
+                        let pkt = wire::xt("retrieveInventory", &[uid_s.as_str()], w.cur_room);
+                        w.on_outgoing(&pkt, now);
+                        Some(pkt)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(pkt) = pkt {
+                    self.sink.send_packet(pkt);
+                }
+                return "null".into();
+            }
+            "world.loadMap" => {
+                let raw_path = arg_str(args, 0);
+                if let Some(clean_file) = crate::swf_meta::sanitize_map_file_name(&raw_path) {
+                    let map_name = {
+                        let mut w = self.world.write();
+                        w.str_map_file_name = clean_file.clone();
+                        w.map_labels.clear();
+                        w.map_pads.clear();
+                        w.rev_map = w.rev_map.wrapping_add(1);
+                        w.str_map_name.clone()
+                    };
+                    self.sink.load_map_meta(&map_name, &clean_file);
+                    self.sink
+                        .wait_for_map_meta(&clean_file, DEFAULT_MAP_WAIT_TIMEOUT);
+                }
+                return "null".into();
+            }
+            "world.myAvatar.addItem" => {
+                if let Some(item) = parse_json_arg(args, 0) {
+                    self.world.write().add_item(&item);
+                }
+                return "null".into();
             }
             "world.maximumQuestTurnIns" => {
                 let id = arg_i64(args, 0);

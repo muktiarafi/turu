@@ -1046,6 +1046,15 @@ impl PacketSink for Arc<LiveDriver> {
         self.inner.disconnect_current_async();
     }
 
+    fn load_map_meta(&self, map_name: &str, file_name: &str) {
+        self.inner.map_meta.load_map(
+            &self.inner.rt_handle,
+            self.inner.world.clone(),
+            map_name,
+            file_name,
+        );
+    }
+
     fn wait_for_map_meta(&self, file_name: &str, timeout: Duration) {
         let _ = self.inner.map_meta.wait_for(file_name, timeout);
     }

@@ -1587,3 +1587,472 @@ fn class_points_sync_equipped_item_and_level_up_resets_exp() {
     assert_eq!(inv_after_swap[1]["sName"], "Mage");
     assert_eq!(inv_after_swap[1]["iQty"], 1);
 }
+
+#[test]
+fn achievements_get_and_set_including_tape_replay() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": {
+                        "strUsername": "Questwalker",
+                        "ia0": 5,
+                        "ia1": -2147483648_i64
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+
+    // Bit reads on ia0 (5 = 0b101) and bit 31 on signed-negative ia1.
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia0".into(), 0.into()]
+        )
+        .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia0".into(), 1.into()]
+        )
+        .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia0".into(), 2.into()]
+        )
+        .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia1".into(), 31.into()]
+        )
+        .unwrap(),
+        "1"
+    );
+
+    // Out-of-range indices, missing index, and empty/unknown fields return 0.
+    for args in [
+        vec!["world.getAchievement".into(), "ia0".into(), (-1).into()],
+        vec!["world.getAchievement".into(), "ia0".into(), 32.into()],
+        vec!["world.getAchievement".into(), "ia0".into()],
+        vec!["world.getAchievement".into(), "".into(), 0.into()],
+        vec!["world.getAchievement".into(), "id0".into(), 0.into()],
+    ] {
+        assert_eq!(host.call("callGameFunction", args).unwrap(), "0");
+    }
+
+    // Inbound `setAchievement` sets and clears bits, and ignores malformed index.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": -1, "o": {"cmd": "setAchievement", "field": "ia0", "index": 1, "value": 1}}
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia0".into(), 1.into()]
+        )
+        .unwrap(),
+        "1"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": -1, "o": {"cmd": "setAchievement", "field": "ia1", "index": 31, "value": 0}}
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia1".into(), 31.into()]
+        )
+        .unwrap(),
+        "0"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {"r": -1, "o": {"cmd": "setAchievement", "field": "ia0", "index": null, "value": 0}}
+        })
+        .to_string(),
+    ));
+    // Bit 0 of ia0 must remain untouched after null index.
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.getAchievement".into(), "ia0".into(), 0.into()]
+        )
+        .unwrap(),
+        "1"
+    );
+
+    // Replay real `kill_farm.tape.jsonl.gz` packets: server sets `ia1` bits 7, 8, 9, 10, 13 to 1
+    // (lines n=134..=278) and later clears them back to 0 (n=1378..=1556), while preserving the
+    // initial `ia1 = 1179648` bits (17 and 20) from `initUserData`.
+    let tape_path = repo_root().join("bot/tests/tapes/kill_farm.tape.jsonl.gz");
+    let tape = tape::read(&tape_path).expect("read kill_farm tape");
+    let tape_host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    let mut checked_midpoint = false;
+    for line in tape.lines {
+        if let Line::Received { n, text, .. } = line {
+            tape_host.apply_packet(&wire::parse(&text));
+            if n == 278 {
+                for bit in [7_i64, 8, 9, 10, 13, 17, 20] {
+                    assert_eq!(
+                        tape_host
+                            .call(
+                                "callGameFunction",
+                                vec!["world.getAchievement".into(), "ia1".into(), bit.into()]
+                            )
+                            .unwrap(),
+                        "1",
+                        "expected ia1 bit {bit} set at kill_farm n=278"
+                    );
+                }
+                checked_midpoint = true;
+            }
+        }
+    }
+    assert!(checked_midpoint, "kill_farm tape should reach n=278");
+    for bit in [7_i64, 8, 9, 10, 13] {
+        assert_eq!(
+            tape_host
+                .call(
+                    "callGameFunction",
+                    vec!["world.getAchievement".into(), "ia1".into(), bit.into()]
+                )
+                .unwrap(),
+            "0",
+            "expected ia1 bit {bit} cleared by end of kill_farm tape"
+        );
+    }
+    for bit in [17_i64, 20] {
+        assert_eq!(
+            tape_host
+                .call(
+                    "callGameFunction",
+                    vec!["world.getAchievement".into(), "ia1".into(), bit.into()]
+                )
+                .unwrap(),
+            "1",
+            "expected initial ia1 bit {bit} preserved after kill_farm tape"
+        );
+    }
+}
+
+#[test]
+fn avatar_cp_rep_email_and_add_item_functions() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": {
+                        "strUsername": "Questwalker",
+                        "intActivationFlag": 3
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "items": [
+                        {"ItemID": 15651, "sName": "Healer", "sType": "Class", "bEquip": 1, "iQty": 77811, "iStk": 1}
+                    ],
+                    "hitems": [],
+                    "factions": [
+                        {"FactionID": 10, "sName": "Good", "iRep": 25000}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+
+    // getCPByID
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.myAvatar.getCPByID".into(), 15651.into()]
+        )
+        .unwrap(),
+        "77811"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.myAvatar.getCPByID".into(), 99999.into()]
+        )
+        .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.myAvatar.getCPByID".into(), 0.into()]
+        )
+        .unwrap(),
+        "0"
+    );
+
+    // getRep
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.myAvatar.getRep".into(), 10.into()]
+        )
+        .unwrap(),
+        "25000"
+    );
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.myAvatar.getRep".into(), 42.into()]
+        )
+        .unwrap(),
+        "0"
+    );
+
+    // isEmailVerified: false when intActivationFlag != 5, true when == 5.
+    assert_eq!(
+        host.call(
+            "callGameFunction0",
+            vec!["world.myAvatar.isEmailVerified".into()]
+        )
+        .unwrap(),
+        "false"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": { "intActivationFlag": 5 }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec!["world.myAvatar.isEmailVerified".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+
+    // Prime ReadCache for `world.myAvatar.items`, then call `world.myAvatar.addItem`.
+    let before: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(before.as_array().unwrap().len(), 1);
+
+    let mut ghost_fields = BTreeMap::new();
+    ghost_fields.insert("ItemID".into(), FlashArg::Number(55555.0));
+    ghost_fields.insert("sName".into(), FlashArg::String("Ghost Blade".into()));
+    ghost_fields.insert("sType".into(), FlashArg::String("Sword".into()));
+    ghost_fields.insert("iQty".into(), FlashArg::Number(1.0));
+    ghost_fields.insert("iStk".into(), FlashArg::Number(1.0));
+    assert_eq!(
+        host.call(
+            "callGameFunction",
+            vec![
+                "world.myAvatar.addItem".into(),
+                FlashArg::Object(ghost_fields)
+            ]
+        )
+        .unwrap(),
+        "null"
+    );
+    let after: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    assert_eq!(after[1]["ItemID"], 55555);
+    assert_eq!(after[1]["sName"], "Ghost Blade");
+}
+
+#[test]
+fn test_action_load_house_inventory_and_load_map_functions() {
+    let clock = Arc::new(ManualClock::new(200_000));
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::with_clock(sink.clone(), clock);
+
+    // Disconnected `world.loadHouseInventory` sends nothing.
+    host.call("callGameFunction0", vec!["world.loadHouseInventory".into()])
+        .unwrap();
+    assert!(sink.sent.lock().is_empty());
+
+    // Log in, join a room, load a monster and skills, equip a potion.
+    host.apply_packet(&wire::parse("%xt%loginResponse%-1%true%42%Questwalker%"));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 7,
+                    "areaName": "mobius-1",
+                    "strMapName": "mobius",
+                    "strMapFileName": "ChiralValley/town-Mobius-old.swf",
+                    "monmap": [{"MonMapID": 3, "MonID": 99, "strFrame": "Enter"}],
+                    "mondef": [{"MonID": 99, "strMonName": "Slugfit", "intLevel": 10, "intHP": 1000, "intHPMax": 1000}],
+                    "uoBranch": [{"entID": 42, "strUsername": "Questwalker", "intHP": 1000, "intHPMax": 1000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "Enter", "strPad": "Spawn"}]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "sAct",
+                    "actions": {
+                        "active": [
+                            {"ref": "aa", "cd": 2000, "mp": 0, "tgt": "h", "isOK": true, "auto": true},
+                            {"ref": "a1", "cd": 3000, "mp": 10, "tgt": "h", "isOK": true}
+                        ],
+                        "passive": []
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+
+    // Connected `world.loadHouseInventory` sends `retrieveInventory`.
+    sink.sent.lock().clear();
+    host.call("callGameFunction0", vec!["world.loadHouseInventory".into()])
+        .unwrap();
+    assert_eq!(
+        sink.sent.lock().as_slice(),
+        &["%xt%zm%retrieveInventory%7%42%"]
+    );
+
+    // Equip a consumable into slot 5 (`i1`) and trigger it via `world.testAction`.
+    sink.sent.lock().clear();
+    let mut potion = BTreeMap::new();
+    potion.insert("ItemID".into(), FlashArg::Number(1749.0));
+    potion.insert("sName".into(), FlashArg::String("Fate Tonic".into()));
+    potion.insert("sLink".into(), FlashArg::String("pot_fate".into()));
+    potion.insert("sMeta".into(), FlashArg::String("".into()));
+    host.call(
+        "callGameFunction",
+        vec!["world.equipUseableItem".into(), FlashArg::Object(potion)],
+    )
+    .unwrap();
+    sink.sent.lock().clear();
+
+    let raw_potion = host
+        .call(
+            "getArrayObject",
+            vec!["world.actions.active".into(), 5.into()],
+        )
+        .unwrap();
+    host.call(
+        "callGameFunction",
+        vec!["world.testAction".into(), FlashArg::String(raw_potion)],
+    )
+    .unwrap();
+    {
+        let sent = sink.sent.lock();
+        assert_eq!(sent.len(), 1, "expected potion cast packet, got {sent:?}");
+        assert!(
+            sent[0].starts_with("%xt%zm%gar%1%") && sent[0].contains("%i1>p:42%1749%wvz%"),
+            "unexpected potion packet: {}",
+            sent[0]
+        );
+    }
+
+    // `world.loadMap` validates the SWF path, clears stale labels, bumps rev_map, and invokes sink.
+    {
+        let mut w = host.world().write();
+        w.map_labels = vec!["Enter".into(), "OldCell".into()];
+    }
+    let rev_before = host.world().read().rev_map;
+    host.call(
+        "callGameFunction",
+        vec![
+            "world.loadMap".into(),
+            "ChiralValley/town-Mobius-21Feb14.swf".into(),
+        ],
+    )
+    .unwrap();
+    {
+        let w = host.world().read();
+        assert_eq!(w.str_map_file_name, "ChiralValley/town-Mobius-21Feb14.swf");
+        assert!(w.map_labels.is_empty());
+        assert_ne!(w.rev_map, rev_before);
+    }
+    assert_eq!(
+        sink.loaded_maps.lock().as_slice(),
+        &[(
+            "mobius".to_owned(),
+            "ChiralValley/town-Mobius-21Feb14.swf".to_owned()
+        )]
+    );
+    assert_eq!(
+        sink.waited_maps.lock().as_slice(),
+        &["ChiralValley/town-Mobius-21Feb14.swf".to_owned()]
+    );
+
+    // Invalid paths (traversal / URL / empty) are ignored.
+    sink.loaded_maps.lock().clear();
+    sink.waited_maps.lock().clear();
+    for bad in ["", "../escape.swf", "https://evil.example/a.swf"] {
+        host.call("callGameFunction", vec!["world.loadMap".into(), bad.into()])
+            .unwrap();
+    }
+    assert!(sink.loaded_maps.lock().is_empty());
+    assert!(sink.waited_maps.lock().is_empty());
+    assert_eq!(
+        host.world().read().str_map_file_name,
+        "ChiralValley/town-Mobius-21Feb14.swf"
+    );
+}
