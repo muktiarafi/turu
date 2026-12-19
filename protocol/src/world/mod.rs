@@ -2393,17 +2393,33 @@ impl WorldState {
     }
 
     fn apply_turnin_pairs(&mut self, pairs: impl IntoIterator<Item = (i64, i64)>) {
+        let mut items_changed = false;
+        let mut temp_changed = false;
         for (id, used) in pairs {
-            for bag in [&mut self.items, &mut self.temp_items] {
+            if used <= 0 {
+                continue;
+            }
+            for (bag, changed) in [
+                (&mut self.items, &mut items_changed),
+                (&mut self.temp_items, &mut temp_changed),
+            ] {
                 if let Some(pos) = bag.iter().position(|x| val_i64(x.get("ItemID")) == id) {
                     let left = val_i64(bag[pos].get("iQty")).saturating_sub(used);
                     if left <= 0 && id != inv_cat::KEPT_AT_ZERO {
                         bag.remove(pos);
+                        *changed = true;
                     } else if let Some(obj) = bag[pos].as_object_mut() {
                         obj.insert("iQty".into(), json!(left.max(0)));
+                        *changed = true;
                     }
                 }
             }
+        }
+        if items_changed {
+            self.rev_items += 1;
+        }
+        if temp_changed {
+            self.rev_temp += 1;
         }
     }
 
@@ -4586,5 +4602,84 @@ mod tests {
             path::resolve_path(&w, "world.questTree.701.status"),
             Some(json!("p"))
         );
+    }
+
+    #[test]
+    fn buy_item_merge_deduction_bumps_rev_temp_for_temp_materials() {
+        let mut w = WorldState::new();
+        w.temp_items.push(json!({
+            "ItemID": 500,
+            "sName": "Temp Essence",
+            "bTemp": 1,
+            "iQty": 5,
+            "iStk": 50,
+        }));
+        w.items.push(json!({
+            "ItemID": 501,
+            "sName": "Bag Token",
+            "sType": "Resource",
+            "iQty": 4,
+            "iStk": 50,
+        }));
+        w.shop_info = Some(json!({
+            "items": [
+                {
+                    "ShopItemID": 60,
+                    "ItemID": 600,
+                    "sType": "Sword",
+                    "iQty": 1,
+                    "iStk": 1,
+                    "turnin": [{ "ItemID": 500, "iQty": 2 }],
+                },
+                {
+                    "ShopItemID": 61,
+                    "ItemID": 601,
+                    "sType": "Sword",
+                    "iQty": 1,
+                    "iStk": 1,
+                    "turnin": [{ "ItemID": 501, "iQty": 2 }],
+                },
+            ]
+        }));
+
+        // 1. Partial deduction from temp_items bumps rev_temp.
+        let rev_temp_before = w.rev_temp;
+        let buy_temp = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":60,"ItemID":600,"iQty":1,"CharItemID":9100,"iCost":0,"bCoins":0}}}"#,
+        );
+        w.on_packet(&buy_temp, 1000);
+        assert!(
+            w.rev_temp > rev_temp_before,
+            "rev_temp should bump on partial temp merge deduction"
+        );
+        assert_eq!(
+            w.temp_items
+                .iter()
+                .find(|it| val_i64(it.get("ItemID")) == 500)
+                .and_then(|it| it.get("iQty")),
+            Some(&json!(3)),
+        );
+
+        // 2. Full removal from temp_items also bumps rev_temp.
+        let rev_temp_before = w.rev_temp;
+        let buy_temp_all = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":60,"ItemID":600,"iQty":2,"CharItemID":9101,"iCost":0,"bCoins":0}}}"#,
+        );
+        w.on_packet(&buy_temp_all, 1100);
+        assert!(
+            w.rev_temp > rev_temp_before,
+            "rev_temp should bump when temp merge material is fully consumed"
+        );
+        assert!(w.temp_items.is_empty());
+
+        // 3. Regular bag-only merge deduction bumps rev_items without needlessly bumping rev_temp.
+        let rev_temp_before = w.rev_temp;
+        let rev_items_before = w.rev_items;
+        let buy_bag = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":61,"ItemID":601,"iQty":1,"CharItemID":9102,"iCost":0,"bCoins":0}}}"#,
+        );
+        w.on_packet(&buy_bag, 1200);
+        assert_eq!(w.rev_temp, rev_temp_before);
+        assert!(w.rev_items > rev_items_before);
     }
 }
