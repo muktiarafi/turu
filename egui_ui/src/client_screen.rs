@@ -657,6 +657,11 @@ impl ClientScreen {
         self.pictures.take()
     }
 
+    /// The game's area in the picture, in pixels, as last drawn.
+    pub fn movie_size(&self) -> (u32, u32) {
+        self.movie_size
+    }
+
     /// One of the shell's messages.
     pub fn handle(&mut self, player: &mut Player, message: ToClient) {
         self.handle_inner(Some(player), message);
@@ -1281,7 +1286,7 @@ impl ClientScreen {
     }
 
     /// The game's size in the picture, in pixels.
-    fn movie_size(&self, size: (u32, u32)) -> (u32, u32) {
+    fn movie_area(&self, size: (u32, u32)) -> (u32, u32) {
         if let Some(tile) = self.grid.as_ref().filter(|grid| grid.active).and_then(GridShow::tile) {
             return (tile.width.max(1), tile.height.max(1));
         }
@@ -1295,7 +1300,7 @@ impl ClientScreen {
     /// Whether (`x`, `y`) is on the game, not the rest of the picture.
     fn on_game(&self, x: f32, y: f32) -> bool {
         let (left, top) = self.offsets();
-        let size = self.shown.map_or((0, 0), |(size, _)| self.movie_size(size));
+        let size = self.shown.map_or((0, 0), |(size, _)| self.movie_area(size));
         x >= left && y >= top && x < left + size.0 as f32 && y < top + size.1 as f32
     }
 
@@ -1616,14 +1621,15 @@ impl ClientScreen {
         }
         self.last_draw = Instant::now();
         let (left, top) = self.offsets();
-        let movie_size = self.movie_size(size);
+        let movie_size = self.movie_area(size);
         let movie = if let Some(player) = player.as_deref_mut() {
             // Mugetsu 2.0.0's Performance mode: the game drawn with fewer pixels, stretched over its
             // area by the blit below.
-            let scale = crate::host::host().render_scale();
+            let scale = crate::layout::effective_render_scale(movie_size, crate::host::host().render_scale());
             if movie_size != self.movie_size || scale != self.render_scale {
                 self.movie_size = movie_size;
                 self.render_scale = scale;
+                crate::layout::set_drawn_movie(movie_size, scale);
                 let drawn = |len: u32| {
                     if scale == 1.0 {
                         len

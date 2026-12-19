@@ -797,6 +797,11 @@ impl Screen {
         self.pictures.take().map(|fps| (fps, refresh))
     }
 
+    /// The game's area in the window, in pixels, as last drawn.
+    pub fn movie_size(&self) -> (u32, u32) {
+        self.movie_size
+    }
+
     /// When to draw the UI alone next, if it wants drawing: when egui asked, or now after input,
     /// but at most every [`UI_FRAME`].
     fn next_ui_draw(&mut self) -> Option<Instant> {
@@ -933,10 +938,12 @@ impl Screen {
         let movie_size = self.movie_area();
         // Mugetsu 2.0.0's Performance mode: the game drawn with fewer pixels, stretched over its
         // area by the blit below (as a desktop's tab, `ClientScreen::draw`).
-        let scale = crate::render_scale();
+        let scale =
+            turu_frontend::layout::effective_render_scale(movie_size, crate::render_scale());
         if movie_size != self.movie_size || scale != self.render_scale {
             self.movie_size = movie_size;
             self.render_scale = scale;
+            turu_frontend::layout::set_drawn_movie(movie_size, scale);
             let drawn = |len: u32| ((f64::from(len) * scale).round() as u32).max(1);
             player.set_viewport_dimensions(ViewportDimensions {
                 width: drawn(movie_size.0),

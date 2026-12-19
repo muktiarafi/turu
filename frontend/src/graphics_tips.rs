@@ -70,6 +70,9 @@ pub struct Measured {
     pub quality_low: bool,
     /// Performance mode can be turned on here and is off.
     pub performance_offerable: bool,
+    /// Highest Performance mode level (`0` none, `1` balanced, `2` fast) the game area has
+    /// headroom for above [`crate::layout::STAGE`].
+    pub max_performance_level: u8,
 }
 
 /// The tips' state over the windows: what has been said, and the slow windows in a row.
@@ -111,12 +114,13 @@ impl Watch {
                 self.low_slow = 0;
             }
         }
-        if !self.offer_done && measured.performance_offerable {
-            let level = if measured.drawn_fps < 0.6 * measured.frame_rate {
+        if !self.offer_done && measured.performance_offerable && measured.max_performance_level > 0 {
+            let level = (if measured.drawn_fps < 0.6 * measured.frame_rate {
                 2
             } else {
                 1
-            };
+            })
+            .min(measured.max_performance_level);
             if test_offer {
                 if self.seen >= TEST_WINDOWS {
                     self.offer_done = true;
@@ -131,6 +135,8 @@ impl Watch {
             } else {
                 self.offer_slow = 0;
             }
+        } else if !self.offer_done {
+            self.offer_slow = 0;
         }
         due
     }
@@ -212,9 +218,9 @@ fn chip_name(name: &str) -> String {
 }
 
 /// A window of the game's pictures has ended: `drawn_fps` of them a second, or `None` if the tab
-/// wasn't drawn all along; the game's `frame_rate` and `quality` now. Makes a tip pending when one
-/// is due (see the module's notes).
-pub fn window(drawn_fps: Option<f64>, frame_rate: f64, quality: Quality) {
+/// wasn't drawn all along; the game's `frame_rate`, `quality`, and `movie_size` (in pixels) now.
+/// Makes a tip pending when one is due (see the module's notes).
+pub fn window(drawn_fps: Option<f64>, frame_rate: f64, quality: Quality, movie_size: (u32, u32)) {
     let test_low = std::env::var_os("RUFFLE_TEST_LOW_PROMPT").is_some();
     let test_offer = std::env::var_os("RUFFLE_TEST_PERFORMANCE_OFFER").is_some();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,11 +232,16 @@ pub fn window(drawn_fps: Option<f64>, frame_rate: f64, quality: Quality) {
     if state.watch.low_done && state.watch.offer_done {
         return;
     }
+    let mut max_level = crate::layout::max_performance_level(movie_size);
+    if test_offer {
+        max_level = if movie_size == (0, 0) { 2 } else { max_level.max(1) };
+    }
     let measured = drawn_fps.map(|drawn_fps| Measured {
         drawn_fps,
         frame_rate,
         quality_low: quality == Quality::Low,
         performance_offerable: crate::host::host().performance() == Some(0),
+        max_performance_level: max_level,
     });
     let marker_dir = turu_bot::paths::Paths::new().root;
     for due in state.watch.window(measured, test_low, test_offer) {
@@ -387,6 +398,7 @@ mod tests {
             frame_rate: 24.0,
             quality_low,
             performance_offerable: true,
+            max_performance_level: 2,
         })
     }
 
@@ -464,9 +476,53 @@ mod tests {
                 frame_rate: 24.0,
                 quality_low: true,
                 performance_offerable: false,
+                max_performance_level: 2,
             });
             assert!(watch.window(window, false, false).is_empty());
         }
+    }
+
+    #[test]
+    fn performance_mode_offer_is_capped_on_720p_areas() {
+        let mut watch = Watch::default();
+        let slow_720p = Some(Measured {
+            drawn_fps: 12.0,
+            frame_rate: 24.0,
+            quality_low: true,
+            performance_offerable: true,
+            max_performance_level: 1,
+        });
+        for _ in 0..2 {
+            assert!(watch.window(slow_720p, false, false).is_empty());
+        }
+        // Below 60 % of frame_rate would normally offer Fast (2), but 720p caps at Balanced (1).
+        assert_eq!(watch.window(slow_720p, false, false), [Due::PerformanceMode(1)]);
+    }
+
+    #[test]
+    fn performance_mode_is_not_offered_on_small_areas() {
+        let mut watch = Watch::default();
+        let slow_small = Some(Measured {
+            drawn_fps: 10.0,
+            frame_rate: 24.0,
+            quality_low: true,
+            performance_offerable: true,
+            max_performance_level: 0,
+        });
+        // Two slow windows on a large area, then a small-area window resets the streak.
+        assert!(watch.window(measured(10.0, true), false, false).is_empty());
+        assert!(watch.window(measured(10.0, true), false, false).is_empty());
+        for _ in 0..5 {
+            assert!(watch.window(slow_small, false, false).is_empty());
+        }
+        assert!(!watch.offer_done);
+        // After reset, two more slow windows on a large area are not yet enough.
+        assert!(watch.window(measured(10.0, true), false, false).is_empty());
+        assert!(watch.window(measured(10.0, true), false, false).is_empty());
+        assert_eq!(
+            watch.window(measured(10.0, true), false, false),
+            [Due::PerformanceMode(2)]
+        );
     }
 
     #[test]

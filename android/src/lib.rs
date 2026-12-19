@@ -936,13 +936,18 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             // Mugetsu 2.0.0's one-time tips for built-in graphics (`turu_frontend::graphics_tips`):
             // a phone draws at most one picture a refresh, so a game faster than the display is
             // measured against the display.
-            if let Some((drawn_fps, refresh)) = SCREEN.with_borrow_mut(|screen| {
-                screen
-                    .as_mut()
-                    .and_then(|screen| screen.take_picture_window())
+            if let Some(((drawn_fps, refresh), movie_size)) = SCREEN.with_borrow_mut(|screen| {
+                let screen = screen.as_mut()?;
+                let window = screen.take_picture_window()?;
+                Some((window, screen.movie_size()))
             }) {
                 let rate = refresh.map_or(player.frame_rate(), |hz| player.frame_rate().min(hz));
-                turu_frontend::graphics_tips::window(drawn_fps, rate, tip_quality(player));
+                turu_frontend::graphics_tips::window(
+                    drawn_fps,
+                    rate,
+                    tip_quality(player),
+                    movie_size,
+                );
             }
             next
         },

@@ -17,8 +17,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// turu.swf's stage.
-pub const STAGE: (u32, u32) = (958, 550);
+pub use crate::layout::STAGE;
 
 /// Work for the loop from other threads.
 pub enum EngineEvent {

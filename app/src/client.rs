@@ -304,10 +304,12 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url, address: &str) -> Res
                 screen.step(player, step)
             });
             // Mugetsu 2.0.0's one-time tips for built-in graphics (`turu_frontend::graphics_tips`).
-            if let Some(drawn_fps) =
-                SCREEN.with_borrow_mut(|screen| screen.as_mut().and_then(|screen| screen.take_picture_window()))
-            {
-                turu_frontend::graphics_tips::window(drawn_fps, player.frame_rate(), tip_quality(player));
+            if let Some((drawn_fps, movie_size)) = SCREEN.with_borrow_mut(|screen| {
+                let screen = screen.as_mut()?;
+                let window = screen.take_picture_window()?;
+                Some((window, screen.movie_size()))
+            }) {
+                turu_frontend::graphics_tips::window(drawn_fps, player.frame_rate(), tip_quality(player), movie_size);
             }
             perf_tick(player);
             next
