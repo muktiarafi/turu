@@ -2773,3 +2773,278 @@ fn infinite_range_applies_to_passives_and_persists_across_sact_seia_and_equip() 
         "301"
     );
 }
+
+#[test]
+fn inv_tree_and_ienh_parity_including_enhance_equipped_tape() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "items": [
+                        {"ItemID": 15651, "sName": "Healer", "sType": "Class", "EnhID": 1959, "iQty": 1},
+                        {"ItemID": 20664, "sName": "Battle Oracle Hood", "sType": "Helm", "EnhID": 3649, "iQty": 1},
+                        {"ItemID": 30001, "sName": "Plain Sword", "sType": "Sword", "EnhID": 0, "iQty": 1}
+                    ],
+                    "hitems": [
+                        {"ItemID": 40001, "sName": "Basic House", "sType": "House", "bHouse": 1, "iQty": 1}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+
+    // Unenhanced Class item keeps `iEnh` null; non-Class item mirrors `EnhID` -> `iEnh`; EnhID 0 stays null.
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.15651.iEnh".into()])
+            .unwrap(),
+        "null"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.20664.iEnh".into()])
+            .unwrap(),
+        "3649"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.30001.iEnh".into()])
+            .unwrap(),
+        "null"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.40001.sName".into()])
+            .unwrap(),
+        "\"Basic House\""
+    );
+    for bad in [
+        "world.invTree.99999.iEnh",
+        "world.invTree.0.iEnh",
+        "world.invTree.-1.iEnh",
+        "world.invTree.abc.iEnh",
+        "world.invTree.+20664.iEnh",
+        "world.invTree.020664.iEnh",
+    ] {
+        assert_eq!(
+            host.call("getGameObject", vec![bad.into()]).unwrap(),
+            "null"
+        );
+    }
+
+    // `loadBank` + `bankToInv` mirror `EnhID` -> `iEnh` both while banked and once unbanked.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadBank",
+                    "items": [
+                        {"ItemID": 50001, "sName": "Banked Cape", "sType": "Cape", "EnhID": 4100, "iQty": 1}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let bank_items: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.bankinfo.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bank_items[0]["iEnh"], 4100);
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": 50001 } } })
+            .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.50001.iEnh".into()])
+            .unwrap(),
+        "4100"
+    );
+
+    // `addItems` mirrors `EnhID` -> `iEnh` on non-Class items.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "50002": {"ItemID": 50002, "sName": "Dropped Blade", "sType": "Sword", "EnhID": 4200, "iQty": 1}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.50002.iEnh".into()])
+            .unwrap(),
+        "4200"
+    );
+
+    // Prime `ReadCache` for `world.myAvatar.items`, then verify `enhanceItemShop` invalidates it.
+    let cached_items_before: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(cached_items_before[0]["iEnh"].is_null());
+
+    // `getGameObjectKey("world.invTree", "20664")` and full `world.invTree` map work.
+    let via_key: Value = serde_json::from_str(
+        &host
+            .call(
+                "getGameObjectKey",
+                vec!["world.invTree".into(), "20664".into()],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(via_key["iEnh"], 3649);
+    let full_tree: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.invTree".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(full_tree["20664"]["iEnh"], 3649);
+    assert_eq!(full_tree["40001"]["sName"], "Basic House");
+
+    // `enhanceItemShop` updates both `EnhID` and `iEnh`, including on Class items, and invalidates ReadCache.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "enhanceItemShop",
+                    "ItemIDs": [15651],
+                    "EnhID": 3711,
+                    "EnhLvl": 14,
+                    "bSuccess": 1
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.15651.iEnh".into()])
+            .unwrap(),
+        "3711"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.15651.EnhID".into()])
+            .unwrap(),
+        "3711"
+    );
+    let cached_items_after: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["world.myAvatar.items".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cached_items_after[0]["iEnh"], 3711);
+
+    // Flat `enhanceItemLocal` without `EnhID` must NOT copy target `ItemID` into `EnhID`/`iEnh`.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "enhanceItemLocal",
+                    "ItemID": 30001,
+                    "EnhLvl": 20,
+                    "bSuccess": 1
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.30001.iEnh".into()])
+            .unwrap(),
+        "null"
+    );
+    // Nested `enh.ItemID` in `enhanceItemLocal` DOES update both `EnhID` and `iEnh`.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "enhanceItemLocal",
+                    "ItemID": 30001,
+                    "enh": { "ItemID": 4300, "iLvl": 25 },
+                    "bSuccess": 1
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.invTree.30001.iEnh".into()])
+            .unwrap(),
+        "4300"
+    );
+
+    // Replay real `enhance_equipped.tape.jsonl.gz` and verify exact `world.invTree.*.iEnh` answers.
+    let tape_path = repo_root().join("bot/tests/tapes/enhance_equipped.tape.jsonl.gz");
+    let tape = tape::read(&tape_path).expect("read enhance_equipped tape");
+    let tape_host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    let mut checked_calls = 0_usize;
+    for line in tape.lines {
+        match line {
+            Line::Received { text, .. } => {
+                tape_host.apply_packet(&wire::parse(&text));
+            }
+            Line::Call {
+                name,
+                args,
+                answer: Some(answer),
+                ..
+            } if name == "getGameObject"
+                && args
+                    .first()
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.starts_with("world.invTree.")) =>
+            {
+                let path = args[0].as_str().unwrap();
+                let got = tape_host.call("getGameObject", vec![path.into()]).unwrap();
+                assert_eq!(got, answer, "mismatch on tape call {path}");
+                checked_calls += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        checked_calls >= 4,
+        "expected >= 4 world.invTree.* calls in enhance_equipped tape, saw {checked_calls}"
+    );
+    // After all `enhanceItemShop` packets in the tape, all 4 items carry the new `iEnh`.
+    for (item_id, expected_enh) in [
+        (15651, "3711"),
+        (20664, "3653"),
+        (20665, "3620"),
+        (20666, "3682"),
+    ] {
+        assert_eq!(
+            tape_host
+                .call(
+                    "getGameObject",
+                    vec![format!("world.invTree.{item_id}.iEnh").into()]
+                )
+                .unwrap(),
+            expected_enh
+        );
+    }
+}

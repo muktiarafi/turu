@@ -46,6 +46,7 @@ pub fn resolve_key(state: &WorldState, path: &str, key: &str) -> Option<Value> {
     // Fast paths avoid cloning large map objects just to look up a single key.
     match path {
         "world.questTree" => return state.quest_tree.get(key).cloned(),
+        "world.invTree" => return resolve_inv_tree(state, &[key]),
         "world.uoTree" => return state.uo_tree.get(key).cloned(),
         "world.myAvatar.objData" => return state.my_obj_data.get(key).cloned(),
         "litePreference.data" => return state.lite_pref.get(key).cloned(),
@@ -245,6 +246,7 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "avatars" => resolve_i64_btree(&state.avatars, tail),
         "monsters" => resolve_slice(&state.monsters, tail),
         "questTree" => resolve_btree(&state.quest_tree, tail),
+        "invTree" => resolve_inv_tree(state, tail),
         "shopinfo" => walk_value(state.shop_info.as_ref()?, tail),
         "hairshopinfo" => walk_value(state.hair_shop_info.as_ref()?, tail),
         "bankinfo" => match tail {
@@ -274,6 +276,35 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "lock" => resolve_locks(state, tail),
         _ => None,
     }
+}
+
+fn resolve_inv_tree(state: &WorldState, tail: &[&str]) -> Option<Value> {
+    if let Some((&id_str, rest)) = tail.split_first() {
+        let id = id_str.parse::<i64>().ok()?;
+        if id <= 0 || id.to_string() != id_str {
+            return None;
+        }
+        let item = state
+            .items
+            .iter()
+            .chain(&state.house_items)
+            .chain(&state.temp_items)
+            .find(|it| super::inv_cat::val_i64(it.get("ItemID")) == id)?;
+        return walk_value(item, rest);
+    }
+    let mut map = Map::new();
+    for it in state
+        .temp_items
+        .iter()
+        .chain(&state.house_items)
+        .chain(&state.items)
+    {
+        let id = super::inv_cat::val_i64(it.get("ItemID"));
+        if id > 0 {
+            map.insert(id.to_string(), it.clone());
+        }
+    }
+    Some(Value::Object(map))
 }
 
 fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {

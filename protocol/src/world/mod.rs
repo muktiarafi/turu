@@ -1072,6 +1072,9 @@ impl WorldState {
             Some("loadInventoryBig") => {
                 if let Some(items) = data.get("items").and_then(Value::as_array) {
                     self.items = items.clone();
+                    for it in &mut self.items {
+                        sync_item_ienh(it);
+                    }
                     self.rev_items += 1;
                 }
                 if let Some(hitems) = data.get("hitems").and_then(Value::as_array) {
@@ -1098,6 +1101,9 @@ impl WorldState {
             Some("initInventory") => {
                 if let Some(items) = data.get("items").and_then(Value::as_array) {
                     self.items = items.clone();
+                    for it in &mut self.items {
+                        sync_item_ienh(it);
+                    }
                     self.rev_items += 1;
                     self.inv_loaded = true;
                 }
@@ -1120,6 +1126,9 @@ impl WorldState {
                 {
                     tracing::debug!("protocol: loadBank loaded {} items", items.len());
                     self.bank_items = items.clone();
+                    for it in &mut self.bank_items {
+                        sync_item_ienh(it);
+                    }
                     self.bank_count = self
                         .bank_items
                         .iter()
@@ -1294,9 +1303,14 @@ impl WorldState {
                             .find(|i| val_i64(i.get("ItemID")) == target_id)
                             && let Some(obj) = item.as_object_mut()
                         {
-                            let enh_id = val_i64(enh.get("EnhID").or_else(|| enh.get("ItemID")));
+                            let enh_id = val_i64(
+                                enh.get("EnhID")
+                                    .or_else(|| enh.get("iEnh"))
+                                    .or_else(|| data.get("enh").and_then(|e| e.get("ItemID"))),
+                            );
                             if enh_id > 0 {
                                 obj.insert("EnhID".into(), json!(enh_id));
+                                obj.insert("iEnh".into(), json!(enh_id));
                             }
                             if let Some(lvl) = enh.get("EnhLvl").or_else(|| enh.get("iLvl")) {
                                 obj.insert("EnhLvl".into(), json!(val_i64(Some(lvl))));
@@ -1486,7 +1500,7 @@ impl WorldState {
                             .iter()
                             .position(|it| val_i64(it.get("ItemID")) == item_id)
                     {
-                        let item = self.bank_items.remove(pos);
+                        let mut item = self.bank_items.remove(pos);
                         if !inv_cat::is_ac(&item) {
                             self.bank_count = self.bank_count.saturating_sub(1).max(0);
                         }
@@ -1494,6 +1508,7 @@ impl WorldState {
                             push_or_merge_item(&mut self.house_items, item);
                             self.rev_house += 1;
                         } else {
+                            sync_item_ienh(&mut item);
                             push_or_merge_item(&mut self.items, item);
                             self.rev_items += 1;
                         }
@@ -1538,7 +1553,7 @@ impl WorldState {
                         })
                         .flatten();
                     let mut bank_delta: i64 = 0;
-                    if let Some(it) = bank_item {
+                    if let Some(mut it) = bank_item {
                         if !inv_cat::is_ac(&it) {
                             bank_delta -= 1;
                         }
@@ -1546,6 +1561,7 @@ impl WorldState {
                             push_or_merge_item(&mut self.house_items, it);
                             self.rev_house += 1;
                         } else {
+                            sync_item_ienh(&mut it);
                             push_or_merge_item(&mut self.items, it);
                             self.rev_items += 1;
                         }
@@ -2167,6 +2183,7 @@ impl WorldState {
             {
                 obj.insert("iQty".into(), json!(q));
             }
+            sync_item_ienh(&mut inserted);
             let new_bank_non_ac = is_bank && !inv_cat::is_ac(&inserted);
             target_vec.push(inserted);
             if new_bank_non_ac {
@@ -3183,6 +3200,23 @@ fn parse_scalar(v: &str) -> Value {
         return Value::Number(n);
     }
     Value::String(v.to_owned())
+}
+
+/// Mirrors `EnhID` to `iEnh` on non-Class items when `EnhID > 0` and `iEnh` is absent.
+/// Class items deliberately keep `iEnh` unset until explicitly enhanced via `enhanceItemShop` /
+/// `enhanceItemLocal` (matching `enhance_equipped.tape.jsonl.gz`).
+fn sync_item_ienh(item: &mut Value) {
+    if inv_cat::is_class(item) {
+        return;
+    }
+    if let Some(obj) = item.as_object_mut()
+        && !obj.contains_key("iEnh")
+    {
+        let enh_id = val_i64(obj.get("EnhID"));
+        if enh_id > 0 {
+            obj.insert("iEnh".into(), json!(enh_id));
+        }
+    }
 }
 
 /// Appends `item` to `bag`, or merges `iQty` into an existing stack with the same positive
