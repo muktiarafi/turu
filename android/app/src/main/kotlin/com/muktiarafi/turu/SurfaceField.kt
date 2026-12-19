@@ -2,7 +2,6 @@ package com.muktiarafi.turu
 
 import android.content.Context
 import android.graphics.Rect
-import android.os.Build
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -28,12 +27,7 @@ internal class SurfaceField(private val turu: TuruActivity, target: FieldTarget)
         bar.setOnApplyWindowInsetsListener { view, insets ->
             val keyboard = keyboardHeight(insets)
             keyboardMoved(keyboard)
-            var cutoutLeft = 0
-            var cutoutRight = 0
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                cutoutLeft = insets.displayCutout?.safeInsetLeft ?: 0
-                cutoutRight = insets.displayCutout?.safeInsetRight ?: 0
-            }
+            val (cutoutLeft, cutoutRight) = cutoutInsets(insets)
             view.setPadding(dp(16) + cutoutLeft, dp(4), dp(16) + cutoutRight, dp(4) + keyboard)
             insets
         }

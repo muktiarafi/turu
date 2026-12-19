@@ -3,7 +3,6 @@ package com.muktiarafi.turu.air
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.PixelFormat
-import android.os.Build
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -52,8 +51,8 @@ class TuruOverlay(activity: Activity) : SurfaceView(activity), SurfaceHolder.Cal
 
     private fun sendInsets(insets: WindowInsets) {
         val keyboard = NativeField.keyboardHeight(insets)
-        val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
-        Bridge.nativeInsets(keyboard, cutout?.safeInsetLeft ?: 0, cutout?.safeInsetRight ?: 0)
+        val (left, right) = NativeField.cutoutInsets(insets)
+        Bridge.nativeInsets(keyboard, left, right)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {}

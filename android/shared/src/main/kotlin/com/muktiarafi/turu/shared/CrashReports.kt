@@ -9,6 +9,8 @@ import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -66,63 +68,13 @@ object CrashReports {
         Thread(
             {
                 try {
-                    collectNow(appContext)
+                    Api30.collectNow(appContext)
                 } catch (e: Throwable) {
                     Log.w(TAG, "Couldn't read how the last runs ended", e)
                 }
             },
             "Turu CrashReports",
         ).start()
-    }
-
-    private fun collectNow(context: Context) {
-        val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "crash")
-        if (!dir.isDirectory && !dir.mkdirs()) {
-            throw IOException("Couldn't make $dir")
-        }
-        // The app's other processes (process tabs' slots) may be collecting at the same moment.
-        RandomAccessFile(File(dir, "collect.lock"), "rw").use { file ->
-            file.channel.lock().use { collectLocked(context, dir) }
-        }
-    }
-
-    private fun collectLocked(context: Context, dir: File) {
-        val prefs = context.getSharedPreferences("crash", Context.MODE_PRIVATE)
-        val last = prefs.getLong("lastExit", 0)
-        val activities = context.getSystemService(ActivityManager::class.java)
-        val exits = activities.getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXITS)
-        var newest = last
-        // Newest first; the reports' times sort them anyway.
-        for (exit in exits) {
-            if (exit.timestamp <= last) {
-                continue
-            }
-            newest = maxOf(newest, exit.timestamp)
-            if (!unexpected(exit)) {
-                continue
-            }
-            try {
-                write(context, activities, dir, exit)
-            } catch (e: Throwable) {
-                Log.w(TAG, "Couldn't write the report of an exit", e)
-            }
-        }
-        // Written before the lock is let go (not `apply`, which writes later), for the next process.
-        prefs.edit().putLong("lastExit", newest).commit()
-        deleteMemoryLogs(dir, activities)
-    }
-
-    /**
-     * The memory and tabs logs of earlier processes, once their reports have them (or they ended
-     * well). Not those of the app's processes still running (other process tabs).
-     */
-    private fun deleteMemoryLogs(dir: File, activities: ActivityManager) {
-        val running = activities.runningAppProcesses.orEmpty().map { it.pid }.toSet() +
-            android.os.Process.myPid()
-        dir.listFiles { file ->
-            val pid = PROCESS_LOG.matchEntire(file.name)?.groupValues?.get(2)?.toIntOrNull()
-            pid != null && pid !in running
-        }?.forEach { it.delete() }
     }
 
     private val PROCESS_LOG = Regex("""(memory|tabs)-(\d+)\.log""")
@@ -139,21 +91,6 @@ object CrashReports {
 
     private val TAB_COUNTS = Regex("""(\d+) tabs?, at most (\d+)""")
 
-    /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
-    private fun unexpected(exit: ApplicationExitInfo): Boolean = when (exit.reason) {
-        ApplicationExitInfo.REASON_USER_REQUESTED,
-        ApplicationExitInfo.REASON_USER_STOPPED,
-        ApplicationExitInfo.REASON_PACKAGE_UPDATED,
-        ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
-        -> false
-        // A slot that lost its GPU ends itself to start again (`memory.rs`, `EXIT_GPU_LOST`): that
-        // went to Sentry as a warning already.
-        // Nor one started again by hand after kills for memory (`memory_kills.rs`, `EXIT_START_AGAIN`).
-        ApplicationExitInfo.REASON_EXIT_SELF ->
-            exit.status != 0 && exit.status != EXIT_GPU_LOST && exit.status != EXIT_START_AGAIN
-        else -> true
-    }
-
     /** The exit status of a Turu slot that lost its GPU (`android/src/memory.rs`). */
     private const val EXIT_GPU_LOST = 86
 
@@ -165,7 +102,7 @@ object CrashReports {
         /** A process with something running: a tab playing, the window on screen. */
         RUNNING,
 
-        /** The window's process alone, its tabs' went on ([windowEndedAlone]). */
+        /** The window's process alone, its tabs' went on ([Api30.windowEndedAlone]). */
         WINDOW_ALONE,
 
         /** A process cached in the background with nothing running in it ([idle]). */
@@ -183,160 +120,7 @@ object CrashReports {
      */
     fun lastExit(context: Context, processName: String): ProcessExit? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return try {
-            context.getSystemService(ActivityManager::class.java)
-                .getHistoricalProcessExitReasons(context.packageName, 0, 0)
-                .filter { it.processName == processName }
-                .maxByOrNull { it.timestamp }
-                ?.let { ProcessExit(it.timestamp, it.reason, it.status) }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Couldn't read how $processName last ended", e)
-            null
-        }
-    }
-
-    private fun write(context: Context, activities: ActivityManager, dir: File, exit: ApplicationExitInfo) {
-        if (!dir.isDirectory && !dir.mkdirs()) {
-            throw IOException("Couldn't make $dir")
-        }
-        val reason = exit.reason
-        val `when` = exit.timestamp
-        val time = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(`when`))
-        var name = reportName(time, reasonName(reason), exit.processName)
-        // Two exits of one slot can't share a second; the pid keeps them apart anyway.
-        if (File(dir, "$name.txt").exists()) name += "-${exit.pid}"
-        val trace = readTrace(exit)
-        val tombstone = trace != null && reason == ApplicationExitInfo.REASON_CRASH_NATIVE
-        // How many game clients the process held (turu_frontend's tabs_log): Sentry can then tell
-        // one account's low-memory kills from several (docs/TAB_PROCESSES_PROPOSAL.md, M0).
-        val tabsLog = File(dir, "tabs-${exit.pid}.log")
-        val tabsText = if (tabsLog.isFile) tabsLog.readText() else null
-        val tabs = tabsText?.let(::tabCounts)
-        // The window's process: whether its tabs' processes outlived it, from those running now
-        // and from their memory logs.
-        val window = app.processTabs && exit.processName == context.packageName
-        val windowTabs = if (window) {
-            WindowTabs(tabProcesses(context, activities, exit), tabLogsAcross(dir, exit))
-        } else {
-            null
-        }
-        val windowAlone = windowTabs != null && windowEndedAlone(exit, windowTabs)
-        // Not in Turu Mas: its one process plays under a foreground service it starts at launch, but
-        // should that start fail it would play cached, and its kills would read as idle.
-        val idle = app.processTabs && !windowAlone && idle(exit.reason, exit.importance, tabs?.first, windowTabs)
-        val kind = when {
-            windowAlone -> ExitKind.WINDOW_ALONE
-            idle -> ExitKind.IDLE
-            else -> ExitKind.RUNNING
-        }
-        val summary = summary(exit, kind)
-        val report = StringBuilder()
-        report.append(summary).append("\n\n")
-        when (kind) {
-            ExitKind.WINDOW_ALONE -> windowHint()
-            ExitKind.IDLE -> idleHint()
-            ExitKind.RUNNING -> hint(exit)
-        }?.let { report.append(it).append("\n\n") }
-        report.append("When: ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date(`when`)))
-            .append('\n')
-        report.append("Reason: ").append(reasonName(reason)).append(" (").append(reason)
-            .append("), status ").append(exit.status).append('\n')
-        exit.description?.let { report.append("Description: ").append(it).append('\n') }
-        report.append("Was: ").append(importance(exit.importance)).append('\n')
-        // Android often leaves RSS and PSS at 0 (ColorOS's kills: "RSS 0 MB"), and some phones
-        // fill in nonsense (an OPPO: 20 million MB): only sizes the phone's memory could hold are
-        // shown, and the line is left out without any (Turu's memory log below has the readings).
-        val phoneMemory = ActivityManager.MemoryInfo().also { activities.getMemoryInfo(it) }.totalMem
-        val sizes = listOf("RSS" to exit.rss, "PSS" to exit.pss)
-            .filter { (_, kb) -> kb > 0 && kb * 1024 <= phoneMemory }
-            .joinToString(", ") { (name, kb) -> "$name ${kb / 1024} MB" }
-        if (sizes.isNotEmpty()) {
-            report.append("Memory at the end: ").append(sizes).append('\n')
-        }
-        if (tabs != null) {
-            report.append("Tabs at the end: ").append(tabs.first).append(" (at most ").append(tabs.second)
-                .append(" this run)\n")
-        }
-        if (windowTabs != null) {
-            // Not below 0 if the clock went back since.
-            val minutes = ((System.currentTimeMillis() - `when`) / 60_000).coerceAtLeast(0)
-            report.append("Read: ").append(minutes).append(" min after the exit\n")
-            report.append("Tab processes now: ").append(describeTabProcesses(windowTabs.processes)).append('\n')
-            report.append("Tab memory logs across the exit: ").append(describeTabLogs(windowTabs.logs)).append('\n')
-        }
-        appendDevice(context, activities, report)
-        if (tabsText != null) {
-            report.append("\nTabs over the run (").append(tabsLog.name).append(", a line per change)\n")
-                .append(tabsText)
-        }
-        val memory = File(dir, "memory-${exit.pid}.log")
-        if (memory.isFile) {
-            report.append("\nMemory over the run (").append(memory.name).append(", a reading a minute)\n")
-                .append(memory.readText())
-        }
-        if (tombstone) {
-            val formatted = Tombstone.format(trace)
-            val raw = File(dir, "$name-tombstone.pb")
-            raw.writeBytes(trace)
-            report.append("\nTombstone (raw: ").append(raw.name).append(")\n")
-            report.append(formatted ?: "Couldn't read it; the raw file has it.\n")
-        } else if (trace != null) {
-            report.append("\nTrace\n").append(String(trace, Charsets.UTF_8))
-            if (trace.size >= MAX_TRACE_BYTES) {
-                report.append("\n... (cut)\n")
-            }
-        }
-        val file = File(dir, "$name.txt")
-        // Write to a hidden temp file (ignored by `list_in`) and mark silent exits seen before
-        // publishing via atomic rename, so concurrent `take_unseen_in()` scans never read a
-        // partial summary or flash a notice for a WINDOW_ALONE/IDLE report.
-        val tmp = File(dir, ".tmp-$name.txt")
-        tmp.writeText(report.toString())
-        // The list sorts by this: the exit's time, not the report's.
-        tmp.setLastModified(`when`)
-        // Nothing to tell the person about when the tabs played on, or nothing ran: listed,
-        // without the notice (`turu_frontend::crash_reports`' seen list).
-        if (kind != ExitKind.RUNNING) markSeen(dir, file.name)
-        if (!tmp.renameTo(file)) {
-            file.writeText(report.toString())
-            file.setLastModified(`when`)
-            tmp.delete()
-        }
-        // Sentry reports crashes and ANRs itself (with more detail); the rest goes from here.
-        if (reason != ApplicationExitInfo.REASON_CRASH && reason != ApplicationExitInfo.REASON_CRASH_NATIVE &&
-            reason != ApplicationExitInfo.REASON_ANR
-        ) {
-            CrashUploads.exit(
-                reasonName(reason),
-                summary,
-                file,
-                tabs,
-                exit.processName,
-                kind,
-                windowTabs?.let { tabProcessesTag(it.processes) },
-                windowTabs?.logs?.size,
-            )
-        }
-        Log.w(TAG, "The last run ended: $summary ($file)")
-    }
-
-    /**
-     * Whether Turu's window alone was closed: the activity's process (process tabs' shell) ended
-     * by a kill, not a crash, while a tab's process that started before it still runs. Android
-     * closes the shell, which has no foreground service, on its own in the background (2% of a core
-     * at most, TURU-ANDROID-D), and the tabs play on. Never in Turu Mas, which has one process
-     * ([CrashApp.processTabs]).
-     */
-    private fun windowEndedAlone(exit: ApplicationExitInfo, tabs: WindowTabs): Boolean {
-        when (exit.reason) {
-            ApplicationExitInfo.REASON_CRASH,
-            ApplicationExitInfo.REASON_CRASH_NATIVE,
-            ApplicationExitInfo.REASON_ANR,
-            ApplicationExitInfo.REASON_EXIT_SELF,
-            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
-            -> return false
-        }
-        return tabs.processes.any { it.startedBeforeExit == true } || tabs.logs.isNotEmpty()
+        return Api30.lastExit(context, processName)
     }
 
     /** What says whether the window's tabs outlived it: their processes now, their memory logs. */
@@ -347,43 +131,6 @@ object CrashReports {
 
     /** A tab's process whose memory log ran across the exit: its pid, its last reading (ms). */
     internal data class TabLog(val pid: Int, val lastReading: Long)
-
-    /**
-     * The tabs' processes that played on after the window's exit, by their memory logs
-     * (`crash/memory-<pid>.log`, `android/src/memory.rs`: a reading a minute, the process's start in
-     * the header; the window's process writes none): started before the exit and written more than
-     * a minute after it. Not through Android's list of running processes, so a tab that played on
-     * and ended before the exits were read still counts, as long as its log is kept (until a
-     * collection after its own exit).
-     */
-    private fun tabLogsAcross(dir: File, exit: ApplicationExitInfo): List<TabLog> =
-        dir.listFiles().orEmpty().mapNotNull { file ->
-            val match = PROCESS_LOG.matchEntire(file.name) ?: return@mapNotNull null
-            val pid = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
-            if (match.groupValues[1] != "memory" || pid == exit.pid) return@mapNotNull null
-            // Each file on its own: one unreadable log doesn't hide the others.
-            try {
-                val started = logStarted(header(file))
-                val lastReading = file.lastModified()
-                TabLog(pid, lastReading).takeIf { started != null && playedOn(started, lastReading, exit.timestamp) }
-            } catch (e: IOException) {
-                Log.w(TAG, "Couldn't read ${file.name}", e)
-                null
-            }
-        }.sortedBy { it.pid }
-
-    /**
-     * A memory log's first line. Its process rewrites the file whole each minute (truncate, then
-     * write), so a read can find it empty for a moment: read again a few times before giving up.
-     */
-    private fun header(file: File): String {
-        repeat(3) { attempt ->
-            val line = file.bufferedReader().use { it.readLine() }
-            if (!line.isNullOrEmpty()) return line
-            if (attempt < 2) Thread.sleep(20)
-        }
-        return ""
-    }
 
     /** When a memory log's process started, from its header ("..., started 2026-11-30 13:26:47 +0700"). */
     internal fun logStarted(header: String): Long? {
@@ -420,32 +167,6 @@ object CrashReports {
      * before the exit (null: its start couldn't be read).
      */
     internal data class TabProcess(val slot: String, val startedBeforeExit: Boolean?)
-
-    /**
-     * The tabs' processes running now (process tabs, `:c1` ... `:c9`), against `exit`'s time. In
-     * every window exit's report and in Sentry (tag `tab_processes`): on 0.4.0-beta.4 no window
-     * exit was found alone, ~95 of them, and this with [tabLogsAcross] tells "no tab ran" from
-     * "the check missed it".
-     */
-    private fun tabProcesses(
-        context: Context,
-        activities: ActivityManager,
-        exit: ApplicationExitInfo,
-    ): List<TabProcess> {
-        val tab = "${context.packageName}:c"
-        return try {
-            activities.runningAppProcesses.orEmpty()
-                .filter { it.processName.startsWith(tab) }
-                .map { process ->
-                    val before = startedAt(process.pid)?.let { it < exit.timestamp }
-                    TabProcess(process.processName.substringAfter(':'), before)
-                }
-                .sortedBy { it.slot }
-        } catch (e: Exception) {
-            Log.w(TAG, "Couldn't list the tabs' processes", e)
-            emptyList()
-        }
-    }
 
     /** The report's line of the tabs' processes: "c1 (started before it), c2 (start unreadable)". */
     internal fun describeTabProcesses(processes: List<TabProcess>): String =
@@ -495,32 +216,6 @@ object CrashReports {
         ApplicationExitInfo.REASON_UNKNOWN,
     )
 
-    /** When process `pid` started (ms since the epoch), from `/proc/<pid>/stat`; null if unreadable. */
-    private fun startedAt(pid: Int): Long? = try {
-        val stat = File("/proc/$pid/stat").readText()
-        // After the name in parentheses: field 3 on; the start time is field 22, in clock ticks since boot.
-        val ticks = stat.substringAfterLast(')').trim().split(' ')[19].toLong()
-        val hz = Os.sysconf(OsConstants._SC_CLK_TCK).coerceAtLeast(1L)
-        val boot = System.currentTimeMillis() - SystemClock.elapsedRealtime()
-        boot + ticks * 1000 / hz
-    } catch (_: Exception) {
-        null
-    }
-
-    /** Adds report `name` to the list of those a notice was shown for. */
-    private fun markSeen(dir: File, name: String) {
-        try {
-            File(dir, ".seen").appendText("\n$name\n")
-        } catch (e: IOException) {
-            Log.w(TAG, "Couldn't mark $name seen", e)
-        }
-    }
-
-    /** The report's hint when only the window was closed ([windowEndedAlone]). */
-    private fun windowHint(): String =
-        "${app.name}'s tabs kept running: Android closed only its window in the background, which opens again " +
-            "when you come back. Nothing was lost."
-
     /**
      * A report's file name, without `.txt`: "exit-2026-12-01_06-58-59-signaled", and for a tab's
      * process its slot ("...-signaled-c3"). Without the slot, tabs killed in the same second (one
@@ -530,45 +225,6 @@ object CrashReports {
         val slot = processName?.substringAfter(':', "")?.takeIf { it.isNotEmpty() }
         return "exit-$time-${reason.lowercase(Locale.US)}" + (slot?.let { "-$it" } ?: "")
     }
-
-    /** The report's hint when nothing ran in the process ([idle]). */
-    private fun idleHint(): String =
-        "Nothing was running in ${app.name}: Android clears apps left in the background when it needs " +
-            "the memory, or a cleaner did. Nothing was lost."
-
-    private fun summary(exit: ApplicationExitInfo, kind: ExitKind = ExitKind.RUNNING): String {
-        val description = exit.description
-        val detail = if (!description.isNullOrEmpty()) " ($description)" else ""
-        val turu = if (kind == ExitKind.WINDOW_ALONE) "${app.name}'s window" else app.name
-        if (kind == ExitKind.IDLE) {
-            val why = if (exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY) " (low memory)" else detail
-            return "Android cleared $turu from the background while nothing ran in it$why"
-        }
-        return when (exit.reason) {
-            ApplicationExitInfo.REASON_LOW_MEMORY -> "Android closed $turu to free memory: the phone ran low"
-            ApplicationExitInfo.REASON_CRASH_NATIVE ->
-                if (exit.status == 6) {
-                    "$turu crashed: native code aborted (signal 6)"
-                } else {
-                    "$turu crashed in native code (signal ${exit.status})"
-                }
-            ApplicationExitInfo.REASON_CRASH -> "$turu crashed: a Java exception$detail"
-            ApplicationExitInfo.REASON_ANR -> "$turu stopped responding and Android closed it"
-            ApplicationExitInfo.REASON_SIGNALED -> "The system killed $turu (signal ${exit.status})$detail"
-            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ->
-                "Android closed $turu for using too much CPU in the background$detail"
-            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "$turu failed to start$detail"
-            ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "Android closed $turu after a permission changed"
-            ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "Android closed $turu after a process it depends on died"
-            ApplicationExitInfo.REASON_FREEZER -> "Android closed $turu while it was frozen in the background"
-            ApplicationExitInfo.REASON_EXIT_SELF -> "$turu exited with status ${exit.status}"
-            else -> "The system closed $turu$detail"
-        }
-    }
-
-    /** What the person can do about it, when there is something. */
-    private fun hint(exit: ApplicationExitInfo): String? =
-        hintFor(exit.reason, app.name, app.memoryHint)
 
     internal fun hintFor(
         reason: Int,
@@ -628,77 +284,430 @@ object CrashReports {
 
     private val COLOR_OS_BRANDS = setOf("oppo", "realme", "oneplus")
 
-    private fun appendDevice(context: Context, activities: ActivityManager, report: StringBuilder) {
-        report.append("Phone: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (")
-            .append(Build.DEVICE).append("), Android ").append(Build.VERSION.RELEASE).append(" (API ")
-            .append(Build.VERSION.SDK_INT).append("), build ").append(Build.DISPLAY).append('\n')
-        val memory = ActivityManager.MemoryInfo()
-        activities.getMemoryInfo(memory)
-        report.append("Phone memory: ").append(memory.totalMem / (1024 * 1024)).append(" MB, ")
-            .append(memory.availMem / (1024 * 1024)).append(" MB free now, memory class ")
-            .append(activities.memoryClass).append(" MB (large ").append(activities.largeMemoryClass)
-            .append(" MB)").append(if (activities.isLowRamDevice) ", a low-RAM phone" else "").append('\n')
-        try {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            report.append(app.name).append(": ").append(info.versionName).append(" (").append(info.longVersionCode).append(")\n")
-        } catch (_: Exception) {
-            // The report is still useful without it.
-        }
-        val power = context.getSystemService(PowerManager::class.java)
-        report.append("Battery optimisation: ")
-            .append(if (power.isIgnoringBatteryOptimizations(context.packageName)) "off for ${app.name}" else "on")
-            .append(", background restricted: ").append(if (activities.isBackgroundRestricted) "yes" else "no")
-            .append(" (now)\n")
-    }
-
-    private fun readTrace(exit: ApplicationExitInfo): ByteArray? = try {
-        exit.traceInputStream?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(16 * 1024)
-            val limit = if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) Int.MAX_VALUE else MAX_TRACE_BYTES
-            while (out.size() < limit) {
-                val n = input.read(buffer)
-                if (n <= 0) {
-                    break
-                }
-                out.write(buffer, 0, minOf(n, limit - out.size()))
+    @RequiresApi(Build.VERSION_CODES.R)
+    private object Api30 {
+        @DoNotInline
+        fun collectNow(context: Context) {
+            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "crash")
+            if (!dir.isDirectory && !dir.mkdirs()) {
+                throw IOException("Couldn't make $dir")
             }
-            out.toByteArray()
+            // The app's other processes (process tabs' slots) may be collecting at the same moment.
+            RandomAccessFile(File(dir, "collect.lock"), "rw").use { file ->
+                file.channel.lock().use { collectLocked(context, dir) }
+            }
         }
-    } catch (e: IOException) {
-        Log.w(TAG, "Couldn't read an exit's trace", e)
-        null
-    }
 
-    private fun importance(importance: Int): String = when (importance) {
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "on screen"
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE ->
-            "in the background with its notification (foreground service)"
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "visible"
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "perceptible"
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "a background service"
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED -> "cached in the background"
-        ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE -> "gone"
-        else -> "importance $importance"
-    }
+        private fun collectLocked(context: Context, dir: File) {
+            val prefs = context.getSharedPreferences("crash", Context.MODE_PRIVATE)
+            val last = prefs.getLong("lastExit", 0)
+            val activities = context.getSystemService(ActivityManager::class.java)
+            val exits = activities.getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXITS)
+            var newest = last
+            // Newest first; the reports' times sort them anyway.
+            for (exit in exits) {
+                if (exit.timestamp <= last) {
+                    continue
+                }
+                newest = maxOf(newest, exit.timestamp)
+                if (!unexpected(exit)) {
+                    continue
+                }
+                try {
+                    write(context, activities, dir, exit)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Couldn't write the report of an exit", e)
+                }
+            }
+            // Written before the lock is let go (not `apply`, which writes later), for the next process.
+            prefs.edit().putLong("lastExit", newest).commit()
+            deleteMemoryLogs(dir, activities)
+        }
 
-    private fun reasonName(reason: Int): String = when (reason) {
-        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
-        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
-        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
-        ApplicationExitInfo.REASON_CRASH -> "CRASH"
-        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
-        ApplicationExitInfo.REASON_ANR -> "ANR"
-        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
-        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
-        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
-        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
-        ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
-        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
-        ApplicationExitInfo.REASON_OTHER -> "OTHER"
-        ApplicationExitInfo.REASON_FREEZER -> "FREEZER"
-        ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> "PACKAGE_STATE_CHANGE"
-        ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "PACKAGE_UPDATED"
-        else -> "UNKNOWN"
+        @DoNotInline
+        fun lastExit(context: Context, processName: String): ProcessExit? = try {
+            context.getSystemService(ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(context.packageName, 0, 0)
+                .filter { it.processName == processName }
+                .maxByOrNull { it.timestamp }
+                ?.let { ProcessExit(it.timestamp, it.reason, it.status) }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Couldn't read how $processName last ended", e)
+            null
+        }
+
+        /**
+         * The memory and tabs logs of earlier processes, once their reports have them (or they ended
+         * well). Not those of the app's processes still running (other process tabs).
+         */
+        private fun deleteMemoryLogs(dir: File, activities: ActivityManager) {
+            val running = activities.runningAppProcesses.orEmpty().map { it.pid }.toSet() +
+                android.os.Process.myPid()
+            dir.listFiles { file ->
+                val pid = PROCESS_LOG.matchEntire(file.name)?.groupValues?.get(2)?.toIntOrNull()
+                pid != null && pid !in running
+            }?.forEach { it.delete() }
+        }
+
+        /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
+        private fun unexpected(exit: ApplicationExitInfo): Boolean = when (exit.reason) {
+            ApplicationExitInfo.REASON_USER_REQUESTED,
+            ApplicationExitInfo.REASON_USER_STOPPED,
+            ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
+            -> false
+            // A slot that lost its GPU ends itself to start again (`memory.rs`, `EXIT_GPU_LOST`): that
+            // went to Sentry as a warning already.
+            // Nor one started again by hand after kills for memory (`memory_kills.rs`, `EXIT_START_AGAIN`).
+            ApplicationExitInfo.REASON_EXIT_SELF ->
+                exit.status != 0 && exit.status != EXIT_GPU_LOST && exit.status != EXIT_START_AGAIN
+            else -> true
+        }
+
+        private fun write(context: Context, activities: ActivityManager, dir: File, exit: ApplicationExitInfo) {
+            if (!dir.isDirectory && !dir.mkdirs()) {
+                throw IOException("Couldn't make $dir")
+            }
+            val reason = exit.reason
+            val `when` = exit.timestamp
+            val time = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(`when`))
+            var name = reportName(time, reasonName(reason), exit.processName)
+            // Two exits of one slot can't share a second; the pid keeps them apart anyway.
+            if (File(dir, "$name.txt").exists()) name += "-${exit.pid}"
+            val trace = readTrace(exit)
+            val tombstone = trace != null && reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+            // How many game clients the process held (turu_frontend's tabs_log): Sentry can then tell
+            // one account's low-memory kills from several (docs/TAB_PROCESSES_PROPOSAL.md, M0).
+            val tabsLog = File(dir, "tabs-${exit.pid}.log")
+            val tabsText = if (tabsLog.isFile) tabsLog.readText() else null
+            val tabs = tabsText?.let(::tabCounts)
+            // The window's process: whether its tabs' processes outlived it, from those running now
+            // and from their memory logs.
+            val window = app.processTabs && exit.processName == context.packageName
+            val windowTabs = if (window) {
+                WindowTabs(tabProcesses(context, activities, exit), tabLogsAcross(dir, exit))
+            } else {
+                null
+            }
+            val windowAlone = windowTabs != null && windowEndedAlone(exit, windowTabs)
+            // Not in Turu Mas: its one process plays under a foreground service it starts at launch, but
+            // should that start fail it would play cached, and its kills would read as idle.
+            val idle = app.processTabs && !windowAlone && idle(exit.reason, exit.importance, tabs?.first, windowTabs)
+            val kind = when {
+                windowAlone -> ExitKind.WINDOW_ALONE
+                idle -> ExitKind.IDLE
+                else -> ExitKind.RUNNING
+            }
+            val summary = summary(exit, kind)
+            val report = StringBuilder()
+            report.append(summary).append("\n\n")
+            when (kind) {
+                ExitKind.WINDOW_ALONE -> windowHint()
+                ExitKind.IDLE -> idleHint()
+                ExitKind.RUNNING -> hint(exit)
+            }?.let { report.append(it).append("\n\n") }
+            report.append("When: ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date(`when`)))
+                .append('\n')
+            report.append("Reason: ").append(reasonName(reason)).append(" (").append(reason)
+                .append("), status ").append(exit.status).append('\n')
+            exit.description?.let { report.append("Description: ").append(it).append('\n') }
+            report.append("Was: ").append(importance(exit.importance)).append('\n')
+            // Android often leaves RSS and PSS at 0 (ColorOS's kills: "RSS 0 MB"), and some phones
+            // fill in nonsense (an OPPO: 20 million MB): only sizes the phone's memory could hold are
+            // shown, and the line is left out without any (Turu's memory log below has the readings).
+            val phoneMemory = ActivityManager.MemoryInfo().also { activities.getMemoryInfo(it) }.totalMem
+            val sizes = listOf("RSS" to exit.rss, "PSS" to exit.pss)
+                .filter { (_, kb) -> kb > 0 && kb * 1024 <= phoneMemory }
+                .joinToString(", ") { (name, kb) -> "$name ${kb / 1024} MB" }
+            if (sizes.isNotEmpty()) {
+                report.append("Memory at the end: ").append(sizes).append('\n')
+            }
+            if (tabs != null) {
+                report.append("Tabs at the end: ").append(tabs.first).append(" (at most ").append(tabs.second)
+                    .append(" this run)\n")
+            }
+            if (windowTabs != null) {
+                // Not below 0 if the clock went back since.
+                val minutes = ((System.currentTimeMillis() - `when`) / 60_000).coerceAtLeast(0)
+                report.append("Read: ").append(minutes).append(" min after the exit\n")
+                report.append("Tab processes now: ").append(describeTabProcesses(windowTabs.processes)).append('\n')
+                report.append("Tab memory logs across the exit: ").append(describeTabLogs(windowTabs.logs)).append('\n')
+            }
+            appendDevice(context, activities, report)
+            if (tabsText != null) {
+                report.append("\nTabs over the run (").append(tabsLog.name).append(", a line per change)\n")
+                    .append(tabsText)
+            }
+            val memory = File(dir, "memory-${exit.pid}.log")
+            if (memory.isFile) {
+                report.append("\nMemory over the run (").append(memory.name).append(", a reading a minute)\n")
+                    .append(memory.readText())
+            }
+            if (tombstone) {
+                val formatted = Tombstone.format(trace)
+                val raw = File(dir, "$name-tombstone.pb")
+                raw.writeBytes(trace)
+                report.append("\nTombstone (raw: ").append(raw.name).append(")\n")
+                report.append(formatted ?: "Couldn't read it; the raw file has it.\n")
+            } else if (trace != null) {
+                report.append("\nTrace\n").append(String(trace, Charsets.UTF_8))
+                if (trace.size >= MAX_TRACE_BYTES) {
+                    report.append("\n... (cut)\n")
+                }
+            }
+            val file = File(dir, "$name.txt")
+            // Write to a hidden temp file (ignored by `list_in`) and mark silent exits seen before
+            // publishing via atomic rename, so concurrent `take_unseen_in()` scans never read a
+            // partial summary or flash a notice for a WINDOW_ALONE/IDLE report.
+            val tmp = File(dir, ".tmp-$name.txt")
+            tmp.writeText(report.toString())
+            // The list sorts by this: the exit's time, not the report's.
+            tmp.setLastModified(`when`)
+            // Nothing to tell the person about when the tabs played on, or nothing ran: listed,
+            // without the notice (`turu_frontend::crash_reports`' seen list).
+            if (kind != ExitKind.RUNNING) markSeen(dir, file.name)
+            if (!tmp.renameTo(file)) {
+                file.writeText(report.toString())
+                file.setLastModified(`when`)
+                tmp.delete()
+            }
+            // Sentry reports crashes and ANRs itself (with more detail); the rest goes from here.
+            if (reason != ApplicationExitInfo.REASON_CRASH && reason != ApplicationExitInfo.REASON_CRASH_NATIVE &&
+                reason != ApplicationExitInfo.REASON_ANR
+            ) {
+                CrashUploads.exit(
+                    reasonName(reason),
+                    summary,
+                    file,
+                    tabs,
+                    exit.processName,
+                    kind,
+                    windowTabs?.let { tabProcessesTag(it.processes) },
+                    windowTabs?.logs?.size,
+                )
+            }
+            Log.w(TAG, "The last run ended: $summary ($file)")
+        }
+
+        /**
+         * Whether Turu's window alone was closed: the activity's process (process tabs' shell) ended
+         * by a kill, not a crash, while a tab's process that started before it still runs. Android
+         * closes the shell, which has no foreground service, on its own in the background (2% of a core
+         * at most, TURU-ANDROID-D), and the tabs play on. Never in Turu Mas, which has one process
+         * ([CrashApp.processTabs]).
+         */
+        private fun windowEndedAlone(exit: ApplicationExitInfo, tabs: WindowTabs): Boolean {
+            when (exit.reason) {
+                ApplicationExitInfo.REASON_CRASH,
+                ApplicationExitInfo.REASON_CRASH_NATIVE,
+                ApplicationExitInfo.REASON_ANR,
+                ApplicationExitInfo.REASON_EXIT_SELF,
+                ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
+                -> return false
+            }
+            return tabs.processes.any { it.startedBeforeExit == true } || tabs.logs.isNotEmpty()
+        }
+
+        /**
+         * The tabs' processes that played on after the window's exit, by their memory logs
+         * (`crash/memory-<pid>.log`, `android/src/memory.rs`: a reading a minute, the process's start in
+         * the header; the window's process writes none): started before the exit and written more than
+         * a minute after it. Not through Android's list of running processes, so a tab that played on
+         * and ended before the exits were read still counts, as long as its log is kept (until a
+         * collection after its own exit).
+         */
+        private fun tabLogsAcross(dir: File, exit: ApplicationExitInfo): List<TabLog> =
+            dir.listFiles().orEmpty().mapNotNull { file ->
+                val match = PROCESS_LOG.matchEntire(file.name) ?: return@mapNotNull null
+                val pid = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+                if (match.groupValues[1] != "memory" || pid == exit.pid) return@mapNotNull null
+                // Each file on its own: one unreadable log doesn't hide the others.
+                try {
+                    val started = logStarted(header(file))
+                    val lastReading = file.lastModified()
+                    TabLog(pid, lastReading).takeIf { started != null && playedOn(started, lastReading, exit.timestamp) }
+                } catch (e: IOException) {
+                    Log.w(TAG, "Couldn't read ${file.name}", e)
+                    null
+                }
+            }.sortedBy { it.pid }
+
+        /**
+         * A memory log's first line. Its process rewrites the file whole each minute (truncate, then
+         * write), so a read can find it empty for a moment: read again a few times before giving up.
+         */
+        private fun header(file: File): String {
+            repeat(3) { attempt ->
+                val line = file.bufferedReader().use { it.readLine() }
+                if (!line.isNullOrEmpty()) return line
+                if (attempt < 2) Thread.sleep(20)
+            }
+            return ""
+        }
+
+        /**
+         * The tabs' processes running now (process tabs, `:c1` ... `:c9`), against `exit`'s time. In
+         * every window exit's report and in Sentry (tag `tab_processes`): on 0.4.0-beta.4 no window
+         * exit was found alone, ~95 of them, and this with [tabLogsAcross] tells "no tab ran" from
+         * "the check missed it".
+         */
+        private fun tabProcesses(
+            context: Context,
+            activities: ActivityManager,
+            exit: ApplicationExitInfo,
+        ): List<TabProcess> {
+            val tab = "${context.packageName}:c"
+            return try {
+                activities.runningAppProcesses.orEmpty()
+                    .filter { it.processName.startsWith(tab) }
+                    .map { process ->
+                        val before = startedAt(process.pid)?.let { it < exit.timestamp }
+                        TabProcess(process.processName.substringAfter(':'), before)
+                    }
+                    .sortedBy { it.slot }
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't list the tabs' processes", e)
+                emptyList()
+            }
+        }
+
+        /** When process `pid` started (ms since the epoch), from `/proc/<pid>/stat`; null if unreadable. */
+        private fun startedAt(pid: Int): Long? = try {
+            val stat = File("/proc/$pid/stat").readText()
+            // After the name in parentheses: field 3 on; the start time is field 22, in clock ticks since boot.
+            val ticks = stat.substringAfterLast(')').trim().split(' ')[19].toLong()
+            val hz = Os.sysconf(OsConstants._SC_CLK_TCK).coerceAtLeast(1L)
+            val boot = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+            boot + ticks * 1000 / hz
+        } catch (_: Exception) {
+            null
+        }
+
+        /** Adds report `name` to the list of those a notice was shown for. */
+        private fun markSeen(dir: File, name: String) {
+            try {
+                File(dir, ".seen").appendText("\n$name\n")
+            } catch (e: IOException) {
+                Log.w(TAG, "Couldn't mark $name seen", e)
+            }
+        }
+
+        /** The report's hint when only the window was closed ([windowEndedAlone]). */
+        private fun windowHint(): String =
+            "${app.name}'s tabs kept running: Android closed only its window in the background, which opens again " +
+                "when you come back. Nothing was lost."
+
+        /** The report's hint when nothing ran in the process ([idle]). */
+        private fun idleHint(): String =
+            "Nothing was running in ${app.name}: Android clears apps left in the background when it needs " +
+                "the memory, or a cleaner did. Nothing was lost."
+
+        private fun summary(exit: ApplicationExitInfo, kind: ExitKind = ExitKind.RUNNING): String {
+            val description = exit.description
+            val detail = if (!description.isNullOrEmpty()) " ($description)" else ""
+            val turu = if (kind == ExitKind.WINDOW_ALONE) "${app.name}'s window" else app.name
+            if (kind == ExitKind.IDLE) {
+                val why = if (exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY) " (low memory)" else detail
+                return "Android cleared $turu from the background while nothing ran in it$why"
+            }
+            return when (exit.reason) {
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "Android closed $turu to free memory: the phone ran low"
+                ApplicationExitInfo.REASON_CRASH_NATIVE ->
+                    if (exit.status == 6) {
+                        "$turu crashed: native code aborted (signal 6)"
+                    } else {
+                        "$turu crashed in native code (signal ${exit.status})"
+                    }
+                ApplicationExitInfo.REASON_CRASH -> "$turu crashed: a Java exception$detail"
+                ApplicationExitInfo.REASON_ANR -> "$turu stopped responding and Android closed it"
+                ApplicationExitInfo.REASON_SIGNALED -> "The system killed $turu (signal ${exit.status})$detail"
+                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ->
+                    "Android closed $turu for using too much CPU in the background$detail"
+                ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "$turu failed to start$detail"
+                ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "Android closed $turu after a permission changed"
+                ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "Android closed $turu after a process it depends on died"
+                ApplicationExitInfo.REASON_FREEZER -> "Android closed $turu while it was frozen in the background"
+                ApplicationExitInfo.REASON_EXIT_SELF -> "$turu exited with status ${exit.status}"
+                else -> "The system closed $turu$detail"
+            }
+        }
+
+        /** What the person can do about it, when there is something. */
+        private fun hint(exit: ApplicationExitInfo): String? =
+            hintFor(exit.reason, app.name, app.memoryHint)
+
+        private fun appendDevice(context: Context, activities: ActivityManager, report: StringBuilder) {
+            report.append("Phone: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (")
+                .append(Build.DEVICE).append("), Android ").append(Build.VERSION.RELEASE).append(" (API ")
+                .append(Build.VERSION.SDK_INT).append("), build ").append(Build.DISPLAY).append('\n')
+            val memory = ActivityManager.MemoryInfo()
+            activities.getMemoryInfo(memory)
+            report.append("Phone memory: ").append(memory.totalMem / (1024 * 1024)).append(" MB, ")
+                .append(memory.availMem / (1024 * 1024)).append(" MB free now, memory class ")
+                .append(activities.memoryClass).append(" MB (large ").append(activities.largeMemoryClass)
+                .append(" MB)").append(if (activities.isLowRamDevice) ", a low-RAM phone" else "").append('\n')
+            try {
+                val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                report.append(app.name).append(": ").append(info.versionName).append(" (").append(info.longVersionCode).append(")\n")
+            } catch (_: Exception) {
+                // The report is still useful without it.
+            }
+            val power = context.getSystemService(PowerManager::class.java)
+            report.append("Battery optimisation: ")
+                .append(if (power.isIgnoringBatteryOptimizations(context.packageName)) "off for ${app.name}" else "on")
+                .append(", background restricted: ").append(if (activities.isBackgroundRestricted) "yes" else "no")
+                .append(" (now)\n")
+        }
+
+        private fun readTrace(exit: ApplicationExitInfo): ByteArray? = try {
+            exit.traceInputStream?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                val limit = if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) Int.MAX_VALUE else MAX_TRACE_BYTES
+                while (out.size() < limit) {
+                    val n = input.read(buffer)
+                    if (n <= 0) {
+                        break
+                    }
+                    out.write(buffer, 0, minOf(n, limit - out.size()))
+                }
+                out.toByteArray()
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "Couldn't read an exit's trace", e)
+            null
+        }
+
+        private fun importance(importance: Int): String = when (importance) {
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "on screen"
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE ->
+                "in the background with its notification (foreground service)"
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "visible"
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "perceptible"
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "a background service"
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED -> "cached in the background"
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE -> "gone"
+            else -> "importance $importance"
+        }
+
+        private fun reasonName(reason: Int): String = when (reason) {
+            ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+            ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+            ApplicationExitInfo.REASON_CRASH -> "CRASH"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+            ApplicationExitInfo.REASON_ANR -> "ANR"
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
+            ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+            ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+            ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+            ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+            ApplicationExitInfo.REASON_OTHER -> "OTHER"
+            ApplicationExitInfo.REASON_FREEZER -> "FREEZER"
+            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> "PACKAGE_STATE_CHANGE"
+            ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "PACKAGE_UPDATED"
+            else -> "UNKNOWN"
+        }
     }
 }

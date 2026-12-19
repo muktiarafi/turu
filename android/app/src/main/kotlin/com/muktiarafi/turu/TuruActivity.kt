@@ -18,10 +18,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.MotionEvent
-import android.view.WindowInsets
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -34,6 +36,7 @@ import com.muktiarafi.turu.shared.CrashUploads
 import com.muktiarafi.turu.shared.FieldStyle
 import com.muktiarafi.turu.shared.FieldTarget
 import com.muktiarafi.turu.shared.Foreground
+import com.muktiarafi.turu.shared.NativeField
 import com.muktiarafi.turu.shared.PackageUpdate
 import java.io.File
 import kotlin.concurrent.thread
@@ -74,9 +77,7 @@ class TuruActivity : GameActivity() {
         // bars were hidden: the keyboard or a swipe from an edge brought them up, the window and
         // the cutout's inset changed size, and the game was resized with them, flickering.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+            Api28.setShortEdges(window)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         started = true
@@ -115,17 +116,12 @@ class TuruActivity : GameActivity() {
         displays().registerDisplayListener(displayListener, null)
         // The keyboard's height, for the strip above it that shows what the game's text field holds.
         window.decorView.setOnApplyWindowInsetsListener { view, insets ->
-            val keyboard = keyboardHeight(insets)
+            val keyboard = NativeField.keyboardHeight(insets)
             nativeKeyboardHeight(keyboard)
             // Held sideways, a punch-hole camera sits at the left or right edge, where the strip's
             // text would be under it.
-            var (left, right) = 0 to 0
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val cutout = insets.displayCutout
-                left = cutout?.safeInsetLeft ?: 0
-                right = cutout?.safeInsetRight ?: 0
-                nativeCutout(left, right)
-            }
+            val (left, right) = NativeField.cutoutInsets(insets)
+            nativeCutout(left, right)
             // With process tabs, the slots draw Turu's UI: they lay it out around these too.
             shell?.insets(keyboard, left, right)
             screens.cutout(left)
@@ -620,11 +616,15 @@ class TuruActivity : GameActivity() {
         /** The display's refresh rate in Hz, for frame interpolation's pacing (`ui.rs`). */
         @JvmStatic
         private external fun nativeRefreshRate(hz: Float)
+    }
 
-        private fun keyboardHeight(insets: WindowInsets): Int {
-            val compat = WindowInsetsCompat.toWindowInsetsCompat(insets)
-            val ime = WindowInsetsCompat.Type.ime()
-            return if (compat.isVisible(ime)) compat.getInsets(ime).bottom else 0
+    @RequiresApi(Build.VERSION_CODES.P)
+    private object Api28 {
+        @DoNotInline
+        fun setShortEdges(window: Window) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
     }
 }

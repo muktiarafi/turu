@@ -8,7 +8,10 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executor
 
 /**
  * How hot the phone is, and whether it saves battery (docs/THERMAL_PROPOSAL.md): read for each
@@ -52,7 +55,7 @@ object Thermal {
         }
         // A failing system service throws; the Rust side's call must not see it.
         return try {
-            power.currentThermalStatus
+            Api29.status(power)
         } catch (_: RuntimeException) {
             -1
         }
@@ -75,7 +78,7 @@ object Thermal {
             return lastHeadroom
         }
         lastHeadroom = try {
-            power.getThermalHeadroom(seconds)
+            Api30.headroom(power, seconds)
         } catch (_: RuntimeException) {
             Float.NaN
         }
@@ -94,16 +97,7 @@ object Thermal {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             return none
         }
-        val map = try {
-            power.thermalHeadroomThresholds
-        } catch (_: RuntimeException) {
-            return none
-        }
-        val thresholds = floatArrayOf(
-            map[PowerManager.THERMAL_STATUS_LIGHT] ?: Float.NaN,
-            map[PowerManager.THERMAL_STATUS_MODERATE] ?: Float.NaN,
-            map[PowerManager.THERMAL_STATUS_SEVERE] ?: Float.NaN,
-        )
+        val thresholds = Api35.thresholds(power) ?: return none
         if (!thresholds[1].isNaN() && !thresholds[2].isNaN()) knownThresholds = thresholds
         return thresholds
     }
@@ -115,14 +109,8 @@ object Thermal {
     fun listen(context: Context, changed: () -> Unit): () -> Unit {
         val power = power ?: return {}
         val main = ContextCompat.getMainExecutor(context)
-        val listener = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            PowerManager.OnThermalStatusChangedListener { changed() }.also {
-                try {
-                    power.addThermalStatusListener(main, it)
-                } catch (_: RuntimeException) {
-                    // No thermal service: the poll still reads what there is.
-                }
-            }
+        val stopThermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Api29.listen(power, main, changed)
         } else {
             null
         }
@@ -136,9 +124,7 @@ object Thermal {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         return {
-            if (listener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { power.removeThermalStatusListener(listener) }
-            }
+            stopThermal?.invoke()
             runCatching { context.unregisterReceiver(receiver) }
         }
     }
@@ -148,4 +134,47 @@ object Thermal {
 
     /** Whether the phone is charging. */
     fun charging(): Boolean = battery?.isCharging == true
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private object Api29 {
+        @DoNotInline
+        fun status(power: PowerManager): Int = power.currentThermalStatus
+
+        @DoNotInline
+        fun listen(power: PowerManager, main: Executor, changed: () -> Unit): () -> Unit {
+            val listener = PowerManager.OnThermalStatusChangedListener { changed() }
+            try {
+                power.addThermalStatusListener(main, listener)
+            } catch (_: RuntimeException) {
+                // No thermal service: the poll still reads what there is.
+                return {}
+            }
+            return {
+                runCatching { power.removeThermalStatusListener(listener) }
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private object Api30 {
+        @DoNotInline
+        fun headroom(power: PowerManager, seconds: Int): Float = power.getThermalHeadroom(seconds)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    private object Api35 {
+        @DoNotInline
+        fun thresholds(power: PowerManager): FloatArray? {
+            val map = try {
+                power.thermalHeadroomThresholds
+            } catch (_: RuntimeException) {
+                return null
+            }
+            return floatArrayOf(
+                map[PowerManager.THERMAL_STATUS_LIGHT] ?: Float.NaN,
+                map[PowerManager.THERMAL_STATUS_MODERATE] ?: Float.NaN,
+                map[PowerManager.THERMAL_STATUS_SEVERE] ?: Float.NaN,
+            )
+        }
+    }
 }

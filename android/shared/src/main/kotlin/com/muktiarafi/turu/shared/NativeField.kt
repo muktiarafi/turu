@@ -21,6 +21,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import androidx.core.view.WindowInsetsCompat
 
 /** Where a [NativeField]'s edits go: the game's focused text field, or Turu's own text box. */
@@ -299,6 +301,19 @@ abstract class NativeField(
             val compat = WindowInsetsCompat.toWindowInsetsCompat(insets)
             val ime = WindowInsetsCompat.Type.ime()
             return if (compat.isVisible(ime)) compat.getInsets(ime).bottom else 0
+        }
+
+        /** How far a display cutout reaches in from the left and right edges (0 without one). */
+        fun cutoutInsets(insets: WindowInsets): Pair<Int, Int> =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Api28.cutout(insets) else 0 to 0
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private object Api28 {
+        @DoNotInline
+        fun cutout(insets: WindowInsets): Pair<Int, Int> {
+            val cutout = insets.displayCutout
+            return (cutout?.safeInsetLeft ?: 0) to (cutout?.safeInsetRight ?: 0)
         }
     }
 }

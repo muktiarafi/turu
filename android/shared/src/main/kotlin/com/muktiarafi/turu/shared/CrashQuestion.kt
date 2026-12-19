@@ -4,9 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.view.WindowInsets
-import android.view.WindowInsetsController
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /**
  * "Send crash reports?", asked once at first start with Android's own dialog, next to the
@@ -55,10 +55,10 @@ object CrashQuestion {
         }
         dialog.show()
         // The game's bars stay hidden, as over the activity's window.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            dialog.window?.insetsController?.let { insets ->
-                insets.hide(WindowInsets.Type.systemBars())
-                insets.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        dialog.window?.let { window ->
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                hide(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         }
     }
