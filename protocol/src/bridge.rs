@@ -103,7 +103,7 @@ pub trait PacketSink: Send + Sync {
     /// to `WorldState` (live `Session` runs its synchronous packet hook), or `false` if
     /// [`ProtocolHost`] should apply it directly (offline/test sinks).
     fn inject_client_packet(&self, packet: String) -> bool;
-    fn set_aggro_targets(&self, _mon_map_ids: Vec<i64>) {}
+    fn set_aggro_enabled(&self, _enabled: bool) {}
     fn on_world_events(&self, _events: &[WorldEvent]) {}
     fn on_login_requested(&self, _username: String, _password: String) {}
     fn on_connect_server(&self, _server: Value) {}
@@ -126,6 +126,7 @@ pub struct RecordingSink {
     pub events: Mutex<Vec<WorldEvent>>,
     pub loaded_maps: Mutex<Vec<(String, String)>>,
     pub waited_maps: Mutex<Vec<String>>,
+    pub aggro_enabled: Mutex<Vec<bool>>,
 }
 
 impl PacketSink for RecordingSink {
@@ -136,6 +137,10 @@ impl PacketSink for RecordingSink {
     fn inject_client_packet(&self, packet: String) -> bool {
         self.injected.lock().push(packet);
         false
+    }
+
+    fn set_aggro_enabled(&self, enabled: bool) {
+        self.aggro_enabled.lock().push(enabled);
     }
 
     fn on_world_events(&self, events: &[WorldEvent]) {
@@ -1259,19 +1264,17 @@ impl FlashHost for ProtocolHost {
             "modEnable" => {
                 let module = arg_str(&args, 0);
                 match module.as_ref() {
-                    "AggroMonsters" => {
-                        let ids = monster_map_ids(&self.world.read().available_monsters());
-                        self.sink.set_aggro_targets(ids);
-                    }
-                    "AggroAllMonsters" => {
-                        let ids = monster_map_ids(&self.world.read().all_monsters());
-                        self.sink.set_aggro_targets(ids);
+                    "AggroMonsters" | "AggroAllMonsters" => {
+                        self.world.write().enabled_mods.insert(module.to_string());
+                        self.sink.set_aggro_enabled(true);
                     }
                     "InfiniteRange" => {
+                        self.world.write().enabled_mods.insert(module.to_string());
                         self.apply_infinite_range();
                     }
                     "UntargetLite" => {
                         let mut w = self.world.write();
+                        w.enabled_mods.insert(module.to_string());
                         w.lite_pref
                             .insert("bUntargetDead".into(), Value::Bool(true));
                         w.lite_pref
@@ -1283,8 +1286,13 @@ impl FlashHost for ProtocolHost {
             }
             "modDisable" => {
                 let module = arg_str(&args, 0);
+                let still_aggro = {
+                    let mut w = self.world.write();
+                    w.enabled_mods.remove(module.as_ref());
+                    w.is_aggro_enabled()
+                };
                 if matches!(module.as_ref(), "AggroMonsters" | "AggroAllMonsters") {
-                    self.sink.set_aggro_targets(Vec::new());
+                    self.sink.set_aggro_enabled(still_aggro);
                 }
                 "null".into()
             }
@@ -1382,14 +1390,6 @@ impl ProtocolHost {
         self.world.write().on_outgoing(&pkt, now_ms);
         self.sink.send_packet(pkt);
     }
-}
-
-fn monster_map_ids(monsters: &[Value]) -> Vec<i64> {
-    monsters
-        .iter()
-        .map(|m| inv_cat::val_i64(m.get("MonMapID")))
-        .filter(|&id| id > 0)
-        .collect()
 }
 
 /// Whether `n` is a finite integral `f64` strictly representable as `i64`

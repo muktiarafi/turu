@@ -70,6 +70,9 @@ const DEFAULT_LOCKS: &[(&str, i64)] = &[
     ("dungeonMTC", 1000),
 ];
 
+/// Maximum distinct `MonMapID`s included in a single `aggroMon` packet.
+pub const MAX_AGGRO_TARGETS: usize = 30;
+
 /// Full in-memory model of AQW's Flash client state for one character.
 pub struct WorldState {
     // Session & login
@@ -92,6 +95,7 @@ pub struct WorldState {
     pub active_modal_message: String,
     pub popup_label: String,
     pub monsters_hidden: bool,
+    pub enabled_mods: BTreeSet<String>,
     pub show_fps: bool,
     pub stage_frame_rate: f64,
     pub stage_quality: String,
@@ -242,6 +246,7 @@ impl WorldState {
             active_modal_message: String::new(),
             popup_label: String::new(),
             monsters_hidden: false,
+            enabled_mods: BTreeSet::new(),
             show_fps: false,
             stage_frame_rate: 30.0,
             stage_quality: "LOW".into(),
@@ -2576,6 +2581,69 @@ impl WorldState {
             }
         }
         Value::Object(out)
+    }
+
+    /// Returns whether either `AggroMonsters` or `AggroAllMonsters` is currently enabled.
+    #[must_use]
+    pub fn is_aggro_enabled(&self) -> bool {
+        self.enabled_mods.contains("AggroAllMonsters")
+            || self.enabled_mods.contains("AggroMonsters")
+    }
+
+    /// Dynamically evaluates live `aggroMon` targets `(cur_room, mon_map_ids)` for the 250 ms
+    /// aggro tick (matching `Options.as::onAggro` / `aggroAll` / `playing`).
+    ///
+    /// Returns `None` when aggro is disabled, disconnected, loading a map, dead (`intState <= 0`),
+    /// or no matching monsters exist.
+    #[must_use]
+    pub fn live_aggro_targets(&self) -> Option<(i64, Vec<i64>)> {
+        match self.poll_aggro() {
+            crate::socket::AggroPoll::Targets { room, mon_map_ids } => Some((room, mon_map_ids)),
+            crate::socket::AggroPoll::Disabled | crate::socket::AggroPoll::Idle => None,
+        }
+    }
+
+    /// Evaluates the 250 ms aggro tick state, distinguishing `Disabled` (mods off, stop polling)
+    /// from `Idle` (mods on, temporarily suppressed by death/map load/empty cell) and `Targets`.
+    #[must_use]
+    pub fn poll_aggro(&self) -> crate::socket::AggroPoll {
+        let aggro_all = self.enabled_mods.contains("AggroAllMonsters");
+        let aggro_cell = self.enabled_mods.contains("AggroMonsters");
+        if !aggro_all && !aggro_cell {
+            return crate::socket::AggroPoll::Disabled;
+        }
+        if !self.connected || self.map_load_in_progress || self.cur_room <= 0 {
+            return crate::socket::AggroPoll::Idle;
+        }
+        let alive = self
+            .uo_tree
+            .get(&self.me_key())
+            .is_some_and(|leaf| val_i64(leaf.get("intState")) > 0);
+        if !alive {
+            return crate::socket::AggroPoll::Idle;
+        }
+
+        let mut ids = Vec::new();
+        for mon in &self.monsters {
+            if ids.len() >= MAX_AGGRO_TARGETS {
+                break;
+            }
+            if !aggro_all && !val_str(mon.get("strFrame")).eq_ignore_ascii_case(&self.str_frame) {
+                continue;
+            }
+            let id = val_i64(mon.get("MonMapID"));
+            if id > 0 && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            crate::socket::AggroPoll::Idle
+        } else {
+            crate::socket::AggroPoll::Targets {
+                room: self.cur_room,
+                mon_map_ids: ids,
+            }
+        }
     }
 
     pub fn available_monsters(&self) -> Vec<Value> {

@@ -131,6 +131,20 @@ pub enum PacketSource {
 /// `Bot::on_socket` fires, so `WorldState` is always up to date when `turu_bot` wakes scripts.
 pub type PacketHook = Arc<dyn Fn(&Packet, PacketSource) + Send + Sync>;
 
+/// Result of polling an [`AggroProvider`] on the 250 ms aggro tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AggroPoll {
+    /// Aggro mods are disabled; the actor clears pending aggro and stops the 250 ms timer.
+    Disabled,
+    /// Aggro is enabled, but suppressed right now (dead, loading map, disconnected, or empty cell).
+    Idle,
+    /// Enqueue `%xt%zm%aggroMon%<room>%<mon_map_ids...>%`.
+    Targets { room: i64, mon_map_ids: Vec<i64> },
+}
+
+/// Dynamic target provider polled on the 250 ms aggro tick when aggro is enabled.
+pub type AggroProvider = Arc<dyn Fn() -> AggroPoll + Send + Sync>;
+
 /// Lifecycle and packet events emitted by the session actor (for M2's `WorldState` and tests).
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
@@ -292,6 +306,13 @@ impl Outbox {
             + usize::from(self.aggro.is_some())
     }
 
+    /// Clears any queued `aggroMon` packet and its repeat-suppression window so re-enabling
+    /// aggro or re-entering a cell can send immediately without waiting `AGGRO_REPEAT_MS`.
+    pub fn clear_aggro(&mut self) {
+        self.aggro = None;
+        self.last_aggro = None;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -301,6 +322,7 @@ enum Command {
     Send(String),
     InjectClient(String),
     SetAggroTargets(Vec<i64>),
+    SetAggroEnabled(bool),
 }
 
 /// Handle to a running SmartFoxServer session actor on its own dedicated Tokio thread.
@@ -350,6 +372,19 @@ impl Session {
         events: Option<mpsc::UnboundedSender<SessionEvent>>,
         on_packet: Option<PacketHook>,
     ) -> Result<Self, ProtocolError> {
+        Self::connect_with_hooks(bot, config, clock, events, on_packet, None)
+    }
+
+    /// Connects with an injectable [`Clock`], optional synchronous [`PacketHook`], and optional
+    /// dynamic [`AggroProvider`] evaluated on every 250 ms aggro tick when enabled.
+    pub fn connect_with_hooks(
+        bot: Arc<Bot>,
+        config: SessionConfig,
+        clock: Arc<dyn Clock>,
+        events: Option<mpsc::UnboundedSender<SessionEvent>>,
+        on_packet: Option<PacketHook>,
+        aggro_provider: Option<AggroProvider>,
+    ) -> Result<Self, ProtocolError> {
         let login_xml = wire::login_msg(&config.username, &config.token, &config.client_version)?;
         let socket_id = NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed);
         let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
@@ -380,6 +415,7 @@ impl Session {
                     ready_tx,
                     events,
                     on_packet,
+                    aggro_provider,
                 ));
             })?;
 
@@ -442,10 +478,15 @@ impl Session {
         self.send_cmd(Command::InjectClient(packet))
     }
 
-    /// Enables or disables the 250 ms `aggroMon` timer (`modEnable("AggroMonsters")` /
-    /// `"AggroAllMonsters"`). Pass an empty `Vec` to stop aggroing.
+    /// Enables or disables the 250 ms `aggroMon` timer with a static target list. Pass an empty
+    /// `Vec` to stop aggroing.
     pub fn set_aggro_targets(&self, mon_map_ids: Vec<i64>) -> Result<(), ProtocolError> {
         self.send_cmd(Command::SetAggroTargets(mon_map_ids))
+    }
+
+    /// Enables or disables dynamic `aggroMon` polling via the session's [`AggroProvider`].
+    pub fn set_aggro_enabled(&self, enabled: bool) -> Result<(), ProtocolError> {
+        self.send_cmd(Command::SetAggroEnabled(enabled))
     }
 
     fn signal_shutdown(&mut self) {
@@ -490,6 +531,8 @@ struct ActorState {
     await_since_ms: Option<i64>,
     probe_at_ms: Option<i64>,
     aggro_targets: Vec<i64>,
+    aggro_enabled: bool,
+    aggro_provider: Option<AggroProvider>,
 }
 
 impl ActorState {
@@ -569,6 +612,7 @@ async fn run_actor(
     ready_tx: std::sync::mpsc::Sender<Result<(), ProtocolError>>,
     events: Option<mpsc::UnboundedSender<SessionEvent>>,
     on_packet: Option<PacketHook>,
+    aggro_provider: Option<AggroProvider>,
 ) {
     let connect_deadline = tokio::time::Instant::now() + config.connect_timeout;
     let addr = format!("{}:{}", config.host, config.port);
@@ -610,6 +654,8 @@ async fn run_actor(
         await_since_ms: None,
         probe_at_ms: None,
         aggro_targets: Vec::new(),
+        aggro_enabled: false,
+        aggro_provider,
     };
 
     let mut ready_tx = Some(ready_tx);
@@ -784,7 +830,16 @@ async fn run_actor(
                         );
                     }
                     Some(Command::SetAggroTargets(ids)) => {
+                        if ids.is_empty() {
+                            state.outbox.clear_aggro();
+                        }
                         state.aggro_targets = ids;
+                    }
+                    Some(Command::SetAggroEnabled(enabled)) => {
+                        state.aggro_enabled = enabled;
+                        if !enabled {
+                            state.outbox.clear_aggro();
+                        }
                     }
                     None => {
                         if state.logged_in {
@@ -798,12 +853,37 @@ async fn run_actor(
                     }
                 }
             }
-            _ = aggro_tick.tick(), if state.logged_in && !state.aggro_targets.is_empty() => {
-                let ids: Vec<String> = state.aggro_targets.iter().map(i64::to_string).collect();
-                let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-                let pkt = wire::xt("aggroMon", &refs, state.cur_room);
-                let now = state.clock.now_ms();
-                state.enqueue_outbound(pkt, now);
+            _ = aggro_tick.tick(), if state.logged_in && ((state.aggro_enabled && state.aggro_provider.is_some()) || !state.aggro_targets.is_empty()) => {
+                let poll = if state.aggro_enabled
+                    && let Some(provider) = &state.aggro_provider
+                {
+                    provider()
+                } else if !state.aggro_targets.is_empty() {
+                    AggroPoll::Targets {
+                        room: state.cur_room,
+                        mon_map_ids: state.aggro_targets.clone(),
+                    }
+                } else {
+                    AggroPoll::Disabled
+                };
+                match poll {
+                    AggroPoll::Targets { room, mon_map_ids }
+                        if room > 0 && !mon_map_ids.is_empty() =>
+                    {
+                        let ids: Vec<String> = mon_map_ids.iter().map(i64::to_string).collect();
+                        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                        let pkt = wire::xt("aggroMon", &refs, room);
+                        let now = state.clock.now_ms();
+                        state.enqueue_outbound(pkt, now);
+                    }
+                    AggroPoll::Disabled => {
+                        state.aggro_enabled = false;
+                        state.outbox.clear_aggro();
+                    }
+                    AggroPoll::Idle | AggroPoll::Targets { .. } => {
+                        state.outbox.clear_aggro();
+                    }
+                }
             }
             _ = liveness_tick.tick(), if state.logged_in => {
                 let now = state.clock.now_ms();

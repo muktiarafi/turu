@@ -3,14 +3,15 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use turu_bot::Bot;
 use turu_bot::capture::{Interceptor, MessageInfo};
 use turu_bot::events::BotEvent;
-use turu_protocol::socket::{Session, SessionConfig, SessionEvent};
+use turu_protocol::socket::{AggroPoll, AggroProvider, Session, SessionConfig, SessionEvent};
 use turu_protocol::wire::Packet;
-use turu_protocol::{ManualClock, ProtocolError};
+use turu_protocol::{ManualClock, ProtocolError, SystemClock};
 
 fn read_frame(stream: &mut TcpStream) -> String {
     let mut buf = Vec::new();
@@ -553,5 +554,130 @@ fn drop_does_not_deadlock_when_command_channel_is_flooded() {
         start.elapsed() < Duration::from_secs(3),
         "Session::drop stalled when command channel was flooded"
     );
+    server.join().unwrap();
+}
+
+#[test]
+fn dynamic_aggro_provider_updates_across_cells_and_stops_when_disabled() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let (aggro_tx, aggro_rx) = std::sync::mpsc::channel::<String>();
+
+    let server = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let _ = read_frame(&mut sock);
+        write_frame(
+            &mut sock,
+            b"<msg t='sys'><body action='apiOK' r='0'></body></msg>",
+        );
+        let _ = read_frame(&mut sock);
+        write_frame(&mut sock, b"%xt%loginResponse%-1%true%42%Questwalker%");
+        let _ = read_frame(&mut sock); // firstJoin
+
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            match sock.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if byte[0] == 0 {
+                        if let Ok(frame) = String::from_utf8(std::mem::take(&mut buf))
+                            && frame.contains("%aggroMon%")
+                        {
+                            let _ = aggro_tx.send(frame);
+                        }
+                    } else {
+                        buf.push(byte[0]);
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let (bot, _dir) = test_bot();
+    let mut cfg = SessionConfig::new("127.0.0.1", port, "Questwalker", "tok", "5.01");
+    cfg.first_join_delay = Duration::from_millis(5);
+    cfg.normal_send_gap_ms = 20;
+
+    let clock = Arc::new(SystemClock);
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let targets = Arc::new(parking_lot::Mutex::new(AggroPoll::Targets {
+        room: 7,
+        mon_map_ids: vec![1, 2],
+    }));
+    let provider_targets = Arc::clone(&targets);
+    let provider_polls = Arc::clone(&poll_count);
+    let provider: AggroProvider = Arc::new(move || {
+        provider_polls.fetch_add(1, Ordering::SeqCst);
+        provider_targets.lock().clone()
+    });
+
+    let session =
+        Session::connect_with_hooks(bot, cfg, clock, None, None, Some(provider)).expect("connect");
+
+    session.set_aggro_enabled(true).expect("enable aggro");
+    let first = aggro_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first aggroMon");
+    assert_eq!(first, "%xt%zm%aggroMon%7%1%2%");
+
+    // Mutate targets dynamically (simulating a cell jump) without re-calling `set_aggro_enabled`.
+    *targets.lock() = AggroPoll::Targets {
+        room: 7,
+        mon_map_ids: vec![3, 4],
+    };
+    let second = aggro_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second aggroMon");
+    assert_eq!(second, "%xt%zm%aggroMon%7%3%4%");
+
+    // Verify `set_aggro_enabled(false)` stops both provider polling and wire `aggroMon` sends
+    // even while `targets` still holds active monsters.
+    *targets.lock() = AggroPoll::Targets {
+        room: 7,
+        mon_map_ids: vec![5, 6],
+    };
+    session.set_aggro_enabled(false).expect("disable aggro");
+    std::thread::sleep(Duration::from_millis(60));
+    while aggro_rx.try_recv().is_ok() {}
+    let polls_after_disable = poll_count.load(Ordering::SeqCst);
+    assert!(
+        aggro_rx.recv_timeout(Duration::from_millis(400)).is_err(),
+        "unexpected aggroMon received after set_aggro_enabled(false)"
+    );
+    assert_eq!(
+        poll_count.load(Ordering::SeqCst),
+        polls_after_disable,
+        "aggro_provider should not be polled while disabled"
+    );
+
+    // Verify `AggroPoll::Disabled` self-heals a raced `set_aggro_enabled(true)` by stopping
+    // the 250 ms timer after observing `Disabled`.
+    *targets.lock() = AggroPoll::Disabled;
+    session.set_aggro_enabled(true).expect("re-enable aggro");
+    std::thread::sleep(Duration::from_millis(350));
+    let polls_after_self_heal = poll_count.load(Ordering::SeqCst);
+    assert!(
+        polls_after_self_heal > polls_after_disable,
+        "provider should have been polled at least once to observe Disabled"
+    );
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(
+        poll_count.load(Ordering::SeqCst),
+        polls_after_self_heal,
+        "timer should stop polling after observing AggroPoll::Disabled"
+    );
+
+    session.disconnect();
     server.join().unwrap();
 }

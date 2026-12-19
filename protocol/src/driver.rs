@@ -4,7 +4,7 @@
 
 use crate::auth::{self, DEFAULT_BASE_URL};
 use crate::bridge::{PacketSink, ProtocolHost};
-use crate::socket::{PacketHook, Session, SessionConfig, SessionEvent};
+use crate::socket::{AggroPoll, AggroProvider, PacketHook, Session, SessionConfig, SessionEvent};
 use crate::swf_meta::{
     DEFAULT_MAP_WAIT_TIMEOUT, DEFAULT_MAPS_BASE_URL, HookTrigger, MapHook, MapHookTable,
     MapMetaLoader, SwfFetcher, default_fetcher,
@@ -769,11 +769,11 @@ impl PacketSink for Arc<LiveDriver> {
         false
     }
 
-    fn set_aggro_targets(&self, mon_map_ids: Vec<i64>) {
+    fn set_aggro_enabled(&self, enabled: bool) {
         if let Some(session) = self.inner.session.lock().as_ref()
-            && let Err(e) = session.set_aggro_targets(mon_map_ids)
+            && let Err(e) = session.set_aggro_enabled(enabled)
         {
-            tracing::debug!("protocol: failed to update aggro targets: {e}");
+            tracing::debug!("protocol: failed to update aggro enabled state: {e}");
         }
     }
 
@@ -926,8 +926,23 @@ impl PacketSink for Arc<LiveDriver> {
                 }
             });
 
+            let aggro_inner = Arc::clone(&inner);
+            let aggro_provider: AggroProvider = Arc::new(move || {
+                if aggro_inner.session_gen.load(Ordering::SeqCst) != generation {
+                    return AggroPoll::Disabled;
+                }
+                aggro_inner.world.read().poll_aggro()
+            });
+
             let connect_res = tokio::task::spawn_blocking(move || {
-                Session::connect_with_hook(bot, cfg, clock, Some(ev_tx), Some(on_packet))
+                Session::connect_with_hooks(
+                    bot,
+                    cfg,
+                    clock,
+                    Some(ev_tx),
+                    Some(on_packet),
+                    Some(aggro_provider),
+                )
             })
             .await;
 
@@ -981,6 +996,19 @@ impl PacketSink for Arc<LiveDriver> {
             if let Some(stale) = stale_session {
                 let _ = tokio::task::spawn_blocking(move || stale.disconnect()).await;
                 return;
+            }
+            // Read `world` in its own statement so the `RwLockReadGuard` is dropped BEFORE
+            // acquiring `inner.session.lock()`, and verify `session_gen` so a stale reconnect
+            // cannot toggle a newer session's aggro timer.
+            let aggro_enabled = inner.world.read().is_aggro_enabled();
+            if aggro_enabled {
+                let slot = inner.session.lock();
+                if inner.session_gen.load(Ordering::SeqCst) == generation
+                    && let Some(session) = slot.as_ref()
+                    && let Err(e) = session.set_aggro_enabled(true)
+                {
+                    tracing::debug!("protocol: failed to sync initial aggro state: {e}");
+                }
             }
 
             while let Some(event) = ev_rx.recv().await {

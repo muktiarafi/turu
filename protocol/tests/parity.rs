@@ -2411,3 +2411,165 @@ fn non_ac_bank_count_tracks_load_moves_swaps_and_tape_replay() {
         "0"
     );
 }
+
+#[test]
+fn live_aggro_tracks_cells_maps_deaths_cap_and_mod_toggles() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink.clone());
+
+    // Enabling AggroMonsters before login/monsters activates aggro polling without targets yet.
+    host.call("modEnable", vec!["AggroMonsters".into()])
+        .unwrap();
+    assert_eq!(sink.aggro_enabled.lock().as_slice(), &[true]);
+    assert_eq!(host.world().read().live_aggro_targets(), None);
+
+    // Log in and join room 7 with monsters across `Enter` (1, 2) and `r2` (3, 4).
+    host.apply_packet(&wire::parse("%xt%loginResponse%-1%true%42%Questwalker%"));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 7,
+                    "areaName": "battleundera-1",
+                    "strMapName": "battleundera",
+                    "strMapFileName": "battleundera.swf",
+                    "monmap": [
+                        {"MonMapID": 1, "MonID": 10, "strFrame": "Enter"},
+                        {"MonMapID": 2, "MonID": 10, "strFrame": "Enter"},
+                        {"MonMapID": 3, "MonID": 11, "strFrame": "r2"},
+                        {"MonMapID": 4, "MonID": 11, "strFrame": "r2"}
+                    ],
+                    "mondef": [
+                        {"MonID": 10, "strMonName": "Skeleton", "intLevel": 10, "intHP": 500, "intHPMax": 500},
+                        {"MonID": 11, "strMonName": "Bone Terror", "intLevel": 15, "intHP": 900, "intHPMax": 900}
+                    ],
+                    "uoBranch": [
+                        {"entID": 42, "strUsername": "Questwalker", "intHP": 1000, "intHPMax": 1000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "Enter", "strPad": "Spawn"}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.world().read().live_aggro_targets(),
+        Some((7, vec![1, 2]))
+    );
+
+    // Jumping cells updates live targets automatically without re-calling `modEnable`.
+    host.call(
+        "callGameFunction",
+        vec!["world.moveToCell".into(), "r2".into(), "Left".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        host.world().read().live_aggro_targets(),
+        Some((7, vec![3, 4]))
+    );
+
+    // Empty cell yields no targets under `AggroMonsters`, but `AggroAllMonsters` targets all.
+    host.call(
+        "callGameFunction",
+        vec!["world.moveToCell".into(), "Empty".into(), "Spawn".into()],
+    )
+    .unwrap();
+    assert_eq!(host.world().read().live_aggro_targets(), None);
+
+    host.call("modEnable", vec!["AggroAllMonsters".into()])
+        .unwrap();
+    assert_eq!(
+        host.world().read().live_aggro_targets(),
+        Some((7, vec![1, 2, 3, 4]))
+    );
+
+    // Player death (`intState == 0`) suppresses aggro; respawn (`intState == 1`) resumes it.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": { "r": 7, "o": { "cmd": "uotls", "unm": "Questwalker", "o": { "intHP": 0, "intState": 0 } } }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().live_aggro_targets(), None);
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": { "r": 7, "o": { "cmd": "uotls", "unm": "Questwalker", "o": { "intHP": 1000, "intState": 1 } } }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.world().read().live_aggro_targets(),
+        Some((7, vec![1, 2, 3, 4]))
+    );
+
+    // Map load in progress suppresses aggro.
+    host.world().write().map_load_in_progress = true;
+    assert_eq!(host.world().read().live_aggro_targets(), None);
+    host.world().write().map_load_in_progress = false;
+
+    // New map with > MAX_AGGRO_TARGETS monsters (plus duplicates & non-positive IDs) caps at 30.
+    let mut big_monmap = vec![
+        json!({"MonMapID": 0, "MonID": 10, "strFrame": "Enter"}),
+        json!({"MonMapID": -2, "MonID": 10, "strFrame": "Enter"}),
+        json!({"MonMapID": 1, "MonID": 10, "strFrame": "Enter"}),
+        json!({"MonMapID": 1, "MonID": 10, "strFrame": "Enter"}),
+    ];
+    for id in 2..=35_i64 {
+        big_monmap.push(json!({"MonMapID": id, "MonID": 10, "strFrame": "r2"}));
+    }
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 19,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 19,
+                    "areaName": "crowded-1",
+                    "strMapName": "crowded",
+                    "strMapFileName": "crowded.swf",
+                    "monmap": big_monmap,
+                    "mondef": [{"MonID": 10, "strMonName": "Slime", "intLevel": 1, "intHP": 100, "intHPMax": 100}],
+                    "uoBranch": [{"entID": 42, "strUsername": "Questwalker", "intHP": 1000, "intHPMax": 1000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "Enter", "strPad": "Spawn"}]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    let (room, ids) = host
+        .world()
+        .read()
+        .live_aggro_targets()
+        .expect("expected capped aggro targets");
+    assert_eq!(room, 19);
+    assert_eq!(ids.len(), turu_protocol::world::MAX_AGGRO_TARGETS);
+    assert_eq!(ids, (1..=30_i64).collect::<Vec<_>>());
+
+    // Disabling `AggroAllMonsters` while `AggroMonsters` is still enabled keeps aggro active
+    // and falls back to current-cell monsters (`Enter` -> `[1]`).
+    sink.aggro_enabled.lock().clear();
+    host.call("modDisable", vec!["AggroAllMonsters".into()])
+        .unwrap();
+    assert_eq!(sink.aggro_enabled.lock().as_slice(), &[true]);
+    assert_eq!(
+        host.world().read().live_aggro_targets(),
+        Some((19, vec![1]))
+    );
+
+    // Disconnect suppresses aggro while keeping `enabled_mods` across reconnect.
+    host.apply_disconnected("disconnected");
+    assert_eq!(host.world().read().live_aggro_targets(), None);
+    assert!(host.world().read().is_aggro_enabled());
+
+    // Disabling the remaining aggro mod turns polling off.
+    sink.aggro_enabled.lock().clear();
+    host.call("modDisable", vec!["AggroMonsters".into()])
+        .unwrap();
+    assert_eq!(sink.aggro_enabled.lock().as_slice(), &[false]);
+    assert!(!host.world().read().is_aggro_enabled());
+}
