@@ -1081,6 +1081,7 @@ impl WorldState {
                 self.clear_self_non_persistent_auras();
             }
             Some("loadInventoryBig") => {
+                let mut bags_changed = false;
                 if let Some(items) = data.get("items").and_then(Value::as_array) {
                     self.items = items.clone();
                     for it in &mut self.items {
@@ -1088,10 +1089,12 @@ impl WorldState {
                     }
                     self.rev_items += 1;
                     self.seed_initial_class_points();
+                    bags_changed = true;
                 }
                 if let Some(hitems) = data.get("hitems").and_then(Value::as_array) {
                     self.house_items = hitems.clone();
                     self.rev_house += 1;
+                    bags_changed = true;
                 }
                 if let Some(factions) = data.get("factions").and_then(Value::as_array) {
                     self.factions = factions.clone();
@@ -1109,6 +1112,9 @@ impl WorldState {
                     self.bank_count = bc.max(0);
                 }
                 self.inv_loaded = true;
+                if bags_changed {
+                    self.refresh_quest_statuses();
+                }
             }
             Some("initInventory") => {
                 if let Some(items) = data.get("items").and_then(Value::as_array) {
@@ -1119,6 +1125,7 @@ impl WorldState {
                     self.rev_items += 1;
                     self.inv_loaded = true;
                     self.seed_initial_class_points();
+                    self.refresh_quest_statuses();
                 }
             }
             Some("loadHouseInventory") => {
@@ -1129,6 +1136,7 @@ impl WorldState {
                 {
                     self.house_items = items.clone();
                     self.rev_house += 1;
+                    self.refresh_quest_statuses();
                 }
             }
             Some("loadBank") => {
@@ -1419,6 +1427,7 @@ impl WorldState {
                         self.apply_single_item_grant(&entry);
                     }
                     self.rev_items += 1;
+                    self.refresh_quest_statuses();
                 }
             }
             Some("sellItem") => {
@@ -1445,6 +1454,7 @@ impl WorldState {
                         obj.insert("iQty".into(), json!(qty_now));
                     }
                     self.rev_items += 1;
+                    self.refresh_quest_statuses();
                 }
             }
             Some("removeItem") => {
@@ -1463,6 +1473,7 @@ impl WorldState {
                         obj.insert("iQty".into(), json!(q));
                     }
                     self.rev_items += 1;
+                    self.refresh_quest_statuses();
                 }
             }
             Some("bankFromInv") => {
@@ -1496,6 +1507,7 @@ impl WorldState {
                                 self.bank_count = self.bank_count.saturating_add(1);
                             }
                             self.rev_bank += 1;
+                            self.refresh_quest_statuses();
                         }
                     }
                 }
@@ -1526,6 +1538,7 @@ impl WorldState {
                             self.rev_items += 1;
                         }
                         self.rev_bank += 1;
+                        self.refresh_quest_statuses();
                     }
                 }
             }
@@ -1589,6 +1602,7 @@ impl WorldState {
                         self.bank_count = self.bank_count.saturating_add(bank_delta).max(0);
                     }
                     self.rev_bank += 1;
+                    self.refresh_quest_statuses();
                 }
             }
             Some("equipItem") | Some("unequipItem") => {
@@ -3126,6 +3140,7 @@ impl WorldState {
             let item_id = val_i64(req.get("ItemID"));
             let have = inv_cat::owned(&self.items, item_id)
                 .or_else(|| inv_cat::owned(&self.temp_items, item_id))
+                .or_else(|| inv_cat::owned(&self.house_items, item_id))
                 .map_or(0, |it| val_i64(it.get("iQty")));
             max_turns = max_turns.min(have / need);
         }
@@ -4404,6 +4419,171 @@ mod tests {
         assert_eq!(
             path::resolve_path(&w, "world.avatars.99999.eqp.Weapon"),
             None
+        );
+    }
+
+    #[test]
+    fn quest_status_recomputes_after_deductions_bank_moves_and_house_turnins() {
+        let mut w = WorldState::new();
+        w.accepted_quests.insert(700);
+        w.quest_tree.insert(
+            "700".into(),
+            json!({
+                "QuestID": 700,
+                "status": "p",
+                "turnin": [{ "ItemID": 100, "iQty": 5 }],
+            }),
+        );
+        w.items.push(json!({
+            "ItemID": 100,
+            "CharItemID": 9001,
+            "sType": "Resource",
+            "iQty": 5,
+            "iStk": 50,
+        }));
+        w.refresh_quest_statuses();
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("c"))
+        );
+
+        // 1. bankFromInv moves required item out -> status drops to "p" and rev_quests bumps.
+        let rev_before = w.rev_quests;
+        let bank_from = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"bankFromInv","bSuccess":1,"ItemID":100}}}"#,
+        );
+        w.on_packet(&bank_from, 1000);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("p"))
+        );
+        assert!(w.rev_quests > rev_before);
+
+        // 2. bankToInv brings required item back -> status returns to "c".
+        let bank_to = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"bankToInv","bSuccess":1,"ItemID":100}}}"#,
+        );
+        w.on_packet(&bank_to, 1100);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("c"))
+        );
+
+        // 3. bankSwapInv swaps required item to bank -> "p", and swapping it back -> "c".
+        w.bank_items.push(json!({
+            "ItemID": 200,
+            "CharItemID": 9002,
+            "sType": "Sword",
+            "iQty": 1,
+            "iStk": 1,
+        }));
+        let swap_out = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"bankSwapInv","bSuccess":1,"invItemID":100,"bankItemID":200}}}"#,
+        );
+        w.on_packet(&swap_out, 1200);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("p"))
+        );
+        let swap_back = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"bankSwapInv","bSuccess":1,"invItemID":200,"bankItemID":100}}}"#,
+        );
+        w.on_packet(&swap_back, 1300);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("c"))
+        );
+
+        // 4. sellItem reduces qty below required -> "p".
+        let sell = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"sellItem","CharItemID":9001,"iQtyNow":4,"intAmount":10,"bCoins":0}}}"#,
+        );
+        w.on_packet(&sell, 1400);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("p"))
+        );
+
+        // Restore qty to 5, then removeItem -> "p".
+        w.items[0]
+            .as_object_mut()
+            .unwrap()
+            .insert("iQty".into(), json!(5));
+        w.refresh_quest_statuses();
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("c"))
+        );
+        let remove = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"removeItem","ItemID":100,"iQtyNow":2}}}"#,
+        );
+        w.on_packet(&remove, 1500);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("p"))
+        );
+
+        // 5. buyItem merge turn-in deducts required material -> "p".
+        w.items[0]
+            .as_object_mut()
+            .unwrap()
+            .insert("iQty".into(), json!(5));
+        w.refresh_quest_statuses();
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("c"))
+        );
+        w.shop_info = Some(json!({
+            "items": [{
+                "ShopItemID": 55,
+                "ItemID": 300,
+                "sType": "Sword",
+                "iQty": 1,
+                "iStk": 1,
+                "turnin": [{ "ItemID": 100, "iQty": 3 }],
+            }]
+        }));
+        let buy = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":55,"ItemID":300,"iQty":1,"CharItemID":9003,"iCost":0,"bCoins":0}}}"#,
+        );
+        w.on_packet(&buy, 1600);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("p"))
+        );
+
+        // 6. loadHouseInventory and maximum_quest_turn_ins keep house_items in sync.
+        w.accepted_quests.insert(701);
+        w.quest_tree.insert(
+            "701".into(),
+            json!({
+                "QuestID": 701,
+                "status": "p",
+                "turnin": [{ "ItemID": 400, "iQty": 2 }],
+            }),
+        );
+        let load_house = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"loadHouseInventory","hitems":[{"ItemID":400,"sType":"Wall Item","bHouse":1,"iQty":6,"iStk":10}]}}}"#,
+        );
+        w.on_packet(&load_house, 1700);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.701.status"),
+            Some(json!("c"))
+        );
+        assert_eq!(w.maximum_quest_turn_ins(701), 3);
+
+        // 7. loadInventoryBig replacing items recomputes active quest status.
+        let load_inv = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"loadInventoryBig","items":[{"ItemID":100,"sType":"Resource","iQty":5,"iStk":50}],"hitems":[]}}}"#,
+        );
+        w.on_packet(&load_inv, 1800);
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.700.status"),
+            Some(json!("c"))
+        );
+        assert_eq!(
+            path::resolve_path(&w, "world.questTree.701.status"),
+            Some(json!("p"))
         );
     }
 }
