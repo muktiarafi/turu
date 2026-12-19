@@ -2,7 +2,7 @@
 //! base-36 quest progress decoding, and shop purchase requirement checks.
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Item ID whose stack is kept at 0 instead of freeing a slot (AQW 5.0 `InvCat.KEPT_AT_ZERO`).
 pub const KEPT_AT_ZERO: i64 = 45739;
@@ -120,15 +120,14 @@ pub fn owned(items: &[Value], item_id: i64) -> Option<&Value> {
     items.iter().find(|it| val_i64(it.get("ItemID")) == item_id)
 }
 
-/// Slots a purchase empties in `item`'s pool when its materials/token stacks are fully consumed.
-pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
+fn collect_freed_ids(items: &[Value], item: &Value, qty: i64, freed: &mut BTreeSet<i64>) {
     let item_id = val_i64(item.get("ItemID"));
-    if owned(items, item_id).is_some() {
-        return 0;
+    if item_id > 0 && owned(items, item_id).is_some() {
+        return;
     }
     let pool = pool_of(item);
     if !matches!(pool, Pool::Bag | Pool::Misc) {
-        return 0;
+        return;
     }
     let bundle = val_i64(item.get("iQty")).max(1);
     let bundles = (qty / bundle).max(1);
@@ -136,11 +135,13 @@ pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
     let tok_qty = val_i64(item.get("TokQty"));
     let is_token = tok_id > 0 && tok_qty > 0;
 
-    let mut freed = 0usize;
     let mut token_seen = false;
     if let Some(turnins) = item.get("turnin").and_then(Value::as_array) {
         for mat in turnins {
             let mat_id = val_i64(mat.get("ItemID"));
+            if mat_id <= 0 {
+                continue;
+            }
             let mut need = val_i64(mat.get("iQty")).saturating_mul(bundles);
             if is_token && mat_id == tok_id {
                 token_seen = true;
@@ -151,7 +152,7 @@ pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
                 && pool_of(have) == pool
                 && (val_str(have.get("sES")) == "ar" || val_i64(have.get("iQty")) <= need)
             {
-                freed += 1;
+                freed.insert(mat_id);
             }
         }
     }
@@ -162,9 +163,15 @@ pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
         && pool_of(have) == pool
         && val_i64(have.get("iQty")) <= tok_qty.saturating_mul(bundles)
     {
-        freed += 1;
+        freed.insert(tok_id);
     }
-    freed
+}
+
+/// Slots a purchase empties in `item`'s pool when its materials/token stacks are fully consumed.
+pub fn freed_by(items: &[Value], item: &Value, qty: i64) -> usize {
+    let mut freed = BTreeSet::new();
+    collect_freed_ids(items, item, qty, &mut freed);
+    freed.len()
 }
 
 /// Bag, misc, and house slot capacities for [`has_space_for`].
@@ -175,12 +182,16 @@ pub struct SlotCaps {
     pub house: i64,
 }
 
-/// Whether a space check accounts for turn-in/token slots freed by a shop purchase.
+/// Mirrors `Items.as`'s `purchase` parameter on `inventoryHasSpaceFor`.
+///
+/// Matches `turu.swf` `Items.as` -> `InvCat.isFullFor`, which always credits slots freed by
+/// `item`'s turn-in/token consumption regardless of whether the call originated from a shop
+/// purchase or a direct check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpaceMode {
-    /// Adding an item directly (drop, quest reward, bank transfer).
+    /// Direct check (drop, quest reward, bank transfer).
     Direct,
-    /// Buying from a shop (materials/tokens fully consumed free slots in the same pool).
+    /// Shop purchase check.
     Purchase,
 }
 
@@ -201,7 +212,7 @@ pub fn has_space_for(bag_items: &[Value], house_items: &[Value], check: SpaceChe
     let SpaceCheck {
         item,
         qty,
-        mode,
+        mode: _,
         outgoing,
         caps,
     } = check;
@@ -210,28 +221,45 @@ pub fn has_space_for(bag_items: &[Value], house_items: &[Value], check: SpaceChe
     }
     let item_id = val_i64(item.get("ItemID"));
     if is_house(item) {
-        if let Some(have) = owned(house_items, item_id)
+        if item_id > 0
+            && let Some(have) = owned(house_items, item_id)
             && val_i64(have.get("iQty")) < val_i64(have.get("iStk"))
         {
             return true;
         }
-        let freed = usize::from(outgoing.is_some_and(is_house));
+        let freed = outgoing.map_or(0, |out| {
+            let out_id = val_i64(out.get("ItemID"));
+            usize::from(
+                out_id > 0 && out_id != KEPT_AT_ZERO && owned(house_items, out_id).is_some(),
+            )
+        });
         return (house_items.len().saturating_sub(freed) as i64) < caps.house;
     }
-    if let Some(have) = owned(bag_items, item_id)
+    if item_id > 0
+        && let Some(have) = owned(bag_items, item_id)
         && val_i64(have.get("iQty")) < val_i64(have.get("iStk"))
     {
         return true;
     }
-    let mut freed = match mode {
-        SpaceMode::Purchase => freed_by(bag_items, item, qty),
-        SpaceMode::Direct => 0,
-    };
-    if let Some(out) = outgoing
-        && pool_of(out) == pool_of(item)
-    {
-        freed += 1;
+    let pool = pool_of(item);
+    // Match `Items.as` -> `InvCat.isFullFor`: always credit slots freed by `item`'s turnin/token
+    // consumption regardless of `purchase` / `SpaceMode`, deduplicating freed ItemIDs across
+    // `item` and `outgoing`.
+    let mut freed_ids = BTreeSet::new();
+    collect_freed_ids(bag_items, item, qty, &mut freed_ids);
+    if let Some(out) = outgoing {
+        let out_id = val_i64(out.get("ItemID"));
+        if out_id > 0
+            && let Some(have) = owned(bag_items, out_id)
+        {
+            if out_id != KEPT_AT_ZERO && pool_of(have) == pool {
+                freed_ids.insert(out_id);
+            }
+        } else if pool_of(out) == pool {
+            collect_freed_ids(bag_items, out, qty, &mut freed_ids);
+        }
     }
+    let freed = freed_ids.len();
     let used = if is_misc(item) {
         count_misc(bag_items)
     } else {
@@ -462,6 +490,210 @@ mod tests {
                 mode: SpaceMode::Direct,
                 outgoing: Some(&bag[0]),
                 caps,
+            }
+        ));
+    }
+
+    #[test]
+    fn has_space_for_matches_items_as_freed_by_and_outgoing_validation() {
+        let caps = SlotCaps {
+            bag: 1,
+            misc: 1,
+            house: 1,
+        };
+
+        // 1. Direct mode still credits `freed_by` when `item` consumes a same-pool turnin stack.
+        let bag = vec![json!({"ItemID": 10, "sType": "Sword", "iQty": 1, "iStk": 1})];
+        let merge_sword = json!({
+            "ItemID": 11,
+            "sType": "Sword",
+            "iQty": 1,
+            "iStk": 1,
+            "turnin": [{"ItemID": 10, "iQty": 1}],
+        });
+        assert!(has_space_for(
+            &bag,
+            &[],
+            SpaceCheck {
+                item: &merge_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: None,
+                caps,
+            }
+        ));
+
+        // 2. Unowned outgoing item does NOT free a slot.
+        let unowned = json!({"ItemID": 999, "sType": "Sword", "iQty": 1, "iStk": 1});
+        let new_sword = json!({"ItemID": 12, "sType": "Sword", "iQty": 1, "iStk": 1});
+        assert!(!has_space_for(
+            &bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&unowned),
+                caps,
+            }
+        ));
+
+        // 3. KEPT_AT_ZERO outgoing item does NOT free a slot even when owned.
+        let kept_bag =
+            vec![json!({"ItemID": KEPT_AT_ZERO, "sType": "Sword", "iQty": 1, "iStk": 1})];
+        assert!(!has_space_for(
+            &kept_bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&kept_bag[0]),
+                caps,
+            }
+        ));
+
+        // 4. House outgoing item must be owned (and not KEPT_AT_ZERO) to free a house slot.
+        let house =
+            vec![json!({"ItemID": 50, "sType": "House", "bHouse": 1, "iQty": 1, "iStk": 1})];
+        let new_house = json!({"ItemID": 51, "sType": "House", "bHouse": 1, "iQty": 1, "iStk": 1});
+        let unowned_house =
+            json!({"ItemID": 52, "sType": "House", "bHouse": 1, "iQty": 1, "iStk": 1});
+        assert!(!has_space_for(
+            &[],
+            &house,
+            SpaceCheck {
+                item: &new_house,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&unowned_house),
+                caps,
+            }
+        ));
+        assert!(has_space_for(
+            &[],
+            &house,
+            SpaceCheck {
+                item: &new_house,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&house[0]),
+                caps,
+            }
+        ));
+
+        // 5. Outgoing merge recipe (not itself owned) frees slots via `freed_by`.
+        assert!(has_space_for(
+            &bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&merge_sword),
+                caps,
+            }
+        ));
+
+        // 6. Deduplicate freed ItemIDs when `item` and `outgoing` consume/reference the same item.
+        let overcap_bag = vec![
+            json!({"ItemID": 10, "sType": "Sword", "iQty": 1, "iStk": 1}),
+            json!({"ItemID": 20, "sType": "Sword", "iQty": 1, "iStk": 1}),
+        ];
+        assert!(!has_space_for(
+            &overcap_bag,
+            &[],
+            SpaceCheck {
+                item: &merge_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&overcap_bag[0]),
+                caps,
+            }
+        ));
+
+        // 7. Missing/zero ItemID on outgoing does not match a malformed entry with ItemID 0.
+        let malformed_bag = vec![json!({"sType": "Sword", "iQty": 1, "iStk": 1})];
+        let sparse_zero = json!({"sType": "Sword"});
+        assert!(!has_space_for(
+            &malformed_bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&sparse_zero),
+                caps,
+            }
+        ));
+
+        // 8. Sparse house outgoing (`{"ItemID": 50}`) works, while KEPT_AT_ZERO house does not.
+        assert!(has_space_for(
+            &[],
+            &house,
+            SpaceCheck {
+                item: &new_house,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&json!({"ItemID": 50})),
+                caps,
+            }
+        ));
+        let kept_house = vec![
+            json!({"ItemID": KEPT_AT_ZERO, "sType": "House", "bHouse": 1, "iQty": 1, "iStk": 1}),
+        ];
+        assert!(!has_space_for(
+            &[],
+            &kept_house,
+            SpaceCheck {
+                item: &new_house,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&kept_house[0]),
+                caps,
+            }
+        ));
+
+        // 9. Cross-pool outgoing does not free a slot; Misc & Class pools behave independently;
+        // stacked owned outgoing (`iQty > 1, qty = 1`, matching `bank_swap`) frees 1 slot.
+        let mixed_bag = vec![
+            json!({"ItemID": 10, "sType": "Sword", "iQty": 1, "iStk": 1}),
+            json!({"ItemID": 30, "sType": "Resource", "iQty": 5, "iStk": 50}),
+            json!({"ItemID": 40, "sType": "Class", "iQty": 1, "iStk": 1}),
+        ];
+        assert!(!has_space_for(
+            &mixed_bag,
+            &[],
+            SpaceCheck {
+                item: &new_sword,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&mixed_bag[1]),
+                caps,
+            }
+        ));
+        let new_misc = json!({"ItemID": 31, "sType": "Resource", "iQty": 1, "iStk": 50});
+        assert!(has_space_for(
+            &mixed_bag,
+            &[],
+            SpaceCheck {
+                item: &new_misc,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: Some(&mixed_bag[1]),
+                caps,
+            }
+        ));
+        let new_class = json!({"ItemID": 41, "sType": "Class", "iQty": 1, "iStk": 1});
+        assert!(has_space_for(
+            &mixed_bag,
+            &[],
+            SpaceCheck {
+                item: &new_class,
+                qty: 1,
+                mode: SpaceMode::Direct,
+                outgoing: None,
+                caps: SlotCaps::default(),
             }
         ));
     }
