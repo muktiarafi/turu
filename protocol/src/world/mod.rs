@@ -226,6 +226,7 @@ impl WorldState {
         lite_pref.insert("bUntargetDead".into(), Value::Bool(true));
         lite_pref.insert("bUntargetSelf".into(), Value::Bool(true));
         lite_pref.insert("bReaccept".into(), Value::Bool(false));
+        lite_pref.insert("dOptions".into(), Value::Object(Map::new()));
         let mut user_pref = Map::new();
         user_pref.insert("bDeathAd".into(), Value::Bool(false));
         let mut uo_pref = Map::new();

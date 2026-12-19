@@ -50,6 +50,14 @@ pub fn resolve_key(state: &WorldState, path: &str, key: &str) -> Option<Value> {
         "world.uoTree" => return state.uo_tree.get(key).cloned(),
         "world.myAvatar.objData" => return state.my_obj_data.get(key).cloned(),
         "litePreference.data" => return state.lite_pref.get(key).cloned(),
+        "litePreference.data.dOptions" => {
+            return state
+                .lite_pref
+                .get("dOptions")
+                .and_then(Value::as_object)
+                .and_then(|o| o.get(key))
+                .cloned();
+        }
         "userPreference.data" => return state.user_pref.get(key).cloned(),
         "uoPref" => return state.uo_pref.get(key).cloned(),
         _ => {}
@@ -110,9 +118,20 @@ pub fn set_path(state: &mut WorldState, path: &str, value: Value) {
                 state.monsters_hidden = v;
             }
         }
+        "litePreference.data.dOptions" => {
+            if value.is_object() {
+                state.lite_pref.insert("dOptions".into(), value);
+            }
+        }
         _ => {
-            if let Some(key) = path.strip_prefix("litePreference.data.") {
-                state.lite_pref.insert(key.to_owned(), value);
+            if let Some(key) = path.strip_prefix("litePreference.data.dOptions.") {
+                if !key.is_empty() && !key.contains('.') {
+                    lite_doptions_mut(state).insert(key.to_owned(), value);
+                }
+            } else if let Some(key) = path.strip_prefix("litePreference.data.") {
+                if !key.is_empty() && !key.contains('.') {
+                    state.lite_pref.insert(key.to_owned(), value);
+                }
             } else if let Some(key) = path.strip_prefix("userPreference.data.") {
                 state.user_pref.insert(key.to_owned(), value);
             } else if let Some(key) = path.strip_prefix("uoPref.") {
@@ -132,7 +151,14 @@ pub fn set_key(state: &mut WorldState, path: &str, key: &str, value: Value) {
             state.rev_quests += 1;
         }
         "litePreference.data" => {
-            state.lite_pref.insert(key.to_owned(), value);
+            if !key.is_empty() && (key != "dOptions" || value.is_object()) {
+                state.lite_pref.insert(key.to_owned(), value);
+            }
+        }
+        "litePreference.data.dOptions" => {
+            if !key.is_empty() {
+                lite_doptions_mut(state).insert(key.to_owned(), value);
+            }
         }
         "userPreference.data" => {
             state.user_pref.insert(key.to_owned(), value);
@@ -156,6 +182,15 @@ pub fn delete_key(state: &mut WorldState, path: &str, key: &str) {
         }
         "litePreference.data" => {
             state.lite_pref.remove(key);
+        }
+        "litePreference.data.dOptions" => {
+            if let Some(obj) = state
+                .lite_pref
+                .get_mut("dOptions")
+                .and_then(Value::as_object_mut)
+            {
+                obj.remove(key);
+            }
         }
         "userPreference.data" => {
             state.user_pref.remove(key);
@@ -436,6 +471,23 @@ fn resolve_mc_conn_detail(state: &WorldState, rest: &[&str]) -> Option<Value> {
         ["txtDetail", "text"] => Some(Value::String(state.conn_detail_text.clone())),
         _ => None,
     }
+}
+
+fn lite_doptions_mut(state: &mut WorldState) -> &mut Map<String, Value> {
+    let needs_init = !state
+        .lite_pref
+        .get("dOptions")
+        .is_some_and(Value::is_object);
+    if needs_init {
+        state
+            .lite_pref
+            .insert("dOptions".into(), Value::Object(Map::new()));
+    }
+    state
+        .lite_pref
+        .get_mut("dOptions")
+        .and_then(Value::as_object_mut)
+        .expect("dOptions initialized as object above")
 }
 
 fn resolve_pref(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {

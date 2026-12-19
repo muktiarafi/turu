@@ -3048,3 +3048,276 @@ fn inv_tree_and_ienh_parity_including_enhance_equipped_tape() {
         );
     }
 }
+
+#[test]
+fn lite_preference_doptions_path_and_key_operations() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    // Initial `litePreference.data.dOptions` exists as an empty object.
+    assert_eq!(
+        host.call("getGameObject", vec!["litePreference.data.dOptions".into()])
+            .unwrap(),
+        "{}"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "disRed".into()]
+        )
+        .unwrap(),
+        "null"
+    );
+
+    // `setGameObjectKey` + `getGameObjectKey` + `getGameObject` dotted path.
+    host.call(
+        "setGameObjectKey",
+        vec![
+            "litePreference.data.dOptions".into(),
+            "disRed".into(),
+            true.into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "disRed".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["litePreference.data.dOptions.disRed".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+
+    // `setGameObject` on dotted `litePreference.data.dOptions.<key>` writes into dOptions (not a
+    // literal `"dOptions.termsAgree"` key on `litePreference.data`).
+    host.call(
+        "setGameObject",
+        vec![
+            "litePreference.data.dOptions.termsAgree".into(),
+            true.into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "termsAgree".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data".into(), "dOptions.termsAgree".into()]
+        )
+        .unwrap(),
+        "null"
+    );
+
+    // `deleteGameObjectKey` removes a single key from `dOptions` without affecting siblings.
+    host.call(
+        "deleteGameObjectKey",
+        vec!["litePreference.data.dOptions".into(), "disRed".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "disRed".into()]
+        )
+        .unwrap(),
+        "null"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "termsAgree".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+
+    // Deleting `"dOptions"` from `litePreference.data` and writing again re-initializes the object.
+    host.call(
+        "deleteGameObjectKey",
+        vec!["litePreference.data".into(), "dOptions".into()],
+    )
+    .unwrap();
+    host.call(
+        "setGameObjectKey",
+        vec![
+            "litePreference.data.dOptions".into(),
+            "cDrops".into(),
+            false.into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "cDrops".into()]
+        )
+        .unwrap(),
+        "false"
+    );
+
+    // Empty key is ignored, and dotted/empty `setGameObject` paths do not create stray keys.
+    host.call(
+        "setGameObjectKey",
+        vec![
+            "litePreference.data.dOptions".into(),
+            "".into(),
+            true.into(),
+        ],
+    )
+    .unwrap();
+    host.call(
+        "setGameObjectKey",
+        vec!["litePreference.data".into(), "".into(), true.into()],
+    )
+    .unwrap();
+    host.call(
+        "setGameObject",
+        vec!["litePreference.data.dOptions.".into(), true.into()],
+    )
+    .unwrap();
+    host.call(
+        "setGameObject",
+        vec!["litePreference.data.dOptions.a.b".into(), true.into()],
+    )
+    .unwrap();
+    host.call(
+        "setGameObject",
+        vec!["litePreference.data..dOptions.disRed".into(), true.into()],
+    )
+    .unwrap();
+    let obj: Value = serde_json::from_str(
+        &host
+            .call("getGameObject", vec!["litePreference.data.dOptions".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(obj.get("").is_none());
+    assert!(obj.get("a.b").is_none());
+
+    // Literal dotted keys work through `setGameObjectKey` / `getGameObjectKey` / `deleteGameObjectKey`.
+    host.call(
+        "setGameObjectKey",
+        vec![
+            "litePreference.data.dOptions".into(),
+            "custom.key".into(),
+            true.into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "custom.key".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+    host.call(
+        "deleteGameObjectKey",
+        vec!["litePreference.data.dOptions".into(), "custom.key".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "custom.key".into()]
+        )
+        .unwrap(),
+        "null"
+    );
+
+    // Non-object overwrites of `dOptions` are rejected by both `setGameObject` and `setGameObjectKey`;
+    // object replacement succeeds.
+    host.call(
+        "setGameObject",
+        vec!["litePreference.data.dOptions".into(), false.into()],
+    )
+    .unwrap();
+    host.call(
+        "setGameObjectKey",
+        vec![
+            "litePreference.data".into(),
+            "dOptions".into(),
+            false.into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "cDrops".into()]
+        )
+        .unwrap(),
+        "false"
+    );
+    let mut replacement = BTreeMap::new();
+    replacement.insert("disRed".into(), FlashArg::Bool(true));
+    host.call(
+        "setGameObject",
+        vec![
+            "litePreference.data.dOptions".into(),
+            FlashArg::Object(replacement),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "disRed".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "cDrops".into()]
+        )
+        .unwrap(),
+        "null"
+    );
+
+    // Persists across disconnect.
+    host.apply_disconnected("disconnected");
+    assert_eq!(
+        host.call(
+            "getGameObjectKey",
+            vec!["litePreference.data.dOptions".into(), "disRed".into()]
+        )
+        .unwrap(),
+        "true"
+    );
+
+    // Deleting a key from `dOptions` when `dOptions` itself was deleted is a clean no-op without
+    // re-initializing `dOptions`.
+    host.call(
+        "deleteGameObjectKey",
+        vec!["litePreference.data".into(), "dOptions".into()],
+    )
+    .unwrap();
+    host.call(
+        "deleteGameObjectKey",
+        vec!["litePreference.data.dOptions".into(), "disRed".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["litePreference.data.dOptions".into()])
+            .unwrap(),
+        "null"
+    );
+}
