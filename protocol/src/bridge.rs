@@ -127,6 +127,7 @@ pub struct RecordingSink {
     pub loaded_maps: Mutex<Vec<(String, String)>>,
     pub waited_maps: Mutex<Vec<String>>,
     pub aggro_enabled: Mutex<Vec<bool>>,
+    pub connects: Mutex<Vec<Value>>,
 }
 
 impl PacketSink for RecordingSink {
@@ -137,6 +138,10 @@ impl PacketSink for RecordingSink {
     fn inject_client_packet(&self, packet: String) -> bool {
         self.injected.lock().push(packet);
         false
+    }
+
+    fn on_connect_server(&self, server: Value) {
+        self.connects.lock().push(server);
     }
 
     fn set_aggro_enabled(&self, enabled: bool) {
@@ -827,6 +832,80 @@ impl ProtocolHost {
         }
         "null".into()
     }
+
+    fn connect_checked(&self, server: Value) {
+        let eligible = {
+            let mut w = self.world.write();
+            w.active_modal_message.clear();
+            w.conn_detail_text.clear();
+            match check_server_eligibility(&server, &w.obj_login) {
+                Ok(()) => {
+                    w.set_server(server.clone());
+                    true
+                }
+                Err(msg) => {
+                    w.active_modal_message = msg.into();
+                    w.conn_detail_text = msg.into();
+                    false
+                }
+            }
+        };
+        if eligible {
+            self.sink.on_connect_server(server);
+        }
+    }
+}
+
+/// Checks AQW's stock `ServerList.onServerClick` / `Servers.as::connectChecked` preconditions
+/// before opening a game-server TCP socket.
+///
+/// Returns `Ok(())` when the account may connect to `server`, or `Err(modal_message)` carrying
+/// the exact stock AQW modal/notify text when connection should be rejected locally.
+pub fn check_server_eligibility(server: &Value, login: &Value) -> Result<(), &'static str> {
+    if server
+        .get("bOnline")
+        .is_some_and(|v| !inv_cat::is_truthy_flag(Some(v)))
+    {
+        return Err("Server currently offline!");
+    }
+    if server.get("iMax").is_some()
+        && inv_cat::val_i64(server.get("iCount")) >= inv_cat::val_i64(server.get("iMax"))
+    {
+        return Err("Server is Full!");
+    }
+    let chat = inv_cat::val_i64(server.get("iChat"));
+    if chat > 0 && inv_cat::is_truthy_flag(login.get("bCCOnly")) {
+        return Err("Account Restricted to Moglin Sage Server Only.");
+    }
+    let upg_days = login
+        .get("iUpgDays")
+        .map_or(-1, |v| inv_cat::val_i64(Some(v)));
+    if chat > 0
+        && login
+            .get("iAge")
+            .is_some_and(|v| inv_cat::val_i64(Some(v)) < 13)
+        && upg_days < 0
+    {
+        return Err(
+            "Ask your parent to upgrade your account in order to play on chat enabled servers.",
+        );
+    }
+    if inv_cat::is_truthy_flag(server.get("bUpg")) && upg_days < 0 {
+        return Err(
+            "Member Server! Do you want to upgrade your account to access this premium server now?",
+        );
+    }
+    if inv_cat::val_i64(server.get("iMax")) % 2 > 0 {
+        return Err("Testing Server! Do you want to switch to the testing game client?");
+    }
+    if inv_cat::val_i64(server.get("iLevel")) > 0
+        && login
+            .get("iEmailStatus")
+            .is_some_and(|v| inv_cat::val_i64(Some(v)) <= 2)
+    {
+        return Err("This server requires a confirmed email address.");
+    }
+    Ok(())
 }
 
 impl FlashHost for ProtocolHost {
@@ -1231,8 +1310,7 @@ impl FlashHost for ProtocolHost {
                     })
                     .cloned();
                 if let Some(s) = found {
-                    self.world.write().set_server(s.clone());
-                    self.sink.on_connect_server(s);
+                    self.connect_checked(s);
                     "true".into()
                 } else {
                     "false".into()
@@ -1240,8 +1318,7 @@ impl FlashHost for ProtocolHost {
             }
             "connectToServer" => {
                 if let Some(s) = parse_json_arg(&args, 0) {
-                    self.world.write().set_server(s.clone());
-                    self.sink.on_connect_server(s);
+                    self.connect_checked(s);
                     "true".into()
                 } else {
                     "false".into()
@@ -1557,5 +1634,203 @@ mod tests {
             vec![1]
         );
         assert_eq!(pick_pad(&[], "Enter", ""), "Spawn");
+    }
+
+    #[test]
+    fn check_server_eligibility_matches_servers_as_rules() {
+        let base_server = json!({
+            "sName": "Twig",
+            "sIP": "127.0.0.1",
+            "iPort": 5588,
+            "bOnline": 1,
+            "iCount": 200,
+            "iMax": 1500,
+            "iChat": 2,
+            "bUpg": 0,
+            "iLevel": 1,
+        });
+        let base_login = json!({
+            "unm": "Questwalker",
+            "bCCOnly": 0,
+            "iAge": 20,
+            "iUpgDays": -1,
+            "iEmailStatus": 5,
+        });
+
+        assert_eq!(check_server_eligibility(&base_server, &base_login), Ok(()));
+
+        // 1. Offline
+        let mut s = base_server.clone();
+        s["bOnline"] = json!(0);
+        assert_eq!(
+            check_server_eligibility(&s, &base_login),
+            Err("Server currently offline!")
+        );
+
+        // 2. Full
+        let mut s = base_server.clone();
+        s["iCount"] = json!(1500);
+        assert_eq!(
+            check_server_eligibility(&s, &base_login),
+            Err("Server is Full!")
+        );
+
+        // 3. Canned-chat-only account on chat-enabled server
+        let mut l = base_login.clone();
+        l["bCCOnly"] = json!(1);
+        assert_eq!(
+            check_server_eligibility(&base_server, &l),
+            Err("Account Restricted to Moglin Sage Server Only.")
+        );
+        let mut cc_server = base_server.clone();
+        cc_server["iChat"] = json!(0);
+        assert_eq!(check_server_eligibility(&cc_server, &l), Ok(()));
+
+        // 4. Under-13 non-member on chat-enabled server
+        let mut l = base_login.clone();
+        l["iAge"] = json!(12);
+        l["iUpgDays"] = json!(-1);
+        assert_eq!(
+            check_server_eligibility(&base_server, &l),
+            Err(
+                "Ask your parent to upgrade your account in order to play on chat enabled servers."
+            )
+        );
+        l["iUpgDays"] = json!(10);
+        assert_eq!(check_server_eligibility(&base_server, &l), Ok(()));
+
+        // 5. Member-only server
+        let mut s = base_server.clone();
+        s["bUpg"] = json!(1);
+        assert_eq!(
+            check_server_eligibility(&s, &base_login),
+            Err(
+                "Member Server! Do you want to upgrade your account to access this premium server now?"
+            )
+        );
+        let mut member_login = base_login.clone();
+        member_login["iUpgDays"] = json!(30);
+        assert_eq!(check_server_eligibility(&s, &member_login), Ok(()));
+
+        // 6. Testing server (odd iMax)
+        let mut s = base_server.clone();
+        s["iMax"] = json!(1501);
+        assert_eq!(
+            check_server_eligibility(&s, &base_login),
+            Err("Testing Server! Do you want to switch to the testing game client?")
+        );
+
+        // 7. Unconfirmed email on iLevel > 0 server
+        let mut l = base_login.clone();
+        l["iEmailStatus"] = json!(2);
+        assert_eq!(
+            check_server_eligibility(&base_server, &l),
+            Err("This server requires a confirmed email address.")
+        );
+
+        // Minimal synthetic fixtures omitting optional metadata still pass.
+        assert_eq!(
+            check_server_eligibility(
+                &json!({ "sName": "Twig", "sIP": "127.0.0.1", "iPort": 5588 }),
+                &json!({ "unm": "Questwalker", "sToken": "tok" })
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn click_and_connect_server_reject_ineligible_without_connecting() {
+        let sink = Arc::new(RecordingSink::default());
+        let host = ProtocolHost::new(sink.clone());
+        let world = host.world();
+        world.write().set_login(
+            "Questwalker",
+            "secret",
+            json!({
+                "unm": "Questwalker",
+                "sToken": "tok",
+                "bCCOnly": 0,
+                "iAge": 20,
+                "iUpgDays": -1,
+                "iEmailStatus": 5,
+            }),
+            vec![json!({
+                "sName": "Twig",
+                "sIP": "127.0.0.1",
+                "iPort": 5588,
+                "bOnline": 1,
+                "iCount": 1500,
+                "iMax": 1500,
+                "iChat": 2,
+                "bUpg": 0,
+                "iLevel": 1,
+            })],
+        );
+
+        // Full server via clickServer sets modal/detail and does not connect.
+        assert_eq!(
+            host.call("clickServer", vec![FlashArg::String("Twig".into())])
+                .unwrap(),
+            "true"
+        );
+        assert!(sink.connects.lock().is_empty());
+        assert_eq!(
+            host.call("getActiveModalMessage", vec![]).unwrap(),
+            "Server is Full!"
+        );
+        assert_eq!(world.read().conn_detail_text, "Server is Full!");
+
+        // Member server via connectToServer also fails fast without connecting.
+        let member_server = json!({
+            "sName": "Swordhaven",
+            "sIP": "127.0.0.1",
+            "iPort": 5588,
+            "bOnline": 1,
+            "iCount": 100,
+            "iMax": 1500,
+            "iChat": 2,
+            "bUpg": 1,
+            "iLevel": 1,
+        });
+        assert_eq!(
+            host.call(
+                "connectToServer",
+                vec![FlashArg::String(member_server.to_string())]
+            )
+            .unwrap(),
+            "true"
+        );
+        assert!(sink.connects.lock().is_empty());
+        assert_eq!(
+            host.call("getActiveModalMessage", vec![]).unwrap(),
+            "Member Server! Do you want to upgrade your account to access this premium server now?"
+        );
+
+        // Eligible server clears stale modal and connects.
+        let ok_server = json!({
+            "sName": "Twig",
+            "sIP": "127.0.0.1",
+            "iPort": 5588,
+            "bOnline": 1,
+            "iCount": 200,
+            "iMax": 1500,
+            "iChat": 2,
+            "bUpg": 0,
+            "iLevel": 1,
+        });
+        assert_eq!(
+            host.call(
+                "connectToServer",
+                vec![FlashArg::String(ok_server.to_string())]
+            )
+            .unwrap(),
+            "true"
+        );
+        assert_eq!(sink.connects.lock().len(), 1);
+        assert!(
+            host.call("getActiveModalMessage", vec![])
+                .unwrap()
+                .is_empty()
+        );
     }
 }
