@@ -152,6 +152,8 @@ pub struct WorldState {
     pub action_id: i64,
     pub last_skill_slot: Option<usize>,
     pub last_skill_prev_ts: Option<i64>,
+    skill_act_ids: [Option<i64>; 6],
+    skill_prev_ts: [i64; 6],
     pub last_class_name: String,
     pub auto_attacking: bool,
 
@@ -296,6 +298,8 @@ impl WorldState {
             action_id: 0,
             last_skill_slot: None,
             last_skill_prev_ts: None,
+            skill_act_ids: [None; 6],
+            skill_prev_ts: [0; 6],
             last_class_name: String::new(),
             auto_attacking: false,
             player_auras: BTreeMap::new(),
@@ -408,6 +412,8 @@ impl WorldState {
         self.action_id = 0;
         self.last_skill_slot = None;
         self.last_skill_prev_ts = None;
+        self.skill_act_ids = [None; 6];
+        self.skill_prev_ts = [0; 6];
         self.last_class_name.clear();
         self.quest_tree.clear();
         self.accepted_quests.clear();
@@ -1051,6 +1057,7 @@ impl WorldState {
                             }
                         }
                     }
+                    self.clear_skill_tracking(5);
                     if self.enabled_mods.contains("InfiniteRange") {
                         self.apply_infinite_range();
                     }
@@ -1063,6 +1070,9 @@ impl WorldState {
             }
             Some("ct") | Some("cb") => {
                 self.apply_combat_batch(data, now_ms);
+            }
+            Some("sars") => {
+                self.apply_sars_entry(data, now_ms);
             }
             Some("aura+") | Some("aura++") | Some("aura-") | Some("aura--") | Some("aura=") => {
                 self.apply_aura_event(data, now_ms);
@@ -1768,10 +1778,6 @@ impl WorldState {
                 let prev_ts = if same_skill {
                     val_i64(prev.get("ts"))
                 } else {
-                    if self.last_skill_slot == Some(slot) {
-                        self.last_skill_slot = None;
-                        self.last_skill_prev_ts = None;
-                    }
                     0
                 };
                 let mut next = skill.clone();
@@ -1786,6 +1792,9 @@ impl WorldState {
                     }
                 }
                 self.active_skills[slot] = next;
+                if !same_skill {
+                    self.clear_skill_tracking(slot);
+                }
             }
         }
         if let Some(passive) = acts.get("passive").and_then(Value::as_array) {
@@ -1838,6 +1847,60 @@ impl WorldState {
             for entry in auras {
                 self.apply_aura_event(entry, now_ms);
             }
+        }
+        if let Some(sarsa) = data.get("sarsa").and_then(Value::as_array) {
+            for entry in sarsa {
+                self.apply_sars_entry(entry, now_ms);
+            }
+        }
+    }
+
+    /// Processes a standalone `cmd: "sars"` packet or an element of `ct.sarsa`.
+    /// Applies any embedded aura events in `"a"` and, when a non-auto skill cast by this player
+    /// is rejected (`iRes == 0`), restores that slot's previous `ts` so long cooldowns aren't
+    /// stuck locked locally.
+    fn apply_sars_entry(&mut self, entry: &Value, now_ms: i64) {
+        if let Some(a_list) = entry.get("a").and_then(Value::as_array) {
+            for ev in a_list {
+                if ev.get("cmd").is_some() {
+                    self.apply_aura_event(ev, now_ms);
+                }
+            }
+        }
+        if self.uid <= 0 {
+            return;
+        }
+        let caster_uid = val_str(entry.get("cInf"))
+            .strip_prefix("p:")
+            .and_then(|s| s.parse::<i64>().ok());
+        if caster_uid != Some(self.uid) {
+            return;
+        }
+        let Some(act_id) = opt_i64(entry.get("actID")) else {
+            return;
+        };
+        let Some(i_res) = opt_i64(entry.get("iRes")) else {
+            return;
+        };
+        let Some(slot) = self
+            .skill_act_ids
+            .iter()
+            .take(self.active_skills.len())
+            .position(|&id| id == Some(act_id))
+        else {
+            return;
+        };
+        self.skill_act_ids[slot] = None;
+        if self.last_skill_slot == Some(slot) {
+            self.last_skill_slot = None;
+            self.last_skill_prev_ts = None;
+        }
+        if i_res == 0
+            && !Self::is_auto_skill(&self.active_skills[slot])
+            && let Some(obj) = self.active_skills[slot].as_object_mut()
+        {
+            obj.insert("ts".into(), json!(self.skill_prev_ts[slot]));
+            obj.remove("OldCD");
         }
     }
 
@@ -2536,22 +2599,32 @@ impl WorldState {
         if slot <= 4 && !matches!(tgt, "s" | "f") {
             self.auto_attacking = true;
         }
+        self.action_id = if self.action_id >= 250 {
+            1
+        } else {
+            self.action_id + 1
+        };
         let is_auto = Self::is_auto_skill(&self.active_skills[slot]);
         let prev_ts = val_i64(self.active_skills[slot].get("ts"));
         if let Some(obj) = self.active_skills[slot].as_object_mut() {
             obj.insert("ts".into(), json!(now_ms));
+            obj.insert("actID".into(), json!(self.action_id));
             obj.remove("OldCD");
+        }
+        if slot < 6 {
+            for tracked in &mut self.skill_act_ids {
+                if *tracked == Some(self.action_id) {
+                    *tracked = None;
+                }
+            }
+            self.skill_act_ids[slot] = Some(self.action_id);
+            self.skill_prev_ts[slot] = prev_ts;
         }
         if !is_auto {
             self.gcd_ts = now_ms;
             self.last_skill_slot = Some(slot);
             self.last_skill_prev_ts = Some(prev_ts);
         }
-        self.action_id = if self.action_id >= 250 {
-            1
-        } else {
-            self.action_id + 1
-        };
         let act_s = self.action_id.to_string();
         if skill_ref == "i1" {
             let s_arg1 = val_str(self.active_skills[slot].get("sArg1")).to_owned();
@@ -2564,6 +2637,19 @@ impl WorldState {
             }
         }
         Some(wire::xt("gar", &[act_s.as_str(), spec.as_str(), "wvz"], 1))
+    }
+
+    /// Clears pending `actID` / previous-`ts` / `last_skill_slot` tracking for `slot` when
+    /// that slot's skill object is replaced (`sAct`, `seia`, or `world.equipUseableItem`).
+    pub fn clear_skill_tracking(&mut self, slot: usize) {
+        if slot < 6 {
+            self.skill_act_ids[slot] = None;
+            self.skill_prev_ts[slot] = 0;
+        }
+        if self.last_skill_slot == Some(slot) {
+            self.last_skill_slot = None;
+            self.last_skill_prev_ts = None;
+        }
     }
 
     /// Handles a server `"Please slow down"` rate-limit warning at `now_ms`.
@@ -2583,6 +2669,9 @@ impl WorldState {
             && let Some(obj) = skill.as_object_mut()
         {
             obj.insert("ts".into(), json!(prev_ts));
+            if slot < 6 {
+                self.skill_act_ids[slot] = None;
+            }
         }
         for skill in &mut self.active_skills {
             if Self::is_auto_skill(skill)

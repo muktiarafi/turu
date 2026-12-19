@@ -673,6 +673,7 @@ impl ProtocolHost {
                                 obj.entry("cd".to_owned()).or_insert_with(|| json!(2000));
                             }
                             w.active_skills[5] = skill;
+                            w.clear_skill_tracking(5);
                             if w.enabled_mods.contains("InfiniteRange") {
                                 w.apply_infinite_range();
                             }

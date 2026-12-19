@@ -3321,3 +3321,251 @@ fn lite_preference_doptions_path_and_key_operations() {
         "null"
     );
 }
+
+#[test]
+fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
+    let clock = Arc::new(ManualClock::new(100_000));
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::with_clock(sink.clone(), clock.clone());
+
+    host.apply_packet(&wire::parse("%xt%loginResponse%-1%true%18416%Questwalker%"));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 7,
+                    "areaName": "mobius-1",
+                    "strMapName": "mobius",
+                    "strMapFileName": "mobius.swf",
+                    "monmap": [{"MonMapID": 5, "MonID": 99, "strFrame": "Enter"}],
+                    "mondef": [{"MonID": 99, "strMonName": "Slugfit", "intLevel": 10, "intHP": 5000, "intHPMax": 5000}],
+                    "uoBranch": [{"entID": 18416, "strUsername": "Questwalker", "intHP": 1000, "intHPMax": 1000, "intMP": 100, "intMPMax": 100, "intState": 1, "strFrame": "Enter", "strPad": "Spawn"}]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "sAct",
+                    "actions": {
+                        "active": [
+                            {"ref": "aa", "nam": "Auto Attack", "cd": 2000, "mp": 0, "tgt": "h", "isOK": true, "auto": true},
+                            {"ref": "a1", "nam": "Big Nuke", "cd": 12000, "mp": 10, "tgt": "h", "isOK": true},
+                            {"ref": "a2", "nam": "Second Skill", "cd": 10000, "mp": 10, "tgt": "h", "isOK": true}
+                        ],
+                        "passive": []
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.call("attackMonsterID", vec![5.into()]).unwrap();
+
+    // Cast slot 1 (actID = 1): ts becomes 100_000, actID recorded on skill, cannot recast after 2s.
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.1.actID".into()])
+            .unwrap(),
+        "1"
+    );
+    clock.advance(2_000);
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+
+    // Rejected `sars` for another player (`p:99999`) or wrong `actID` must NOT refund our slot 1.
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:99999", "a": [], "actID": 1, "iRes": 0}}})
+            .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 99, "iRes": 0}}})
+            .to_string(),
+    ));
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+
+    // Standalone `sars` with `iRes: 0` for `p:18416` and `actID: 1` restores previous `ts` (0).
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 1, "iRes": 0}}})
+            .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.1.ts".into()])
+            .unwrap(),
+        "0"
+    );
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "true");
+
+    // Cast slot 2 (`actID: 2`) and reject it inside `ct.sarsa` with `iRes: 0`.
+    assert_eq!(host.call("useSkill", vec![2.into()]).unwrap(), "true");
+    clock.advance(2_000);
+    assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "false");
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "ct",
+                    "sarsa": [{"cInf": "p:18416", "a": [], "actID": 2, "iRes": 0}]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "true");
+
+    // Auto-attack (`slot 0`, `actID: 3`) is NOT refunded on `sars` `iRes: 0`.
+    assert_eq!(host.call("useSkill", vec![0.into()]).unwrap(), "true");
+    let aa_ts_before = host
+        .call("getGameObject", vec!["world.actions.active.0.ts".into()])
+        .unwrap();
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 3, "iRes": 0}}})
+            .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.ts".into()])
+            .unwrap(),
+        aa_ts_before
+    );
+
+    // Accepted cast (`iRes: 1`) clears both `skill_act_ids` and `last_skill_slot` so neither a
+    // later `iRes: 0` with the same `actID` nor an unrelated `refund_last_skill` can refund it.
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 4, "iRes": 1}}})
+            .to_string(),
+    ));
+    clock.advance(2_000);
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 4, "iRes": 0}}})
+            .to_string(),
+    ));
+    host.world().write().refund_last_skill(clock.now_ms());
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+
+    // Non-zero `prev_ts` is restored accurately, malformed `sars` entries (missing/null `iRes`,
+    // missing/null `actID`, monster `cInf`) are ignored, and embedded aura events in `sars.a` apply.
+    clock.advance(12_000);
+    let expected_prev_ts = host
+        .call("getGameObject", vec!["world.actions.active.1.ts".into()])
+        .unwrap();
+    assert_ne!(expected_prev_ts, "0");
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true"); // actID = 5
+    for malformed in [
+        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 5}),
+        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 5, "iRes": null}),
+        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": null, "iRes": 0}),
+        json!({"cmd": "sars", "cInf": "m:5", "a": [], "actID": 5, "iRes": 0}),
+    ] {
+        host.apply_packet(&wire::parse(
+            &json!({"t": "xt", "b": {"r": -1, "o": malformed}}).to_string(),
+        ));
+    }
+    clock.advance(2_000);
+    assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "sars",
+                    "cInf": "p:18416",
+                    "a": [{"cmd": "aura+", "tInf": "p:18416", "auras": [{"nam": "Focus", "dur": 10}]}],
+                    "actID": 5,
+                    "iRes": 0
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.1.ts".into()])
+            .unwrap(),
+        expected_prev_ts
+    );
+    assert_eq!(
+        host.call("HasAnyActiveAura", vec!["self".into(), "Focus".into()])
+            .unwrap(),
+        "true"
+    );
+
+    // `action_id` wraparound (`250 -> 1`): unacknowledged slot 1 at `actID: 1` must not steal a
+    // rejection for slot 2 after wrapping back to `actID: 1`.
+    clock.advance(15_000);
+    host.world().write().action_id = 250;
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true"); // wraps to actID = 1
+    let slot1_ts = host
+        .call("getGameObject", vec!["world.actions.active.1.ts".into()])
+        .unwrap();
+    clock.advance(2_000);
+    host.world().write().action_id = 250;
+    assert_eq!(host.call("useSkill", vec![2.into()]).unwrap(), "true"); // wraps to actID = 1
+    clock.advance(2_000);
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 1, "iRes": 0}}})
+            .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.1.ts".into()])
+            .unwrap(),
+        slot1_ts,
+        "slot 1 must not be refunded when wrapped actID=1 belongs to slot 2"
+    );
+    assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "true");
+
+    // `world.equipUseableItem` clears slot 5 tracking so a late `sars` for consumable A does not
+    // overwrite consumable B's `ts`.
+    let mut pot_a = BTreeMap::new();
+    pot_a.insert("ItemID".into(), FlashArg::Number(1749.0));
+    pot_a.insert("sName".into(), FlashArg::String("Fate Tonic".into()));
+    pot_a.insert("sLink".into(), FlashArg::String("pot_fate".into()));
+    host.call(
+        "callGameFunction",
+        vec!["world.equipUseableItem".into(), FlashArg::Object(pot_a)],
+    )
+    .unwrap();
+    clock.advance(2_000);
+    assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
+    let pot_a_act = host
+        .call("getGameObject", vec!["world.actions.active.5.actID".into()])
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    // Simulate a previous non-zero `ts` by re-casting after cooldown, then swapping to pot B.
+    clock.advance(3_000);
+    assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
+    let pot_a_act2 = host
+        .call("getGameObject", vec!["world.actions.active.5.actID".into()])
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    assert_ne!(pot_a_act, pot_a_act2);
+    let mut pot_b = BTreeMap::new();
+    pot_b.insert("ItemID".into(), FlashArg::Number(1750.0));
+    pot_b.insert("sName".into(), FlashArg::String("Sage Tonic".into()));
+    pot_b.insert("sLink".into(), FlashArg::String("pot_sage".into()));
+    host.call(
+        "callGameFunction",
+        vec!["world.equipUseableItem".into(), FlashArg::Object(pot_b)],
+    )
+    .unwrap();
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": pot_a_act2, "iRes": 0}}})
+            .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.5.ts".into()])
+            .unwrap(),
+        "0"
+    );
+}
