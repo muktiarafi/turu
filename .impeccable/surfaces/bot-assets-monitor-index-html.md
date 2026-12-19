@@ -5,19 +5,19 @@ primary_target: "bot/assets/monitor/index.html"
 related_targets: []
 ---
 
-# Turu Monitor (web dashboard served by the app)
+# Turu Monitor & Control (the web page Turu serves)
 
-Scope: `bot/assets/monitor/index.html`, the single self-contained page Turu serves at `/`. Mode: Operate.
-Audience: AQW players running several bots unattended (often overnight), checking in from a phone or another PC.
-Job: glance at every bot's state, spot the one that needs attention, act on it (start/stop/relog/join), read its log, events and history.
-Constraints: one file, no external fetches (the page runs on a LAN or Tailscale with no internet guarantee), works at 360px wide, the key stays in localStorage, data via `/api/events` SSE and `/api/bots/...`. Keep every function of the previous page (views, filter, bulk actions, detail tabs, streamer mode, key dialog, confirmations).
+Scope: `bot/assets/monitor/` (`index.html`, `style.css` and the modules beside them), served at `/` by `bot/src/monitor/server.rs`. Mode: Operate. Approved design: `docs/MONITOR_CONTROL_DESIGN.md`; sketches in `.impeccable/mocks/monitor-control/`. It replaces Nila (the indigo batik page).
+Audience: AQW players running several bots unattended, often overnight, checking in from a phone or a second screen.
+Job: see at a glance whether everything still farms, fix what doesn't, and change what one bot or many are doing.
+Constraints: no internet, no CDN, strict policy (`'self'` only, so no inline styles or scripts), works at 360px, the key stays in localStorage, live updates patch in place. M0 has Bots and Machines for the fleet and Overview, Control, Scripts and Log for a bot; a section that isn't built yet isn't shown.
 
 ## Direction contract
 
-FORM: Nila (indigo-dyed batik cloth, nila and soga), seed:4152c03d54227230.
-THESIS: Monitoring a sleeping bot is reading a cloth: one indigo field, each bot a line of wax dots tracing its last hour. Refuses the default dark card grid with a purple accent and a stat-tile header.
-OWN-WORLD: Deep nila indigo grounds in three layers, unbleached mori cream as ink, soga brown as the only accent (primary actions, selection). State dyes: mengkudu red (trouble), kunyit yellow (degraded), jade (playing). System sans, tabular figures, hairline indigo rules, small radii.
-STORY: Top bar names the night (playing / running / needs you). A "Needs you" band lists trouble first with its one fixing action. The roster rows follow, grouped by machine. A row opens a docked side panel.
-FIRST VIEWPORT: Bar, the needs-you band (or a quiet "all asleep and farming" line), the roster with traces.
-SIGNATURE: the cecek trace: 30 dots for the last 60 minutes per bot, cream while the script ran, dye-coloured marks at events, the "now" dot breathing while it runs.
-RAISES: fixed columns that never reflow on updates (split-flap); attention ranked first (star atlas); compact whole-row density (circle catalog).
+FORM: The Official Guide (boxed-game strategy guide with a coloured thumb index), seed:8085916ba8220ecc.
+THESIS: A strategy guide gives each chapter a colour and cuts its tab into the page edge, so a thumb finds it. Each work area of a bot has a colour, and opening one floods the bot's header with it.
+OWN-WORLD: White pages on a pale blue-grey desk, cobalt for the fleet, flat chapter colours (ink, magenta, teal, violet, slate, grey) with white lettering, Archivo wide and heavy for names and headings, 1px rules, 4px corners, no shadows in flow. Green, amber and red only say how a bot is, always with a word. Dark is composed: the bands keep their colours on near-black navy.
+STORY: "Needs you" first, worst on top, each with the one button that fixes it. Then the roster by machine with each bot's last hour as a line. A row opens the bot beside it; its section stays when another bot is picked.
+FIRST VIEWPORT: The cobalt bar with the fleet's places, Needs you, the filter, the first machine's rows; on the right the open bot's flooded header and the index down the edge. On a phone the fleet is a list, and a bot is its own page with the index along the bottom.
+SIGNATURE: The index: coloured tabs on the workspace's right edge (bottom on a phone), the open one longer and joined to the header band.
+FINISH: Verified at 1440, 1000, 390 and 360 wide, light and dark, against the approved sketches.

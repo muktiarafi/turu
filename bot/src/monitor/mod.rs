@@ -2,9 +2,11 @@
 //! in place of VibeSkua's Skua Nexus webhook.
 //!
 //! * Every bot has a [`Sampler`]: a thread that reads a [`Snapshot`] every
-//!   [`SAMPLE_EVERY`] while someone watches the page, and nothing otherwise. The slow fields
-//!   (items, quests) are read every [`SLOW_EVERY`], or at the next sample after an event that
-//!   changes them.
+//!   [`SAMPLE_EVERY`] while someone watches the page. While the page is served and nobody
+//!   watches, it reads the quick fields every [`IDLE_EVERY`], so the last hour and "no gains" are
+//!   there when someone looks in the morning; without a monitor, nothing. The slow fields (items,
+//!   quests) are read every [`SLOW_EVERY`] while watched, or at the next sample after an event
+//!   that changes them.
 //! * The [`Hub`] keeps every bot's latest snapshot, events and history: this window's tabs and
 //!   the clients Army > Accounts launched.
 //! * [`resources`] reads this process's and this machine's CPU and memory; the hub keeps them.
@@ -32,10 +34,14 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_PORT: u16 = 9021;
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(2);
 pub const SLOW_EVERY: Duration = Duration::from_secs(30);
+/// How often a bot nobody watches is read while the page is served: the hub keeps a point a
+/// minute ([`hub::HISTORY_KEPT`]).
+pub const IDLE_EVERY: Duration = Duration::from_secs(30);
 /// A request keeps the samplers going this long; an open event stream keeps them going.
 const WATCH_WINDOW_MS: u64 = 10_000;
 const TICK: Duration = Duration::from_millis(250);
 
+static SERVERS: AtomicUsize = AtomicUsize::new(0);
 static STREAMS: AtomicUsize = AtomicUsize::new(0);
 static LAST_REQUEST: AtomicU64 = AtomicU64::new(0);
 
@@ -49,6 +55,31 @@ pub fn watched() -> bool {
 /// tab from its snapshot).
 pub fn touch() {
     LAST_REQUEST.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Counts a running [`server::Server`] while it lives.
+pub(crate) struct Serving;
+
+impl Serving {
+    pub(crate) fn new() -> Self {
+        SERVERS.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        SERVERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// How often to read the bots now, or `None` while nothing needs them.
+fn sample_every() -> Option<Duration> {
+    if watched() {
+        Some(SAMPLE_EVERY)
+    } else {
+        (SERVERS.load(Ordering::Relaxed) > 0).then_some(IDLE_EVERY)
+    }
 }
 
 /// Counts an open event stream while it lives.
@@ -215,11 +246,14 @@ fn run(weak: Weak<Bot>) {
     loop {
         std::thread::sleep(TICK);
         let Some(bot) = weak.upgrade() else { break };
-        if !watched() || last_sample.is_some_and(|t| t.elapsed() < SAMPLE_EVERY) {
+        let Some(every) = sample_every() else {
+            continue;
+        };
+        if last_sample.is_some_and(|t| t.elapsed() < every) {
             continue;
         }
         last_sample = Some(Instant::now());
-        sample(&bot, true);
+        sample(&bot, watched());
     }
 }
 

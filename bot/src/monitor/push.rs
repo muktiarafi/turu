@@ -7,7 +7,9 @@
 //! goes with the next report, sent as soon as it's ready. Reporting counts as watching, so this
 //! machine's samplers keep reading the game.
 
-use super::hub::{CommandResult, Hub, RemoteCommand, Report, ReportReply, allowed_route};
+use super::hub::{
+    Capabilities, CommandResult, Hub, RemoteCommand, Report, ReportReply, allowed_route,
+};
 use super::touch;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
@@ -121,6 +123,7 @@ fn run(
             version: to.version.clone(),
             host: super::resources::host_id(),
             resources: hub.resources(),
+            capabilities: Some(Capabilities::new(to.accept_commands)),
             bots,
             results: std::mem::take(&mut results),
         };

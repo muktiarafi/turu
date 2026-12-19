@@ -1,205 +1,147 @@
 ---
-name: Turu Monitor
-description: The web dashboard Turu serves itself, for checking on bots left running overnight.
+name: Turu Monitor & Control
+description: The web page Turu serves itself, for checking on bots left running and steering them.
 colors:
-  nila-ground: "#0e1226"
-  nila-field: "#141936"
-  nila-raise: "#1c2248"
-  nila-sunk: "#0a0d1e"
-  indigo-rule: "#2a3266"
-  indigo-rule-soft: "#1f2651"
-  mori-ink: "#eee6d3"
-  mori-ink-2: "#b5b4cc"
-  mori-ink-3: "#8d91b5"
-  soga: "#d8995e"
-  soga-hover: "#e4aa72"
-  soga-ink: "#1d1307"
-  soga-soft: "rgb(216 153 94 / .14)"
-  jade: "#7fd3a7"
-  kunyit: "#ebc55c"
-  mengkudu: "#ef6f63"
-  mana-blue: "#93a6ff"
-  wax: "#eee6d3"
-  wax-dim: "#343d78"
+  desk: "#eef0f6"
+  paper: "#ffffff"
+  ink: "#141b34"
+  ink-2: "#555d7a"
+  line: "#e1e4ee"
+  line-2: "#c3c8da"
+  line-3: "#7f87a3"
+  fleet: "#2350d8"
+  control: "#b3238a"
+  scripts: "#5b3cc4"
+  log: "#666e86"
+  ok: "#1b7a4b"
+  warn: "#8a5000"
+  bad: "#c6281c"
 typography:
-  title:
-    fontFamily: "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Noto Sans\", sans-serif"
+  name:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "32px"
+    fontWeight: 800
+    lineHeight: 1.1
+  heading:
+    fontFamily: "Archivo, system-ui, sans-serif"
     fontSize: "18px"
-    fontWeight: 650
-    lineHeight: 1.45
-    letterSpacing: "-0.01em"
-  headline:
-    fontFamily: "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Noto Sans\", sans-serif"
-    fontSize: "16px"
-    fontWeight: 650
-    lineHeight: 1.45
+    fontWeight: 750
+    lineHeight: 1.2
   body:
-    fontFamily: "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Noto Sans\", sans-serif"
-    fontSize: "14px"
-    fontWeight: 400
-    lineHeight: 1.45
-    fontFeature: "\"tnum\""
-  label:
-    fontFamily: "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Noto Sans\", sans-serif"
+    fontFamily: "Archivo, system-ui, sans-serif"
     fontSize: "13px"
-    fontWeight: 550
-    lineHeight: 1.45
+    fontWeight: 400
+    lineHeight: 1.4
     fontFeature: "\"tnum\""
   caption:
-    fontFamily: "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Noto Sans\", sans-serif"
+    fontFamily: "Archivo, system-ui, sans-serif"
     fontSize: "12px"
     fontWeight: 400
-    lineHeight: 1.45
-    fontFeature: "\"tnum\""
-  mono:
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-    fontSize: "12px"
-    fontWeight: 400
-    lineHeight: 1.55
+    lineHeight: 1.4
 rounded:
-  xs: "4px"
-  sm: "6px"
-  md: "8px"
-  lg: "10px"
-  pill: "99px"
+  sm: "4px"
+  lg: "6px"
 spacing:
-  xxs: "4px"
-  xs: "6px"
   sm: "8px"
   md: "12px"
-  row: "14px"
-  lg: "16px"
-  xl: "20px"
+  lg: "20px"
+  xl: "24px"
 components:
   button:
-    backgroundColor: "transparent"
-    textColor: "{colors.mori-ink}"
+    backgroundColor: "{colors.paper}"
+    textColor: "{colors.ink}"
     rounded: "{rounded.sm}"
     padding: "0 12px"
     height: "32px"
-  button-hover:
-    backgroundColor: "{colors.nila-raise}"
   button-primary:
-    backgroundColor: "{colors.soga}"
-    textColor: "{colors.soga-ink}"
+    backgroundColor: "{colors.fleet}"
+    textColor: "{colors.paper}"
     rounded: "{rounded.sm}"
     padding: "0 12px"
     height: "32px"
-  button-primary-hover:
-    backgroundColor: "{colors.soga-hover}"
-  button-danger:
-    backgroundColor: "transparent"
-    textColor: "{colors.mengkudu}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "32px"
-  button-pressed:
-    backgroundColor: "{colors.soga-soft}"
-    textColor: "{colors.soga}"
-  button-icon:
-    rounded: "{rounded.sm}"
-    size: "32px"
-  input:
-    backgroundColor: "{colors.nila-sunk}"
-    textColor: "{colors.mori-ink}"
-    rounded: "{rounded.sm}"
-    padding: "0 10px"
-    height: "34px"
-  segmented:
-    backgroundColor: "{colors.nila-sunk}"
-    rounded: "9px"
-    padding: "3px"
-  segmented-option:
-    backgroundColor: "transparent"
-    textColor: "{colors.mori-ink-2}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "28px"
-  segmented-option-selected:
-    backgroundColor: "{colors.nila-raise}"
-    textColor: "{colors.mori-ink}"
-  sheet:
-    backgroundColor: "{colors.nila-field}"
-    rounded: "{rounded.md}"
-  roster-row:
-    backgroundColor: "{colors.nila-field}"
-    textColor: "{colors.mori-ink}"
-    padding: "9px 14px"
-    height: "56px"
-  roster-row-current:
-    backgroundColor: "{colors.nila-raise}"
-  roster-row-picked:
-    backgroundColor: "{colors.soga-soft}"
-  top-bar:
-    backgroundColor: "{colors.nila-field}"
-    textColor: "{colors.mori-ink-2}"
-    padding: "0 20px"
-    height: "56px"
-  side-panel:
-    backgroundColor: "{colors.nila-field}"
-    width: "440px"
-  dialog:
-    backgroundColor: "{colors.nila-field}"
-    textColor: "{colors.mori-ink}"
-    rounded: "{rounded.lg}"
-    padding: "20px"
-    width: "420px"
-  selection-bar:
-    backgroundColor: "{colors.nila-raise}"
-    rounded: "{rounded.lg}"
-    padding: "8px 8px 8px 14px"
-  toast:
-    backgroundColor: "{colors.nila-raise}"
-    rounded: "{rounded.lg}"
-    padding: "9px 14px"
-  update-chip:
-    backgroundColor: "{colors.soga-soft}"
-    textColor: "{colors.soga}"
-    rounded: "{rounded.pill}"
-    padding: "3px 9px"
-  log:
-    backgroundColor: "{colors.nila-sunk}"
-    textColor: "{colors.mori-ink}"
-    typography: "{typography.mono}"
-    rounded: "{rounded.sm}"
-    padding: "10px 12px"
 ---
 
-# Design System: Turu Monitor
+# Design System: Turu Monitor & Control
 
-<!-- impeccable:design-map -->
-Name: Turu Monitor
-Colors: primary: soga #d8995e; tertiary: jade #7fd3a7; neutral: nila-ground #0e1226; primary: soga-hover #e4aa72; primary: soga-ink #1d1307; primary: soga-soft rgb(216 153 94 / .14) (+13 more in the sidecar)
-Fonts: system-ui (title, headline, body, label, caption); ui-monospace (mono)
-Spacing: xxs 4px, xs 6px, sm 8px, md 12px, row 14px, lg 16px, xl 20px
-Radius: xs 4px, sm 6px, md 8px, lg 10px, pill 99px
-North Star: "Reading the Cloth"
-Rules:
-- The One Mordant Rule. Soga is the only accent, and it marks action or selection.
-- The Dye Means State Rule. Jade, kunyit and mengkudu always mean playing, degraded and trouble.
-- The Mixed, Not Invented Rule. Tints come from `color-mix()` over existing roles (danger border = mengkudu 40% into rule; hover border = ink 22% into rule; band fill = mengkudu 7% into field).
-- The Weight Before Size Rule. The scale runs only from 11 to 18px.
-- The Steady Figures Rule. Numbers that update live (gold/h, kills, HP, run time) stay tabular and right-aligned in fixed-width columns.
-- The Flat Cloth Rule. Surfaces in the flow of the page have no shadow.
-Elevation:
-- Float: 0 10px 30px rgb(3 5 15 / .5)
-- Segment lift: 0 1px 2px rgb(0 0 0 / .25)
-- Focus halo: 0 0 0 3px
-Don't:
-- Don't apply Nila to the egui desktop/Android UI.
-- Don't introduce a purple or violet interface accent.
-- Don't build a stat-tile header or a grid of bot cards.
-- Don't put shadows on in-flow surfaces (see The Flat Cloth Rule).
-- Don't use dye colours to decorate, or soga to signal state.
-- Don't add type above 18px or introduce a webfont for the dashboard.
-Do:
-- Do keep Soga to action and selection: one filled primary per row or dialog, and everything else outlined or ghost.
-- Do pair every dye with a word: "Running" in jade with a jade dot, "Script error" in mengkudu with a mengkudu dot.
-- Do derive tints with `color-mix()` from the existing roles, and add each new token to both the dark and the light theme.
-- Do keep roster columns on fixed grid tracks so live values change in place.
-- Do use inline 16px stroke SVG icons (1.75 stroke, round caps) from the page's own symbol sprite.
-- (+2 more)
-Map: bot/assets/monitor/index.html
-Map: egui_ui/src/gui/turu/theme.rs
-Map: .impeccable/design.json
-Full: .impeccable/design-full.md (read a section when you need its detail)
+North star: **The Official Guide.** A well-used game guide with a coloured index down its edge: flat
+colour, plain words, and you always know which chapter you're in. The brief, with later milestones'
+screens: `docs/MONITOR_CONTROL_DESIGN.md`. This file records the page as built
+(`bot/assets/monitor/`); `style.css` holds the tokens. It covers that page only, not the egui UI
+(`egui_ui/src/gui/turu/theme.rs`) or Android's shell (docs/UI.md).
+
+## Colors
+
+Two jobs that never mix: a **section's colour** says where you are, a **state's colour** says how a
+bot is.
+
+| Section | Band, both themes | Text, light / dark |
+|---|---|---|
+| The fleet (top bar, its buttons, links) | `#2350d8` | `#2350d8` / `#8ea8ff` |
+| Overview | `#141b34` (dark `#2a3252`) | `#141b34` / `#eceffa` |
+| Control | `#b3238a` | `#b3238a` / `#f08fd0` |
+| Scripts | `#5b3cc4` | `#5b3cc4` / `#b7a3ff` |
+| Log | `#666e86` | `#555d7a` / `#c3c8da` |
+| Vault, Chat (later) | `#0b7f8c`, `#3d4a73` | `#0b7f8c` / `#5cc7d2`, `#3d4a73` / `#b3bfe6` |
+
+| State | Light | Dark | Means |
+|---|---|---|---|
+| ok | `#1b7a4b` | `#5ccb91` | running, idle in game |
+| warn | `#8a5000` | `#f2b54a` | paused, relogging, no gains |
+| bad | `#c6281c` | `#ff8177` | script error, dead, not responding |
+
+Dark is composed, not inverted: the page is `#0f1322`, panels `#181d31`, and the bands keep their
+colours. Both themes follow the system.
+
+* **The band floods, the body doesn't.** The open section's colour fills the bot's header and joins
+  its tab; below it only headings, switches and the section's one filled button carry it.
+* **Every state colour comes with a word**, and a dot.
+* **Fleet buttons stay cobalt**, whatever section is open beside them.
+
+## Typography
+
+Archivo, one variable font Turu embeds (Latin subset, SIL Open Font License); other scripts fall
+back to the system's. Headings are wide (112%) and 750; the open bot's name is 118% and 800, 32px
+(24px on a phone). Rows are 13px (14px on a phone), captions 12px, and nothing is smaller. Figures
+are tabular. The phone's index labels use the 88% width, so six fit across 360px.
+
+## Elevation
+
+Flat: surfaces separate by tone and 1px lines. Only menus, dialogs, toasts and the selection bar
+cast a shadow, because only they float.
+
+## Components
+
+* **Button:** 32px (44px on a phone or a coarse pointer), 4px corners, 1px line. One filled button
+  per row or question. Stop, Log out and Forget are red and outlined; on a band, red on white. A
+  command on its way spins in its own button; after 3 s it says whom it waits for.
+* **Needs you:** one line per problem, worst first, with the one button that fixes it. Nothing
+  wrong is one quiet line.
+* **Roster row:** fixed columns (pick, state, character, script, map, HP and MP, last hour,
+  gold/h); figures change in place and rows never reorder by themselves. Map and the meters leave
+  when a bot is open beside it, or under 904px of list.
+* **Last hour:** kills per two minutes against the bot's own best, broken where nothing is known,
+  with a dot for trouble. Large in Overview, with drops too and a switch to six hours.
+* **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a
+  phone; the open one is larger.
+* **Run line:** the script, its time and gains, Pause and Stop; in the header, or above the index
+  on a phone.
+
+## Layout
+
+1180px and wider: the fleet and an open bot side by side (672 to 768), each scrolling on its own.
+760 to 1179px: one at a time, with Back. Under 760px: the fleet's places along the bottom, a bot as
+its own page with its index there instead.
+
+## Do
+
+* Escape every name, script, map, label and message (`esc`): other machines send them.
+* Draw widths and charts with SVG attributes: the page's policy refuses inline styles.
+* Keep targets 44px on a phone, and everything reachable by keyboard.
+* Mark names, gold and room numbers `priv`, so streamer mode blurs them.
+
+## Don't
+
+* Don't use a section's colour for a state, or a state's for decoration.
+* Don't build tiles of big numbers or a grid of bot cards.
+* Don't add a font, a script or an image from another server.
+* Don't show a section with nothing in it; leave it out until it works.

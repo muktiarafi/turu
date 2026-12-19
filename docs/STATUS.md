@@ -709,20 +709,30 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   scripts call `bot.sellJunk()`. The list is `JunkItems.json` in the data folder, in VibeSkua's
   format (`bot/src/junk.rs`; a VibeSkua file, or `auqw/Scripts`' community list, can be copied
   over). Tested against a fake game (`bot/tests/junk.rs`); not yet sold in game.
-- **Web monitor** (`docs/WEB_MONITOR_PROPOSAL.md`, replacing the Skua
-  Nexus webhook): Options > Application > Monitor serves a page (`bot/assets/monitor/index.html`)
-  on `127.0.0.1:9021`, or on every interface with Allow Other Devices, showing this window's tabs
-  and the clients Army > Accounts launched, live: a "Needs you" list first (script errors, frozen
-  tabs, logged-out bots, each with its fix), then one row per bot grouped by machine (state, script
-  and run time, map, HP / MP, gold per hour, and a trace of the last hour: a dot per two minutes,
-  marked at drops, deaths and relogins), its Scripts / Accounts / Resources tables, a filter, bulk
-  actions on selected bots and streamer mode. A bot's side panel has its overview (map, level and
-  class, gold, AC, bag slots, HP / MP / target, quests, equipment, the Combat > Stats counters,
-  gold and XP per hour), its events, its script and debug log (streamed as it's written:
+- **Web monitor, Turu Monitor & Control** (`docs/WEB_MONITOR_PROPOSAL.md`, replacing the Skua
+  Nexus webhook; being extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, of which M0 is built, with
+  the look and layouts of `docs/MONITOR_CONTROL_DESIGN.md`): Options > Application > Monitor &
+  Control serves a page (`bot/assets/monitor/`: HTML, CSS and ES modules served as they are, no
+  build step, nothing inline and nothing from elsewhere) on `127.0.0.1:9021`, or on every interface
+  with Allow Other Devices, showing this window's tabs and the clients Army > Accounts launched,
+  live: a "Needs you" list first (script errors, frozen tabs, logged-out bots, a script that gained
+  nothing for 20 minutes, each with its fix), then one row per bot grouped by machine (state,
+  script and run time, map, HP / MP, the last hour, gold per hour), Accounts and Totals tables, a
+  filter, commands for several bots with each one's outcome and a Retry, and streamer mode. A bot
+  opens beside the list, or as its own page under 1180 px, with an address of its own
+  (`#/bot/<id>/<section>`): Overview (HP / MP / target, the last hour or six, this run, events,
+  where it is, gear, quests), Control (join a map, House, Auto Attack, relogin), Scripts (its
+  Script Options) and Log (events, script and debug log, streamed as it's written:
   `/api/bots/<id>/log/stream`, server-sent events read every half second through the hub, so
-  tabs, Army clients and other machines alike), and an hour-by-hour history (gold, XP, kills,
-  drops; a point a minute, 6 h). `/api/events` sends the state only when it changed, with a
-  comment every 15 s; the page keeps the server's clock going between frames. **CPU and memory**
+  tabs, Army clients and other machines alike). Phones get their own layout and can install it
+  (`/manifest.webmanifest`; over plain `http://` on a LAN browsers only offer a shortcut).
+  `/api/events` sends the state only when it changed, with a comment every 15 s; the page keeps the
+  server's clock going between frames. The hub works out each bot's last hour (`hour`, kills per
+  two minutes) and since when nothing was gained (`stalledSince`), so every device shows the same;
+  local tabs are read every 30 s while the page is served but nobody watches, which costs a few
+  Flash calls a minute. `capabilities` (the server's, and each machine's) says which commands and
+  sections a Turu has. A demo with made-up bots: `cargo run -p turu_bot --example monitor_demo`.
+  **CPU and memory**
   (`docs/MONITOR_RESOURCES_PROPOSAL.md`, phase 1 of 3): `monitor/resources.rs` reads this process
   (share of a core, resident memory and its peak, the footprint and its peak on macOS, a Linux
   container's cgroup limit) and this machine (cores, CPU, total and available memory, and the
@@ -730,13 +740,10 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   with the kernel and whether it's in a container, "Android 14, kernel 5.15") with the
   OS's own calls (`/proc` and the cgroup files; `proc_pid_rusage`, `host_statistics`; Win32), no
   `sysinfo`. The hub reads every 2 s while the page is open and once a minute always, keeping an
-  hour (`/api/machines/this/history`); `/api/state` has `machines`. The page shows a machine strip at
-  the top of each machine's roster sheet (its own sheet above the toolbar when there are no
-  machine headings): fixed-width CPU, memory and container readouts with a thin meter each,
-  Turu's CPU and memory with its hour as wax dots, and details on click. Checked by hand on macOS (Apple Silicon): RSS against `ps`, the
-  footprint against `footprint`, available memory against `vm_stat`, the version against `sw_vers`;
-  the page at 375 px and in both
-  themes. Linux, Windows and Android only type-checked (`cargo clippy --target`), with the
+  hour (`/api/machines/this/history`); `/api/state` has `machines`. The page shows each
+  machine's CPU and free memory in its group's heading, and a Machines page with meters, the hour
+  of Turu's memory and every Turu process. Checked by hand on macOS (Apple Silicon): RSS against `ps`, the
+  footprint against `footprint`, available memory against `vm_stat`, the version against `sw_vers`. Linux, Windows and Android only type-checked (`cargo clippy --target`), with the
   `/proc`, cgroup and `os-release` parsers unit-tested; the page's other states (machine
   headings, a container, Android without machine CPU, the first reading) against a stub server.
   Not run yet on Linux, Windows or Android, nor in the Docker image with `--memory=1g`. **Phase 2:**
@@ -744,18 +751,17 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   its side panel; a report carries `host` and `resources` (the machine reading, the reporter's
   process and its last hour, which the monitor takes on at the first report), and each pushed
   Army client its `process`. The hub groups every live process by host id, so one server running
-  several Turu processes (or containers) has one line ("Turu ×3"), its details listing each
-  process by its characters; `/api/machines/<host>/history` has the line's points and each
+  several Turu processes (or containers) is shown once, with each process by its characters; `/api/machines/<host>/history` has the line's points and each
   process's own. Checked by hand with one `--monitor` and two `--report-to` processes on this Mac
   (one line, footprints against `footprint`, history taken on after the monitor restarted) and
   a real Army client (`army_clients_reach_the_hub`, ignored by default, run with `TURU_EXE`);
   older Turu on either side only through unit tests (an old report's JSON; the monitor's types
   ignore unknown fields). Not checked: two Compose containers on one host. **Phase 3:** machine
-  entries head "Needs you", one per problem with its numbers and a Details button that opens the
-  machine's line: almost out of memory (under 10% or 300 MB free, this reading and the minute's
+  entries join "Needs you", one per problem with its numbers and a Details button that opens
+  Machines: almost out of memory (under 10% or 300 MB free, this reading and the minute's
   point before; not on phones), a container over 90% of its limit, CPU over 90% for 5 minutes
   (`cpu_busy_since`, kept by the probe), a Turu process growing over 100 MB an hour (after its
-  first 10 minutes, seen for 20). The thresholds are constants at the top of the page's script.
+  first 10 minutes, seen for 20). The thresholds are constants in the page's `machines.js`.
   Checked by hand against a stub server with made-up states and history (every rule firing, and
   a phone low on memory staying quiet); not yet on a real server running out.
   **Control** (Allow Control, on by default): Start / Pause / Resume / Stop the loaded script, Log
@@ -1122,7 +1128,7 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   Several on one data folder need no setup (2026-11-27): their startup script downloads take
   turns (`script-update`'s lock), new keys are written whole and linked into place so all agree
   (`control_api::saved_token`), Report To without a push key uses the folder's, and with Enable
-  Web Monitor on the first serves it and the others report to it (`jobs/monitor-address.json`,
+  Monitor & Control on the first serves it and the others report to it (`jobs/monitor-address.json`,
   same host only), one taking over the moment it ends (`start_headless_monitor_election`: the
   others wait on `jobs/monitor.lock`; a `--monitor` started second waits too, and serves the
   others once it has it).

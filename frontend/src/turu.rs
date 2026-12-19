@@ -62,7 +62,7 @@ static SHELL: AtomicBool = AtomicBool::new(false);
 static API: Mutex<Option<String>> = Mutex::new(None);
 /// The startup flags, until `configure_startup`.
 static STARTUP: Mutex<Option<Startup>> = Mutex::new(None);
-/// The web monitor (Options > Application > Web Monitor); [`apply_monitor`] starts and stops it.
+/// The web monitor (Options > Application > Monitor & Control); [`apply_monitor`] starts and stops it.
 static MONITOR: Mutex<Monitor> = Mutex::new(Monitor {
     server: None,
     running: None,
@@ -1990,7 +1990,7 @@ pub fn start_monitor_election() {
 }
 
 /// Turu: several windowless Turus on one data folder (one per account on a server) with Options >
-/// Application's Enable Web Monitor on: one serves the web monitor, the one holding the monitor's
+/// Application's Enable Monitor & Control on: one serves the web monitor, the one holding the monitor's
 /// lock, and the others report to it ([`monitor_settings`]), so nobody has to turn it off in all
 /// but one or copy a push key. When that one ends, one waiting for the lock takes it at once and
 /// serves. A process given `--monitor` serves whatever happens, and waits for the lock like the
@@ -2066,7 +2066,7 @@ fn follow_elected_monitor() {
     }
 }
 
-/// Windowless, elected by Enable Web Monitor rather than `--monitor`: steps down unless it holds
+/// Windowless, elected by Enable Monitor & Control rather than `--monitor`: steps down unless it holds
 /// the monitor's lock ([`start_headless_monitor_election`]).
 fn steps_down_from_monitor(settings: &turu_bot::settings::AppSettings) -> bool {
     headless()

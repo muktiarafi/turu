@@ -3,7 +3,7 @@
 //! Relogin Watchdog, which are bot options, just those two fields of `options.json`; and what the
 //! frontend keeps (Frame Interpolation, Graphics, Safe Drawing, ..., `Host`). The egui window
 //! (`gui/turu/application_options.rs`) lays out [`entries`]; a native shell reads [`view`] and
-//! sends [`set`] and [`act`]. The Web Monitor's links, phone QR code and keys are only in the full
+//! sends [`set`] and [`act`]. Monitor & Control's links, phone QR code and keys are only in the full
 //! window ([`KindView::Elsewhere`]).
 
 use super::form::{KindView, OptionValue, OptionView, SectionView};
@@ -49,7 +49,7 @@ impl Section {
             Self::General => "General & Performance",
             Self::Updates => "Auto Updates & Sync",
             Self::Webhooks => "Webhooks & Alerts",
-            Self::Monitor => "Web Monitor",
+            Self::Monitor => "Monitor & Control",
             Self::Report => "Report to Another Monitor",
         }
     }
@@ -463,7 +463,7 @@ fn vibeskua_entries() -> Vec<Entry> {
         ),
         entry!(
             Monitor,
-            "Enable Web Monitor",
+            "Enable Monitor & Control",
             "Show every tab's bot, live, on a web page: in a browser here, or on your phone",
             Field::Bool(|s| &mut s.monitor_enabled)
         ),

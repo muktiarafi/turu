@@ -307,7 +307,7 @@ the game. Colours, corner radii and fonts come from Mugetsu's menu style
 |---|---|
 | `turu.swf` | the host SWF, written from the embedded copy at start |
 | `api-token` | the control API's token (`--api` without `TURU_API_TOKEN`), owner-readable only |
-| `monitor-key` | the web monitor's key (Options > Application > Monitor), owner-readable only |
+| `monitor-key` | the web monitor's key (Options > Application > Monitor & Control), owner-readable only |
 | `monitor-push-key` | the key other machines report to the web monitor with, owner-readable only |
 | `monitor.json` | the web monitor's bots as last seen (snapshot, events, history), shown offline for a day after a restart |
 | `options.json` | bot options (Options > Game, Save; Relogin Try Delay and Relogin Watchdog are saved from Options > Application) |

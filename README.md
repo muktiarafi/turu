@@ -35,7 +35,7 @@
 - **Diagnostics:** Built-in **Console**, **Grabber**, **Packet Logger**, **Interceptor**, **Spammer**, and **Notification Center**.
 
 ### Remote Monitoring, Control API & AI Agents
-- **Turu Monitor (`--monitor`):** A built-in web dashboard served by Turu itself to watch live bot state, logs, history, and CPU/RAM across local tabs, containers, or remote machines (`--report-to`).
+- **Turu Monitor & Control (`--monitor`):** A built-in web page served by Turu itself, for a desktop browser or a phone, to watch and control bots: live state, logs, Script Options, history, and CPU/RAM across local tabs, containers, or remote machines (`--report-to`).
 - **HTTP Control API (`--api`):** Token-authenticated REST and Server-Sent Events API to inspect and steer bots programmatically.
 - **MCP Server (`turu-mcp`):** Ships with an MCP server over stdio so AI agents (Claude Code, Gemini CLI, Claude Desktop, and other MCP clients) can inspect your character, inventory, quests, scripts, and the AQW Wiki, and play or run farming jobs safely under a scoped agent token with rate limits and user-confirmed gated actions ([docs/MCP.md](docs/MCP.md)).
 
@@ -133,7 +133,7 @@ Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.
 | [Status](docs/STATUS.md) | Implemented features, VibeSkua differences, and known gaps |
 | [UI](docs/UI.md) | Desktop and Android UI layout, theme, and windows |
 | [Scripting](docs/SCRIPTING.md) | Writing TypeScript scripts, handlers, tasks, and events |
-| [Headless](docs/HEADLESS.md) | Windowless mode, Headless Lite, systemd, Docker, Web Monitor, and HTTP API |
+| [Headless](docs/HEADLESS.md) | Windowless mode, Headless Lite, systemd, Docker, Monitor & Control, and HTTP API |
 | [MCP](docs/MCP.md) | Connecting AI agents via `turu-mcp`, tools, and safety boundaries |
 | [Android](docs/ANDROID.md) | Android build, slots, background execution, and testing |
 | [Turu Mas](docs/TURU_MAS.md) | Adobe® AIR® Android app build, architecture, and differences |

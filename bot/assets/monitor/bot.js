@@ -1,0 +1,208 @@
+// One bot: its header, the index of its sections, and what each section holds.
+
+import { app, botPath, get, headers, readEvents } from "./api.js";
+import { MEASURES, hourChart, sixHourChart } from "./charts.js";
+import { answerOf, button } from "./commands.js";
+import { mapHtml, needs } from "./fleet.js";
+import { processLine } from "./machines.js";
+import {
+  AUTO, AUTO_STOP, EVENT_KIND, HOUSE, LOGIN, LOGOUT, RELOGIN, START, applies, bots, can, goldPerHour, inGame, isMuted,
+  machineOf, nameOf, paused, perHour, placeOf, readOnly, runCommands, scriptRuns, stalledFor, status,
+} from "./model.js";
+import { optionsHtml, sync } from "./options.js";
+import { bar, brief, clock, copy, esc, exact, fmt, icon, patch, short, span } from "./ui.js";
+
+/** The index, in order: section, label, icon, and the feature its machine needs. */
+const SECTIONS = [["overview", "Overview"], ["control", "Control", "script"], ["scripts", "Scripts", "scriptOptions"], ["log", "Log"]];
+export const isSection = name => SECTIONS.some(s => s[0] === name);
+
+/** What's open in the sections, kept from bot to bot. */
+export const look = { hours: "1", measure: "kills", log: "events" };
+
+const dot = (kind, text) => `<span class="state ${kind}"><i class="dot"></i><span>${esc(text)}</span></span>`;
+
+// The frame ------------------------------------------------------------------------------------
+
+export function headHtml(b) {
+  if (!b) return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to the bots">${icon("back")}</button><div class="who"><h2 id="botName">This bot is gone</h2></div><button type="button" class="btn sq close" data-do="close-bot" aria-label="Close">${icon("x")}</button>`;
+  const s = b.snapshot, [label, kind] = status(b);
+  const is = [`${placeOf(b)} on ${esc(machineOf(b))}`, s?.class && `${esc(s.class)}${s.level ? ` ${s.level}` : ""}`].filter(Boolean).join(" · ");
+  return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to the bots">${icon("back")}</button>
+    <div class="who"><h2 id="botName"><span class="priv">${esc(nameOf(b))}</span></h2><p>${dot(kind, label)}<span>${is}</span></p></div>
+    <button type="button" class="btn sq switch-bot" popovertarget="switcher" aria-label="Another bot">${icon("down")}</button>
+    <button type="button" class="btn sq close" data-do="close-bot" aria-label="Close">${icon("x")}</button>`;
+}
+/** The run line: what it runs and the buttons for it, in the header, or over the index on a phone. */
+export function runHtml(b) {
+  if (!b) return "";
+  const s = b.snapshot, gain = s?.session, gold = goldPerHour(b);
+  const facts = !b.online ? [`Last seen ${b.lastSeen ? `${span(app.state.now - b.lastSeen)} ago` : "earlier"}`]
+    : scriptRuns(b) ? [clock(s.stats.runSeconds), paused(b) && "paused", gold != null && `<span class="priv">${fmt(gold)}</span> gold/h`, gain && `<span class="priv">+${brief(gain.gold)}</span> gold`]
+    : [s?.auto, s?.script.name && s.script.status.replace(/^\[|\]$/g, "").toLowerCase()].map(text => text && esc(text));
+  const acts = readOnly(b) ? "" : runCommands(b).map(c => button(b, c)).join("");
+  return `<div class="what"><b title="${esc(s?.script.name ?? "")}">${esc(s?.script.name ?? "No script")}</b><small>${facts.filter(Boolean).join(" · ") || "&nbsp;"}</small></div><div class="acts">${acts}</div>`;
+}
+export const sectionsOf = b => SECTIONS.filter(([, , feature]) => !b || !feature || can(b, feature));
+export const indexHtml = (b, section) => sectionsOf(b).map(([id, label]) =>
+  `<button type="button" role="tab" id="tab-${id}" class="${id}" data-key="${id}" data-tab="${id}" aria-selected="${id === section}" aria-controls="botBody" tabindex="${id === section ? 0 : -1}">${icon(id)}<span>${label}</span></button>`).join("");
+/** The other bots, those that need someone first. */
+export function switcherHtml(id) {
+  const first = new Set(needs().map(n => n.b.id));
+  return [...bots()].sort((a, b) => first.has(b.id) - first.has(a.id))
+    .map(b => `<button type="button" class="item" data-open="${esc(b.id)}"${b.id === id ? ' aria-current="true"' : ""}><b class="priv">${esc(nameOf(b))}</b>${dot(status(b)[1], status(b)[0])}</button>`).join("");
+}
+
+export function bodyHtml(b, section) {
+  if (!b) return `<div class="empty"><p>It was forgotten, its tab closed, or its Turu started again.</p></div>`;
+  const answer = answerOf(b.id);
+  const said = answer ? `<p class="answer${answer.bad ? " bad" : ""}" role="status">${esc(answer.text)}</p>` : "";
+  const html = { overview, control, scripts, log }[section](b);
+  // Another bot or section starts at the top, with nothing left of the last one.
+  return `<div class="section ${section}" data-key="${esc(`${b.id} ${section}`)}">${said}${html}</div>`;
+}
+
+// What a section reads besides the stream ----------------------------------------------------
+
+/** The open bot's events and six hours (GET /api/bots/<id>), and when they were read. */
+let detail = null, reading = false;
+let changed = () => {};
+export const wire = f => { changed = f; };
+function keepDetail(b) {
+  const newest = b.recent?.[0]?.seq ?? -1;
+  // Events come when the stream shows a new one, the hours a minute at a time.
+  if (reading || (detail?.id === b.id && detail.newest === newest && performance.now() - detail.at < 60000)) return;
+  reading = true;
+  get(botPath(b.id)).then(
+    read => { detail = { id: b.id, newest, at: performance.now(), events: read.events, history: read.history }; },
+    () => { detail = { id: b.id, newest, at: performance.now(), events: detail?.id === b.id ? detail.events : [], history: detail?.id === b.id ? detail.history : [] }; },
+  ).finally(() => { reading = false; changed(); });
+}
+const detailOf = b => detail?.id === b.id ? detail : null;
+
+/** After a section is drawn: reads what it needs, and follows the log while it's open. */
+export function follow(b, section) {
+  if (b && (section === "overview" ? look.hours === "6" : section === "log" && look.log === "events")) keepDetail(b);
+  if (b?.online && section === "scripts") sync(b);
+  followLog(section === "log" && look.log !== "events" && b?.online ? b : null);
+}
+
+// Overview -------------------------------------------------------------------------------------
+
+const seg = (name, items, now) => `<div class="seg" role="group">${items.map(([id, label]) => `<button type="button" data-${name}="${id}" aria-pressed="${id === now}">${label}</button>`).join("")}</div>`;
+const meter = (label, cur, max, kind) => `<div class="meter"><p><span>${esc(label)}</span><span><b>${fmt(cur)}</b> / ${fmt(max)}</span></p>${bar(cur / max, kind)}</div>`;
+const eventRow = e => `<li data-key="${e.seq} ${e.at}"><time>${exact(e.at)}</time><i class="dot ${EVENT_KIND[e.kind] ?? "off"}"></i><span>${esc(e.kind === "drop" ? `Dropped ${e.text}` : e.text)}</span></li>`;
+const facts = rows => `<dl>${rows.filter(Boolean).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+
+function quietNote(b) {
+  if (isMuted(b)) return scriptRuns(b) ? `<p class="aside">You aren't told when this bot gains nothing. <button type="button" class="link" data-mute="off">Tell me again</button></p>` : "";
+  const quiet = stalledFor(b);
+  return quiet != null && scriptRuns(b) ? `<p class="aside warn"><span>No kills, gold, XP, drops or quests since ${short(b.stalledSince)}. Some scripts wait on purpose.</span> <button type="button" class="link" data-mute="on">Don't tell me for this bot</button></p>` : "";
+}
+function overview(b) {
+  const s = b.snapshot, live = inGame(b);
+  const six = look.hours === "6", read = detailOf(b);
+  const chart = !six ? hourChart(b) : read ? `${seg("measure", MEASURES, look.measure)}${sixHourChart(read.history, look.measure)}` : `<div class="waiting" role="status" aria-label="Reading the last six hours"><i></i></div>`;
+  const run = s?.session, stats = s?.stats;
+  const xp = run && perHour(run.xp, run.seconds);
+  const sums = [
+    run && b.online && `<span><b class="priv">+${fmt(run.gold)}</b> gold</span><span><b>+${fmt(run.xp)}</b> XP${xp != null ? ` (${fmt(xp)} an hour)` : ""}</span>`,
+    stats && [["kills", "kill"], ["drops", "drop"], ["questsCompleted", "quest"], ["deaths", "death"], ["relogins", "relogin"]].map(([k, one]) => `<span><b>${fmt(stats[k])}</b> ${stats[k] === 1 ? one : `${one}s`}</span>`).join(""),
+  ].filter(Boolean).join("");
+  const items = (title, list) => list?.length ? `<section><h3>${title}</h3><ul class="plain">${list.map(i => `<li>${esc(i)}</li>`).join("")}</ul></section>` : "";
+  return `${quietNote(b)}
+    ${live ? `<div class="meters">${meter("HP", s.hp.cur, s.hp.max, "ok")}${meter("MP", s.mp.cur, s.mp.max, "act")}${s.target ? meter(s.target.name, s.target.hp, s.target.maxHp, "bad") : ""}</div>` : ""}
+    <section><div class="title"><h3>${six ? "Last six hours" : "Last hour"}</h3>${seg("hours", [["1", "1 hour"], ["6", "6 hours"]], look.hours)}</div>${chart}</section>
+    ${sums ? `<section><h3>${b.online ? "This run" : "Its last run"}</h3><p class="sums">${sums}</p></section>` : ""}
+    <div class="two"><section><h3>Latest events</h3>${b.recent?.length ? `<ol class="events">${b.recent.slice(0, 6).map(eventRow).join("")}</ol>` : `<p class="quiet">Drops, deaths, relogins and script errors show up here.</p>`}</section>
+    <section><h3>${b.online ? "Where it is" : "Where it was"}</h3>${s ? facts([
+      s.map && ["Map", mapHtml(s.map)], s.cell && ["Cell", `${esc(s.cell)}, ${esc(s.pad)}`], s.server && ["Server", esc(s.server)],
+      s.level && ["Level", fmt(s.level)], s.gold && ["Gold", `<span class="priv">${fmt(s.gold)}</span>`], s.coins && ["AdventureCoins", fmt(s.coins)],
+      s.inventory.slots && ["Bag", `${fmt(s.inventory.used)} / ${fmt(s.inventory.slots)}`], b.process && ["Process", processLine(b.process)],
+    ]) : `<p class="quiet">Not in the game yet.</p>`}</section>
+    ${items("Equipped", s?.equipment)}${items("Active quests", s?.quests)}</div>`;
+}
+
+// Control --------------------------------------------------------------------------------------
+
+function control(b) {
+  const why = readOnly(b), s = b.snapshot;
+  if (why) return `<p class="aside">${esc(why)}</p>`;
+  if (!b.online) return `<p class="quiet">It's offline. It can be controlled again once it runs.</p>`;
+  if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Log in to move it, fight or start its script.</p>${button(b, LOGIN)}</section>`;
+  if (!inGame(b)) return `<p class="quiet">The game isn't loaded yet.</p>`;
+  const move = can(b, "move") ? `<section><h3>Move</h3>
+    <form id="join" class="fields"><label>Map<input type="text" name="map" data-keep placeholder="${esc(s.map.replace(/-\d+$/, "") || "battleon")}" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><label class="small">Cell<input type="text" name="cell" data-keep placeholder="Enter" autocomplete="off" spellcheck="false"></label><label class="small">Pad<input type="text" name="pad" data-keep placeholder="Spawn" autocomplete="off" spellcheck="false"></label>${button(b, { label: "Join", route: "/map/join", icon: "pin", look: "" }, { submit: true })}</form>
+    <p class="quiet">It's in <b>${mapHtml(s.map)}</b>, ${esc(s.cell)}. Add a room number to a map to pick the room: battleon-1234.</p>${button(b, HOUSE)}</section>` : "";
+  const fight = can(b, "auto") ? `<section><h3>Fight</h3>${s.target ? meter(s.target.name, s.target.hp, s.target.maxHp, "bad") : `<p class="quiet">No target.</p>`}
+    ${s.auto ? button(b, { ...AUTO_STOP, label: `Stop ${s.auto}` }) : applies[AUTO.route](b) ? button(b, AUTO) : `<p class="quiet">${scriptRuns(b) ? "The script does the fighting. Stop it to use Auto Attack." : ""}</p>`}</section>` : "";
+  return `${move}${fight}<section><h3>Account</h3><div class="acts">${button(b, RELOGIN)}${button(b, LOGOUT)}</div></section>`;
+}
+
+// Scripts --------------------------------------------------------------------------------------
+
+function scripts(b) {
+  const s = b.snapshot, name = s?.script.name;
+  const status = !name ? "Load a script in Turu and it shows up here."
+    : scriptRuns(b) ? `${paused(b) ? "Paused" : "Running"} for ${clock(s.stats.runSeconds)}.`
+    : b.online ? (s.script.status === "[Error]" ? "It stopped with an error: the Log says why." : "Not running.") : "Loaded when it was last seen.";
+  const start = !readOnly(b) && applies[START.route](b) ? button(b, START, { filled: false }) : "";
+  return `<section><h3>${name ? esc(name) : "No script"}</h3><p class="quiet">${status}</p>${start}</section>
+    <section><h3>Script Options</h3>${b.online ? optionsHtml(b) : `<p class="quiet">They're read from the bot while it runs.</p>`}</section>`;
+}
+
+// Log ------------------------------------------------------------------------------------------
+
+const LOGS = [["events", "Events"], ["script", "Script log"], ["debug", "Debug log"]];
+function log(b) {
+  const read = detailOf(b);
+  let body;
+  if (look.log === "events") {
+    const list = read?.events ? [...read.events].reverse() : b.recent ?? [];
+    body = list.length ? `<ol class="events long">${list.map(eventRow).join("")}</ol>` : `<p class="quiet">Drops, deaths, relogins, and scripts starting and stopping show up here.</p>`;
+  } else if (!b.online) {
+    body = `<p class="quiet">The log is there only while the bot runs.</p>`;
+  } else {
+    body = `<div class="log" id="log" data-live data-key="${look.log}" tabindex="0" role="log" aria-label="${look.log === "script" ? "Script log" : "Debug log"}"></div>`;
+  }
+  return `<div class="title">${seg("log", LOGS, look.log)}${look.log !== "events" && b.online ? `<button type="button" class="btn" data-do="copy-log" aria-label="Copy the log">${icon("copy")}<span>Copy</span></button>` : ""}</div>${body}`;
+}
+export const copyLog = () => copy($log()?.textContent ?? "");
+const $log = () => document.getElementById("log");
+
+/** Lines a log keeps on the page. */
+const LOG_LINES = 2000;
+/** The stream being read: which bot's which log, where it is, and how to stop it. */
+let reads = null;
+function followLog(b) {
+  const key = b && `${b.id} ${look.log}`;
+  if (reads && reads.key !== key) { reads.stop.abort(); reads = null; }
+  if (!b || reads) return;
+  const box = $log();
+  if (!box) return;
+  // A box that was left and opened again goes on from its last line.
+  const mine = reads = { key, stop: new AbortController() };
+  readLog(b.id, look.log, box, mine).catch(() => {}).finally(() => {
+    // It ended: the bot relogged, Army restarted it, or the connection dropped. Again in 2 s.
+    setTimeout(() => { if (reads === mine) { reads = null; changed(); } }, 2000);
+  });
+}
+async function readLog(id, kind, box, mine) {
+  const since = box.next ?? 0;
+  const r = await fetch(botPath(id, `/log/stream?type=${kind}&since=${since}`), { headers: headers(), cache: "no-store", signal: mine.stop.signal });
+  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+  if (!box.childElementCount) patch(box, `<p class="quiet">Nothing logged yet.</p>`);
+  await readEvents(r, "lines", data => {
+    const { lines, next } = JSON.parse(data);
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+    if (since === 0 && !box.next) box.replaceChildren();
+    box.next = next;
+    box.append(...lines.slice(-LOG_LINES).map(l => {
+      const line = document.createElement("p"), time = document.createElement("time");
+      time.textContent = exact(l.time);
+      line.append(time, ` ${l.text}\n`);
+      return line;
+    }));
+    while (box.childElementCount > LOG_LINES) box.firstElementChild.remove();
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  });
+}

@@ -2,7 +2,7 @@
 //! Turu's own settings in five sections. Changes are saved at once: `settings.json`
 //! (`AppSettings`), and for Relogin Try Delay and Relogin Watchdog, which are bot options,
 //! just those two fields of `options.json`. Frame Interpolation is Mugetsu's, saved by the
-//! frontend (`Host::set_frame_interpolation`), as is Safe Drawing where it's offered. Web Monitor replaces VibeSkua's Skua Nexus webhook.
+//! frontend (`Host::set_frame_interpolation`), as is Safe Drawing where it's offered. Monitor & Control replaces VibeSkua's Skua Nexus webhook.
 
 use super::native_field;
 use super::theme::{DANGER, MUTED, SUCCESS, TEXT};
@@ -478,7 +478,7 @@ impl ApplicationOptionsWindow {
             _ => None,
         };
         let size = vec2(72.0, 24.0);
-        let why = "Enable Web Monitor first";
+        let why = "Enable Monitor & Control first";
         // Right to left: Copy Key, Copy Link, Open.
         if widgets::button(ui, "Copy Key", Kind::Normal, true, size, "").clicked() {
             self.monitor_message = Some(match crate::turu::monitor_key() {
@@ -533,7 +533,7 @@ impl ApplicationOptionsWindow {
             (crate::turu::MonitorStatus::Serving(_), _) if settings.monitor_allow_other_devices => {
                 Err("this computer has no network address".into())
             }
-            _ => Err("turn on Enable Web Monitor and Allow Other Devices first".into()),
+            _ => Err("turn on Enable Monitor & Control and Allow Other Devices first".into()),
         };
         let link = match link {
             Ok(link) => link,
@@ -756,7 +756,7 @@ fn client_update_status(ui: &mut Ui) {
 
 fn monitor_status(ui: &mut Ui) {
     let (text, color) = match crate::turu::monitor_status() {
-        crate::turu::MonitorStatus::Off => ("The web monitor is off.".to_owned(), MUTED),
+        crate::turu::MonitorStatus::Off => ("Monitor & Control is off.".to_owned(), MUTED),
         crate::turu::MonitorStatus::Serving(addr) if addr.ip().is_unspecified() => (
             format!("Serving on port {}, for this computer and your network.", addr.port()),
             SUCCESS,

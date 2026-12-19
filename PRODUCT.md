@@ -7,7 +7,7 @@
 adaptive
 
 Desktop (macOS, Windows, Linux) and Android, drawn with egui on top of the Ruffle player, plus
-Turu Monitor, a web dashboard Turu serves itself. The Android app runs the game in Ruffle and is
+Turu Monitor & Control, a web page Turu serves itself. The Android app runs the game in Ruffle and is
 the default; Turu Mas is a second Android app that runs it in the Adobe AIR runtime instead, the
 alternative for when Ruffle misbehaves on Android (AIR is much more stable at running Flash,
 though not as fast as Ruffle). Design work should follow each OS's own conventions where they
@@ -33,7 +33,7 @@ easy to check on from wherever the user is.
 
 The VibeSkua experience (same windows, same flow, same script library) on every platform,
 including Android and headless servers, with scripts in typed TypeScript loaded directly with no
-compile step, and built-in monitoring and control (Turu Monitor, control API,
+compile step, and built-in monitoring and control (Turu Monitor & Control, control API,
 Army) instead of a separate relay app.
 
 ## Operating Context
@@ -41,7 +41,7 @@ Army) instead of a separate relay app.
 - Mostly unattended: long runs, auto-relogin, Scheduler playlists, multiple tabs/accounts (Army).
 - Check-ins are short: glance at status, logs, drops and stats; stop, restart or relog.
 - Desktop window with floating tool windows over the game; Android phone screen with a soft
-  keyboard; windowless mode on a server watched through the terminal or Turu Monitor.
+  keyboard; windowless mode on a server watched through the terminal or Turu Monitor & Control.
 - Script authors edit `.ts` files in VS Code and load them from the Script Loader.
 
 ## Capabilities and Constraints
@@ -53,7 +53,8 @@ Army) instead of a separate relay app.
   `frontend/`. UI code only reads cached bot state and never calls into Flash directly.
 - The game view stays primary: bot UI must never crowd it out; tool windows float over the game
   and fit small windows and phone screens.
-- Turu Monitor is served by the app itself (`docs/WEB_MONITOR_PROPOSAL.md`).
+- Turu Monitor & Control is served by the app itself (`docs/WEB_MONITOR_PROPOSAL.md`,
+  `docs/MONITOR_CONTROL_PROPOSAL.md`); its look is `DESIGN.md`'s.
 - Not binding for future design work (the user did not commit to them): keeping VibeSkua's exact
   window layout and sizes, and keeping Mugetsu's current palette (dark panel, `#7C6CF0` accent).
   They describe the current implementation, not a requirement.

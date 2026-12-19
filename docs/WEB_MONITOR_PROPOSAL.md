@@ -1,5 +1,8 @@
 # Proposal: Turu Monitor, a built-in web dashboard
 
+> Now **Turu Monitor & Control**: `docs/MONITOR_CONTROL_PROPOSAL.md` extends it, and its page was
+> rebuilt there (M0). The page described below, its name and "Enable Web Monitor" are the first ones.
+
 Status: phases 1 to 4 built (see "As built" below); browser notifications aren't. Replaces the "Skua Nexus Webhook URL" in Options > Application
 with a dashboard Turu serves itself. Reference: `../Skua-Nexus` (`relay.py`, `index.html`,
 `dashboard_gui.py`).

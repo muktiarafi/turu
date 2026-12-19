@@ -118,7 +118,7 @@ fun AppOptionsPage(state: ShellState, options: AppOptionsPanel, fullWindow: () -
     var refused by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         PageBar("Application Options", onBack = { state.back() }) {
-            FullWindowMenu("Web Monitor links, QR code, and keys", fullWindow)
+            FullWindowMenu("Monitor & Control links, QR code, and keys", fullWindow)
         }
         if (view == null) {
             Text("Loading…", color = Turu.Muted, modifier = Modifier.padding(20.dp))

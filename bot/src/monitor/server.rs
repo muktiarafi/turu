@@ -2,8 +2,8 @@
 //!
 //! | Route | What |
 //! |---|---|
-//! | `GET /` | The page (`bot/assets/monitor/index.html`). |
-//! | `GET /api/state` | Every entry (latest snapshot, recent events), this machine's CPU and memory and Turu's (`machines`), Turu's version and uptime, a newer Turu (`update`, or null), and whether control is allowed. |
+//! | `GET /`, `/assets/<name>`, `/manifest.webmanifest` | The page (`bot/assets/monitor/`, built in) and its manifest, for installing it as an app. |
+//! | `GET /api/state` | Every entry (latest snapshot, recent events), this machine's CPU and memory and Turu's (`machines`), Turu's version and uptime, a newer Turu (`update`, or null), whether control is allowed, and what this Turu can do (`capabilities`). |
 //! | `GET /api/events` | Server-Sent Events: the same state as an `event: state` when it changes (looked at every second), and a comment every 15 s. The page keeps its clock running between them. |
 //! | `GET /api/machines/<host>/history` | A machine's last hour, a point a minute, by its `host` in the state's `machines` (`this` for this one): `points` (`[[at, all of Turu's memory there, available memory], ...]`) and each Turu process's own (`turu`: `id`, `points`). |
 //! | `GET /api/bots/<id>` | One entry with all its events and its history. |
@@ -22,8 +22,8 @@
 //! either an `Origin` that is the page's own (no other site can send one) or the key. The push
 //! key only lets a machine report its bots and pick up their commands.
 
-use super::hub::{Hub, Report, ReportReply, allowed_route, machine_name};
-use super::{Watching, touch};
+use super::hub::{Capabilities, Hub, Report, ReportReply, allowed_route, machine_name};
+use super::{Serving, Watching, touch};
 use crate::control_api::{authorized, saved_token};
 use crate::paths::Paths;
 use http_body_util::channel::Channel;
@@ -46,6 +46,59 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 const PAGE: &str = include_str!("../../assets/monitor/index.html");
+const SCRIPT: &str = "text/javascript; charset=utf-8";
+
+/// A file of the page: its path, its content type, and itself.
+macro_rules! asset {
+    ($path:literal, $kind:expr, $file:literal) => {
+        (
+            $path,
+            $kind,
+            include_bytes!(concat!("../../assets/monitor/", $file)).as_slice(),
+        )
+    };
+}
+
+/// What the page loads besides itself. Its modules import each other from here (a test follows
+/// the imports).
+const ASSETS: [(&str, &str, &[u8]); 18] = [
+    asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
+    asset!("/assets/app.js", SCRIPT, "app.js"),
+    asset!("/assets/api.js", SCRIPT, "api.js"),
+    asset!("/assets/bot.js", SCRIPT, "bot.js"),
+    asset!("/assets/charts.js", SCRIPT, "charts.js"),
+    asset!("/assets/commands.js", SCRIPT, "commands.js"),
+    asset!("/assets/fleet.js", SCRIPT, "fleet.js"),
+    asset!("/assets/machines.js", SCRIPT, "machines.js"),
+    asset!("/assets/model.js", SCRIPT, "model.js"),
+    asset!("/assets/options.js", SCRIPT, "options.js"),
+    asset!("/assets/ui.js", SCRIPT, "ui.js"),
+    asset!("/assets/archivo.woff2", "font/woff2", "archivo.woff2"),
+    asset!(
+        "/assets/archivo-OFL.txt",
+        "text/plain; charset=utf-8",
+        "archivo-OFL.txt"
+    ),
+    asset!("/assets/icon.svg", "image/svg+xml", "icon.svg"),
+    asset!("/assets/icon-192.png", "image/png", "icon-192.png"),
+    asset!("/assets/icon-512.png", "image/png", "icon-512.png"),
+    asset!(
+        "/assets/icon-maskable-512.png",
+        "image/png",
+        "icon-maskable-512.png"
+    ),
+    asset!(
+        "/assets/icon-apple-180.png",
+        "image/png",
+        "icon-apple-180.png"
+    ),
+];
+const MANIFEST: &str = include_str!("../../assets/monitor/manifest.webmanifest");
+/// Everything from here and nothing inline: a name or a script's text that got into the markup
+/// can't run or restyle the page.
+const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+    font-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; \
+    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// How often `/api/events` looks for a change.
 const STREAM_EVERY: Duration = Duration::from_secs(1);
 /// How often a stream sends a comment when nothing changes (so proxies keep it open, and a
@@ -88,6 +141,8 @@ struct State {
     /// The server's clock, for the page's "seconds ago".
     now: u64,
     allow_control: bool,
+    /// What this Turu lets the page do with its own bots; a reported bot carries its machine's.
+    capabilities: Capabilities,
     /// A newer Turu (`crate::updates::status_json`), or null.
     update: serde_json::Value,
     bots: Vec<super::hub::View>,
@@ -122,6 +177,7 @@ impl Shared {
             }
             machines.iter_mut().for_each(|m| m.steady());
         }
+        let allow_control = self.allow_control.load(Ordering::Relaxed);
         let state = State {
             version: self.version.clone(),
             uptime_seconds: if clock {
@@ -130,7 +186,8 @@ impl Shared {
                 0
             },
             now: if clock { super::snapshot::now_ms() } else { 0 },
-            allow_control: self.allow_control.load(Ordering::Relaxed),
+            allow_control,
+            capabilities: Capabilities::new(allow_control),
             update: crate::updates::status_json(),
             bots,
             machines,
@@ -144,6 +201,8 @@ pub struct Server {
     addr: SocketAddr,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// Keeps the bots' history going while nobody watches.
+    _serving: Serving,
 }
 
 impl Server {
@@ -185,6 +244,7 @@ impl Server {
             addr,
             shared,
             thread: Some(thread),
+            _serving: Serving::new(),
         })
     }
 
@@ -293,6 +353,40 @@ fn error(status: StatusCode, message: &str) -> Response<Body> {
     reply(status, "application/json", full(body))
 }
 
+/// The page and its files, which anyone may read: they hold nothing of the bots.
+fn page(path: &str) -> Option<Response<Body>> {
+    match path {
+        "/" | "/index.html" => {
+            let mut response = reply(StatusCode::OK, "text/html; charset=utf-8", full(PAGE));
+            let headers = response.headers_mut();
+            headers.insert(
+                "content-security-policy",
+                HeaderValue::from_static(PAGE_POLICY),
+            );
+            headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+            Some(response)
+        }
+        "/manifest.webmanifest" => Some(reply(
+            StatusCode::OK,
+            "application/manifest+json",
+            full(MANIFEST),
+        )),
+        _ => {
+            let (_, kind, file) = ASSETS.iter().find(|(name, ..)| *name == path)?;
+            let mut response = reply(StatusCode::OK, kind, full(*file));
+            if path == "/assets/archivo.woff2" {
+                // The one large file, and one that doesn't change. The rest are asked for each
+                // time, so a page never mixes two versions of Turu.
+                response.headers_mut().insert(
+                    CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=604800"),
+                );
+            }
+            Some(response)
+        }
+    }
+}
+
 async fn handle(
     shared: Arc<Shared>,
     peer: SocketAddr,
@@ -306,17 +400,7 @@ async fn handle(
     if !post && request.method() != Method::GET {
         return error(StatusCode::METHOD_NOT_ALLOWED, "GET or POST only");
     }
-    if !post && matches!(path.as_str(), "/" | "/index.html") {
-        let mut response = reply(StatusCode::OK, "text/html; charset=utf-8", full(PAGE));
-        let headers = response.headers_mut();
-        headers.insert(
-            "content-security-policy",
-            HeaderValue::from_static(
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
-                 img-src data:; connect-src 'self'; frame-ancestors 'none'",
-            ),
-        );
-        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    if !post && let Some(response) = page(&path) {
         return response;
     }
     if !path.starts_with("/api/") {
@@ -352,8 +436,8 @@ async fn handle(
     match (post, path.as_str()) {
         (false, "/api/state") => reply(StatusCode::OK, "application/json", full(shared.state())),
         (false, "/api/events") => events(shared),
-        (false, path) if path.starts_with("/api/machines/") && path.ends_with("/history") => {
-            let host = percent_decode(&path["/api/machines/".len()..path.len() - "/history".len()]);
+        (false, path) if let Some(host) = history_host(path) => {
+            let host = percent_decode(host);
             let host = if host == "this" {
                 super::resources::host_id()
             } else {
@@ -602,6 +686,12 @@ fn query_value(query: &str, name: &str) -> Option<String> {
         .find(|(k, _)| *k == name)
         .map(|(_, v)| percent_decode(&v.replace('+', " ")))
         .filter(|v| !v.is_empty())
+}
+
+/// `<host>` in `/api/machines/<host>/history`, still encoded.
+fn history_host(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/machines/")?
+        .strip_suffix("/history")
 }
 
 /// `%xx` escapes, as the page's `encodeURIComponent` makes them.

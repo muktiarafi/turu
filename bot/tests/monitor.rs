@@ -2,7 +2,7 @@
 
 use reqwest::blocking::Client;
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
@@ -78,7 +78,7 @@ fn serves_the_page_to_anyone_and_the_state_with_the_key() {
     let (_bot, _server, base) = start();
     let (status, page) = get(&format!("{base}/"), Some("my-pc.tail1234.ts.net"), None);
     assert_eq!(status, 200);
-    assert!(page.contains("<title>Turu Monitor</title>"));
+    assert!(page.contains("<title>Turu Monitor &amp; Control</title>"));
 
     // A browser on this computer needs no key.
     let (status, body) = get(&format!("{base}/api/state"), None, None);
@@ -87,6 +87,8 @@ fn serves_the_page_to_anyone_and_the_state_with_the_key() {
     assert_eq!(state["version"], "test");
     assert_eq!(state["bots"][0]["id"], "tab:0");
     assert_eq!(state["bots"][0]["label"], "Tab 1");
+    assert_eq!(state["bots"][0]["hour"].as_array().unwrap().len(), 30);
+    assert_eq!(state["capabilities"]["commands"], true);
 
     // A proxy (Tailscale Serve) or a rebound DNS name connects from loopback with another host.
     let other = Some("my-pc.tail1234.ts.net");
@@ -108,6 +110,110 @@ fn serves_the_page_to_anyone_and_the_state_with_the_key() {
         .unwrap();
     assert_eq!(deleted.status().as_u16(), 405);
     assert_eq!(get(&format!("{base}/api/nothing"), None, None).0, 404);
+}
+
+/// Every file the page names is served, with the type `nosniff` asks for, and nothing in the page
+/// needs what its policy refuses.
+#[test]
+fn serves_the_pages_files() {
+    let (_bot, _server, base) = start();
+    let fetch = |path: &str| {
+        let response = crate::common::http()
+            .get(format!("{base}{path}"))
+            .header(reqwest::header::HOST, "my-pc.tail1234.ts.net")
+            .send()
+            .unwrap();
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_owned())
+                .unwrap_or_default()
+        };
+        let (kind, policy) = (header("content-type"), header("content-security-policy"));
+        let status = response.status().as_u16();
+        (status, kind, policy, response.bytes().unwrap().to_vec())
+    };
+    let (_, _, policy, page) = fetch("/");
+    assert!(policy.contains("script-src 'self'") && !policy.contains("unsafe"));
+    let page = String::from_utf8(page).unwrap();
+    assert!(!page.contains("<script>") && !page.contains("<style") && !page.contains(" style="));
+
+    let names = regex::Regex::new(
+        r#"(?:(?:from|import) ["']|(?:src=|href=|"src": ?|url\()["']?)(\.?/[^"')\s]+)"#,
+    )
+    .unwrap();
+    let named = |text: &str| -> Vec<String> {
+        names
+            .captures_iter(text)
+            .map(|c| c[1].to_owned())
+            .filter(|n| n.len() > 1)
+            .map(|n| match n.strip_prefix("./") {
+                Some(file) => format!("/assets/{file}"),
+                None => n,
+            })
+            .collect()
+    };
+    let mut waiting = named(&page);
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(path) = waiting.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let (status, kind, _, bytes) = fetch(&path);
+        assert_eq!(status, 200, "{path}");
+        let wanted = match path.rsplit('.').next().unwrap() {
+            "js" => "text/javascript; charset=utf-8",
+            "css" => "text/css; charset=utf-8",
+            "woff2" => "font/woff2",
+            "png" => "image/png",
+            "svg" => "image/svg+xml",
+            "txt" => "text/plain; charset=utf-8",
+            "webmanifest" => "application/manifest+json",
+            other => panic!("{path}: what type is .{other}?"),
+        };
+        assert_eq!(kind, wanted, "{path}");
+        assert!(!bytes.is_empty(), "{path}");
+        if matches!(path.rsplit('.').next(), Some("js" | "css" | "webmanifest")) {
+            let text = String::from_utf8(bytes).unwrap();
+            // The policy blocks both, without a word but in the console.
+            assert!(!text.contains("style=\""), "{path} writes an inline style");
+            assert!(
+                !text.contains("http://") || path.ends_with(".svg"),
+                "{path}"
+            );
+            waiting.extend(named(&text));
+        }
+    }
+    for path in [
+        "/assets/app.js",
+        "/assets/archivo.woff2",
+        "/manifest.webmanifest",
+    ] {
+        assert!(seen.contains(path), "{path} is named nowhere: {seen:?}");
+    }
+    // Only the listed files.
+    for path in [
+        "/assets/",
+        "/assets/nothing.js",
+        "/assets/..%2findex.html",
+        "/style.css",
+    ] {
+        let response = crate::common::http()
+            .get(format!("{base}{path}"))
+            .send()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 404, "{path}");
+    }
+    // reqwest resolves `..` before it asks; a request written by hand doesn't.
+    let mut raw = std::net::TcpStream::connect(base.strip_prefix("http://").unwrap()).unwrap();
+    raw.write_all(
+        b"GET /assets/../index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    let mut answer = Vec::new();
+    raw.read_to_end(&mut answer).unwrap();
+    assert!(answer.starts_with(b"HTTP/1.1 404"));
 }
 
 #[test]
@@ -375,6 +481,9 @@ fn remote_machines_report_and_take_commands() {
                 .iter()
                 .any(|t| t["id"].is_null())
     });
+    // No host named.
+    let (status, _) = get(&format!("{base}/api/machines/history"), None, None);
+    assert_eq!(status, 404);
     let (status, body) = get(&format!("{base}/api/machines/this/history"), None, None);
     assert_eq!(status, 200, "{body}");
     let history: Value = serde_json::from_str(&body).unwrap();
@@ -422,6 +531,9 @@ fn remote_commands_need_accept_commands() {
     eventually("the remote tab", || {
         get(&format!("{base}/api/bots/{id}"), None, None).0 == 200
     });
+    let (_, body) = get(&format!("{base}/api/bots/{id}"), None, None);
+    let detail: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(detail["capabilities"]["commands"], false, "{body}");
     let (status, body) = post(
         &format!("{base}/api/bots/{id}/script/stop"),
         Some(&base),

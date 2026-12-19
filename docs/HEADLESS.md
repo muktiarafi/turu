@@ -72,7 +72,7 @@ starts; scripts you edited are kept. Offline, clone
 **Options:** there's no Script Options window, so a script runs with its saved options or its
 defaults, and its log says which (`Script Options not shown (no window): ...`); with the defaults
 the web monitor shows an event too, and `--run-script` warns at startup. Set them without a
-desktop in the web monitor (a bot's Details > Script Options) or with the control API:
+desktop in the web monitor (a bot's Scripts section) or with the control API:
 
 ```bash
 curl -H "$T" localhost:9091/script/options        # the loaded script's options and values
@@ -234,8 +234,8 @@ Butler's sync files, army scripts' sync logs and their private room number
 (`bot.army.roomNumber()`, a hash of the folder's path) all live there. They can start at the
 same time: one downloads the scripts while the others wait for it.
 
-**The web monitor:** turn on Enable Web Monitor in the shared `settings.json` (Options >
-Application > Monitor, or `"monitorEnabled": true`). The first instance to start serves it on
+**The web monitor** (Monitor & Control): turn on Enable Monitor & Control in the shared
+`settings.json` (Options > Application > Monitor & Control, or `"monitorEnabled": true`). The first instance to start serves it on
 that port; the others report to it, with the data folder's push key, and one takes over as soon
 as it stops. Or give one instance `--monitor=127.0.0.1:9021` (it serves whatever the setting
 says, and the others with the setting on report to it). Start that one first: started while
@@ -246,9 +246,9 @@ The data folder must be on a local disk or a volume of one host: the election is
 (`jobs/monitor.lock`), which network shares (NFS, SMB) may not keep.
 
 The reporters all show under the machine's name, one row per client (each run reports with
-an id of its own, so sharing the name and settings is fine). The machine gets one CPU and memory
-line for all of them ("Turu ×3"), with each process in its details; so do containers on one host,
-which share the kernel's boot id. "Needs you" says when a machine is almost out of memory, a
+an id of its own, so sharing the name and settings is fine). Machines shows the
+machine once with every process on it; so it does for containers on one host, which share the
+kernel's boot id. "Needs you" says when a script runs but gained nothing for 20 minutes, a machine is almost out of memory, a
 container is near its limit, the CPU has been over 90% for 5 minutes, or a Turu process keeps
 growing (over 100 MB an hour).
 
@@ -269,9 +269,9 @@ Summons off in `butler.json` for the account you play by hand.
 shows more. Text layout's "Fallback font not found" errors are left out (no device fonts are
 loaded without a window, and nobody sees the text); a `RUST_LOG` of your own brings them back.
 
-**Web monitor** (`--monitor=127.0.0.1:9021`): each bot's state, last-hour trace, logs, history and
-commands, and a line for the machine: its CPU and free memory, and Turu's own CPU (a share of one
-core, as `top` shows it) and memory, with the last hour of Turu's memory (click it for details).
+**Web monitor** (`--monitor=127.0.0.1:9021`), Turu Monitor & Control: each bot's state, last hour,
+logs, history, Script Options and commands, and the machines: CPU, free memory, and each Turu
+process's CPU (a share of one core, as `top` shows it) and memory, with the last hour of it.
 Keep it on loopback and use a tunnel, which needs no key:
 
 ```bash
@@ -282,8 +282,8 @@ From anywhere else (Tailscale Serve, a proxy, `--monitor=0.0.0.0:9021`) open
 `http://<address>:9021/#key=<key>` with the key from the data folder's `monitor-key`. Anyone with
 the key can run commands on your bots.
 
-**Report to your desktop instead:** on the desktop, Options > Application > Monitor: Enable
-Web Monitor, Allow Other Devices, Copy Report Settings. On the server, `--report-to
+**Report to your desktop instead:** on the desktop, Options > Application > Monitor & Control:
+Enable Monitor & Control, Allow Other Devices, Copy Report Settings. On the server, `--report-to
 http://<desktop>:9021` with the push key in `TURU_MONITOR_PUSH_KEY`. The server's bots show on
 the desktop's page and take its commands.
 

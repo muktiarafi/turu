@@ -19,7 +19,8 @@
 //!   live now; at most a day old. A live entry for the same character replaces it.
 //!
 //! Each entry keeps its last [`EVENTS_KEPT`] events and a point a minute for
-//! [`HISTORY_KEPT`] minutes.
+//! [`HISTORY_KEPT`] minutes. From them the state carries each bot's last hour ([`View::hour`])
+//! and, for a running script that gains nothing, since when ([`View::stalled_since`]).
 
 use super::resources::{
     self, HostHistory, MachineReading, MachineResources, MachineView, MinuteRing, ProcessHistory,
@@ -50,6 +51,20 @@ const SAVE_EVERY: Duration = Duration::from_secs(60);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
 /// Events each entry carries in the state: the page marks the last hour's on its trace.
 const RECENT: usize = 12;
+/// [`View::hour`]: 30 slots of two minutes.
+pub const HOUR_SLOTS: usize = 30;
+const SLOT_MS: u64 = 2 * 60_000;
+/// Less of a slot seen than this says nothing about it.
+const SLOT_SEEN_MS: u64 = 20_000;
+/// Nothing is known of the time between two readings further apart than this: the machine slept,
+/// or the bot wasn't playing.
+const GAP_MS: u64 = 10 * 60_000;
+/// A running script without a kill, gold, XP, a drop or a finished quest for this long is stalled.
+pub const STALLED_AFTER_MS: u64 = 20 * 60_000;
+
+/// The control API's reads the page may ask for.
+pub const READS: [&str; 2] = ["/log", "/script/options"];
+
 /// The control API routes a command may name: the page's buttons and its Script Options form.
 pub const COMMANDS: [&str; 12] = [
     "/script/start",
@@ -66,8 +81,47 @@ pub const COMMANDS: [&str; 12] = [
     "/auto/stop",
 ];
 
-/// A command or a read the monitor may pass on: a listed POST, or `GET /log` and
-/// `GET /script/options`. `/script/start` only starts what is loaded: no `path`, in the query or
+/// What this Turu lets a monitor do with its bots, by the name the page asks for. A milestone
+/// that adds routes adds its name, so a page shows only what a bot's machine can do.
+pub const FEATURES: [&str; 5] = ["script", "scriptOptions", "move", "auto", "log"];
+/// A reporting machine's feature names past this, or longer than this, are dropped.
+const MAX_FEATURES: usize = 64;
+
+/// What a machine allows, for the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Capabilities {
+    /// It runs commands: Allow Control here, Accept Commands on a machine reporting here.
+    pub commands: bool,
+    /// [`FEATURES`] there.
+    pub features: Vec<String>,
+}
+
+impl Default for Capabilities {
+    /// What every Turu that reports could do before it said so.
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
+impl Capabilities {
+    pub fn new(commands: bool) -> Self {
+        Self {
+            commands,
+            features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        }
+    }
+
+    /// As another machine sent it.
+    fn trimmed(mut self) -> Self {
+        self.features.retain(|f| f.len() <= MAX_FEATURES);
+        self.features.truncate(MAX_FEATURES);
+        self
+    }
+}
+
+/// A command or a read the monitor may pass on: a POST in [`COMMANDS`] or a GET in [`READS`],
+/// spelled exactly so (no `..`, no escapes). `/script/start` only starts what is loaded: no `path`, in the query or
 /// in a body (its JSON form).
 pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     let path = route.split('?').next().unwrap_or_default();
@@ -82,7 +136,7 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
             && (path != "/script/start"
                 || (!names_path() && body.iter().all(u8::is_ascii_whitespace)))
     } else {
-        matches!(path, "/log" | "/script/options")
+        READS.contains(&path)
     }
 }
 
@@ -166,6 +220,101 @@ enum Target {
     None,
 }
 
+/// A script runs and isn't paused, so it should gain something.
+fn script_gains(snapshot: &Snapshot) -> bool {
+    snapshot.script.running && snapshot.script.status != "[Paused]"
+}
+
+/// What a running script has gained, to notice when it stops gaining.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Gains {
+    /// When a counter last moved, in ms since 1970 here: what "no gains since" counts from.
+    since: u64,
+    /// When they were last read.
+    at: u64,
+    run_seconds: Option<u64>,
+    counters: [i64; 5],
+}
+
+impl Gains {
+    /// After `snapshot`, read at `now`: `None` while no script runs or it's paused.
+    fn after(earlier: Option<Self>, snapshot: &Snapshot, now: u64) -> Option<Self> {
+        if !script_gains(snapshot) {
+            return None;
+        }
+        if !snapshot.playing() {
+            // Relogging, loading or dead: nothing to compare with until it plays again.
+            return earlier;
+        }
+        let stats = &snapshot.stats;
+        let counters = [
+            stats.kills as i64,
+            stats.drops as i64,
+            stats.quests_completed as i64,
+            snapshot.gold,
+            snapshot.xp,
+        ];
+        let mut gains = Self {
+            since: now,
+            at: now,
+            run_seconds: stats.run_seconds,
+            counters,
+        };
+        if let Some(earlier) = earlier {
+            gains.carry_on(&earlier);
+        }
+        Some(gains)
+    }
+
+    /// Counts from where `earlier` did if this is the same run and no counter moved since. Any
+    /// change counts as a gain: gold spent is the script doing something, and a lower XP is a
+    /// level.
+    fn carry_on(&mut self, earlier: &Self) {
+        if earlier.counters == self.counters
+            && earlier.run_seconds <= self.run_seconds
+            && within(earlier.at, self.at, GAP_MS)
+        {
+            self.since = earlier.since;
+        }
+    }
+}
+
+/// `then` is at most `ms` before `now`; not if it's after it, which only a clock set back does.
+fn within(then: u64, now: u64, ms: u64) -> bool {
+    now.checked_sub(then).is_some_and(|passed| passed <= ms)
+}
+
+/// Kills in each of the last [`HOUR_SLOTS`] two-minute slots, the current one last, from a point a
+/// minute. The points don't fall on the slots' edges, so each pair's kills are spread over its
+/// time, and a slot seen in part is scaled up. `None`: nothing known of it.
+fn last_hour(history: &VecDeque<Point>, now: u64) -> Vec<Option<u32>> {
+    let first = (now / SLOT_MS + 1).saturating_sub(HOUR_SLOTS as u64);
+    let mut slots = [(0.0f64, 0u64); HOUR_SLOTS];
+    for (a, b) in history.iter().zip(history.iter().skip(1)) {
+        let took = b.at.saturating_sub(a.at);
+        if took == 0 || took > GAP_MS || b.at / SLOT_MS < first {
+            continue;
+        }
+        // A lower count: another run started, and counted from 0.
+        let kills = b.kills.checked_sub(a.kills).unwrap_or(b.kills) as f64;
+        for slot in (a.at / SLOT_MS).max(first)..=b.at / SLOT_MS {
+            let Some((sum, seen)) = slots.get_mut((slot - first) as usize) else {
+                break;
+            };
+            let within = b.at.min((slot + 1) * SLOT_MS) - a.at.max(slot * SLOT_MS);
+            *sum += kills * within as f64 / took as f64;
+            *seen += within;
+        }
+    }
+    slots
+        .iter()
+        .map(|&(sum, seen)| {
+            (seen >= SLOT_SEEN_MS).then(|| (sum * SLOT_MS as f64 / seen as f64).round() as u32)
+        })
+        .collect()
+}
+
 struct Entry {
     label: String,
     /// The machine of a remote entry (or of the offline entry it became).
@@ -179,6 +328,15 @@ struct Entry {
     /// The bot's next event number: what to ask for next.
     next_event: u64,
     history: VecDeque<Point>,
+    /// The running script's counters, and when they last moved.
+    gains: Option<Gains>,
+    /// When its snapshot was last taken in. [`Self::last_seen`] goes on while a tab's stays the
+    /// same.
+    read_at: u64,
+    /// Whose history and gains these are: the last character seen here, also once it logged out.
+    whose: Option<String>,
+    /// What its machine allows; `None` for this machine's, and from a Turu that doesn't say.
+    capabilities: Option<Capabilities>,
     /// An Army client's own process (tabs share this one's), and its memory a minute at a time.
     process: Option<ProcessReading>,
     process_history: MinuteRing,
@@ -196,6 +354,10 @@ impl Entry {
             events: VecDeque::new(),
             next_event: 0,
             history: VecDeque::new(),
+            gains: None,
+            read_at: 0,
+            whose: None,
+            capabilities: None,
             process: None,
             process_history: MinuteRing::default(),
         }
@@ -225,7 +387,16 @@ impl Entry {
     }
 
     fn record(&mut self, snapshot: Option<Snapshot>, events: Vec<Event>, next_event: u64) {
-        let now = now_ms();
+        self.record_at(now_ms(), snapshot, events, next_event);
+    }
+
+    fn record_at(
+        &mut self,
+        now: u64,
+        snapshot: Option<Snapshot>,
+        events: Vec<Event>,
+        next_event: u64,
+    ) {
         self.last_seen = now;
         if next_event < self.next_event {
             // The bot started counting again (a new client process).
@@ -237,6 +408,24 @@ impl Entry {
             self.events.pop_front();
         }
         let Some(snapshot) = snapshot else { return };
+        if let Some(name) = character_of(&snapshot) {
+            if (self.whose.as_deref()).is_some_and(|w| !w.eq_ignore_ascii_case(name)) {
+                // Another account logged in here: its gold and XP don't follow on from these.
+                self.history.clear();
+                self.gains = None;
+            }
+            self.whose = Some(name.to_owned());
+        }
+        // The clock was set back: without this nothing would be noted until it caught up.
+        while self.history.back().is_some_and(|p| p.at > now) {
+            self.history.pop_back();
+        }
+        if !within(self.read_at, now, GAP_MS) {
+            // The machine slept: nothing is known of that time.
+            self.gains = None;
+        }
+        self.read_at = now;
+        self.gains = Gains::after(self.gains.take(), &snapshot, now);
         let due = self
             .history
             .back()
@@ -266,6 +455,15 @@ impl Entry {
             last_seen: self.last_seen,
             snapshot: self.snapshot.clone(),
             recent: self.events.iter().rev().take(RECENT).cloned().collect(),
+            hour: last_hour(&self.history, now),
+            stalled_since: self
+                .gains
+                .as_ref()
+                // Read lately: after the machine slept, the next reading decides.
+                .filter(|_| self.online(now) && within(self.read_at, now, GAP_MS))
+                .map(|g| g.since)
+                .filter(|since| now.saturating_sub(*since) >= STALLED_AFTER_MS),
+            capabilities: self.capabilities.clone(),
             process: self.process.clone().filter(|_| self.online(now)),
         }
     }
@@ -278,11 +476,46 @@ impl Entry {
 
     /// The character, when the bot has logged in once.
     fn character(&self) -> Option<&str> {
-        self.snapshot
-            .as_ref()
-            .filter(|s| s.state != super::snapshot::BotState::NotLoaded)
-            .map(|s| s.name.as_str())
-            .filter(|n| !n.trim().is_empty() && *n != "Turu Bot")
+        self.snapshot.as_ref().and_then(character_of)
+    }
+}
+
+fn character_of(snapshot: &Snapshot) -> Option<&str> {
+    Some(snapshot)
+        .filter(|s| s.state != super::snapshot::BotState::NotLoaded)
+        .map(|s| s.name.as_str())
+        .filter(|n| !n.trim().is_empty() && *n != "Turu Bot")
+}
+
+/// `id` is live: its character's offline entry goes, and what that kept of the last hours carries
+/// on in the live one.
+fn replace_offline(entries: &mut BTreeMap<String, Entry>, id: &str) {
+    let Some(offline) = entries
+        .get(id)
+        .and_then(Entry::character)
+        .map(offline_id)
+        .and_then(|offline| entries.remove(&offline))
+    else {
+        return;
+    };
+    let Some(entry) = entries.get_mut(id) else {
+        return;
+    };
+    let first = entry.history.front().map_or(u64::MAX, |p| p.at);
+    let mut history = offline.history;
+    history.retain(|p| p.at < first);
+    history.append(&mut entry.history);
+    history.drain(..history.len().saturating_sub(HISTORY_KEPT));
+    entry.history = history;
+    match (&mut entry.gains, offline.gains) {
+        (Some(gains), Some(earlier)) => gains.carry_on(&earlier),
+        // Its script runs and it's relogging or loading: what it had gained waits with it.
+        (None, earlier) if entry.snapshot.as_ref().is_some_and(|s| !s.playing()) => {
+            let runs_on = entry.snapshot.as_ref().is_some_and(script_gains)
+                && within(offline.last_seen, entry.last_seen, GAP_MS);
+            entry.gains = earlier.filter(|_| runs_on);
+        }
+        _ => {}
     }
 }
 
@@ -300,6 +533,15 @@ pub struct View {
     pub snapshot: Option<Snapshot>,
     /// The newest events first.
     pub recent: Vec<Event>,
+    /// Kills per two minutes over the last hour, oldest first ([`HOUR_SLOTS`] of them, on the
+    /// clock's even minutes); null where nothing is known. It moves once a minute.
+    pub hour: Vec<Option<u32>>,
+    /// ms since 1970: its script runs and has gained nothing since then, for
+    /// [`STALLED_AFTER_MS`] or longer.
+    pub stalled_since: Option<u64>,
+    /// What its machine allows, for a bot reported from another one; null when it doesn't say
+    /// (a Turu before this) and for this machine's (the state's `capabilities`).
+    pub capabilities: Option<Capabilities>,
     /// An Army client's own process, while it's live (tabs share the window's: the machine's
     /// line has it).
     pub process: Option<ProcessReading>,
@@ -325,6 +567,9 @@ struct Saved {
     last_seen: u64,
     events: Vec<Event>,
     history: Vec<Point>,
+    /// A bot elsewhere runs on while this Turu restarts: "no gains" goes on counting.
+    #[serde(default)]
+    gains: Option<Gains>,
 }
 
 /// What a machine reporting here sends (`POST /api/ingest`).
@@ -343,6 +588,8 @@ pub struct Report {
     /// Its machine's CPU and memory and its own, with its last hour. `None` from a Turu before
     /// 2026-11.
     pub resources: Option<MachineResources>,
+    /// What it lets this monitor do. `None` from a Turu before 2026-12.
+    pub capabilities: Option<Capabilities>,
     /// Its live tabs and Army clients.
     pub bots: Vec<Pushed>,
     /// What the commands of earlier replies did.
@@ -460,6 +707,7 @@ impl Hub {
             entry.last_seen = saved.last_seen;
             entry.events = saved.events.into();
             entry.history = saved.history.into();
+            entry.gains = saved.gains;
             entries.insert(id, entry);
         }
         Arc::new(Self {
@@ -555,10 +803,7 @@ impl Hub {
             let next = reply["next"].as_u64().unwrap_or(since);
             entry.record(snapshot, events, next);
             entry.set_process(serde_json::from_value(reply["process"].clone()).ok());
-            let character = entry.character().map(str::to_owned);
-            if let Some(name) = character {
-                entries.remove(&offline_id(&name));
-            }
+            replace_offline(&mut entries, &peer.id);
         }
     }
 
@@ -641,10 +886,7 @@ impl Hub {
             entry.label = source.label;
             let changed = fresh != entry.snapshot.as_ref().map(|s| s.sampled_at);
             entry.record(changed.then_some(snapshot).flatten(), events, next);
-            let character = entry.character().map(str::to_owned);
-            if let Some(name) = character {
-                entries.remove(&offline_id(&name));
-            }
+            replace_offline(&mut entries, &source.id);
         }
     }
 
@@ -660,7 +902,7 @@ impl Hub {
     ) {
         let id = army_id(&client.username);
         let mut entries = self.entries.lock();
-        let entry = entries.entry(id).or_insert_with(|| {
+        let entry = entries.entry(id.clone()).or_insert_with(|| {
             Entry::new(
                 client.label.clone(),
                 Kind::Army,
@@ -671,10 +913,7 @@ impl Hub {
         entry.label = client.label.clone();
         entry.record(Some(snapshot), events, next_event);
         entry.set_process(process);
-        let character = entry.character().map(str::to_owned);
-        if let Some(name) = character {
-            entries.remove(&offline_id(&name));
-        }
+        replace_offline(&mut entries, &id);
     }
 
     /// Takes in a remote process's report: its bots replace that process's entries, and the
@@ -682,6 +921,7 @@ impl Hub {
     pub fn record_report(&self, report: Report) {
         let machine = machine_name(&report.machine);
         let instance = instance_name(&report.instance);
+        let capabilities = report.capabilities.map(Capabilities::trimmed);
         {
             let now = now_ms();
             let mut reporters = self.reporters.lock();
@@ -725,18 +965,16 @@ impl Hub {
                     bot: pushed.id.clone(),
                 };
                 let entry = entries
-                    .entry(id)
+                    .entry(id.clone())
                     .or_insert_with(|| Entry::new(pushed.label.clone(), Kind::Remote, target()));
                 entry.target = target();
                 entry.machine = Some(machine.clone());
+                entry.capabilities.clone_from(&capabilities);
                 entry.label = pushed.label;
                 entry.record(pushed.snapshot, pushed.events, pushed.next);
                 entry.set_process(pushed.process);
-                let character = entry.character().map(str::to_owned);
-                if let Some(name) = character {
-                    entries.remove(&offline_id(&name));
-                    characters.push(name.to_lowercase());
-                }
+                characters.extend(entry.character().map(str::to_lowercase));
+                replace_offline(&mut entries, &id);
             }
             // An earlier run of a process on this machine (each run has its own instance) left
             // entries that went offline: drop those this report now shows, and those that never
@@ -1145,6 +1383,7 @@ impl Hub {
                     last_seen: entry.last_seen,
                     events: entry.events.iter().cloned().collect(),
                     history: entry.history.iter().cloned().collect(),
+                    gains: entry.gains.clone(),
                 },
             );
         }
@@ -1607,6 +1846,286 @@ mod tests {
             br#"{"a":1}"#
         ));
         assert!(!allowed_route(false, "/scheduler/options?id=1", b""));
+        // Only a listed route, spelled as it's listed.
+        for route in [
+            "/script/stop/../../snippet",
+            "/script/../game/options",
+            "/script/%73top",
+            "/script/stop/",
+            "//script/stop",
+            "/log/../snippet",
+            "/snippet",
+            "/script/run-source",
+            "/call",
+            "",
+        ] {
+            assert!(!allowed_route(true, route, b""), "POST {route}");
+            assert!(!allowed_route(false, route, b""), "GET {route}");
+        }
+        // A read is no command, and a command no read.
+        assert!(!allowed_route(true, "/log", b""));
+        for command in COMMANDS.iter().filter(|c| !READS.contains(c)) {
+            assert!(!allowed_route(false, command, b""), "GET {command}");
+        }
+    }
+
+    fn running(gold: i64, kills: u64, run_seconds: u64) -> Snapshot {
+        let mut snapshot = playing("Hero", gold);
+        snapshot.script.running = true;
+        snapshot.script.status = "[Running]".into();
+        snapshot.stats.kills = kills;
+        snapshot.stats.run_seconds = Some(run_seconds);
+        snapshot
+    }
+
+    const MINUTE: u64 = 60_000;
+
+    /// Feeds `Gains` a snapshot a minute from minute `from`; answers since when nothing came in.
+    fn gains(from: u64, snapshots: &[Snapshot]) -> Option<u64> {
+        let mut gains = None;
+        for (i, snapshot) in snapshots.iter().enumerate() {
+            gains = Gains::after(gains, snapshot, (from + i as u64) * MINUTE);
+        }
+        gains.map(|g| g.since / MINUTE)
+    }
+
+    #[test]
+    fn notices_a_script_that_gains_nothing() {
+        // Nothing moves from minute 101 on.
+        let still = |n: u64| running(10, 5, 60 * n);
+        assert_eq!(
+            gains(
+                100,
+                &[running(9, 5, 0), still(1), still(2), still(3), still(4)]
+            ),
+            Some(101)
+        );
+        // A kill, gold (spent too), XP, a drop and a quest each count.
+        let mut moved = [(); 5].map(|()| still(2));
+        moved[0].stats.kills += 1;
+        moved[1].gold -= 1;
+        moved[2].xp += 1;
+        moved[3].stats.drops += 1;
+        moved[4].stats.quests_completed += 1;
+        for snapshot in moved {
+            assert_eq!(gains(100, &[still(0), still(1), snapshot]), Some(102));
+        }
+        // Another run starts the count again, and so does a pause.
+        assert_eq!(gains(100, &[still(8), still(9), still(0)]), Some(102));
+        let mut paused = still(1);
+        paused.script.status = "[Paused]".into();
+        assert_eq!(gains(100, &[still(0), paused.clone(), still(2)]), Some(102));
+        assert_eq!(gains(100, &[still(0), paused]), None);
+        // A relogin that changes nothing doesn't hide it.
+        let mut away = still(1);
+        away.state = BotState::Loading;
+        away.gold = 0;
+        assert_eq!(gains(100, &[still(0), away, still(2)]), Some(100));
+        // No script.
+        assert_eq!(gains(100, &[still(0), playing("Hero", 10)]), None);
+        // The machine slept: nothing is known of that time.
+        let slept = Gains::after(None, &still(0), 0);
+        let woke = Gains::after(slept, &still(0), GAP_MS + MINUTE);
+        assert_eq!(woke.unwrap().since, GAP_MS + MINUTE);
+    }
+
+    #[test]
+    fn a_clock_set_back_hides_nothing() {
+        let mut entry = Entry::new("Tab 1".into(), Kind::Tab, Target::None);
+        let mut read = |minute: u64, seconds: u64| {
+            entry.record_at(
+                minute * MINUTE,
+                Some(running(10, 5, seconds)),
+                Vec::new(),
+                0,
+            );
+            let points = entry.history.iter().map(|p| p.at / MINUTE).collect();
+            let gains = entry.gains.as_ref().unwrap().since / MINUTE;
+            (points, gains)
+        };
+        assert_eq!(read(1000, 0), (vec![1000], 1000));
+        assert_eq!(read(1001, 60), (vec![1000, 1001], 1000));
+        // An hour back: the points ahead of it go, and "no gains" counts from here.
+        assert_eq!(read(941, 120), (vec![941], 941));
+        assert_eq!(read(942, 180), (vec![941, 942], 941));
+    }
+
+    #[test]
+    fn a_sleep_is_no_stall() {
+        let mut entry = Entry::new("Tab 1".into(), Kind::Tab, Target::None);
+        let stalled =
+            |entry: &Entry, minute: u64| entry.view("tab:0", minute * MINUTE).stalled_since;
+        let mut loading = running(10, 5, 60);
+        loading.state = BotState::Loading;
+        for minute in 100..=125 {
+            entry.record_at(minute * MINUTE, Some(running(10, 5, 60)), Vec::new(), 0);
+        }
+        assert_eq!(stalled(&entry, 125), Some(100 * MINUTE));
+        // Loading doesn't hide it, however long it takes.
+        for minute in 126..=150 {
+            entry.record_at(minute * MINUTE, Some(loading.clone()), Vec::new(), 0);
+        }
+        assert_eq!(stalled(&entry, 150), Some(100 * MINUTE));
+        // Awake again: the tab is there before its first reading, which then counts anew.
+        entry.record_at(300 * MINUTE, None, Vec::new(), 0);
+        assert_eq!(stalled(&entry, 300), None);
+        entry.record_at(300 * MINUTE, Some(loading), Vec::new(), 0);
+        assert_eq!(stalled(&entry, 300), None);
+    }
+
+    #[test]
+    fn another_account_starts_its_own_hours() {
+        let mut entry = Entry::new("Tab 1".into(), Kind::Tab, Target::None);
+        let mut read = |minute: u64, name: &str, state: BotState| {
+            let mut snapshot = running(10, 5, 60);
+            snapshot.name = name.into();
+            snapshot.state = state;
+            entry.record_at(minute * MINUTE, Some(snapshot), Vec::new(), 0);
+            entry.history.len()
+        };
+        assert_eq!(read(1, "Questwalker", BotState::Playing), 1);
+        // Logged out with no login remembered, then back: still its hours.
+        assert_eq!(read(2, "Turu Bot", BotState::LoggedOut), 1);
+        assert_eq!(read(3, "questwalker", BotState::Playing), 2);
+        // Another account after that: none of them.
+        assert_eq!(read(4, "Turu Bot", BotState::LoggedOut), 2);
+        assert_eq!(read(5, "Duskwarden", BotState::Playing), 1);
+    }
+
+    #[test]
+    fn says_stalled_after_twenty_minutes() {
+        let mut entry = Entry::new(
+            "Tab 1".into(),
+            Kind::Tab,
+            Target::Tab(std::sync::Weak::new()),
+        );
+        entry.record(Some(running(1, 1, 60)), Vec::new(), 0);
+        let now = now_ms();
+        assert_eq!(entry.view("tab:0", now).stalled_since, None);
+        let since = now - STALLED_AFTER_MS;
+        entry.gains.as_mut().unwrap().since = since;
+        assert_eq!(entry.view("tab:0", now - 1).stalled_since, None);
+        assert_eq!(entry.view("tab:0", now).stalled_since, Some(since));
+        // The same time a second later, so the stream doesn't move.
+        assert_eq!(entry.view("tab:0", now + 1000).stalled_since, Some(since));
+        entry.kind = Kind::Offline;
+        assert_eq!(entry.view("offline:hero", now).stalled_since, None);
+    }
+
+    fn points(list: &[(u64, u64)]) -> VecDeque<Point> {
+        list.iter()
+            .map(|&(seconds, kills)| Point {
+                at: seconds * 1000,
+                gold: 0,
+                xp: 0,
+                kills,
+                drops: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_last_hour_is_kills_per_two_minutes() {
+        // 10 kills a minute from minute 60, read every 70 s: no notches where a slot holds one
+        // reading instead of two.
+        let steady: Vec<_> = (0..52).map(|i| (3600 + i * 70, i * 70 / 6)).collect();
+        let now = (3600 + 51 * 70) * 1000;
+        let hour = last_hour(&points(&steady), now);
+        assert_eq!(hour.len(), HOUR_SLOTS);
+        let seen: Vec<u32> = hour.iter().flatten().copied().collect();
+        assert!(seen.len() >= 29, "{hour:?}");
+        assert!(seen.iter().all(|k| (19..=21).contains(k)), "{hour:?}");
+
+        // Nothing is known before the first point, nor after the last.
+        let hour = last_hour(&points(&[(7200, 0), (7320, 8)]), 7600 * 1000);
+        assert_eq!(&hour[HOUR_SLOTS - 5..], [None, Some(8), None, None, None]);
+        assert!(hour[..HOUR_SLOTS - 5].iter().all(Option::is_none));
+
+        // A new run counts from 0 again; a long gap says nothing.
+        let hour = last_hour(
+            &points(&[(7200, 500), (7320, 6), (9000, 900)]),
+            7320 * 1000 + 1,
+        );
+        assert_eq!(hour[HOUR_SLOTS - 2], Some(6));
+        assert_eq!(hour.iter().flatten().count(), 1);
+        assert!(last_hour(&VecDeque::new(), 0).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn the_hour_moves_with_the_points_not_the_clock() {
+        let mut entry = Entry::new("Tab 1".into(), Kind::Tab, Target::None);
+        entry.history = points(&[(7200, 0), (7260, 4), (7320, 9)]);
+        let at = |now: u64| entry.view("tab:0", now * 1000).hour;
+        assert_eq!(at(7321), at(7439));
+        assert_ne!(at(7439), at(7440));
+    }
+
+    #[test]
+    fn a_live_bot_carries_on_its_saved_hours() {
+        let hub = Hub::new(None);
+        let now = now_ms();
+        let mut offline = Entry::new("Tab 1".into(), Kind::Offline, Target::None);
+        offline.snapshot = Some(playing("Hero", 5));
+        offline.history = points(&[]);
+        for minutes in (1..=HISTORY_KEPT as u64).rev() {
+            offline.history.push_back(Point {
+                at: now - minutes * MINUTE,
+                gold: 5,
+                xp: 0,
+                kills: 0,
+                drops: 0,
+            });
+        }
+        let last = offline.history.back().unwrap().at;
+        hub.entries.lock().insert(offline_id("Hero"), offline);
+        hub.record_report(from("aaaa", vec![pushed("tab:0", "Hero")]));
+        let views = hub.views();
+        assert_eq!(views.len(), 1);
+        let history = hub.detail(&views[0].id).unwrap().history;
+        assert_eq!(history.len(), HISTORY_KEPT);
+        assert_eq!(history[HISTORY_KEPT - 2].at, last);
+
+        // Another account in the same tab starts its own.
+        hub.record_report(from("aaaa", vec![pushed("tab:0", "Alt")]));
+        let history = hub.detail(&views[0].id).unwrap().history;
+        assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn no_gains_goes_on_counting_over_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("monitor.json");
+        let report = || {
+            let mut bot = pushed("tab:0", "Hero");
+            bot.snapshot = Some(running(1, 1, 3600));
+            from("aaaa", vec![bot])
+        };
+        let hub = Hub::new(Some(file.clone()));
+        hub.record_report(report());
+        let since = now_ms() - 2 * STALLED_AFTER_MS;
+        for entry in hub.entries.lock().values_mut() {
+            entry.gains.as_mut().unwrap().since = since;
+        }
+        hub.save();
+        let hub = Hub::new(Some(file));
+        assert_eq!(hub.views()[0].stalled_since, None, "offline");
+        hub.record_report(report());
+        assert_eq!(hub.views()[0].stalled_since, Some(since));
+    }
+
+    #[test]
+    fn a_machine_says_what_it_allows() {
+        let hub = Hub::new(None);
+        // A Turu before this one doesn't say.
+        hub.record_report(from("aaaa", vec![pushed("tab:0", "Hero")]));
+        assert_eq!(hub.views()[0].capabilities, None);
+        let mut report = from("aaaa", vec![pushed("tab:0", "Hero")]);
+        let mut capabilities = Capabilities::new(false);
+        capabilities.features.push("x".repeat(1000));
+        report.capabilities = Some(capabilities);
+        hub.record_report(report);
+        // Too long a name is dropped.
+        assert_eq!(hub.views()[0].capabilities, Some(Capabilities::new(false)));
     }
 
     #[test]
