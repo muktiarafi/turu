@@ -476,18 +476,7 @@ fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "factions" => resolve_slice(&state.factions, tail),
         "iBankCount" => Some(json!(state.bank_count)),
         "invLoaded" => Some(Value::Bool(state.inv_loaded)),
-        "target" => {
-            let mid = state.target_mon_map_id?;
-            let mon = state
-                .monsters
-                .iter()
-                .find(|m| super::inv_cat::val_i64(m.get("MonMapID")) == mid)?;
-            let target_val = json!({
-                "objData": mon,
-                "dataLeaf": state.mon_tree.get(&mid).cloned().unwrap_or(Value::Null),
-            });
-            walk_value(&target_val, tail)
-        }
+        "target" => resolve_target(state, tail),
         "pMC" => match tail {
             ["x"] => Some(json!(state.avatar_x)),
             ["y"] => Some(json!(state.avatar_y)),
@@ -505,6 +494,71 @@ fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {
         },
         _ => None,
     }
+}
+
+fn resolve_target(state: &WorldState, tail: &[&str]) -> Option<Value> {
+    if let Some(mid) = state.target_mon_map_id {
+        if mid <= 0 {
+            return None;
+        }
+        let mon = state
+            .monsters
+            .iter()
+            .find(|m| super::inv_cat::val_i64(m.get("MonMapID")) == mid)?;
+        let target_val = json!({
+            "npcType": "monster",
+            "objData": mon,
+            "dataLeaf": state.mon_tree.get(&mid).cloned().unwrap_or(Value::Null),
+        });
+        return walk_value(&target_val, tail);
+    }
+    let uid = state.target_player_uid?;
+    if uid <= 0 {
+        return None;
+    }
+    let (obj_data, data_leaf) = if uid == state.uid {
+        let leaf = state
+            .uo_tree
+            .get(&state.me_key())
+            .or_else(|| {
+                state
+                    .uo_tree
+                    .values()
+                    .find(|u| super::inv_cat::val_i64(u.get("entID")) == uid)
+            })
+            .cloned();
+        let obj = if !state.my_obj_data.is_empty() {
+            Some(Value::Object(state.my_obj_data.clone()))
+        } else {
+            state.avatars.get(&uid).cloned().or_else(|| leaf.clone())
+        };
+        (obj, leaf)
+    } else {
+        let avatar = state.avatars.get(&uid).cloned();
+        let leaf = avatar
+            .as_ref()
+            .and_then(|av| av.get("strUsername").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .and_then(|name| state.uo_tree.get(&name.to_lowercase()))
+            .or_else(|| {
+                state
+                    .uo_tree
+                    .values()
+                    .find(|u| super::inv_cat::val_i64(u.get("entID")) == uid)
+            })
+            .cloned();
+        let obj = avatar.or_else(|| leaf.clone());
+        (obj, leaf)
+    };
+    if obj_data.is_none() && data_leaf.is_none() {
+        return None;
+    }
+    let target_val = json!({
+        "npcType": "player",
+        "objData": obj_data.unwrap_or(Value::Null),
+        "dataLeaf": data_leaf.unwrap_or(Value::Null),
+    });
+    walk_value(&target_val, tail)
 }
 
 fn resolve_locks(state: &WorldState, rest: &[&str]) -> Option<Value> {
@@ -964,5 +1018,139 @@ mod tests {
         // Deleting from a non-existent nested path does not create intermediate objects.
         delete_key(&mut state, "world.myAvatar.objData.missing", "x");
         assert_eq!(resolve_path(&state, "world.myAvatar.objData.missing"), None);
+    }
+
+    #[test]
+    fn resolve_my_avatar_target_handles_monster_and_player_targets() {
+        let mut state = WorldState::new();
+        state.connected = true;
+        state.uid = 10;
+        state.username = "Questwalker".into();
+        state.my_obj_data.insert("strGender".into(), json!("M"));
+        state.uo_tree.insert(
+            "questwalker".into(),
+            json!({
+                "entID": 10,
+                "strUsername": "Questwalker",
+                "intHP": 1800,
+                "intHPMax": 2000,
+            }),
+        );
+        state.avatars.insert(
+            20,
+            json!({
+                "entID": 20,
+                "strUsername": "Rival",
+                "strGender": "F",
+            }),
+        );
+        state.uo_tree.insert(
+            "rival".into(),
+            json!({
+                "entID": 20,
+                "uoName": "rival",
+                "strUsername": "Rival",
+                "intHP": 750,
+                "intHPMax": 1500,
+            }),
+        );
+        state.uo_tree.insert(
+            "leafonly".into(),
+            json!({
+                "entID": 30,
+                "strUsername": "LeafOnly",
+                "intHP": 900,
+            }),
+        );
+        state.monsters.push(json!({
+            "MonMapID": 7,
+            "strMonName": "Slime",
+        }));
+        state
+            .mon_tree
+            .insert(7, json!({ "MonMapID": 7, "intHP": 120 }));
+
+        // No target selected.
+        assert_eq!(resolve_path(&state, "world.myAvatar.target"), None);
+
+        // Monster target includes npcType: "monster", objData, and dataLeaf.
+        state.target_mon_map_id = Some(7);
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.npcType"),
+            Some(json!("monster")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.objData.strMonName"),
+            Some(json!("Slime")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.intHP"),
+            Some(json!(120)),
+        );
+
+        // Player target resolves avatar + uo_tree leaf with npcType: "player".
+        state.target_mon_map_id = None;
+        state.target_player_uid = Some(20);
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.npcType"),
+            Some(json!("player")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.objData.strGender"),
+            Some(json!("F")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.entID"),
+            Some(json!(20)),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.uoName"),
+            Some(json!("rival")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.intHP"),
+            Some(json!(750)),
+        );
+
+        // Player present only in uo_tree falls back cleanly.
+        state.target_player_uid = Some(30);
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.objData.strUsername"),
+            Some(json!("LeafOnly")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.intHP"),
+            Some(json!(900)),
+        );
+
+        // Self target resolves my_obj_data + own uo_tree leaf.
+        state.target_player_uid = Some(10);
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.objData.strGender"),
+            Some(json!("M")),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.intHP"),
+            Some(json!(1800)),
+        );
+
+        // Missing or non-positive player/monster IDs return None.
+        state.target_player_uid = Some(999);
+        assert_eq!(resolve_path(&state, "world.myAvatar.target"), None);
+        state.target_player_uid = Some(0);
+        assert_eq!(resolve_path(&state, "world.myAvatar.target"), None);
+        state.target_player_uid = None;
+        state.monsters.push(json!({ "strMonName": "Malformed" }));
+        state.target_mon_map_id = Some(0);
+        assert_eq!(resolve_path(&state, "world.myAvatar.target"), None);
+
+        // Self target falls back to entID lookup when username is not yet populated.
+        state.target_mon_map_id = None;
+        state.username.clear();
+        state.target_player_uid = Some(10);
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.target.dataLeaf.intHP"),
+            Some(json!(1800)),
+        );
     }
 }

@@ -733,22 +733,56 @@ impl WorldState {
                 }
             }
             "exitArea" => {
-                if let Some(uid) = args.first().and_then(|s| s.parse::<i64>().ok())
-                    && uid != self.uid
-                {
-                    self.avatars.remove(&uid);
-                }
-                if let Some(name) = args
+                let mut exited_uid = args
+                    .first()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|&uid| uid > 0 && uid != self.uid);
+                let mut exited_key = args
                     .get(1)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| args.get(2))
+                    .or_else(|| args.get(2).filter(|s| !s.is_empty()))
+                    .map(|name| name.to_lowercase())
+                    .filter(|key| *key != self.me_key());
+
+                if let Some(uid) = exited_uid
+                    && let Some(av) = self.avatars.remove(&uid)
+                    && exited_key.is_none()
                 {
-                    let key = name.to_lowercase();
-                    if key != self.me_key() {
-                        self.uo_tree.remove(&key);
-                        self.player_auras.remove(&key);
-                        self.player_hud_auras.remove(&key);
+                    let name = val_str(av.get("strUsername"));
+                    if !name.is_empty() {
+                        let key = name.to_lowercase();
+                        if key != self.me_key() {
+                            exited_key = Some(key);
+                        }
                     }
+                }
+                if exited_key.is_none()
+                    && let Some(uid) = exited_uid
+                {
+                    exited_key = self
+                        .uo_tree
+                        .iter()
+                        .find(|(k, u)| *k != &self.me_key() && val_i64(u.get("entID")) == uid)
+                        .map(|(k, _)| k.clone());
+                }
+                if let Some(key) = exited_key {
+                    if let Some(leaf) = self.uo_tree.remove(&key)
+                        && exited_uid.is_none()
+                    {
+                        let leaf_uid = val_i64(leaf.get("entID"));
+                        if leaf_uid > 0 && leaf_uid != self.uid {
+                            exited_uid = Some(leaf_uid);
+                            self.avatars.remove(&leaf_uid);
+                        }
+                    }
+                    self.player_auras.remove(&key);
+                    self.player_hud_auras.remove(&key);
+                }
+                if let Some(uid) = exited_uid
+                    && self.target_player_uid == Some(uid)
+                {
+                    self.target_player_uid = None;
+                    self.auto_attacking = false;
                 }
             }
             "multiLoginWarning" => {
@@ -4789,5 +4823,60 @@ mod tests {
                 WorldEvent::World { present: false },
             ]
         );
+    }
+
+    #[test]
+    fn exit_area_clears_target_player_uid_and_cross_cleans_maps() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.uid = 10;
+        w.username = "Questwalker".into();
+
+        // Case 1: full exitArea (uid + name) clears target_player_uid and auto_attacking.
+        w.avatars
+            .insert(20, json!({ "entID": 20, "strUsername": "Rival" }));
+        w.uo_tree.insert(
+            "rival".into(),
+            json!({ "entID": 20, "strUsername": "Rival", "intHP": 1000 }),
+        );
+        w.target_player_uid = Some(20);
+        w.auto_attacking = true;
+        w.on_packet(&wire::parse("%xt%exitArea%-1%20%Rival%"), 1000);
+        assert_eq!(w.target_player_uid, None);
+        assert!(!w.auto_attacking);
+        assert_eq!(path::resolve_path(&w, "world.myAvatar.target"), None);
+
+        // If Rival later re-enters the map, target must stay cleared.
+        w.avatars
+            .insert(20, json!({ "entID": 20, "strUsername": "Rival" }));
+        w.uo_tree.insert(
+            "rival".into(),
+            json!({ "entID": 20, "strUsername": "Rival", "intHP": 1000 }),
+        );
+        assert_eq!(path::resolve_path(&w, "world.myAvatar.target"), None);
+
+        // Case 2: uid-only exitArea still removes uo_tree and clears target.
+        w.target_player_uid = Some(20);
+        w.auto_attacking = true;
+        w.on_packet(&wire::parse("%xt%exitArea%-1%20%"), 1100);
+        assert!(!w.avatars.contains_key(&20));
+        assert!(!w.uo_tree.contains_key("rival"));
+        assert_eq!(w.target_player_uid, None);
+        assert!(!w.auto_attacking);
+
+        // Case 3: name-only exitArea (uid 0) still removes avatars and clears target.
+        w.avatars
+            .insert(21, json!({ "entID": 21, "strUsername": "Duelist" }));
+        w.uo_tree.insert(
+            "duelist".into(),
+            json!({ "entID": 21, "strUsername": "Duelist", "intHP": 900 }),
+        );
+        w.target_player_uid = Some(21);
+        w.auto_attacking = true;
+        w.on_packet(&wire::parse("%xt%exitArea%-1%0%Duelist%"), 1200);
+        assert!(!w.avatars.contains_key(&21));
+        assert!(!w.uo_tree.contains_key("duelist"));
+        assert_eq!(w.target_player_uid, None);
+        assert!(!w.auto_attacking);
     }
 }
