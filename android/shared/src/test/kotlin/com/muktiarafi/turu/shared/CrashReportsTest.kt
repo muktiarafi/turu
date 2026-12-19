@@ -108,4 +108,94 @@ class CrashReportsTest {
         val reading = """\(last reading \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)"""
         assertTrue(logs, Regex("pid 3929 $reading, pid 3930 $reading").matches(logs))
     }
+
+    @Test
+    fun transsionOemDetection() {
+        assertTrue(CrashReports.transsion(manufacturer = "itel", brand = null))
+        assertTrue(CrashReports.transsion(manufacturer = "ITEL MOBILE LIMITED", brand = "itel"))
+        assertTrue(CrashReports.transsion(manufacturer = "  ITEL MOBILE LIMITED  ", brand = null))
+        assertTrue(CrashReports.transsion(manufacturer = null, brand = "Infinix"))
+        assertTrue(CrashReports.transsion(manufacturer = "INFINIX MOBILITY LIMITED", brand = null))
+        assertTrue(CrashReports.transsion(manufacturer = null, brand = "TECNO"))
+        assertTrue(CrashReports.transsion(manufacturer = "TECNO MOBILE LIMITED", brand = null))
+        assertTrue(CrashReports.transsion(manufacturer = "TRANSSION", brand = null))
+
+        assertFalse(CrashReports.transsion(manufacturer = "Intel", brand = "Intel"))
+        assertFalse(CrashReports.transsion(manufacturer = "samsung", brand = "samsung"))
+        assertFalse(CrashReports.transsion(manufacturer = "Google", brand = "google"))
+        assertFalse(CrashReports.transsion(manufacturer = null, brand = null))
+        assertFalse(CrashReports.transsion(manufacturer = "", brand = "   "))
+    }
+
+    @Test
+    fun colorOsOemDetection() {
+        assertTrue(CrashReports.colorOs(manufacturer = "OPPO", brand = null))
+        assertTrue(CrashReports.colorOs(manufacturer = null, brand = "realme"))
+        assertTrue(CrashReports.colorOs(manufacturer = "OnePlus", brand = null))
+        assertFalse(CrashReports.colorOs(manufacturer = "ITEL MOBILE LIMITED", brand = "itel"))
+        assertFalse(CrashReports.colorOs(manufacturer = "Google", brand = "google"))
+        assertFalse(CrashReports.colorOs(manufacturer = null, brand = ""))
+    }
+
+    @Test
+    fun hintForOemsAndReasons() {
+        val transsionHint = CrashReports.hintFor(
+            reason = ApplicationExitInfo.REASON_FREEZER,
+            appName = "Turu",
+            memoryHint = "Close other tabs",
+            manufacturer = "ITEL MOBILE LIMITED",
+            brand = "itel",
+        )
+        assertTrue(transsionHint != null && "Phone Master" in transsionHint && "Power Marathon" in transsionHint)
+        assertFalse('\u2014' in transsionHint!!)
+
+        val colorOsHint = CrashReports.hintFor(
+            reason = ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+            appName = "Turu",
+            memoryHint = "Close other tabs",
+            manufacturer = "OPPO",
+            brand = "OPPO",
+        )
+        assertTrue(colorOsHint != null && "ColorOS" in colorOsHint && "App battery management" in colorOsHint)
+        assertFalse('\u2014' in colorOsHint!!)
+
+        val genericHint = CrashReports.hintFor(
+            reason = ApplicationExitInfo.REASON_SIGNALED,
+            appName = "Turu",
+            memoryHint = "Close other tabs",
+            manufacturer = "Google",
+            brand = "google",
+        )
+        assertTrue(genericHint != null && "HiOS/XOS/itel OS" in genericHint && "ColorOS" in genericHint)
+        assertFalse('\u2014' in genericHint!!)
+
+        assertEquals(
+            "Close other tabs",
+            CrashReports.hintFor(
+                reason = ApplicationExitInfo.REASON_LOW_MEMORY,
+                appName = "Turu",
+                memoryHint = "Close other tabs",
+                manufacturer = "ITEL MOBILE LIMITED",
+                brand = "itel",
+            ),
+        )
+        assertNull(
+            CrashReports.hintFor(
+                reason = ApplicationExitInfo.REASON_LOW_MEMORY,
+                appName = "Turu",
+                memoryHint = "",
+                manufacturer = "ITEL MOBILE LIMITED",
+                brand = "itel",
+            ),
+        )
+        assertNull(
+            CrashReports.hintFor(
+                reason = ApplicationExitInfo.REASON_CRASH_NATIVE,
+                appName = "Turu",
+                memoryHint = "Close other tabs",
+                manufacturer = "ITEL MOBILE LIMITED",
+                brand = "itel",
+            ),
+        )
+    }
 }

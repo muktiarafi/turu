@@ -567,33 +567,66 @@ object CrashReports {
     }
 
     /** What the person can do about it, when there is something. */
-    private fun hint(exit: ApplicationExitInfo): String? = when (exit.reason) {
-        ApplicationExitInfo.REASON_LOW_MEMORY -> app.memoryHint.takeIf { it.isNotEmpty() }
+    private fun hint(exit: ApplicationExitInfo): String? =
+        hintFor(exit.reason, app.name, app.memoryHint)
+
+    internal fun hintFor(
+        reason: Int,
+        appName: String,
+        memoryHint: String,
+        manufacturer: String? = Build.MANUFACTURER,
+        brand: String? = Build.BRAND,
+    ): String? = when (reason) {
+        ApplicationExitInfo.REASON_LOW_MEMORY -> memoryHint.takeIf { it.isNotEmpty() }
         ApplicationExitInfo.REASON_SIGNALED,
         ApplicationExitInfo.REASON_OTHER,
         ApplicationExitInfo.REASON_UNKNOWN,
         ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
         ApplicationExitInfo.REASON_FREEZER,
         ->
-            if (colorOs()) {
+            if (transsion(manufacturer, brand)) {
+                "If nobody stopped $appName: HiOS, XOS and itel OS (Infinix, TECNO, itel) close or pause apps in " +
+                    "the background on their own, even with battery optimisation off. Open Phone Master (or " +
+                    "Settings > Battery / Power Marathon) and allow Auto-start and background running for $appName, " +
+                    "then lock $appName in recent apps."
+            } else if (colorOs(manufacturer, brand)) {
                 // EXCESSIVE_RESOURCE_USAGE "o-kill:6" on an OPPO A9 2020 running as a foreground
                 // service: ColorOS's own background manager (Android's CPU check spares those).
-                "If nobody stopped ${app.name}: ColorOS (OPPO, realme, OnePlus) closes apps in the background on " +
+                "If nobody stopped $appName: ColorOS (OPPO, realme, OnePlus) closes apps in the background on " +
                     "its own, even with battery optimisation off. In Settings > Battery > App battery " +
-                    "management > ${app.name}, allow background activity and auto launch; also lock ${app.name} in the " +
+                    "management > $appName, allow background activity and auto launch; also lock $appName in the " +
                     "recent apps (hold its card, then the lock)."
             } else {
-                "If nobody stopped ${app.name}: some phones' battery savers (Xiaomi's MIUI and HyperOS, Huawei, " +
-                    "Samsung's sleeping apps, ColorOS on OPPO, realme and OnePlus) close apps in the " +
-                    "background. Allow ${app.name} to start on its own (Autostart) and set its battery saver to " +
-                    "No restrictions."
+                "If nobody stopped $appName: some phones' battery savers (Xiaomi's MIUI and HyperOS, Huawei, " +
+                    "Samsung's sleeping apps, ColorOS on OPPO, realme and OnePlus, HiOS/XOS/itel OS on Infinix, " +
+                    "TECNO and itel) close apps in the background. Allow $appName to start on its own (Autostart) " +
+                    "and set its battery saver to No restrictions."
             }
         else -> null
     }
 
+    /**
+     * Transsion phones (Infinix's XOS, TECNO's HiOS and itel's itel OS): on MediaTek models
+     * `Build.BRAND` is `"itel"`, `"Infinix"` or `"TECNO"`, while `Build.MANUFACTURER` is often
+     * `"ITEL MOBILE LIMITED"`, `"INFINIX MOBILITY LIMITED"`, `"TECNO MOBILE LIMITED"` or
+     * `"TRANSSION"`.
+     */
+    fun transsion(manufacturer: String? = Build.MANUFACTURER, brand: String? = Build.BRAND): Boolean =
+        listOfNotNull(manufacturer, brand).any { raw ->
+            val normalized = raw.trim().lowercase(Locale.US)
+            normalized in TRANSSION_EXACT || TRANSSION_PREFIXES.any { normalized.startsWith(it) }
+        }
+
+    private val TRANSSION_EXACT = setOf("itel", "infinix", "tecno", "transsion")
+    private val TRANSSION_PREFIXES = listOf("itel ", "infinix ", "tecno ")
+
     /** OPPO, realme and OnePlus phones run ColorOS (OnePlus since Android 12's OxygenOS 12). */
-    private fun colorOs(): Boolean =
-        Build.MANUFACTURER.lowercase(Locale.US) in setOf("oppo", "realme", "oneplus")
+    fun colorOs(manufacturer: String? = Build.MANUFACTURER, brand: String? = Build.BRAND): Boolean =
+        listOfNotNull(manufacturer, brand).any { raw ->
+            raw.trim().lowercase(Locale.US) in COLOR_OS_BRANDS
+        }
+
+    private val COLOR_OS_BRANDS = setOf("oppo", "realme", "oneplus")
 
     private fun appendDevice(context: Context, activities: ActivityManager, report: StringBuilder) {
         report.append("Phone: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (")

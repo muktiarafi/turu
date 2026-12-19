@@ -3,6 +3,7 @@ package com.muktiarafi.turu
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import com.muktiarafi.turu.models.PromptView
 import com.muktiarafi.turu.models.PromptsAct
 import com.muktiarafi.turu.models.PromptsView
 import com.muktiarafi.turu.models.RailAct
+import com.muktiarafi.turu.shared.CrashReports
 import kotlinx.serialization.json.Json
 
 /**
@@ -215,6 +217,20 @@ private fun CoolingNotice(state: ShellState, notice: CoolingNoticeView, open: (S
     )
 }
 
+/** Extra background-restriction steps for OEMs that freeze apps even when battery optimisation is off. */
+internal fun freezeOemNote(
+    manufacturer: String? = Build.MANUFACTURER,
+    brand: String? = Build.BRAND,
+): String? = when {
+    CrashReports.transsion(manufacturer, brand) ->
+        "On Infinix, TECNO and itel phones, also open Phone Master (or Settings > Battery / Power Marathon) " +
+            "to allow Auto-start and background running for Turu, and lock Turu in recent apps."
+    CrashReports.colorOs(manufacturer, brand) ->
+        "On OPPO, realme and OnePlus phones, also open Settings > Battery > App battery management > Turu " +
+            "to allow background activity and auto launch, and lock Turu in recent apps."
+    else -> null
+}
+
 /**
  * Shown when Android/OEM battery restrictions froze an active slot process in the background
  * (`slots.rs` / `models::rail::note_background_freeze`): lets the user jump straight to Battery
@@ -223,16 +239,27 @@ private fun CoolingNotice(state: ShellState, notice: CoolingNoticeView, open: (S
 @Composable
 private fun FreezeNotice(secs: Long, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val oemNote = remember { freezeOemNote() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Turu was paused in the background") },
         text = {
-            Text(
-                "Android paused this tab for ${Diagnostics.formatFreezeDuration(secs)} while it was active. " +
-                    "Set Turu's battery usage to Unrestricted (and allow background activity) to prevent disconnects.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Turu.Text,
-            )
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    "Android paused this tab for ${Diagnostics.formatFreezeDuration(secs)} while it was active. " +
+                        "Set Turu's battery usage to Unrestricted (and allow background activity) to prevent disconnects.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Turu.Text,
+                )
+                if (oemNote != null) {
+                    Text(
+                        oemNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Turu.Muted,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
