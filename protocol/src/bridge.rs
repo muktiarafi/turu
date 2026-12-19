@@ -444,7 +444,9 @@ impl ProtocolHost {
                     let changed = w.str_frame != cell;
                     w.on_outgoing(&pkt, now);
                     let events = if changed {
-                        vec![WorldEvent::CellChanged]
+                        vec![WorldEvent::CellChanged {
+                            cell: w.str_frame.clone(),
+                        }]
                     } else {
                         Vec::new()
                     };
@@ -1251,7 +1253,7 @@ impl FlashHost for ProtocolHost {
                     room,
                 ));
                 if moved {
-                    self.sink.on_world_events(&[WorldEvent::Arrived]);
+                    self.sink.on_world_events(&[WorldEvent::Arrived { x, y }]);
                 }
                 "null".into()
             }
@@ -1263,7 +1265,7 @@ impl FlashHost for ProtocolHost {
                 if auto_correct {
                     self.maybe_wait_for_map_meta();
                 }
-                let (pkt, changed) = {
+                let (pkt, changed_cell) = {
                     let mut w = self.world.write();
                     let pad = if auto_correct
                         && let Some(pads) = w.map_pads.get(&cell.to_ascii_lowercase())
@@ -1278,13 +1280,14 @@ impl FlashHost for ProtocolHost {
                     let pkt = wire::xt("moveToCell", &[cell.as_ref(), pad.as_str()], w.cur_room);
                     let changed = w.str_frame != cell;
                     w.on_outgoing(&pkt, now);
-                    (pkt, changed)
+                    (pkt, changed.then(|| w.str_frame.clone()))
                 };
                 if !client_only {
                     self.sink.send_packet(pkt);
                 }
-                if changed {
-                    self.sink.on_world_events(&[WorldEvent::CellChanged]);
+                if let Some(cell) = changed_cell {
+                    self.sink
+                        .on_world_events(&[WorldEvent::CellChanged { cell }]);
                 }
                 "null".into()
             }
@@ -1856,7 +1859,10 @@ mod tests {
         assert_eq!(host.world().read().avatar_x, 320);
         assert_eq!(host.world().read().avatar_y, 240);
         assert_eq!(*sink.sent.lock(), vec!["%xt%zm%mv%42%320%240%8%"]);
-        assert_eq!(*sink.events.lock(), vec![WorldEvent::Arrived]);
+        assert_eq!(
+            *sink.events.lock(),
+            vec![WorldEvent::Arrived { x: 320, y: 240 }]
+        );
 
         // Walking to the same coordinates sends mv without a redundant Arrived event.
         sink.events.lock().clear();

@@ -187,16 +187,11 @@ impl LiveDriverInner {
 
     fn emit_flash_events(&self, events: &[WorldEvent]) {
         for ev in events {
-            let name = match ev {
-                WorldEvent::MapLoaded => "mapLoaded",
-                WorldEvent::CellChanged => "cellChanged",
-                WorldEvent::Arrived => "arrived",
-                WorldEvent::World => "world",
-                WorldEvent::Loading => "loading",
-                WorldEvent::Kicked => "kicked",
-            };
-            self.bot
-                .on_flash_call("event", vec![Value::String(name.to_owned())]);
+            let (name, detail) = ev.flash_call_args();
+            self.bot.on_flash_call(
+                "event",
+                vec![Value::String(name.to_owned()), Value::String(detail)],
+            );
         }
     }
 
@@ -780,7 +775,10 @@ impl PacketSink for Arc<LiveDriver> {
 
     fn on_world_events(&self, events: &[WorldEvent]) {
         self.inner.emit_flash_events(events);
-        if events.contains(&WorldEvent::CellChanged) {
+        if events
+            .iter()
+            .any(|e| matches!(e, WorldEvent::CellChanged { .. }))
+        {
             let (map_name, cell, room) = {
                 let w = self.inner.world.read();
                 (w.str_map_name.clone(), w.str_frame.clone(), w.cur_room)
@@ -966,7 +964,7 @@ impl PacketSink for Arc<LiveDriver> {
                             ProtocolError::LoginFailed(ref m) if m.to_lowercase().contains("kick")
                         ) {
                             w.kicked = true;
-                            evs.push(WorldEvent::Kicked);
+                            evs.push(WorldEvent::Kicked { shown: true });
                         }
                         evs
                     };
@@ -1027,7 +1025,7 @@ impl PacketSink for Arc<LiveDriver> {
                             w.conn_detail_text.clear();
                             w.bump_all_revs();
                         }
-                        inner.emit_flash_events(&[WorldEvent::World]);
+                        inner.emit_flash_events(&[WorldEvent::World { present: true }]);
                         inner.spawn_auto_attack_loop(generation);
                     }
                     // Already applied synchronously via `on_packet` hook before `Bot::on_socket`.

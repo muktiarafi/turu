@@ -9,14 +9,29 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Wake events emitted when `WorldState` transitions (mirrors `host/as3/turu/host/Events.as`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WorldEvent {
-    MapLoaded,
-    CellChanged,
-    Arrived,
-    World,
-    Loading,
-    Kicked,
+    MapLoaded { map: String },
+    CellChanged { cell: String },
+    Arrived { x: i64, y: i64 },
+    World { present: bool },
+    Loading { shown: bool },
+    Kicked { shown: bool },
+}
+
+impl WorldEvent {
+    /// Returns the `(name, detail_json)` arguments matching `host/as3/turu/host/Events.as`'s
+    /// `ExternalInterface.call("event", name, JSON.stringify(data))` contract.
+    pub fn flash_call_args(&self) -> (&'static str, String) {
+        match self {
+            Self::MapLoaded { map } => ("mapLoaded", json!({ "map": map }).to_string()),
+            Self::CellChanged { cell } => ("cellChanged", json!({ "cell": cell }).to_string()),
+            Self::Arrived { x, y } => ("arrived", json!({ "x": x, "y": y }).to_string()),
+            Self::World { present } => ("world", json!({ "present": present }).to_string()),
+            Self::Loading { shown } => ("loading", json!({ "shown": shown }).to_string()),
+            Self::Kicked { shown } => ("kicked", json!({ "shown": shown }).to_string()),
+        }
+    }
 }
 
 /// Client-side `World.lock` entry (`ts` is Unix epoch ms, `cd` is duration in ms).
@@ -442,9 +457,9 @@ impl WorldState {
         } else {
             format!("Connection has been lost ({reason}).")
         };
-        let mut events = vec![WorldEvent::Loading];
+        let mut events = vec![WorldEvent::Loading { shown: true }];
         if was_connected {
-            events.push(WorldEvent::World);
+            events.push(WorldEvent::World { present: false });
         }
         events
     }
@@ -548,14 +563,14 @@ impl WorldState {
                 self.conn_detail_visible = true;
                 self.conn_detail_text = "Login failed.".into();
                 self.active_modal_message = "Login failed.".into();
-                vec![WorldEvent::Loading]
+                vec![WorldEvent::Loading { shown: true }]
             }
             Some("apiKO") => {
                 self.connected = false;
                 self.conn_detail_visible = true;
                 self.conn_detail_text = "Client version outdated.".into();
                 self.active_modal_message = "Client version outdated.".into();
-                vec![WorldEvent::Loading]
+                vec![WorldEvent::Loading { shown: true }]
             }
             _ => Vec::new(),
         }
@@ -576,14 +591,14 @@ impl WorldState {
                     self.conn_detail_visible = true;
                     self.conn_detail_text = "Loading character...".into();
                     self.bump_all_revs();
-                    events.push(WorldEvent::World);
+                    events.push(WorldEvent::World { present: true });
                 } else {
                     let reason = args.get(3..).map(|s| s.join(" ")).unwrap_or_default();
                     self.connected = false;
                     self.conn_detail_visible = true;
                     self.conn_detail_text = reason.clone();
                     self.active_modal_message = reason;
-                    events.push(WorldEvent::Loading);
+                    events.push(WorldEvent::Loading { shown: true });
                 }
             }
             "uotls" => {
@@ -615,7 +630,9 @@ impl WorldState {
                         }
                     }
                     if is_me && self.str_frame != old_cell {
-                        events.push(WorldEvent::CellChanged);
+                        events.push(WorldEvent::CellChanged {
+                            cell: self.str_frame.clone(),
+                        });
                     }
                 }
             }
@@ -691,7 +708,9 @@ impl WorldState {
                     self.str_frame = cell.clone();
                     self.str_pad = pad.clone();
                     self.update_my_leaf_cell();
-                    events.push(WorldEvent::CellChanged);
+                    events.push(WorldEvent::CellChanged {
+                        cell: self.str_frame.clone(),
+                    });
                 }
             }
             "dungeonMTC" => {
@@ -707,7 +726,9 @@ impl WorldState {
                             pad.to_owned()
                         };
                         self.update_my_leaf_cell();
-                        events.push(WorldEvent::CellChanged);
+                        events.push(WorldEvent::CellChanged {
+                            cell: self.str_frame.clone(),
+                        });
                     }
                 }
             }
@@ -734,7 +755,7 @@ impl WorldState {
                 self.kicked = true;
                 self.active_modal_message =
                     "Your account has been logged in from another location.".into();
-                events.push(WorldEvent::Kicked);
+                events.push(WorldEvent::Kicked { shown: true });
             }
             "server" | "warning" => {
                 let text = args.join(" ");
@@ -905,8 +926,12 @@ impl WorldState {
                         self.uo_tree.insert(key, u.clone());
                     }
                 }
-                events.push(WorldEvent::MapLoaded);
-                events.push(WorldEvent::Loading);
+                events.push(WorldEvent::MapLoaded {
+                    map: self.str_map_name.clone(),
+                });
+                events.push(WorldEvent::Loading {
+                    shown: self.conn_detail_visible,
+                });
             }
             Some("uotls") => {
                 let unm = val_str(data.get("unm"));
@@ -935,7 +960,9 @@ impl WorldState {
                             self.str_pad = p.to_owned();
                         }
                         if self.str_frame != old_cell {
-                            events.push(WorldEvent::CellChanged);
+                            events.push(WorldEvent::CellChanged {
+                                cell: self.str_frame.clone(),
+                            });
                         }
                     }
                 }
@@ -4681,5 +4708,86 @@ mod tests {
         w.on_packet(&buy_bag, 1200);
         assert_eq!(w.rev_temp, rev_temp_before);
         assert!(w.rev_items > rev_items_before);
+    }
+
+    #[test]
+    fn world_event_flash_call_args_match_events_as_json_contract() {
+        let cases: &[(WorldEvent, &str, Value)] = &[
+            (
+                WorldEvent::MapLoaded {
+                    map: "battleon".into(),
+                },
+                "mapLoaded",
+                json!({ "map": "battleon" }),
+            ),
+            (
+                WorldEvent::CellChanged { cell: "r2".into() },
+                "cellChanged",
+                json!({ "cell": "r2" }),
+            ),
+            (
+                WorldEvent::Arrived { x: 250, y: 310 },
+                "arrived",
+                json!({ "x": 250, "y": 310 }),
+            ),
+            (
+                WorldEvent::World { present: true },
+                "world",
+                json!({ "present": true }),
+            ),
+            (
+                WorldEvent::Loading { shown: false },
+                "loading",
+                json!({ "shown": false }),
+            ),
+            (
+                WorldEvent::Kicked { shown: true },
+                "kicked",
+                json!({ "shown": true }),
+            ),
+        ];
+        for (ev, expected_name, expected_json) in cases {
+            let (name, detail) = ev.flash_call_args();
+            assert_eq!(name, *expected_name);
+            let parsed: Value = serde_json::from_str(&detail).expect("valid JSON detail");
+            assert_eq!(parsed, *expected_json);
+        }
+
+        // Verify packet transitions populate the matching event payloads.
+        let mut w = WorldState::new();
+        let login = wire::parse("%xt%loginResponse%-1%true%101%Questwalker%");
+        assert_eq!(
+            w.on_packet(&login, 1000),
+            vec![WorldEvent::World { present: true }]
+        );
+        let area = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"moveToArea","areaId":42,"strMapName":"battleon","areaName":"battleon-1"}}}"#,
+        );
+        assert_eq!(
+            w.on_packet(&area, 1100),
+            vec![
+                WorldEvent::MapLoaded {
+                    map: "battleon".into()
+                },
+                WorldEvent::Loading { shown: false },
+            ]
+        );
+        let gtc = wire::parse("%xt%gtc%42%r3%Left%");
+        assert_eq!(
+            w.on_packet(&gtc, 1200),
+            vec![WorldEvent::CellChanged { cell: "r3".into() }]
+        );
+        let kicked = wire::parse("%xt%multiLoginWarning%-1%");
+        assert_eq!(
+            w.on_packet(&kicked, 1300),
+            vec![WorldEvent::Kicked { shown: true }]
+        );
+        assert_eq!(
+            w.on_disconnected("Connection has been lost."),
+            vec![
+                WorldEvent::Loading { shown: true },
+                WorldEvent::World { present: false },
+            ]
+        );
     }
 }
