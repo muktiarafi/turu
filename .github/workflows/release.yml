@@ -168,6 +168,7 @@ jobs:
 
       # ruffle/ (ruffle-aqw) holds the Flash player's crates; scripts/ isn't needed to build.
       - run: git submodule update --init --depth 1 ruffle
+        timeout-minutes: 5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -199,8 +200,8 @@ jobs:
           cargo build --locked --package turu --profile dist --target ${{ matrix.target }} \
             --no-default-features --features "$FEATURES"
           # The MCP server (docs/MCP.md), shipped beside Turu: a crate of its own, without Turu's
-          # features. Built with `release` rather than `dist` to skip a second LTO pass.
-          cargo build --locked --package turu_mcp --profile release --target ${{ matrix.target }}
+          # features. Built with `dist` (`lto = "thin"`) so it reuses dependencies compiled for `turu`.
+          cargo build --locked --package turu_mcp --profile dist --target ${{ matrix.target }}
         env:
           TURU_VERSION: ${{ needs.version.outputs.version }}
           CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
@@ -231,7 +232,7 @@ jobs:
             npx -y @sentry/cli@3.8.1 debug-files upload "${files[@]}"
           fi
           if [[ "$RUNNER_OS" == Linux ]]; then
-            strip --strip-debug "$bin/turu" "target/${{ matrix.target }}/release/turu-mcp"
+            strip --strip-debug "$bin/turu" "$bin/turu-mcp"
           fi
 
       - name: Package
@@ -239,13 +240,12 @@ jobs:
         shell: bash
         run: |
           bin=target/${{ matrix.target }}/dist
-          mcp_bin=target/${{ matrix.target }}/release
           .github/scripts/turu-package-common.sh package
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$bin/turu.exe" "$mcp_bin/turu-mcp.exe" package/
+            cp "$bin/turu.exe" "$bin/turu-mcp.exe" package/
             (cd package && 7z a "../turu-$VERSION-${{ matrix.name }}.zip" .)
           else
-            cp "$bin/turu" "$mcp_bin/turu-mcp" package/
+            cp "$bin/turu" "$bin/turu-mcp" package/
             chmod +x package/turu package/turu-mcp
             # The launcher entry and its icon: ./install-desktop.sh adds Turu to the app menu.
             cp .github/linux/turu.desktop .github/linux/turu.png .github/linux/turu-512.png \
@@ -266,7 +266,7 @@ jobs:
           name: bin-${{ matrix.name }}
           path: |
             target/${{ matrix.target }}/dist/turu
-            target/${{ matrix.target }}/release/turu-mcp
+            target/${{ matrix.target }}/dist/turu-mcp
           if-no-files-found: error
 
   macos-app:
@@ -294,9 +294,9 @@ jobs:
           app=package/Turu.app
           .github/scripts/turu-package-common.sh package
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          lipo -create -output "$app/Contents/MacOS/turu" bin/aarch64/dist/turu bin/x86_64/dist/turu
+          lipo -create -output "$app/Contents/MacOS/turu" bin/aarch64/turu bin/x86_64/turu
           # The MCP server (docs/MCP.md), beside Turu in the bundle: replaced with it by updates.
-          lipo -create -output "$app/Contents/MacOS/turu-mcp" bin/aarch64/release/turu-mcp bin/x86_64/release/turu-mcp
+          lipo -create -output "$app/Contents/MacOS/turu-mcp" bin/aarch64/turu-mcp bin/x86_64/turu-mcp
           chmod +x "$app/Contents/MacOS/turu" "$app/Contents/MacOS/turu-mcp"
 
           # iconutil wants a folder named *.iconset.
@@ -372,6 +372,7 @@ jobs:
 
       # rustls-platform-verifier's Kotlin half (HTTPS checks against Android's trust store).
       - run: git submodule update --init --depth 1 ruffle android/vendor/rustls-platform-verifier
+        timeout-minutes: 5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -430,7 +431,18 @@ jobs:
 
       - name: Build
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease "-PturuVersion=$VERSION"
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon assembleRelease "-PturuVersion=$VERSION" 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+              exit 0
+            fi
+            if [[ $attempt == 3 ]] || ! grep -qE 'Could not (GET|HEAD|resolve)|status code 429' "$RUNNER_TEMP/build.log"; then
+              exit 1
+            fi
+            echo "::warning::Gradle couldn't download its dependencies (try $attempt); trying again in a minute"
+            sleep 60
+          done
         env:
           TURU_VERSION: ${{ needs.version.outputs.version }}
           CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
@@ -499,6 +511,7 @@ jobs:
       # Cargo resolves the workspace's patches in ruffle/; rustls-platform-verifier's Kotlin half
       # goes into the extension's jar.
       - run: git submodule update --init --depth 1 ruffle android/vendor/rustls-platform-verifier
+        timeout-minutes: 5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
