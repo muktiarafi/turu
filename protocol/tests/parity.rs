@@ -2573,3 +2573,203 @@ fn live_aggro_tracks_cells_maps_deaths_cap_and_mod_toggles() {
     assert_eq!(sink.aggro_enabled.lock().as_slice(), &[false]);
     assert!(!host.world().read().is_aggro_enabled());
 }
+
+#[test]
+fn infinite_range_applies_to_passives_and_persists_across_sact_seia_and_equip() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    let sact_pkt = |active_range: i64, passive_range: i64| {
+        wire::parse(
+            &json!({
+                "t": "xt",
+                "b": {
+                    "r": 7,
+                    "o": {
+                        "cmd": "sAct",
+                        "actions": {
+                            "active": [
+                                {"ref": "aa", "nam": "Auto Attack", "range": active_range, "cd": 2000, "mp": 0, "tgt": "h"},
+                                {"ref": "a1", "nam": "Strike", "range": active_range, "cd": 3000, "mp": 10, "tgt": "h"}
+                            ],
+                            "passive": [
+                                {"ref": "p1", "nam": "Passive One", "range": passive_range}
+                            ]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+    };
+
+    // Initial skills have normal ranges.
+    host.apply_packet(&sact_pkt(301, 400));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "301"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "400"
+    );
+
+    // One-shot `infiniteRange` updates both active and passive skills, without persisting on `sAct`.
+    host.call("infiniteRange", vec![]).unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "20000"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "20000"
+    );
+    host.apply_packet(&sact_pkt(305, 405));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "305"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "405"
+    );
+
+    // `modEnable("InfiniteRange")` applies immediately and re-applies on `sAct`, `equipUseableItem`,
+    // `seia`, and after reconnect.
+    host.call("modEnable", vec!["InfiniteRange".into()])
+        .unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.1.range".into()])
+            .unwrap(),
+        "20000"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "20000"
+    );
+
+    // Class switch (`sAct`) keeps `range == 20000` on active and passive skills.
+    host.apply_packet(&sact_pkt(301, 500));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "20000"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "20000"
+    );
+
+    // `world.equipUseableItem` and inbound `seia` keep slot 5 at `range == 20000`.
+    let mut scroll = BTreeMap::new();
+    scroll.insert("ItemID".into(), FlashArg::Number(5949.0));
+    scroll.insert("sName".into(), FlashArg::String("Scroll of Enrage".into()));
+    scroll.insert("sLink".into(), FlashArg::String("enrage".into()));
+    scroll.insert("range".into(), FlashArg::Number(301.0));
+    host.call(
+        "callGameFunction",
+        vec!["world.equipUseableItem".into(), FlashArg::Object(scroll)],
+    )
+    .unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.5.range".into()])
+            .unwrap(),
+        "20000"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "seia",
+                    "iRes": 1,
+                    "o": { "range": 301, "cd": 6000, "tgt": "h" }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.5.range".into()])
+            .unwrap(),
+        "20000"
+    );
+
+    // Persists across disconnect + reconnect `sAct`.
+    host.apply_disconnected("disconnected");
+    host.apply_packet(&sact_pkt(301, 500));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "20000"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "20000"
+    );
+
+    // `modDisable("InfiniteRange")` allows subsequent `sAct` and `seia` to restore server ranges.
+    host.call("modDisable", vec!["InfiniteRange".into()])
+        .unwrap();
+    host.apply_packet(&sact_pkt(301, 500));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "301"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "500"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": 7,
+                "o": {
+                    "cmd": "seia",
+                    "iRes": 1,
+                    "o": { "range": 301, "cd": 6000, "tgt": "h" }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.5.range".into()])
+            .unwrap(),
+        "301"
+    );
+}

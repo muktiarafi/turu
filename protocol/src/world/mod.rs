@@ -73,6 +73,9 @@ const DEFAULT_LOCKS: &[(&str, i64)] = &[
 /// Maximum distinct `MonMapID`s included in a single `aggroMon` packet.
 pub const MAX_AGGRO_TARGETS: usize = 30;
 
+/// Skill range applied by `infiniteRange` / `modEnable("InfiniteRange")` (matches `Combat.as`).
+pub const INFINITE_RANGE: i64 = 20_000;
+
 /// Full in-memory model of AQW's Flash client state for one character.
 pub struct WorldState {
     // Session & login
@@ -1047,6 +1050,9 @@ impl WorldState {
                             }
                         }
                     }
+                    if self.enabled_mods.contains("InfiniteRange") {
+                        self.apply_infinite_range();
+                    }
                 }
             }
             Some("sAct") => {
@@ -1767,6 +1773,22 @@ impl WorldState {
         }
         if let Some(passive) = acts.get("passive").and_then(Value::as_array) {
             self.passive_skills = passive.clone();
+        }
+        if self.enabled_mods.contains("InfiniteRange") {
+            self.apply_infinite_range();
+        }
+    }
+
+    /// Sets `"range": 20000` on every active and passive skill object (matches `Combat.as::infiniteRange`).
+    pub fn apply_infinite_range(&mut self) {
+        for skill in self
+            .active_skills
+            .iter_mut()
+            .chain(self.passive_skills.iter_mut())
+        {
+            if let Some(obj) = skill.as_object_mut() {
+                obj.insert("range".into(), json!(INFINITE_RANGE));
+            }
         }
     }
 

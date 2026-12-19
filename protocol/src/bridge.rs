@@ -673,6 +673,9 @@ impl ProtocolHost {
                                 obj.entry("cd".to_owned()).or_insert_with(|| json!(2000));
                             }
                             w.active_skills[5] = skill;
+                            if w.enabled_mods.contains("InfiniteRange") {
+                                w.apply_infinite_range();
+                            }
                             // AQW's `World.equipUseableItem` marks the consumable `bEquip = 1`
                             // locally and sends `%xt%zm%geia%<room>%<sLink>%<sMeta>%<ItemID>%`
                             // to bind it to action slot `i1`.
@@ -1002,7 +1005,7 @@ impl FlashHost for ProtocolHost {
                 "null".into()
             }
             "infiniteRange" => {
-                self.apply_infinite_range();
+                self.world.write().apply_infinite_range();
                 "null".into()
             }
             "magnetize" => "null".into(),
@@ -1269,8 +1272,9 @@ impl FlashHost for ProtocolHost {
                         self.sink.set_aggro_enabled(true);
                     }
                     "InfiniteRange" => {
-                        self.world.write().enabled_mods.insert(module.to_string());
-                        self.apply_infinite_range();
+                        let mut w = self.world.write();
+                        w.enabled_mods.insert(module.to_string());
+                        w.apply_infinite_range();
                     }
                     "UntargetLite" => {
                         let mut w = self.world.write();
@@ -1339,16 +1343,6 @@ impl FlashHost for ProtocolHost {
 }
 
 impl ProtocolHost {
-    fn apply_infinite_range(&self) {
-        const INFINITE_RANGE: i64 = 20_000;
-        let mut w = self.world.write();
-        for skill in &mut w.active_skills {
-            if let Some(obj) = skill.as_object_mut() {
-                obj.insert("range".into(), json!(INFINITE_RANGE));
-            }
-        }
-    }
-
     fn send_buy_matching<F: Fn(&Value) -> bool>(&self, matcher: F, qty: i64, now_ms: i64) {
         let (room, shop_id, item_id, shop_item_id) = {
             let w = self.world.read();
