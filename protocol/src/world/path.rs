@@ -399,6 +399,9 @@ fn resolve_mc_login(state: &WorldState, rest: &[&str]) -> Option<Value> {
 fn resolve_mc_conn_detail(state: &WorldState, rest: &[&str]) -> Option<Value> {
     match rest {
         ["stage"] => state.conn_detail_visible.then_some(Value::Bool(true)),
+        ["stage", "frameRate"] => state
+            .conn_detail_visible
+            .then(|| json!(state.stage_frame_rate)),
         ["txtDetail", "text"] => Some(Value::String(state.conn_detail_text.clone())),
         _ => None,
     }
@@ -553,5 +556,22 @@ mod tests {
             Some(json!({ "QuestID": 123, "sName": "Demo" }))
         );
         assert_eq!(resolve_key(&state, "world.questTree", ""), None);
+    }
+
+    #[test]
+    fn resolve_mc_conn_detail_stage_frame_rate_tracks_visibility() {
+        let mut state = WorldState::new();
+        assert_eq!(resolve_path(&state, "mcConnDetail.stage"), None);
+        assert_eq!(resolve_path(&state, "mcConnDetail.stage.frameRate"), None);
+
+        state.conn_detail_visible = true;
+        assert_eq!(
+            resolve_path(&state, "mcConnDetail.stage"),
+            Some(json!(true))
+        );
+        assert_eq!(
+            resolve_path(&state, "mcConnDetail.stage.frameRate"),
+            Some(json!(state.stage_frame_rate))
+        );
     }
 }

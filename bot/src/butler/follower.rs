@@ -1090,6 +1090,7 @@ impl<'a> Follower<'a> {
             // The server ignores transfers to house-<number>: enter the master's own house
             // by name, then check it's the room its file names.
             let before = self.my_map_room()?;
+            wait::for_action_cooldown(bot, "tfer", 40)?;
             crate::api::send::packet(bot, &format!("%xt%zm%house%1%{}%", m.username), "String")?;
             for _ in 0..24 {
                 if !self.nap(250) {
@@ -1113,6 +1114,7 @@ impl<'a> Follower<'a> {
         }
         if map::name(bot)?.eq_ignore_ascii_case(&m.map) {
             // Another room of the same map: `map::join` only acts when the map changes.
+            wait::for_action_cooldown(bot, "tfer", 40)?;
             map::join_packet(bot, &room, &m.cell, &m.pad)?;
         } else {
             map::join(bot, &room, &m.cell, &m.pad, true, false)?;

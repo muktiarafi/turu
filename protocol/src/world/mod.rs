@@ -138,6 +138,7 @@ pub struct WorldState {
     pub gcd_ts: i64,
     pub gcd_ms: i64,
     pub base_haste: f64,
+    pub mana_cost_multiplier: f64,
     pub action_id: i64,
     pub last_skill_slot: Option<usize>,
     pub last_skill_prev_ts: Option<i64>,
@@ -277,6 +278,7 @@ impl WorldState {
             gcd_ts: 0,
             gcd_ms: 1500,
             base_haste: 0.0,
+            mana_cost_multiplier: 1.0,
             action_id: 0,
             last_skill_slot: None,
             last_skill_prev_ts: None,
@@ -387,6 +389,7 @@ impl WorldState {
         self.passive_skills.clear();
         self.gcd_ts = 0;
         self.base_haste = 0.0;
+        self.mana_cost_multiplier = 1.0;
         self.action_id = 0;
         self.last_skill_slot = None;
         self.last_skill_prev_ts = None;
@@ -447,7 +450,9 @@ impl WorldState {
         let args = parts.get(2..).unwrap_or(&[]);
 
         // Update World.lock timestamp for known locked commands.
-        let lock_key = if cmd == "cmd" && args.first() == Some(&"tfer") {
+        let lock_key = if (cmd == "cmd" && matches!(args.first().copied(), Some("tfer" | "goto")))
+            || cmd == "house"
+        {
             Some("tfer")
         } else if cmd == "restRequest" {
             Some("rest")
@@ -967,6 +972,11 @@ impl WorldState {
                 if let Some(sta) = data.get("sta").and_then(Value::as_object) {
                     if let Some(haste) = sta.get("$tha").or_else(|| sta.get("$HASTE")) {
                         self.base_haste = val_f64(Some(haste)).unwrap_or(0.0);
+                    }
+                    if let Some(cmc) = sta.get("$cmc")
+                        && let Some(val) = val_f64(Some(cmc))
+                    {
+                        self.mana_cost_multiplier = val.clamp(0.0, 2.0);
                     }
                     let key = self.me_key();
                     if !key.is_empty() {
@@ -2177,23 +2187,62 @@ impl WorldState {
 
     // ---- Combat, Skills, Auras, Quests helpers (used by bridge.rs) ----
 
+    /// Whether `World.lock[key]` is currently on cooldown at `now_ms`.
+    #[must_use]
+    pub fn is_action_locked(&self, key: &str, now_ms: i64) -> bool {
+        self.locks.get(key).is_some_and(|lock| {
+            lock.ts > 0 && lock.cd > 0 && now_ms >= lock.ts && now_ms - lock.ts < lock.cd
+        })
+    }
+
+    /// Whether the player's own avatar is currently in combat (`intState == 2`).
+    #[must_use]
+    pub fn is_in_combat(&self) -> bool {
+        self.uo_tree
+            .get(&self.me_key())
+            .is_some_and(|leaf| val_i64(leaf.get("intState")) == 2)
+    }
+
+    /// Validates and builds a `%xt%zm%cmd%<room>%goto%<target>%` packet, enforcing AQW's
+    /// client-side `World.goto` guards: connected, non-empty non-self target, not loading a map,
+    /// not in combat (`intState != 2`), and off the `World.lock["tfer"]` (3000 ms) cooldown.
+    pub fn prepare_goto(&mut self, target: &str, now_ms: i64) -> Option<String> {
+        let target = target.trim();
+        if !self.connected
+            || target.is_empty()
+            || target.eq_ignore_ascii_case(&self.username)
+            || self.map_load_in_progress
+            || self.is_in_combat()
+            || self.is_action_locked("tfer", now_ms)
+        {
+            return None;
+        }
+        let pkt = wire::xt("cmd", &["goto", target], self.cur_room);
+        self.on_outgoing(&pkt, now_ms);
+        Some(pkt)
+    }
+
     /// Effective haste cooldown multiplier (`1.0 - clamp($tha, -1.0, 0.5)`, matching `Combat.as`).
     /// `$tha` from `stu` already includes active haste auras.
     pub fn haste_multiplier(&self) -> f64 {
         1.0 - self.base_haste.clamp(-1.0, 0.5)
     }
 
-    /// Whether skill `slot` (0..=5) is off GCD & per-skill cooldown. Hostile skills require a
-    /// live target; self (`tgt == "s"`) and friendly (`tgt == "f"`) skills do not.
+    /// Whether skill `slot` (0..=5) can be used right now: requires a live target, not stunned,
+    /// unlocked, enough mana, and off fixed GCD & haste-scaled per-skill cooldown (matching
+    /// `Combat.as` `canUseSkill`).
     pub fn can_use_skill(&self, slot: usize, now_ms: i64) -> bool {
+        if !self.has_live_target() {
+            return false;
+        }
+        self.skill_usable(slot, now_ms)
+    }
+
+    fn skill_usable(&self, slot: usize, now_ms: i64) -> bool {
         let Some(skill) = self.active_skills.get(slot).filter(|v| !v.is_null()) else {
             return false;
         };
         if self.is_player_stunned(now_ms) {
-            return false;
-        }
-        let tgt = val_str(skill.get("tgt"));
-        if !matches!(tgt, "s" | "f") && !self.has_live_target() {
             return false;
         }
         if skill.get("isOK").and_then(Value::as_bool) == Some(false)
@@ -2202,7 +2251,27 @@ impl WorldState {
         {
             return false;
         }
+        if !self.has_mana_for(skill) {
+            return false;
+        }
         self.skill_time_ready(skill, now_ms)
+    }
+
+    fn has_mana_for(&self, skill: &Value) -> bool {
+        let base_mp = val_i64(skill.get("mp"));
+        if base_mp <= 0 {
+            return true;
+        }
+        let Some(cur_mp) = self
+            .uo_tree
+            .get(&self.me_key())
+            .and_then(|l| l.get("intMP"))
+            .map(|v| val_i64(Some(v)))
+        else {
+            return true;
+        };
+        let eff_mp = ((base_mp as f64) * self.mana_cost_multiplier).floor() as i64;
+        cur_mp >= eff_mp
     }
 
     /// Whether an active stun/petrify/disable aura (`cat` = `stone`, `stun`, `freeze`, `disabled`)
@@ -2233,13 +2302,14 @@ impl WorldState {
 
     fn skill_time_ready(&self, skill: &Value, now_ms: i64) -> bool {
         let is_auto = Self::is_auto_skill(skill);
-        let haste = self.haste_multiplier();
-        if !is_auto {
-            let eff_gcd = ((self.gcd_ms as f64) * haste).round() as i64;
-            if now_ms.saturating_sub(self.gcd_ts) < eff_gcd {
-                return false;
-            }
+        if !is_auto
+            && self.gcd_ts > 0
+            && now_ms >= self.gcd_ts
+            && now_ms - self.gcd_ts < self.gcd_ms
+        {
+            return false;
         }
+        let haste = self.haste_multiplier();
         let base_cd = skill
             .get("OldCD")
             .or_else(|| skill.get("cd"))
@@ -2247,15 +2317,21 @@ impl WorldState {
             .unwrap_or(0);
         let eff_cd = ((base_cd as f64) * haste).round() as i64;
         let ts = val_i64(skill.get("ts"));
-        now_ms.saturating_sub(ts) >= eff_cd
+        ts <= 0 || now_ms < ts || now_ms - ts >= eff_cd
     }
 
     /// Attempts to cast skill `slot`, returning the `%xt%zm%gar%...%` packet if ready.
+    ///
+    /// Unlike [`Self::can_use_skill`], self (`tgt == "s"`) and friendly (`tgt == "f"`) skills may
+    /// be cast directly without a live target (matching `Combat.as` `useSkill` / `attackWithoutTarget`).
     pub fn use_skill(&mut self, slot: usize, now_ms: i64) -> Option<String> {
-        if !self.can_use_skill(slot, now_ms) {
+        if !self.skill_usable(slot, now_ms) {
             return None;
         }
         let tgt = val_str(self.active_skills[slot].get("tgt"));
+        if !matches!(tgt, "s" | "f") && !self.has_live_target() {
+            return None;
+        }
         let skill_ref = val_str(self.active_skills[slot].get("ref")).to_owned();
         if skill_ref.is_empty() {
             return None;
@@ -2940,6 +3016,9 @@ mod tests {
             "tester".into(),
             json!({ "entID": 42, "strUsername": "Tester" }),
         );
+        w.mon_tree
+            .insert(1, json!({ "intHP": 1000, "intState": 2 }));
+        w.target_mon_map_id = Some(1);
         w.active_skills = vec![
             json!({ "ref": "aa", "tgt": "h", "cd": 2000, "ts": 0, "isOK": true }),
             json!({ "ref": "a1", "tgt": "f", "cd": 4000, "ts": 0, "isOK": true }),
@@ -3691,5 +3770,126 @@ mod tests {
         assert!(w.player_auras_live("Questwalker", 21_500).is_empty());
         assert!(!w.has_any_active_aura("Self", "Class Passive", 21_500));
         assert!(!w.has_any_active_aura("Self", "Combat Passive", 21_500));
+    }
+
+    #[test]
+    fn goto_enforces_tfer_lock_combat_and_map_load_guards() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.username = "Butler".into();
+        w.cur_room = 12;
+        w.uo_tree.insert(
+            "butler".into(),
+            json!({ "entID": 7, "strUsername": "Butler", "intState": 1 }),
+        );
+
+        // Self / empty / whitespace targets are rejected without stamping tfer.
+        assert!(w.prepare_goto("", 10_000).is_none());
+        assert!(w.prepare_goto("   ", 10_000).is_none());
+        assert!(w.prepare_goto("butler", 10_000).is_none());
+        assert_eq!(w.locks.get("tfer").unwrap().ts, 0);
+
+        // In-combat goto is refused without stamping tfer.
+        w.uo_tree
+            .get_mut("butler")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("intState".into(), json!(2));
+        assert!(w.prepare_goto("Master", 10_000).is_none());
+        assert_eq!(w.locks.get("tfer").unwrap().ts, 0);
+
+        // Out of combat, but map load in progress -> refused.
+        w.uo_tree
+            .get_mut("butler")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("intState".into(), json!(1));
+        w.map_load_in_progress = true;
+        assert!(w.prepare_goto("Master", 10_000).is_none());
+        w.map_load_in_progress = false;
+
+        // First goto succeeds and stamps World.lock["tfer"].
+        assert_eq!(
+            w.prepare_goto("Master", 10_000).as_deref(),
+            Some("%xt%zm%cmd%12%goto%Master%")
+        );
+        assert_eq!(w.locks.get("tfer").unwrap().ts, 10_000);
+
+        // Repeated butler gotos at +500 ms and +2999 ms are dropped by the 3000 ms tfer lock.
+        assert!(w.prepare_goto("Master", 10_500).is_none());
+        assert!(w.prepare_goto("Master", 12_999).is_none());
+
+        // Allowed again once 3000 ms has elapsed.
+        assert_eq!(
+            w.prepare_goto("Master", 13_000).as_deref(),
+            Some("%xt%zm%cmd%12%goto%Master%")
+        );
+
+        // Outgoing `house` packet also stamps tfer and blocks goto for 3000 ms.
+        w.on_outgoing("%xt%zm%house%1%Master%", 20_000);
+        assert_eq!(w.locks.get("tfer").unwrap().ts, 20_000);
+        assert!(w.prepare_goto("Master", 22_000).is_none());
+        assert!(w.prepare_goto("Master", 23_000).is_some());
+    }
+
+    #[test]
+    fn can_use_skill_requires_target_and_mana_while_gcd_stays_fixed() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.uid = 42;
+        w.username = "Support".into();
+        w.base_haste = 0.50;
+        w.uo_tree.insert(
+            "support".into(),
+            json!({ "entID": 42, "strUsername": "Support", "intHP": 3000, "intMP": 100, "intState": 1, "strFrame": "r2" }),
+        );
+        w.str_frame = "r2".into();
+        w.active_skills = vec![
+            json!({ "ref": "aa", "auto": true, "tgt": "h", "cd": 2000, "mp": 0, "ts": 0, "isOK": true }),
+            json!({ "ref": "a1", "tgt": "f", "cd": 4000, "mp": 30, "ts": 0, "isOK": true }),
+            json!({ "ref": "a2", "tgt": "s", "cd": 6000, "mp": 20, "ts": 0, "isOK": true }),
+        ];
+
+        // Without a live target: `can_use_skill` returns false even for friendly/self skills
+        // (matching `Combat.as`), while `use_skill` still permits direct self/friendly casts.
+        assert!(!w.can_use_skill(1, 10_000));
+        assert!(!w.can_use_skill(2, 10_000));
+        assert!(w.use_skill(1, 10_000).is_some());
+
+        // With a live target: fixed 1500 ms GCD holds even at 50% haste (not 750 ms).
+        w.mon_tree
+            .insert(1, json!({ "intHP": 5000, "intState": 2 }));
+        w.target_mon_map_id = Some(1);
+        assert!(!w.can_use_skill(2, 10_750));
+        assert!(!w.can_use_skill(2, 11_499));
+        assert!(w.can_use_skill(2, 11_500));
+
+        // Out of mana blocks both `can_use_skill` and `use_skill`.
+        w.uo_tree
+            .get_mut("support")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("intMP".into(), json!(15));
+        assert!(!w.can_use_skill(2, 11_500));
+        assert!(w.use_skill(2, 11_500).is_none());
+
+        // `$cmc: 0.5` halves mana cost (20 -> 10), making 15 MP enough again.
+        let stu = wire::parse(
+            &json!({ "t": "xt", "b": { "r": 1, "o": { "cmd": "stu", "sta": { "$cmc": 0.5 } } } })
+                .to_string(),
+        );
+        w.on_packet(&stu, 11_500);
+        assert!(w.can_use_skill(2, 11_500));
+        assert!(w.use_skill(2, 11_500).is_some());
+
+        // Backward wall-clock jump must not stick GCD or per-skill cooldowns.
+        assert!(w.can_use_skill(2, 9_000));
+
+        // Disconnect resets mana_cost_multiplier to 1.0.
+        w.on_disconnected("closed");
+        assert_eq!(w.mana_cost_multiplier, 1.0);
     }
 }

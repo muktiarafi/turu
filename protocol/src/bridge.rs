@@ -352,13 +352,10 @@ impl ProtocolHost {
             }
             "world.goto" => {
                 let target = arg_str(args, 0);
-                let pkt = {
-                    let mut w = self.world.write();
-                    let pkt = wire::xt("cmd", &["goto", target.as_ref()], w.cur_room);
-                    w.on_outgoing(&pkt, now);
-                    pkt
-                };
-                self.sink.send_packet(pkt);
+                let pkt = self.world.write().prepare_goto(&target, now);
+                if let Some(pkt) = pkt {
+                    self.sink.send_packet(pkt);
+                }
                 return "null".into();
             }
             "world.rest" => {
