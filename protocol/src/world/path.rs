@@ -136,8 +136,8 @@ pub fn set_path(state: &mut WorldState, path: &str, value: Value) {
                 state.user_pref.insert(key.to_owned(), value);
             } else if let Some(key) = path.strip_prefix("uoPref.") {
                 state.uo_pref.insert(key.to_owned(), value);
-            } else if let Some(key) = path.strip_prefix("world.myAvatar.objData.") {
-                state.my_obj_data.insert(key.to_owned(), value);
+            } else if let Some(sub) = path.strip_prefix("world.myAvatar.objData.") {
+                set_nested_map(&mut state.my_obj_data, sub, value);
             }
         }
     }
@@ -167,9 +167,18 @@ pub fn set_key(state: &mut WorldState, path: &str, key: &str, value: Value) {
             state.uo_pref.insert(key.to_owned(), value);
         }
         "world.myAvatar.objData" => {
-            state.my_obj_data.insert(key.to_owned(), value);
+            if !key.is_empty() {
+                state.my_obj_data.insert(key.to_owned(), value);
+            }
         }
-        _ => {}
+        _ => {
+            if !key.is_empty()
+                && let Some(sub) = path.strip_prefix("world.myAvatar.objData.")
+                && let Some(target) = ensure_nested_map_mut(&mut state.my_obj_data, sub)
+            {
+                target.insert(key.to_owned(), value);
+            }
+        }
     }
 }
 
@@ -201,7 +210,13 @@ pub fn delete_key(state: &mut WorldState, path: &str, key: &str) {
         "world.myAvatar.objData" => {
             state.my_obj_data.remove(key);
         }
-        _ => {}
+        _ => {
+            if let Some(sub) = path.strip_prefix("world.myAvatar.objData.")
+                && let Some(target) = get_nested_map_mut(&mut state.my_obj_data, sub)
+            {
+                target.remove(key);
+            }
+        }
     }
 }
 
@@ -588,6 +603,57 @@ fn lite_doptions_mut(state: &mut WorldState) -> &mut Map<String, Value> {
         .expect("dOptions initialized as object above")
 }
 
+fn ensure_nested_map_mut<'a>(
+    mut cur: &'a mut Map<String, Value>,
+    subpath: &str,
+) -> Option<&'a mut Map<String, Value>> {
+    let parts: Vec<&str> = subpath.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    for part in parts {
+        let needs_init = !cur.get(part).is_some_and(Value::is_object);
+        if needs_init {
+            cur.insert(part.to_owned(), Value::Object(Map::new()));
+        }
+        cur = cur.get_mut(part)?.as_object_mut()?;
+    }
+    Some(cur)
+}
+
+fn get_nested_map_mut<'a>(
+    mut cur: &'a mut Map<String, Value>,
+    subpath: &str,
+) -> Option<&'a mut Map<String, Value>> {
+    let parts: Vec<&str> = subpath.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    for part in parts {
+        cur = cur.get_mut(part)?.as_object_mut()?;
+    }
+    Some(cur)
+}
+
+fn set_nested_map(root: &mut Map<String, Value>, subpath: &str, value: Value) {
+    let parts: Vec<&str> = subpath.split('.').filter(|s| !s.is_empty()).collect();
+    let Some((&last, parents)) = parts.split_last() else {
+        return;
+    };
+    let mut cur = root;
+    for &part in parents {
+        let needs_init = !cur.get(part).is_some_and(Value::is_object);
+        if needs_init {
+            cur.insert(part.to_owned(), Value::Object(Map::new()));
+        }
+        let Some(next) = cur.get_mut(part).and_then(Value::as_object_mut) else {
+            return;
+        };
+        cur = next;
+    }
+    cur.insert(last.to_owned(), value);
+}
+
 fn resolve_pref(map: &Map<String, Value>, rest: &[&str]) -> Option<Value> {
     match rest {
         ["data", tail @ ..] => walk_map(map, tail),
@@ -862,5 +928,41 @@ mod tests {
             resolve_path(&state, "world.players.1.dataLeaf.intHP"),
             Some(json!(1200))
         );
+    }
+
+    #[test]
+    fn nested_my_avatar_obj_data_eqp_set_and_delete_keys() {
+        let mut state = WorldState::new();
+        state.connected = true;
+
+        set_key(
+            &mut state,
+            "world.myAvatar.objData.eqp",
+            "he",
+            json!({ "sFile": "items/helms/A.swf", "sLink": "A" }),
+        );
+        assert_eq!(
+            resolve_key(&state, "world.myAvatar.objData.eqp", "he"),
+            Some(json!({ "sFile": "items/helms/A.swf", "sLink": "A" }))
+        );
+
+        set_path(
+            &mut state,
+            "world.myAvatar.objData.eqp.he.sFile",
+            json!("items/helms/B.swf"),
+        );
+        assert_eq!(
+            resolve_path(&state, "world.myAvatar.objData.eqp.he.sFile"),
+            Some(json!("items/helms/B.swf"))
+        );
+
+        delete_key(&mut state, "world.myAvatar.objData.eqp", "he");
+        assert_eq!(
+            resolve_key(&state, "world.myAvatar.objData.eqp", "he"),
+            None
+        );
+        // Deleting from a non-existent nested path does not create intermediate objects.
+        delete_key(&mut state, "world.myAvatar.objData.missing", "x");
+        assert_eq!(resolve_path(&state, "world.myAvatar.objData.missing"), None);
     }
 }

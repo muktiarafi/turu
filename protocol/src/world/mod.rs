@@ -1593,30 +1593,58 @@ impl WorldState {
             }
             Some("equipItem") | Some("unequipItem") => {
                 let uid = val_i64(data.get("uid"));
-                if uid == 0 || uid == self.uid {
-                    let equip = cmd == Some("equipItem");
-                    let item_id = val_i64(data.get("ItemID"));
-                    let mut slot =
-                        val_str(data.get("strES").or_else(|| data.get("sES"))).to_owned();
-                    if slot.is_empty()
-                        && let Some(found) = self
-                            .items
-                            .iter()
-                            .find(|it| val_i64(it.get("ItemID")) == item_id)
-                    {
-                        slot = val_str(found.get("sES")).to_owned();
-                    }
+                let is_me = uid == 0 || uid == self.uid;
+                let equip = cmd == Some("equipItem");
+                let item_id = val_i64(data.get("ItemID"));
+                let mut slot = val_str(data.get("strES").or_else(|| data.get("sES"))).to_owned();
+                if is_me
+                    && slot.is_empty()
+                    && let Some(found) = self
+                        .items
+                        .iter()
+                        .find(|it| val_i64(it.get("ItemID")) == item_id)
+                {
+                    slot = val_str(found.get("sES")).to_owned();
+                }
+                let mut matched_item: Option<Value> = None;
+                if is_me {
                     for it in &mut self.items {
                         let id = val_i64(it.get("ItemID"));
                         if let Some(obj) = it.as_object_mut() {
                             if id == item_id {
                                 obj.insert("bEquip".into(), json!(i64::from(equip)));
+                                matched_item = Some(Value::Object(obj.clone()));
                             } else if equip && !slot.is_empty() && val_str(obj.get("sES")) == slot {
                                 obj.insert("bEquip".into(), json!(0));
                             }
                         }
                     }
+                    if !slot.is_empty() {
+                        if equip {
+                            let entry = build_eqp_entry(data, matched_item.as_ref());
+                            let eqp = ensure_eqp_map(&mut self.my_obj_data);
+                            eqp.insert(slot.clone(), entry);
+                        } else if let Some(eqp) = self
+                            .my_obj_data
+                            .get_mut("eqp")
+                            .and_then(Value::as_object_mut)
+                        {
+                            eqp.remove(&slot);
+                        }
+                    }
                     self.rev_items += 1;
+                }
+                if uid > 0
+                    && !slot.is_empty()
+                    && let Some(avatar) = self.avatars.get_mut(&uid).and_then(Value::as_object_mut)
+                {
+                    if equip {
+                        let entry = build_eqp_entry(data, matched_item.as_ref());
+                        let eqp = ensure_eqp_map(avatar);
+                        eqp.insert(slot, entry);
+                    } else if let Some(eqp) = avatar.get_mut("eqp").and_then(Value::as_object_mut) {
+                        eqp.remove(&slot);
+                    }
                 }
             }
             Some("updateClass") => {
@@ -1692,8 +1720,21 @@ impl WorldState {
                     self.set_achievement(field, index, value);
                 }
             }
+            Some("balance") => {
+                for field in ["intGold", "intExp", "intCoins", "iUpgDays"] {
+                    if let Some(v) = data.get(field)
+                        && !v.is_null()
+                    {
+                        self.my_obj_data.insert(field.into(), v.clone());
+                    }
+                }
+            }
             Some("loadPrefs") => {
-                if let Some(obj) = data.get("data").and_then(Value::as_object) {
+                if let Some(obj) = data
+                    .pointer("/result/prefs")
+                    .or_else(|| data.get("data"))
+                    .and_then(Value::as_object)
+                {
                     for (k, v) in obj {
                         self.uo_pref.insert(k.clone(), v.clone());
                     }
@@ -3253,6 +3294,30 @@ fn project_quest_summary(id: i64, value: &Value) -> Value {
     Value::Object(out)
 }
 
+fn ensure_eqp_map(obj: &mut Map<String, Value>) -> &mut Map<String, Value> {
+    let needs_init = !obj.get("eqp").is_some_and(Value::is_object);
+    if needs_init {
+        obj.insert("eqp".into(), Value::Object(Map::new()));
+    }
+    obj.get_mut("eqp")
+        .and_then(Value::as_object_mut)
+        .expect("eqp initialized as object above")
+}
+
+fn build_eqp_entry(data: &Value, item: Option<&Value>) -> Value {
+    let mut entry = Map::new();
+    for field in ["ItemID", "sFile", "sLink", "sType", "sMeta"] {
+        if let Some(v) = data
+            .get(field)
+            .filter(|v| !v.is_null())
+            .or_else(|| item.and_then(|it| it.get(field)).filter(|v| !v.is_null()))
+        {
+            entry.insert(field.into(), v.clone());
+        }
+    }
+    Value::Object(entry)
+}
+
 enum AuraTarget {
     Player(String),
     Monster(i64),
@@ -4256,5 +4321,89 @@ mod tests {
         // Disconnect resets mana_cost_multiplier to 1.0.
         w.on_disconnected("closed");
         assert_eq!(w.mana_cost_multiplier, 1.0);
+    }
+
+    #[test]
+    fn balance_load_prefs_and_equip_item_sync_state() {
+        let mut w = WorldState::new();
+        w.uid = 17903;
+        w.username = "Questwalker".into();
+        w.items.push(json!({
+            "ItemID": 20664,
+            "sES": "he",
+            "sName": "Hood",
+            "sFile": "items/helms/BOHood.swf",
+            "sLink": "BOHood",
+            "sType": "Helm",
+            "sMeta": "Damage:1.15",
+            "bEquip": 0,
+        }));
+        w.avatars.insert(
+            99999,
+            json!({ "entID": 99999, "strUsername": "Ally", "eqp": {} }),
+        );
+
+        // 1. balance
+        let bal = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"balance","intGold":40351,"intExp":13355,"intCoins":200,"iUpgDays":-1}}}"#,
+        );
+        w.on_packet(&bal, 1000);
+        assert_eq!(w.my_obj_data.get("intGold"), Some(&json!(40351)));
+        assert_eq!(w.my_obj_data.get("intExp"), Some(&json!(13355)));
+        assert_eq!(w.my_obj_data.get("intCoins"), Some(&json!(200)));
+        assert_eq!(w.my_obj_data.get("iUpgDays"), Some(&json!(-1)));
+
+        // 2. loadPrefs with result.prefs and fallback data
+        let prefs = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"loadPrefs","success":true,"result":{"costumes":{},"loadouts":{},"prefs":{"bCloak":false,"bHelm":true}}}}}"#,
+        );
+        w.on_packet(&prefs, 1100);
+        assert_eq!(w.uo_pref.get("bCloak"), Some(&json!(false)));
+        assert_eq!(w.uo_pref.get("bHelm"), Some(&json!(true)));
+        let legacy_prefs =
+            wire::parse(r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"loadPrefs","data":{"bPet":false}}}}"#);
+        w.on_packet(&legacy_prefs, 1200);
+        assert_eq!(w.uo_pref.get("bPet"), Some(&json!(false)));
+
+        // 3. equipItem / unequipItem for self and another player
+        let equip_self = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"equipItem","uid":17903,"strES":"he","ItemID":20664,"sFile":"items/helms/BOHood.swf","sLink":"BOHood","sType":"Helm"}}}"#,
+        );
+        w.on_packet(&equip_self, 1300);
+        assert_eq!(
+            path::resolve_path(&w, "world.myAvatar.objData.eqp.he.ItemID"),
+            Some(json!(20664))
+        );
+        assert_eq!(
+            path::resolve_path(&w, "world.myAvatar.objData.eqp.he.sMeta"),
+            Some(json!("Damage:1.15"))
+        );
+
+        let equip_ally = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"equipItem","uid":99999,"strES":"Weapon","ItemID":555,"sFile":"items/swords/Blade.swf","sLink":"Blade","sType":"Sword"}}}"#,
+        );
+        w.on_packet(&equip_ally, 1400);
+        assert_eq!(
+            path::resolve_path(&w, "world.avatars.99999.eqp.Weapon.ItemID"),
+            Some(json!(555))
+        );
+
+        let unequip_self = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"unequipItem","uid":17903,"strES":"he","ItemID":20664}}}"#,
+        );
+        w.on_packet(&unequip_self, 1500);
+        assert_eq!(
+            path::resolve_path(&w, "world.myAvatar.objData.eqp.he"),
+            None
+        );
+
+        let unequip_ally = wire::parse(
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"unequipItem","uid":99999,"strES":"Weapon","ItemID":555}}}"#,
+        );
+        w.on_packet(&unequip_ally, 1600);
+        assert_eq!(
+            path::resolve_path(&w, "world.avatars.99999.eqp.Weapon"),
+            None
+        );
     }
 }
