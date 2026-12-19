@@ -279,7 +279,8 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "uoTree" => resolve_btree(&state.uo_tree, tail),
         "monTree" => resolve_i64_btree(&state.mon_tree, tail),
         "avatars" => resolve_i64_btree(&state.avatars, tail),
-        "monsters" => resolve_slice(&state.monsters, tail),
+        "monsters" => resolve_world_monsters(state, tail),
+        "players" => resolve_world_players(state, tail),
         "questTree" => resolve_btree(&state.quest_tree, tail),
         "invTree" => resolve_inv_tree(state, tail),
         "shopinfo" => walk_value(state.shop_info.as_ref()?, tail),
@@ -311,6 +312,103 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "lock" => resolve_locks(state, tail),
         _ => None,
     }
+}
+
+fn monster_pmc(mon: &Value) -> Value {
+    let x = mon
+        .get("x")
+        .filter(|v| v.as_f64().is_some_and(f64::is_finite))
+        .cloned()
+        .unwrap_or_else(|| json!(0));
+    let y = mon
+        .get("y")
+        .filter(|v| v.as_f64().is_some_and(f64::is_finite))
+        .cloned()
+        .unwrap_or_else(|| json!(0));
+    json!({ "x": x, "y": y })
+}
+
+fn build_monster_object(state: &WorldState, mon: &Value) -> Value {
+    let mid = super::inv_cat::val_i64(mon.get("MonMapID"));
+    let data_leaf = state.mon_tree.get(&mid).cloned().unwrap_or(Value::Null);
+    json!({
+        "objData": mon,
+        "dataLeaf": data_leaf,
+        "pMC": monster_pmc(mon),
+    })
+}
+
+fn resolve_world_monsters(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    let Some((&head, tail)) = rest.split_first() else {
+        let out: Vec<Value> = state
+            .monsters
+            .iter()
+            .map(|m| build_monster_object(state, m))
+            .collect();
+        return Some(Value::Array(out));
+    };
+    if head == "length" {
+        return tail.is_empty().then(|| json!(state.monsters.len()));
+    }
+    let idx: usize = head.parse().ok()?;
+    let mon = state.monsters.get(idx)?;
+    match tail {
+        [] => Some(build_monster_object(state, mon)),
+        ["objData", sub @ ..] => walk_value(mon, sub),
+        ["dataLeaf", sub @ ..] => {
+            let mid = super::inv_cat::val_i64(mon.get("MonMapID"));
+            match state.mon_tree.get(&mid) {
+                Some(leaf) => walk_value(leaf, sub),
+                None if sub.is_empty() => Some(Value::Null),
+                None => None,
+            }
+        }
+        ["pMC", sub @ ..] => walk_value(&monster_pmc(mon), sub),
+        _ => None,
+    }
+}
+
+fn build_player_object(state: &WorldState, leaf: &Value) -> Value {
+    let uid = super::inv_cat::val_i64(leaf.get("entID"));
+    let str_frame = leaf.get("strFrame").and_then(Value::as_str).unwrap_or("");
+    let str_username = leaf
+        .get("strUsername")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let obj_data = if uid > 0 && uid == state.uid {
+        Value::Object(state.my_obj_data.clone())
+    } else {
+        state
+            .avatars
+            .get(&uid)
+            .cloned()
+            .unwrap_or_else(|| leaf.clone())
+    };
+    json!({
+        "uid": uid,
+        "strUsername": str_username,
+        "strFrame": str_frame,
+        "dataLeaf": leaf,
+        "objData": obj_data,
+    })
+}
+
+fn resolve_world_players(state: &WorldState, rest: &[&str]) -> Option<Value> {
+    let Some((&head, tail)) = rest.split_first() else {
+        let out: Vec<Value> = state
+            .uo_tree
+            .values()
+            .map(|leaf| build_player_object(state, leaf))
+            .collect();
+        return Some(Value::Array(out));
+    };
+    if head == "length" {
+        return tail.is_empty().then(|| json!(state.uo_tree.len()));
+    }
+    let idx: usize = head.parse().ok()?;
+    let leaf = state.uo_tree.values().nth(idx)?;
+    let player = build_player_object(state, leaf);
+    walk_value(&player, tail)
 }
 
 fn resolve_inv_tree(state: &WorldState, tail: &[&str]) -> Option<Value> {
@@ -655,6 +753,114 @@ mod tests {
         assert_eq!(
             resolve_path(&state, "mcConnDetail.stage.frameRate"),
             Some(json!(state.stage_frame_rate))
+        );
+    }
+
+    #[test]
+    fn resolve_world_monsters_exposes_objdata_dataleaf_and_pmc() {
+        let mut state = WorldState::new();
+        state.monsters.push(json!({
+            "MonMapID": 1,
+            "MonID": 100,
+            "strMonName": "Slime",
+            "strFrame": "Enter",
+        }));
+        state.monsters.push(json!({
+            "MonMapID": 2,
+            "MonID": 101,
+            "strMonName": "Frogzard",
+            "strFrame": "r2",
+            "x": 420.5,
+            "y": 300,
+        }));
+        state.mon_tree.insert(
+            1,
+            json!({ "MonMapID": 1, "intHP": 500, "intHPMax": 1000, "intState": 1 }),
+        );
+
+        assert_eq!(
+            select_array_objects(&state, "world.monsters", "objData.MonMapID"),
+            Some(vec![json!(1), json!(2)])
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.length"),
+            Some(json!(2))
+        );
+        assert_eq!(resolve_path(&state, "world.monsters.length.foo"), None);
+        assert_eq!(
+            resolve_path(&state, "world.monsters.0.pMC.x"),
+            Some(json!(0))
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.0.pMC.y"),
+            Some(json!(0))
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.1.pMC.x"),
+            Some(json!(420.5))
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.0.dataLeaf.intHP"),
+            Some(json!(500))
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.1.dataLeaf"),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.1.dataLeaf.intHP"),
+            None
+        );
+        assert_eq!(
+            resolve_path(&state, "world.monsters.0.objData.strMonName"),
+            Some(json!("Slime"))
+        );
+        // Flat helper for Combat.as callbacks remains flat.
+        assert_eq!(state.all_monsters()[0].get("MonMapID"), Some(&json!(1)));
+    }
+
+    #[test]
+    fn resolve_world_players_projects_uo_tree_for_party_health() {
+        let mut state = WorldState::new();
+        state.uid = 10;
+        state.username = "Questwalker".into();
+        state
+            .my_obj_data
+            .insert("strUsername".into(), json!("Questwalker"));
+        state.uo_tree.insert(
+            "questwalker".into(),
+            json!({
+                "entID": 10,
+                "strUsername": "Questwalker",
+                "strFrame": "Boss",
+                "intHP": 1200,
+                "intHPMax": 2000,
+            }),
+        );
+        state.uo_tree.insert(
+            "ally".into(),
+            json!({
+                "entID": 20,
+                "strUsername": "Ally",
+                "strFrame": "Boss",
+                "intHP": 400,
+                "intHPMax": 2000,
+            }),
+        );
+
+        let players = resolve_path(&state, "world.players")
+            .and_then(|v| v.as_array().cloned())
+            .expect("world.players should be an array");
+        assert_eq!(players.len(), 2);
+        // BTreeMap orders "ally" before "questwalker".
+        assert_eq!(players[0].get("strFrame"), Some(&json!("Boss")));
+        assert_eq!(players[0].pointer("/dataLeaf/intHP"), Some(&json!(400)));
+        assert_eq!(players[0].pointer("/dataLeaf/intHPMax"), Some(&json!(2000)));
+        assert_eq!(resolve_path(&state, "world.players.length"), Some(json!(2)));
+        assert_eq!(resolve_path(&state, "world.players.length.bar"), None);
+        assert_eq!(
+            resolve_path(&state, "world.players.1.dataLeaf.intHP"),
+            Some(json!(1200))
         );
     }
 }
