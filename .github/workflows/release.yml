@@ -697,7 +697,22 @@ jobs:
 
           Changes: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_SHA
           NOTES
-          gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
-          # A deleted tag can linger for a moment; `--target` makes it again at this commit.
-          gh release create nightly --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Turu $VERSION ($short)" --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false dist/*
+          # Update in place instead of deleting first: if a step fails (e.g. a transient 403), the
+          # previous nightly stays downloadable instead of leaving a 404.
+          if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload nightly --repo "$GITHUB_REPOSITORY" --clobber dist/*
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit nightly --repo "$GITHUB_REPOSITORY" \
+              --title "Turu $VERSION ($short)" --notes-file "$RUNNER_TEMP/notes.md" \
+              --prerelease --latest=false
+            while IFS= read -r asset; do
+              if [[ ! -f "dist/$asset" ]]; then
+                gh release delete-asset nightly "$asset" --repo "$GITHUB_REPOSITORY" --yes
+              fi
+            done < <(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          else
+            gh release create nightly --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Turu $VERSION ($short)" --notes-file "$RUNNER_TEMP/notes.md" \
+              --prerelease --latest=false dist/*
+          fi
