@@ -1087,6 +1087,7 @@ impl WorldState {
                         sync_item_ienh(it);
                     }
                     self.rev_items += 1;
+                    self.seed_initial_class_points();
                 }
                 if let Some(hitems) = data.get("hitems").and_then(Value::as_array) {
                     self.house_items = hitems.clone();
@@ -1117,6 +1118,7 @@ impl WorldState {
                     }
                     self.rev_items += 1;
                     self.inv_loaded = true;
+                    self.seed_initial_class_points();
                 }
             }
             Some("loadHouseInventory") => {
@@ -2255,6 +2257,28 @@ impl WorldState {
             }
         }
         self.refresh_quest_statuses();
+    }
+
+    /// Seeds `iCP` / `iRank` / `iCurCP` / `iCPToRank` (and `strClassName` if empty) from the
+    /// equipped Class item when `iCP == 0` on `loadInventoryBig` / `initInventory`, matching
+    /// `Game*.swf` before `updateClass` arrives.
+    fn seed_initial_class_points(&mut self) {
+        if val_i64(self.my_obj_data.get("iCP")) != 0 {
+            return;
+        }
+        let Some((class_name, cp)) = self.items.iter().find_map(|it| {
+            (inv_cat::is_class(it) && is_truthy_flag(it.get("bEquip")))
+                .then(|| (val_str(it.get("sName")).to_owned(), val_i64(it.get("iQty"))))
+        }) else {
+            return;
+        };
+        if val_str(self.my_obj_data.get("strClassName")).is_empty() && !class_name.is_empty() {
+            self.my_obj_data
+                .insert("strClassName".into(), Value::String(class_name));
+        }
+        if cp > 0 || !self.my_obj_data.contains_key("iRank") {
+            self.set_class_points(cp.max(0));
+        }
     }
 
     fn set_class_points(&mut self, cp: i64) {

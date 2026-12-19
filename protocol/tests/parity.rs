@@ -1344,7 +1344,7 @@ fn class_points_sync_equipped_item_and_level_up_resets_exp() {
                 "o": {
                     "cmd": "loadInventoryBig",
                     "items": [
-                        {"ItemID": 15652, "CharItemID": 9002, "sName": "Rogue", "sType": "Class", "sES": "ar", "bEquip": 1, "iQty": 1, "iStk": 1}
+                        {"ItemID": 15652, "CharItemID": 9002, "sName": "Rogue", "sType": "Class", "sES": "ar", "bEquip": 1, "iQty": 0, "iStk": 1}
                     ],
                     "hitems": [],
                     "factions": []
@@ -3567,5 +3567,190 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
         host.call("getGameObject", vec!["world.actions.active.5.ts".into()])
             .unwrap(),
         "0"
+    );
+}
+
+#[test]
+fn load_inventory_big_seeds_initial_class_points_including_core_story_tape() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": { "strUsername": "Questwalker", "iCP": 0 }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "items": [
+                        {"ItemID": 15652, "sName": "Rogue", "sType": "Class", "bEquip": false, "iQty": 105301},
+                        {"ItemID": 15651, "sName": "Healer", "sType": "Class", "bEquip": true, "iQty": 77811}
+                    ],
+                    "hitems": []
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.objData.iCP".into()])
+            .unwrap(),
+        "77811"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.objData.iRank".into()])
+            .unwrap(),
+        "6"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCurCP".into()]
+        )
+        .unwrap(),
+        "33711"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.iCPToRank".into()]
+        )
+        .unwrap(),
+        "34300"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.myAvatar.objData.strClassName".into()]
+        )
+        .unwrap(),
+        "\"Healer\""
+    );
+
+    // When `iCP` is already non-zero, a subsequent `initInventory` does not overwrite it.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initInventory",
+                    "items": [
+                        {"ItemID": 15651, "sName": "Healer", "sType": "Class", "bEquip": 1, "iQty": 100}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.objData.iCP".into()])
+            .unwrap(),
+        "77811"
+    );
+
+    // `initInventory` seeds CP when `iCP == 0` and preserves a non-empty `strClassName`.
+    let host2 = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    host2.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": { "strUsername": "Questwalker", "strClassName": "Custom Name", "iCP": 0 }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host2.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initInventory",
+                    "items": [
+                        {"ItemID": 15651, "sName": "Healer", "sType": "Class", "bEquip": 1, "iQty": 302500}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host2
+            .call("getGameObject", vec!["world.myAvatar.objData.iRank".into()])
+            .unwrap(),
+        "10"
+    );
+    assert_eq!(
+        host2
+            .call(
+                "getGameObject",
+                vec!["world.myAvatar.objData.strClassName".into()]
+            )
+            .unwrap(),
+        "\"Custom Name\""
+    );
+
+    // Replay `core_story.tape.jsonl.gz` up to the first `loadInventoryBig` (before any
+    // `updateClass`) and verify initial rank/CP values match `Game*.swf`.
+    let tape_path = repo_root().join("bot/tests/tapes/core_story.tape.jsonl.gz");
+    let tape = tape::read(&tape_path).expect("read core_story tape");
+    let tape_host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    let mut saw_load_inv = false;
+    for line in tape.lines {
+        if let Line::Received { text, .. } = line {
+            tape_host.apply_packet(&wire::parse(&text));
+            if text.contains("\"loadInventoryBig\"") {
+                saw_load_inv = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_load_inv,
+        "core_story tape should contain loadInventoryBig"
+    );
+    assert_eq!(
+        tape_host
+            .call("getGameObject", vec!["world.myAvatar.objData.iRank".into()])
+            .unwrap(),
+        "6"
+    );
+    assert_eq!(
+        tape_host
+            .call(
+                "getGameObject",
+                vec!["world.myAvatar.objData.iCurCP".into()]
+            )
+            .unwrap(),
+        "33711"
+    );
+    assert_eq!(
+        tape_host
+            .call(
+                "getGameObject",
+                vec!["world.myAvatar.objData.iCPToRank".into()]
+            )
+            .unwrap(),
+        "34300"
     );
 }
