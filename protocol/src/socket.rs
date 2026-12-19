@@ -34,10 +34,17 @@ const DEFAULT_FIRST_JOIN_DELAY_MS: u64 = 700;
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 30_000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-const TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(30);
-const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Idle time before the kernel sends the first TCP keepalive probe.
+/// Well below 5-15 min mobile carrier/router NAT idle timeouts while halving idle radio wakeups
+/// compared to 30 s.
+const TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(60);
+/// Interval between unanswered TCP keepalive probes.
+const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Unanswered keepalive probes before the kernel aborts the socket with `ETIMEDOUT`.
+/// Combined with `TCP_KEEPALIVE_TIME` and `TCP_KEEPALIVE_INTERVAL`, gives a 180 s (3 min)
+/// failure window so brief OEM background cgroup-freeze/firewall periods don't kill live sockets.
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-const TCP_KEEPALIVE_RETRIES: u32 = 3;
+const TCP_KEEPALIVE_RETRIES: u32 = 8;
 const AGGRO_TICK_MS: u64 = 250;
 const LIVENESS_TICK_MS: u64 = 1_000;
 
@@ -970,12 +977,16 @@ fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], source: PacketSource
 
 fn configure_socket(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
+    let _ = configure_tcp_keepalive(SockRef::from(stream));
+}
+
+fn configure_tcp_keepalive(sock: SockRef<'_>) -> std::io::Result<()> {
     let keepalive = TcpKeepalive::new()
         .with_time(TCP_KEEPALIVE_TIME)
         .with_interval(TCP_KEEPALIVE_INTERVAL);
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
     let keepalive = keepalive.with_retries(TCP_KEEPALIVE_RETRIES);
-    let _ = SockRef::from(stream).set_tcp_keepalive(&keepalive);
+    sock.set_tcp_keepalive(&keepalive)
 }
 
 #[cfg(test)]
@@ -1063,5 +1074,43 @@ mod tests {
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("secret-tok"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn configure_tcp_keepalive_enables_relaxed_keepalive_window() {
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .expect("create TCP socket");
+
+        configure_tcp_keepalive(SockRef::from(&socket)).expect("configure TCP keepalive");
+
+        assert!(
+            socket.keepalive().expect("read SO_KEEPALIVE"),
+            "SO_KEEPALIVE must be enabled"
+        );
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(
+                socket
+                    .tcp_keepalive_time()
+                    .expect("read TCP keepalive idle time"),
+                TCP_KEEPALIVE_TIME
+            );
+            assert_eq!(
+                socket
+                    .tcp_keepalive_interval()
+                    .expect("read TCP keepalive interval"),
+                TCP_KEEPALIVE_INTERVAL
+            );
+            assert_eq!(
+                socket
+                    .tcp_keepalive_retries()
+                    .expect("read TCP keepalive retries"),
+                TCP_KEEPALIVE_RETRIES
+            );
+        }
     }
 }
