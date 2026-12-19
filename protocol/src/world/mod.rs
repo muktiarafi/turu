@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum WorldEvent {
     MapLoaded,
     CellChanged,
+    Arrived,
     World,
     Loading,
     Kicked,

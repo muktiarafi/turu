@@ -1230,8 +1230,9 @@ impl FlashHost for ProtocolHost {
                 let x = arg_i64(&args, 0);
                 let y = arg_i64(&args, 1);
                 let sp_arg = arg_i64_or(&args, 2, 8);
-                let (room, sp) = {
+                let (room, sp, moved) = {
                     let mut w = self.world.write();
+                    let moved = w.avatar_x != x || w.avatar_y != y;
                     w.avatar_x = x;
                     w.avatar_y = y;
                     let sp = if sp_arg == 8 {
@@ -1239,7 +1240,7 @@ impl FlashHost for ProtocolHost {
                     } else {
                         sp_arg
                     };
-                    (w.cur_room, sp)
+                    (w.cur_room, sp, moved)
                 };
                 let xs = x.to_string();
                 let ys = y.to_string();
@@ -1249,6 +1250,9 @@ impl FlashHost for ProtocolHost {
                     &[xs.as_str(), ys.as_str(), sps.as_str()],
                     room,
                 ));
+                if moved {
+                    self.sink.on_world_events(&[WorldEvent::Arrived]);
+                }
                 "null".into()
             }
             "jumpCorrectRoom" => {
@@ -1832,5 +1836,40 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn walk_to_emits_arrived_event_on_position_change() {
+        let sink = Arc::new(RecordingSink::default());
+        let host = ProtocolHost::new(sink.clone());
+        host.world().write().cur_room = 42;
+
+        host.call(
+            "walkTo",
+            vec![
+                FlashArg::Number(320.0),
+                FlashArg::Number(240.0),
+                FlashArg::Number(8.0),
+            ],
+        )
+        .unwrap();
+        assert_eq!(host.world().read().avatar_x, 320);
+        assert_eq!(host.world().read().avatar_y, 240);
+        assert_eq!(*sink.sent.lock(), vec!["%xt%zm%mv%42%320%240%8%"]);
+        assert_eq!(*sink.events.lock(), vec![WorldEvent::Arrived]);
+
+        // Walking to the same coordinates sends mv without a redundant Arrived event.
+        sink.events.lock().clear();
+        host.call(
+            "walkTo",
+            vec![
+                FlashArg::Number(320.0),
+                FlashArg::Number(240.0),
+                FlashArg::Number(12.0),
+            ],
+        )
+        .unwrap();
+        assert!(sink.events.lock().is_empty());
+        assert_eq!(sink.sent.lock().last().unwrap(), "%xt%zm%mv%42%320%240%12%");
     }
 }

@@ -190,6 +190,7 @@ impl LiveDriverInner {
             let name = match ev {
                 WorldEvent::MapLoaded => "mapLoaded",
                 WorldEvent::CellChanged => "cellChanged",
+                WorldEvent::Arrived => "arrived",
                 WorldEvent::World => "world",
                 WorldEvent::Loading => "loading",
                 WorldEvent::Kicked => "kicked",
