@@ -4,7 +4,7 @@ pub mod inv_cat;
 pub mod path;
 
 use crate::wire::{self, Packet};
-use inv_cat::{val_i64, val_str};
+use inv_cat::{is_truthy_flag, val_i64, val_str};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,6 +121,9 @@ pub struct WorldState {
     pub temp_items: Vec<Value>,
     pub house_items: Vec<Value>,
     pub bank_items: Vec<Value>,
+    /// Number of non-AC items occupying bank slots (`loadInventoryBig.bankCount`,
+    /// recomputed from non-AC `bank_items` on `loadBank`, updated on bank moves).
+    pub bank_count: i64,
     pub factions: Vec<Value>,
     pub pending_drops: BTreeMap<i64, Value>,
     pub misc_slots: i64,
@@ -195,6 +198,7 @@ impl std::fmt::Debug for WorldState {
             .field("str_pad", &self.str_pad)
             .field("inv_loaded", &self.inv_loaded)
             .field("bank_loaded", &self.bank_loaded)
+            .field("bank_count", &self.bank_count)
             .finish_non_exhaustive()
     }
 }
@@ -263,6 +267,7 @@ impl WorldState {
             temp_items: Vec::new(),
             house_items: Vec::new(),
             bank_items: Vec::new(),
+            bank_count: 0,
             factions: Vec::new(),
             pending_drops: BTreeMap::new(),
             misc_slots: 100,
@@ -372,6 +377,7 @@ impl WorldState {
         self.temp_items.clear();
         self.house_items.clear();
         self.bank_items.clear();
+        self.bank_count = 0;
         self.factions.clear();
         self.pending_drops.clear();
         self.inv_loaded = false;
@@ -947,6 +953,9 @@ impl WorldState {
                         for (k, v) in obj {
                             self.my_obj_data.insert(k.clone(), v.clone());
                         }
+                        if let Some(bc) = opt_i64(obj.get("iBankCount")) {
+                            self.bank_count = bc.max(0);
+                        }
                         if obj.contains_key("iCP") || !self.my_obj_data.contains_key("iRank") {
                             let cp = val_i64(self.my_obj_data.get("iCP"));
                             self.set_class_points(cp);
@@ -1070,6 +1079,9 @@ impl WorldState {
                         self.misc_slots = v;
                     }
                 }
+                if let Some(bc) = opt_i64(data.get("bankCount")) {
+                    self.bank_count = bc.max(0);
+                }
                 self.inv_loaded = true;
             }
             Some("initInventory") => {
@@ -1097,6 +1109,11 @@ impl WorldState {
                 {
                     tracing::debug!("protocol: loadBank loaded {} items", items.len());
                     self.bank_items = items.clone();
+                    self.bank_count = self
+                        .bank_items
+                        .iter()
+                        .filter(|it| !inv_cat::is_ac(it))
+                        .count() as i64;
                     self.bank_loaded = true;
                     self.popup_label = "Bank".into();
                     self.rev_bank += 1;
@@ -1417,24 +1434,31 @@ impl WorldState {
                     .is_none_or(|v| val_i64(Some(v)) != 0);
                 if ok {
                     let item_id = val_i64(data.get("ItemID"));
-                    if let Some(pos) = self
-                        .items
-                        .iter()
-                        .position(|it| val_i64(it.get("ItemID")) == item_id)
-                    {
-                        let item = self.items.remove(pos);
-                        self.bank_items.push(item);
-                        self.rev_items += 1;
-                        self.rev_bank += 1;
-                    } else if let Some(pos) = self
-                        .house_items
-                        .iter()
-                        .position(|it| val_i64(it.get("ItemID")) == item_id)
-                    {
-                        let item = self.house_items.remove(pos);
-                        self.bank_items.push(item);
-                        self.rev_house += 1;
-                        self.rev_bank += 1;
+                    if item_id > 0 {
+                        let moved = if let Some(pos) = self
+                            .items
+                            .iter()
+                            .position(|it| val_i64(it.get("ItemID")) == item_id)
+                        {
+                            self.rev_items += 1;
+                            Some(self.items.remove(pos))
+                        } else if let Some(pos) = self
+                            .house_items
+                            .iter()
+                            .position(|it| val_i64(it.get("ItemID")) == item_id)
+                        {
+                            self.rev_house += 1;
+                            Some(self.house_items.remove(pos))
+                        } else {
+                            None
+                        };
+                        if let Some(item) = moved {
+                            let non_ac = !inv_cat::is_ac(&item);
+                            if push_or_merge_item(&mut self.bank_items, item) && non_ac {
+                                self.bank_count = self.bank_count.saturating_add(1);
+                            }
+                            self.rev_bank += 1;
+                        }
                     }
                 }
             }
@@ -1445,17 +1469,21 @@ impl WorldState {
                     .is_none_or(|v| val_i64(Some(v)) != 0);
                 if ok {
                     let item_id = val_i64(data.get("ItemID"));
-                    if let Some(pos) = self
-                        .bank_items
-                        .iter()
-                        .position(|it| val_i64(it.get("ItemID")) == item_id)
+                    if item_id > 0
+                        && let Some(pos) = self
+                            .bank_items
+                            .iter()
+                            .position(|it| val_i64(it.get("ItemID")) == item_id)
                     {
                         let item = self.bank_items.remove(pos);
+                        if !inv_cat::is_ac(&item) {
+                            self.bank_count = self.bank_count.saturating_sub(1).max(0);
+                        }
                         if inv_cat::is_house(&item) {
-                            self.house_items.push(item);
+                            push_or_merge_item(&mut self.house_items, item);
                             self.rev_house += 1;
                         } else {
-                            self.items.push(item);
+                            push_or_merge_item(&mut self.items, item);
                             self.rev_items += 1;
                         }
                         self.rev_bank += 1;
@@ -1470,39 +1498,55 @@ impl WorldState {
                 if ok {
                     let inv_id = val_i64(data.get("invItemID"));
                     let bank_id = val_i64(data.get("bankItemID"));
-                    let inv_item = self
-                        .items
-                        .iter()
-                        .position(|it| val_i64(it.get("ItemID")) == inv_id)
-                        .map(|p| {
-                            self.rev_items += 1;
-                            self.items.remove(p)
-                        })
-                        .or_else(|| {
-                            self.house_items
+                    let inv_item = (inv_id > 0)
+                        .then(|| {
+                            self.items
                                 .iter()
                                 .position(|it| val_i64(it.get("ItemID")) == inv_id)
                                 .map(|p| {
-                                    self.rev_house += 1;
-                                    self.house_items.remove(p)
+                                    self.rev_items += 1;
+                                    self.items.remove(p)
                                 })
-                        });
-                    let bank_item = self
-                        .bank_items
-                        .iter()
-                        .position(|it| val_i64(it.get("ItemID")) == bank_id)
-                        .map(|p| self.bank_items.remove(p));
-                    if let Some(it) = inv_item {
-                        self.bank_items.push(it);
-                    }
+                                .or_else(|| {
+                                    self.house_items
+                                        .iter()
+                                        .position(|it| val_i64(it.get("ItemID")) == inv_id)
+                                        .map(|p| {
+                                            self.rev_house += 1;
+                                            self.house_items.remove(p)
+                                        })
+                                })
+                        })
+                        .flatten();
+                    let bank_item = (bank_id > 0)
+                        .then(|| {
+                            self.bank_items
+                                .iter()
+                                .position(|it| val_i64(it.get("ItemID")) == bank_id)
+                                .map(|p| self.bank_items.remove(p))
+                        })
+                        .flatten();
+                    let mut bank_delta: i64 = 0;
                     if let Some(it) = bank_item {
+                        if !inv_cat::is_ac(&it) {
+                            bank_delta -= 1;
+                        }
                         if inv_cat::is_house(&it) {
-                            self.house_items.push(it);
+                            push_or_merge_item(&mut self.house_items, it);
                             self.rev_house += 1;
                         } else {
-                            self.items.push(it);
+                            push_or_merge_item(&mut self.items, it);
                             self.rev_items += 1;
                         }
+                    }
+                    if let Some(it) = inv_item {
+                        let non_ac = !inv_cat::is_ac(&it);
+                        if push_or_merge_item(&mut self.bank_items, it) && non_ac {
+                            bank_delta += 1;
+                        }
+                    }
+                    if bank_delta != 0 {
+                        self.bank_count = self.bank_count.saturating_add(bank_delta).max(0);
                     }
                     self.rev_bank += 1;
                 }
@@ -2055,7 +2099,7 @@ impl WorldState {
                 .temp_items
                 .iter()
                 .any(|x| val_i64(x.get("ItemID")) == item_id);
-        let is_bank = val_i64(item.get("bBank")) == 1;
+        let is_bank = !is_temp && val_i64(item.get("bBank")) == 1;
         let is_house = !is_temp && !is_bank && inv_cat::is_house(item);
         let target_vec = if is_temp {
             self.rev_temp += 1;
@@ -2096,7 +2140,11 @@ impl WorldState {
             {
                 obj.insert("iQty".into(), json!(q));
             }
+            let new_bank_non_ac = is_bank && !inv_cat::is_ac(&inserted);
             target_vec.push(inserted);
+            if new_bank_non_ac {
+                self.bank_count = self.bank_count.saturating_add(1);
+            }
         }
         self.refresh_quest_statuses();
     }
@@ -3029,21 +3077,6 @@ fn opt_i64(v: Option<&Value>) -> Option<i64> {
     val_f64(Some(v)).map(|f| f as i64)
 }
 
-fn is_truthy_flag(v: Option<&Value>) -> bool {
-    match v {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => {
-            n.as_i64().is_some_and(|i| i != 0)
-                || n.as_f64().is_some_and(|f| f.is_finite() && f != 0.0)
-        }
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
-        }
-        _ => false,
-    }
-}
-
 fn parse_scalar(v: &str) -> Value {
     if v == "true" {
         return Value::Bool(true);
@@ -3060,6 +3093,25 @@ fn parse_scalar(v: &str) -> Value {
         return Value::Number(n);
     }
     Value::String(v.to_owned())
+}
+
+/// Appends `item` to `bag`, or merges `iQty` into an existing stack with the same positive
+/// `ItemID`. Returns `true` if a new entry was pushed, `false` if merged into an existing stack.
+fn push_or_merge_item(bag: &mut Vec<Value>, item: Value) -> bool {
+    let item_id = val_i64(item.get("ItemID"));
+    if item_id > 0
+        && let Some(existing) = bag
+            .iter_mut()
+            .find(|it| val_i64(it.get("ItemID")) == item_id)
+        && let Some(obj) = existing.as_object_mut()
+    {
+        let held = val_i64(obj.get("iQty"));
+        let moved = val_i64(item.get("iQty")).max(0);
+        obj.insert("iQty".into(), json!(held.saturating_add(moved)));
+        return false;
+    }
+    bag.push(item);
+    true
 }
 
 /// Maps a quest slot index to its `myAvatar.objData` string key (`strQuests`, `strQuests2`, ...)

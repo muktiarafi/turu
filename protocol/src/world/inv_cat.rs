@@ -70,6 +70,28 @@ pub fn is_house(item: &Value) -> bool {
     val_i64(item.get("bHouse")) == 1 || HOUSE_TYPES.contains(&val_str(item.get("sType")))
 }
 
+/// Evaluates an AQW boolean flag (`true`, non-zero finite number, `"1"`, or `"true"`).
+pub(crate) fn is_truthy_flag(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => {
+            n.as_i64().is_some_and(|i| i != 0)
+                || n.as_f64().is_some_and(|f| f.is_finite() && f != 0.0)
+        }
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether an item is AC-tagged (`bCoins` is truthy: `1`, `true`, `"1"`, or `"true"`).
+/// AC items take 0 bank slots in AQW.
+pub fn is_ac(item: &Value) -> bool {
+    is_truthy_flag(item.get("bCoins"))
+}
+
 pub fn is_bag(item: &Value) -> bool {
     !is_class(item) && !is_misc(item) && !is_house(item)
 }

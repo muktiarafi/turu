@@ -248,9 +248,9 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "shopinfo" => walk_value(state.shop_info.as_ref()?, tail),
         "hairshopinfo" => walk_value(state.hair_shop_info.as_ref()?, tail),
         "bankinfo" => match tail {
-            [] => Some(json!({ "items": state.bank_items })),
+            [] => Some(json!({ "items": state.bank_items, "Count": state.bank_count })),
             ["items", sub @ ..] => resolve_slice(&state.bank_items, sub),
-            ["Count"] => Some(json!(state.bank_items.len())),
+            ["Count"] => Some(json!(state.bank_count)),
             _ => None,
         },
         "actions" => match tail {
@@ -295,7 +295,7 @@ fn resolve_my_avatar(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "tempitems" => resolve_slice(&state.temp_items, tail),
         "houseitems" => resolve_slice(&state.house_items, tail),
         "factions" => resolve_slice(&state.factions, tail),
-        "iBankCount" => Some(json!(state.bank_items.len())),
+        "iBankCount" => Some(json!(state.bank_count)),
         "invLoaded" => Some(Value::Bool(state.inv_loaded)),
         "target" => {
             let mid = state.target_mon_map_id?;

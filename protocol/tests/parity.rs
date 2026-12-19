@@ -2056,3 +2056,358 @@ fn test_action_load_house_inventory_and_load_map_functions() {
         "ChiralValley/town-Mobius-21Feb14.swf"
     );
 }
+
+#[test]
+fn non_ac_bank_count_tracks_load_moves_swaps_and_tape_replay() {
+    let sink = Arc::new(RecordingSink::default());
+    let host = ProtocolHost::new(sink);
+
+    // `initUserData` can seed `iBankCount`; `loadInventoryBig.bankCount` updates it before `loadBank`.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": { "strUsername": "Questwalker", "iBankCount": 4, "iBankSlots": 20 }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.iBankCount".into()])
+            .unwrap(),
+        "4"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.bankinfo.Count".into()])
+            .unwrap(),
+        "4"
+    );
+
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "bankCount": 7,
+                    "items": [
+                        {"ItemID": 201, "sName": "AC Sword", "sType": "Sword", "bCoins": 1, "iQty": 1},
+                        {"ItemID": 202, "sName": "Non-AC Helm", "sType": "Helm", "bCoins": 0, "iQty": 1},
+                        {"ItemID": 102, "sName": "Non-AC Reagent", "sType": "Resource", "bCoins": 0, "iQty": 3},
+                        {"ItemID": 203, "sName": "Non-AC Cape", "sType": "Cape", "bCoins": false, "iQty": 1}
+                    ],
+                    "hitems": []
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.iBankCount".into()])
+            .unwrap(),
+        "7"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.bankinfo.Count".into()])
+            .unwrap(),
+        "7"
+    );
+
+    // `loadBank` recomputes `bank_count` strictly from non-AC items (3 AC + 2 non-AC -> 2).
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadBank",
+                    "items": [
+                        {"ItemID": 101, "sName": "AC Armor 1", "sType": "Armor", "bCoins": 1, "iQty": 1},
+                        {"ItemID": 102, "sName": "Non-AC Reagent", "sType": "Resource", "bCoins": 0, "iQty": 5},
+                        {"ItemID": 103, "sName": "AC Armor 2", "sType": "Armor", "bCoins": true, "iQty": 1},
+                        {"ItemID": 104, "sName": "AC Armor 3", "sType": "Armor", "bCoins": "1", "iQty": 1},
+                        {"ItemID": 105, "sName": "Non-AC Pet", "sType": "Pet", "bCoins": false, "iQty": 1}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_items.len(), 5);
+    assert_eq!(
+        host.call("getGameObject", vec!["world.myAvatar.iBankCount".into()])
+            .unwrap(),
+        "2"
+    );
+    assert_eq!(
+        host.call("getGameObject", vec!["world.bankinfo.Count".into()])
+            .unwrap(),
+        "2"
+    );
+
+    // `bankFromInv`: AC item -> 0 delta; non-AC item -> +1; merging into existing stack -> 0 delta.
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankFromInv", "ItemID": 201 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 2);
+
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankFromInv", "ItemID": 202 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankFromInv", "ItemID": 102 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+    let merged_qty = host
+        .world()
+        .read()
+        .bank_items
+        .iter()
+        .find(|it| it["ItemID"] == 102)
+        .unwrap()["iQty"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(merged_qty, 8);
+
+    // `bankToInv`: AC item -> 0 delta; non-AC item -> -1.
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": 201 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": 202 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 2);
+
+    // `bankSwapInv`:
+    // 1. Non-AC inv (203) <-> AC bank (101) => +1 (2 -> 3)
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankSwapInv", "invItemID": 203, "bankItemID": 101 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+
+    // 2. AC inv (101) <-> Non-AC bank (203) => -1 (3 -> 2)
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankSwapInv", "invItemID": 101, "bankItemID": 203 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 2);
+
+    // 3. Non-AC inv (203) <-> Non-AC bank (105) => 0 (2 -> 2)
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankSwapInv", "invItemID": 203, "bankItemID": 105 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 2);
+
+    // 4. AC inv (201) <-> AC bank (101) => 0 (2 -> 2)
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankSwapInv", "invItemID": 201, "bankItemID": 101 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 2);
+
+    // `addItems` with `bBank: 1`: non-AC increments bank_count; AC does not;
+    // merging into an existing bank stack does not double-count; `bTemp: 1` + `bBank: 1` routes
+    // to `temp_items` and must not increment `bank_count`.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "301": {"ItemID": 301, "sName": "Direct Bank Non-AC", "sType": "Sword", "bBank": 1, "bCoins": 0.0, "iQty": 1},
+                        "302": {"ItemID": 302, "sName": "Direct Bank AC", "sType": "Sword", "bBank": 1, "bCoins": "TRUE", "iQty": 1},
+                        "303": {"ItemID": 303, "sName": "Direct Bank AC Float", "sType": "Sword", "bBank": 1, "bCoins": 1.0, "iQty": 1},
+                        "304": {"ItemID": 304, "sName": "Direct Bank AC Lower", "sType": "Sword", "bBank": 1, "bCoins": "true", "iQty": 1},
+                        "305": {"ItemID": 305, "sName": "Temp Collision", "sType": "Item", "bTemp": 1, "bBank": 1, "bCoins": 0, "iQty": 1}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+
+    // Re-granting existing bank item 301 updates its stack without incrementing bank_count.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "301": {"ItemID": 301, "sName": "Direct Bank Non-AC", "sType": "Sword", "bBank": 1, "bCoins": 0, "iQty": 1, "iQtyNow": 2}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+
+    // `null` / non-numeric `iBankCount` and `bankCount` preserve existing `bank_count`; negative clamps to 0.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "initUserData",
+                    "uid": 1001,
+                    "data": { "iBankCount": null }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "loadInventoryBig",
+                    "bankCount": "bad"
+                }
+            }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+
+    // Failure packets (`bSuccess: 0`, `bitSuccess: 0`) and `ItemID <= 0` are no-ops.
+    for pkt in [
+        json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankFromInv", "bSuccess": 0, "ItemID": 202 } } }),
+        json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "bitSuccess": 0, "ItemID": 301 } } }),
+        json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankSwapInv", "bSuccess": 0, "invItemID": 202, "bankItemID": 301 } } }),
+        json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankFromInv", "ItemID": 0 } } }),
+        json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": -5 } } }),
+    ] {
+        host.apply_packet(&wire::parse(&pkt.to_string()));
+    }
+    assert_eq!(host.world().read().bank_count, 3);
+
+    // House item moves & swaps route through `house_items` and update `bank_count`.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "401": {"ItemID": 401, "sName": "Non-AC House", "sType": "House", "bHouse": 1, "bCoins": 0, "iQty": 1}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankFromInv", "ItemID": 401 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 4);
+    assert!(host.world().read().house_items.is_empty());
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": 401 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 3);
+    assert_eq!(host.world().read().house_items.len(), 1);
+
+    // `bankToInv` merges back into an existing partial stack in `items`.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "addItems",
+                    "items": {
+                        "102": {"ItemID": 102, "sName": "Non-AC Reagent", "sType": "Resource", "bCoins": 0, "iQty": 2}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    ));
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": 102 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 2);
+    let inv_reagent_qty = host
+        .world()
+        .read()
+        .items
+        .iter()
+        .find(|it| it["ItemID"] == 102)
+        .unwrap()["iQty"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(inv_reagent_qty, 10);
+
+    // Negative `bankCount` and underflowing `bankToInv` clamp cleanly at 0.
+    host.apply_packet(&wire::parse(
+        &json!({
+            "t": "xt",
+            "b": { "r": -1, "o": { "cmd": "loadInventoryBig", "bankCount": -5 } }
+        })
+        .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 0);
+    host.apply_packet(&wire::parse(
+        &json!({ "t": "xt", "b": { "r": -1, "o": { "cmd": "bankToInv", "ItemID": 301 } } })
+            .to_string(),
+    ));
+    assert_eq!(host.world().read().bank_count, 0);
+
+    // Disconnect resets `bank_count`.
+    host.world().write().bank_count = 5;
+    host.apply_disconnected("disconnected");
+    assert_eq!(host.world().read().bank_count, 0);
+
+    // Replay real `bank_moves.tape.jsonl.gz`: AC item (`Gear of Doom`, `bCoins: true`) keeps
+    // `iBankCount == 0` throughout.
+    let tape_path = repo_root().join("bot/tests/tapes/bank_moves.tape.jsonl.gz");
+    let tape = tape::read(&tape_path).expect("read bank_moves tape");
+    let tape_host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    for line in tape.lines {
+        if let Line::Received { text, .. } = line {
+            tape_host.apply_packet(&wire::parse(&text));
+        }
+    }
+    assert_eq!(
+        tape_host
+            .call("getGameObject", vec!["world.myAvatar.iBankCount".into()])
+            .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        tape_host
+            .call("getGameObject", vec!["world.bankinfo.Count".into()])
+            .unwrap(),
+        "0"
+    );
+}
