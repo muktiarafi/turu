@@ -32,7 +32,8 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  # Let a fresh run on main supersede a stuck one; keep tag releases running to completion.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,6 +45,7 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -103,6 +105,7 @@ jobs:
     needs: version
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       # scripts/ is the turu-scripts submodule: the engine tests load its scripts, and they are
       # type-checked against this commit's bot/js/turu.ts. The packages don't ship it (Search
@@ -114,6 +117,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 5
         with:
           shared-key: test
 
@@ -156,6 +160,7 @@ jobs:
             os: macos-26
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -175,6 +180,7 @@ jobs:
           java-version: 21
 
       - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 5
         with:
           shared-key: ${{ matrix.name }}
 
@@ -267,6 +273,7 @@ jobs:
     name: Build macos-universal
     needs: [version, build]
     runs-on: macos-26
+    timeout-minutes: 10
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -356,6 +363,7 @@ jobs:
     needs: version
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
       NDK_VERSION: 27.3.13750724
@@ -380,6 +388,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 5
         with:
           shared-key: android-arm64
 
@@ -480,6 +489,7 @@ jobs:
     needs: version
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
       NDK_VERSION: 27.3.13750724
@@ -513,6 +523,7 @@ jobs:
           accept-license: true
 
       - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 5
         with:
           shared-key: turu-mas-android-arm64
 
@@ -623,6 +634,7 @@ jobs:
     if: github.ref_type == 'tag'
     needs: [version, test, build, macos-app, android, turu-mas]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -655,6 +667,7 @@ jobs:
     if: needs.version.outputs.nightly == 'true' && needs.version.outputs.skip != 'true'
     needs: [version, test, build, macos-app, android, turu-mas]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
