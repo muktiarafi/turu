@@ -203,6 +203,17 @@ pub trait Host: Send + Sync {
     /// Restarts Turu with the graphics API `value` names (from `graphics_choices`), after asking.
     fn set_graphics(&self, _value: &str) {}
 
+    /// Background silent audio keep-alive choices for Options > Application, as `(value, name)`,
+    /// `""` for Automatic, and the saved choice's value; `None` where the platform doesn't offer
+    /// it (Android only).
+    fn background_audio_choices(&self) -> Option<(Vec<(&'static str, &'static str)>, &'static str)> {
+        None
+    }
+
+    /// Saves the background silent audio keep-alive mode (`""`, `"on"`, or `"off"`) and wakes the
+    /// slot status loop so changes apply live.
+    fn set_background_audio(&self, _value: &str) {}
+
     /// The rest of the game's right-click menu in the window (Mugetsu's), for Options > Application
     /// where there's no such menu (a process tab's client): whether the FPS counter is on, or
     /// None where Options doesn't offer it.

@@ -295,7 +295,7 @@ The data folder is the app's files folder on shared storage,
 startup flags (`docs/HEADLESS.md`), **one argument per line**, `#` for comments, plus
 `--graphics auto|vulkan|gl` (auto, the default: OpenGL ES, else Vulkan, and Vulkan first after
 OpenGL ES stopped Turu in 2 starts in a row: `gl-starts.txt`, docs/GL_RENDERER_PROPOSAL.md, "Step 1"; without the flag,
-Options > Application > Graphics, saved as `graphics.txt`, from each tab's next start), `--test-gpu-loss` (destroys the GPU device
+Options > Application > Graphics, saved as `graphics.txt`, from each tab's next start), `--background-audio auto|on|off` (Options > Application > Background Audio Keep-Alive, saved as `background-audio.txt`, applied live: silent low-power audio stream off screen while active background work or relogin runs, auto-armed on Transsion phones or after a detected background freeze), `--test-gpu-loss` (destroys the GPU device
 20 s after the start: "A lost GPU device" below), `--test-memory-kills` (every `SIGKILL` of a
 slot counts as a kill for memory, so `kill -9` tries "Tabs closed for memory" below), `--test-low-prompt` and `--test-performance-offer`
 (the graphics tips' Quality Low tip and Performance mode offer about 30 s after the game is drawn,

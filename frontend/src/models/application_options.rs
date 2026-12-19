@@ -83,6 +83,8 @@ pub enum Field {
     FrameInterpolation,
     /// The graphics API, chosen by the frontend, which restarts (`Host::graphics_choices`).
     Graphics,
+    /// Background silent audio keep-alive on Android (`Host::background_audio_choices`).
+    BackgroundAudio,
     /// Safe Drawing, saved by the frontend for the next start (`Host::safe_drawing`).
     SafeDrawing,
     /// Render Thread, saved by the frontend for the next start (`Host::render_thread`).
@@ -154,6 +156,14 @@ pub fn entries() -> Vec<Entry> {
                 Field::Graphics
             )
         });
+    }
+    if crate::host::host().background_audio_choices().is_some() {
+        entries.push(entry!(
+            General,
+            "Background Audio Keep-Alive",
+            "Plays an inaudible low-power audio stream in the background while a script or relogin runs, so aggressive phone battery managers (HiOS, XOS, itel OS, ColorOS, MIUI) do not pause or close active tabs off screen. Automatic turns this on for Infinix, TECNO and itel phones, or after Android pauses an active tab",
+            Field::BackgroundAudio
+        ));
     }
     if crate::host::host().safe_drawing().is_some() {
         entries.push(Entry {
@@ -567,6 +577,12 @@ fn choices(field: &Field) -> Option<Vec<(String, String)>> {
             .into_iter()
             .map(|(value, name)| (value.to_owned(), name.to_owned()))
             .collect(),
+        Field::BackgroundAudio => platform
+            .background_audio_choices()?
+            .0
+            .into_iter()
+            .map(|(value, name)| (value.to_owned(), name.to_owned()))
+            .collect(),
         Field::FramePacing => pairs(&[(0, "V-sync"), (1, "Uncapped")]),
         Field::FpsLimit => {
             let limit = platform.frame_pacing().map_or(0, |(_, limit)| limit);
@@ -611,6 +627,7 @@ fn kind(field: &Field) -> KindView {
         Field::Text(_) => KindView::Text { hint: "" },
         Field::Secret(_) => KindView::Secret,
         Field::Graphics
+        | Field::BackgroundAudio
         | Field::FramePacing
         | Field::FpsLimit
         | Field::Performance
@@ -646,6 +663,12 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
         Field::Graphics => OptionValue::Text(
             platform
                 .graphics_choices()
+                .map(|(_, saved)| saved.to_owned())
+                .unwrap_or_default(),
+        ),
+        Field::BackgroundAudio => OptionValue::Text(
+            platform
+                .background_audio_choices()
                 .map(|(_, saved)| saved.to_owned())
                 .unwrap_or_default(),
         ),
@@ -801,6 +824,12 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
             let (list, _) = platform.graphics_choices().ok_or_else(wrong)?;
             let (value, _) = list.into_iter().find(|(v, _)| *v == choice).ok_or_else(wrong)?;
             platform.set_graphics(value);
+        }
+        Field::BackgroundAudio => {
+            let choice = key()?;
+            let (list, _) = platform.background_audio_choices().ok_or_else(wrong)?;
+            let (value, _) = list.into_iter().find(|(v, _)| *v == choice).ok_or_else(wrong)?;
+            platform.set_background_audio(value);
         }
         Field::FramePacing => platform.set_uncapped(key()? == "1"),
         Field::FpsLimit => platform.set_fps_limit(key()?.parse().map_err(|_| wrong())?),

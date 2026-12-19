@@ -275,6 +275,18 @@ impl ApplicationOptionsWindow {
                                             });
                                         }
                                     }
+                                    Field::BackgroundAudio => {
+                                        let platform = crate::host::host();
+                                        if let Some((choices, saved)) = platform.background_audio_choices() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (value, name) in choices {
+                                                    if widgets::chip(ui, name, value == saved) && value != saved {
+                                                        platform.set_background_audio(value);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
                                     Field::ShowFps => {
                                         let platform = crate::host::host();
                                         let mut on = platform.show_fps() == Some(true);
@@ -648,8 +660,8 @@ fn control_width(field: &Field) -> f32 {
         | Field::FullScreen
         | Field::CrashReports
         | Field::Cooling(_) => 48.0,
-        // Automatic, Vulkan, DirectX 12 (and OpenGL).
-        Field::Graphics => 330.0,
+        // Automatic, Vulkan, DirectX 12 (and OpenGL); Background Audio Keep-Alive.
+        Field::Graphics | Field::BackgroundAudio => 330.0,
         Field::Performance => 230.0,
         Field::FreezeAnimations => 290.0,
         Field::FramePacing => 190.0,

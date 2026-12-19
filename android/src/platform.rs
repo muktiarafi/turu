@@ -89,6 +89,26 @@ impl Host for AndroidHost {
         tracing::info!("Graphics: {} from each tab's next start", graphics.arg());
     }
 
+    fn background_audio_choices(
+        &self,
+    ) -> Option<(Vec<(&'static str, &'static str)>, &'static str)> {
+        let root = turu_bot::paths::Paths::new().root;
+        let automatic = turu_frontend::background_audio::automatic_label(
+            crate::is_transsion_oem(),
+            turu_frontend::background_audio::freeze_seen(&root),
+        );
+        let choices = vec![("", automatic), ("on", "On"), ("off", "Off")];
+        let saved = crate::background_audio_mode(&root).option_value();
+        Some((choices, saved))
+    }
+
+    fn set_background_audio(&self, value: &str) {
+        let mode = turu_frontend::background_audio::BackgroundAudio::from_arg(value)
+            .unwrap_or(turu_frontend::background_audio::BackgroundAudio::Auto);
+        crate::save_background_audio(mode);
+        tracing::info!("Background audio keep-alive: {}", mode.arg());
+    }
+
     // Safe Drawing, from each slot's next start (`--safe-drawing` in turu-args.txt too).
     fn safe_drawing(&self) -> Option<bool> {
         let root = turu_bot::paths::Paths::new().root;

@@ -4,6 +4,7 @@
 //!
 //! See docs/ARCHITECTURE.md.
 
+pub mod background_audio;
 #[cfg(feature = "gpu")]
 pub mod blit;
 #[cfg(feature = "ruffle")]

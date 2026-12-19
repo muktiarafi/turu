@@ -91,6 +91,7 @@ jni::bind_java_type! {
         static fn power_save() -> jboolean,
         static fn charging() -> jboolean,
         static fn phone_hot(summary: JString),
+        static fn transsion() -> jboolean,
     },
 }
 
@@ -156,6 +157,10 @@ jni::bind_java_type! {
         static raw fn native_action {
             sig = (action: JString) -> void,
             fn = crate::notify::Java_com_muktiarafi_turu_SlotService_nativeAction,
+        },
+        static raw fn native_on_screen {
+            sig = (on: jboolean) -> void,
+            fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeOnScreen,
         },
     },
 }

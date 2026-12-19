@@ -254,7 +254,13 @@ pub fn playlist_args(playlist: Option<String>, run_playlist: bool, options_stora
 
 /// Android's own flags in `turu-args.txt` (graphics, logs, test switches), with a value or without:
 /// the app's, not a tab's, so every slot reads them there and no record keeps them.
-const APP_FLAGS_WITH_VALUE: [&str; 4] = ["--graphics", "--perf-log", "--releases-url", "--env"];
+const APP_FLAGS_WITH_VALUE: [&str; 5] = [
+    "--graphics",
+    "--background-audio",
+    "--perf-log",
+    "--releases-url",
+    "--env",
+];
 const APP_FLAGS: [&str; 5] = [
     "--safe-drawing",
     "--test-gpu-loss",
@@ -395,6 +401,8 @@ mod tests {
             "--password=s3cret",
             "--graphics",
             "vulkan",
+            "--background-audio",
+            "on",
             "--server",
             "Yorumi",
             "--test-gpu-loss",
@@ -411,6 +419,8 @@ mod tests {
             [
                 "--graphics",
                 "vulkan",
+                "--background-audio",
+                "on",
                 "--test-gpu-loss",
                 "--safe-drawing",
                 "--perf-log=60"

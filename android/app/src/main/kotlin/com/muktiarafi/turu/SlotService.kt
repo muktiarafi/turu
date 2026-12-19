@@ -95,6 +95,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         // (`memory_kills.rs`).
         val exit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
         nativeStartSlot(applicationContext, files.absolutePath, slot, exit?.timestamp ?: 0, exit?.reason ?: 0, exit?.status ?: 0)
+        nativeOnScreen(appOnScreen)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -351,6 +352,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         Log.w(TAG, "Slot $slot: the shell died; letting its surface go")
         shell = null
         appOnScreen = false
+        nativeOnScreen(false)
         handler.post { if (instance === this) updateLocks() }
         thread(name = "Turu Detach") { nativeDetach() }
     }
@@ -417,6 +419,7 @@ abstract class SlotService(private val slot: Int) : Service() {
                 }
                 MSG_ON_SCREEN -> {
                     appOnScreen = msg.data.getBoolean("on")
+                    nativeOnScreen(appOnScreen)
                     updateLocks()
                     1
                 }
@@ -567,6 +570,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         @JvmStatic
         private external fun nativeTrimMemory(level: Int)
+
+        @JvmStatic
+        private external fun nativeOnScreen(on: Boolean)
     }
 }
 

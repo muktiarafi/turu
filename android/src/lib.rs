@@ -545,6 +545,37 @@ fn take_graphics(args: &mut Vec<OsString>) -> Option<Graphics> {
     graphics
 }
 
+/// Takes `--background-audio <auto|on|off>` (or `--background-audio=...`) out of `args`.
+fn take_background_audio(
+    args: &mut Vec<OsString>,
+) -> Option<turu_frontend::background_audio::BackgroundAudio> {
+    use turu_frontend::background_audio::BackgroundAudio;
+    let mut mode = None;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut iter = std::mem::take(args).into_iter();
+    while let Some(arg) = iter.next() {
+        let value = match arg.to_str() {
+            Some("--background-audio") => iter.next().and_then(|v| v.into_string().ok()),
+            Some(text) if text.starts_with("--background-audio=") => {
+                Some(text["--background-audio=".len()..].to_owned())
+            }
+            _ => {
+                rest.push(arg);
+                continue;
+            }
+        };
+        mode = Some(match value.as_deref().and_then(BackgroundAudio::from_arg) {
+            Some(mode) => mode,
+            None => {
+                tracing::warn!("--background-audio {value:?}: expected auto, on or off");
+                BackgroundAudio::Auto
+            }
+        });
+    }
+    *args = rest;
+    mode
+}
+
 /// The engine thread: sets the bot up from `turu-args.txt`, then runs the player, drawing while
 /// there is a window.
 fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
@@ -580,6 +611,11 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // (Options' choice is read either way, for its chip.)
     let saved_graphics = load_graphics(root);
     let graphics = take_graphics(&mut args).unwrap_or(saved_graphics);
+    if let Some(mode) = take_background_audio(&mut args) {
+        *CLI_BACKGROUND_AUDIO
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(mode);
+    }
     // Destroys the GPU device 20 s after the start, to test what a lost device does.
     let mut test_gpu_loss =
         take_flag(&mut args, "--test-gpu-loss").then(|| Instant::now() + Duration::from_secs(20));
@@ -1027,6 +1063,45 @@ const GRAPHICS_FILE: &str = "graphics.txt";
 
 /// Options' choice, as this slot started with it or changed it since.
 static SAVED_GRAPHICS: Mutex<Option<Graphics>> = Mutex::new(None);
+/// Process-wide override from `--background-audio` in `turu-args.txt`, cleared if the user
+/// explicitly picks a mode in Options > Application.
+static CLI_BACKGROUND_AUDIO: Mutex<Option<turu_frontend::background_audio::BackgroundAudio>> =
+    Mutex::new(None);
+
+/// Active background silent audio mode (`--background-audio` override, else `background-audio.txt`).
+pub(crate) fn background_audio_mode(
+    root: &Path,
+) -> turu_frontend::background_audio::BackgroundAudio {
+    CLI_BACKGROUND_AUDIO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|| turu_frontend::background_audio::load(root))
+}
+
+/// Persists `mode` to `background-audio.txt`, clears any CLI override, and wakes the slot status
+/// thread immediately.
+pub(crate) fn save_background_audio(mode: turu_frontend::background_audio::BackgroundAudio) {
+    *CLI_BACKGROUND_AUDIO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    let root = turu_bot::paths::Paths::new().root;
+    if let Err(e) = turu_frontend::background_audio::save(&root, mode) {
+        tracing::warn!("Couldn't save background audio mode: {e}");
+    }
+    slots::wake_status_thread();
+}
+
+/// Whether this device is a Transsion phone (Infinix, TECNO, itel), cached once via `TuruService`.
+pub(crate) fn is_transsion_oem() -> bool {
+    static TRANSSION: OnceLock<bool> = OnceLock::new();
+    if let Some(value) = TRANSSION.get() {
+        return *value;
+    }
+    let Some(value) = notify::with_service(|env| java::TuruService::transsion(env)) else {
+        return false;
+    };
+    *TRANSSION.get_or_init(|| value)
+}
 
 /// Reads Options' choice of graphics API (`root`: the data folder).
 fn load_graphics(root: &Path) -> Graphics {

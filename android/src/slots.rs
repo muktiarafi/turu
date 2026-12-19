@@ -33,6 +33,23 @@ static VM: OnceLock<JavaVM> = OnceLock::new();
 static DENSITY: Mutex<f32> = Mutex::new(1.0);
 /// The slot's control API (its address and token), for its hello to the shell.
 static API: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// Whether the app is currently on screen, as reported by `SlotService`.
+static APP_ON_SCREEN: AtomicBool = AtomicBool::new(false);
+/// The slot status thread, unparked when screen visibility or background audio mode changes.
+static STATUS_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+
+/// Whether the app is currently on screen.
+pub(crate) fn app_on_screen() -> bool {
+    APP_ON_SCREEN.load(Ordering::Acquire)
+}
+
+/// Wakes the slot status thread immediately so background silent audio reacts without waiting
+/// for the next poll interval.
+pub(crate) fn wake_status_thread() {
+    if let Some(thread) = STATUS_THREAD.get() {
+        thread.unpark();
+    }
+}
 
 /// This process's slot, in a slot process.
 pub(crate) fn slot() -> Option<u32> {
@@ -132,7 +149,7 @@ pub(crate) fn start_link(root: &Path) {
     turu::start_monitor_election();
     // A shell that bound while the engine started up got a hello without the control API.
     hello();
-    start_status();
+    start_status(root.to_path_buf());
 }
 
 /// Says hello to the shell (dropped while none is bound), with the control API once the engine
@@ -201,11 +218,12 @@ const STATUS_POLL: Duration = Duration::from_secs(2);
 const FREEZE_WARN: Duration = Duration::from_secs(15);
 
 /// Measures [`STATUS_POLL`] using `CLOCK_BOOTTIME` so CPU suspend / Doze time is included, falling
-/// back to monotonic `Instant` if `clock_gettime` fails.
+/// back to monotonic `Instant` if `clock_gettime` fails. Uses `park_timeout` so
+/// [`wake_status_thread`] can interrupt the wait immediately without causing a false freeze alert.
 fn sleep_poll() -> Duration {
     let start_boot = crate::memory::boot_ms();
     let start_mono = Instant::now();
-    std::thread::sleep(STATUS_POLL);
+    std::thread::park_timeout(STATUS_POLL);
     match (start_boot, crate::memory::boot_ms()) {
         (Some(before), Some(after)) => Duration::from_millis(after.saturating_sub(before)),
         _ => start_mono.elapsed(),
@@ -213,18 +231,21 @@ fn sleep_poll() -> Duration {
 }
 
 /// The slot's notification (with its Pause, Stop or Start) and wake lock, every 2 s when they
-/// changed: the CPU stays awake while the tab has active background work or is relogging. And the
-/// tabs log for crash reports.
-fn start_status() {
+/// changed: the CPU stays awake while the tab has active background work or is relogging. Also
+/// drives the background silent audio keep-alive stream and writes the tabs log for crash reports.
+fn start_status(root: std::path::PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("Turu Slot Status".into())
-        .spawn(|| {
+        .spawn(move || {
+            let _ = STATUS_THREAD.set(std::thread::current());
             let mut shown: Option<crate::notify::Status> = None;
+            let mut keep_alive_audio = crate::audio::SilentKeepAlive::new();
             let crash_dir = turu_frontend::crash_reports::dir();
             loop {
                 // The tabs log, for a crash report from this slot (as the app's service wrote it).
                 turu_frontend::tabs_log::record(&crash_dir);
                 let now = crate::notify::status();
+                let awake = now.awake;
                 if shown.as_ref() != Some(&now) {
                     let delivered = with_service(|env| {
                         let title = env.new_string(&now.title)?;
@@ -244,6 +265,16 @@ fn start_status() {
                         shown = Some(now);
                     }
                 }
+                let want_audio = turu_frontend::background_audio::should_play_silent_audio(
+                    turu_frontend::background_audio::KeepAliveInputs {
+                        mode: crate::background_audio_mode(&root),
+                        transsion_oem: crate::is_transsion_oem(),
+                        freeze_seen: turu_frontend::background_audio::freeze_seen(&root),
+                        app_on_screen: app_on_screen(),
+                        awake,
+                    },
+                );
+                keep_alive_audio.sync(want_audio);
                 let wake_lock_held = shown.as_ref().is_some_and(|s| s.awake);
                 let paused_for = sleep_poll().saturating_sub(STATUS_POLL);
                 if wake_lock_held && paused_for >= FREEZE_WARN {
@@ -254,6 +285,7 @@ fn start_status() {
                     tracing::warn!("Slot {:?}: {message}", slot());
                     turu::bot().logs.debug.push(message.clone());
                     crate::notify::breadcrumb("freeze", &message);
+                    turu_frontend::background_audio::note_freeze(&root);
                     turu_frontend::models::rail::note_background_freeze(secs);
                 }
             }
@@ -264,6 +296,18 @@ fn start_status() {
             slot()
         );
     }
+}
+
+/// `SlotService.nativeOnScreen(on)`: updates whether the app is on screen and wakes the status
+/// thread so background silent audio stops or starts immediately.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeOnScreen<'local>(
+    _unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    on: jni::sys::jboolean,
+) {
+    APP_ON_SCREEN.store(on, Ordering::Release);
+    wake_status_thread();
 }
 
 /// `SlotService.nativeStartSlot(context, filesDir, slot, exitTime, exitReason, exitStatus)`: starts

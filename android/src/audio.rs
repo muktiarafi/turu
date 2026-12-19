@@ -221,3 +221,100 @@ fn play_beep() -> Result<(), Error> {
     let _ = stream.request_stop();
     Ok(())
 }
+
+/// Cooldown between retries in [`SilentKeepAlive::sync`] so a missing or broken audio HAL does
+/// not spam logcat every poll.
+const SILENT_REOPEN_COOLDOWN: Duration = Duration::from_secs(10);
+
+/// Near-zero-CPU silent AAudio output stream (`PowerSaving`, 8 kHz mono zero-fill) kept strictly
+/// on `"Turu Slot Status"`'s thread (`AudioStream` is `!Send`). While active off screen, it
+/// registers an active playback session with `AudioFlinger` so aggressive OEM background managers
+/// (Transsion HiOS/XOS/itel OS, ColorOS, MIUI) do not freeze or kill active slot processes.
+pub struct SilentKeepAlive {
+    stream: Option<AudioStream>,
+    last_open_attempt: Option<Instant>,
+}
+
+impl Default for SilentKeepAlive {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SilentKeepAlive {
+    pub fn new() -> Self {
+        Self {
+            stream: None,
+            last_open_attempt: None,
+        }
+    }
+
+    /// Starts, resumes, or stops the silent keep-alive stream to match `active`.
+    pub fn sync(&mut self, active: bool) {
+        if !active {
+            self.last_open_attempt = None;
+            if let Some(stream) = self.stream.take() {
+                let _ = stream.request_stop();
+                tracing::info!("Background silent audio keep-alive stopped");
+            }
+            return;
+        }
+
+        let state = self.stream.as_ref().map(AudioStream::state);
+        match state {
+            Some(AudioStreamState::Starting | AudioStreamState::Started) => return,
+            Some(
+                AudioStreamState::Paused
+                | AudioStreamState::Pausing
+                | AudioStreamState::Stopped
+                | AudioStreamState::Stopping,
+            ) => {
+                if let Some(stream) = self.stream.as_mut()
+                    && stream.request_start().is_ok()
+                {
+                    return;
+                }
+            }
+            Some(AudioStreamState::Disconnected) | Some(_) | None => {}
+        }
+
+        let now = Instant::now();
+        if self
+            .last_open_attempt
+            .is_some_and(|at| now.saturating_duration_since(at) < SILENT_REOPEN_COOLDOWN)
+        {
+            return;
+        }
+        self.last_open_attempt = Some(now);
+        if let Err(e) = self.open_and_start() {
+            tracing::warn!("Couldn't start background silent audio keep-alive: {e}");
+        }
+    }
+
+    fn open_and_start(&mut self) -> Result<(), Error> {
+        // Drop any previous (e.g. disconnected) stream before opening a replacement.
+        self.stream = None;
+        let stream = AudioStreamBuilder::new()?
+            .direction(AudioDirection::Output)
+            .format(AudioFormat::PCM_Float)
+            .channel_count(1)
+            .sample_rate(8000)
+            .performance_mode(ndk::audio::AudioPerformanceMode::PowerSaving)
+            .data_callback(Box::new(|_stream, data, frames| {
+                if frames <= 0 || data.is_null() {
+                    return ndk::audio::AudioCallbackResult::Continue;
+                }
+                // SAFETY: AAudio hands a non-null buffer of `frames` (> 0) mono f32 frames.
+                let samples =
+                    unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize) };
+                samples.fill(0.0);
+                ndk::audio::AudioCallbackResult::Continue
+            }))
+            .open_stream()?;
+        stream.request_start()?;
+        self.stream = Some(stream);
+        self.last_open_attempt = None;
+        tracing::info!("Background silent audio keep-alive started");
+        Ok(())
+    }
+}

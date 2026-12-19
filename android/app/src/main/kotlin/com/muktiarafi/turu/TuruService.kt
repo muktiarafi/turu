@@ -2,6 +2,7 @@ package com.muktiarafi.turu
 
 import com.muktiarafi.turu.shared.Alerts
 import com.muktiarafi.turu.shared.CrashApp
+import com.muktiarafi.turu.shared.CrashReports
 import com.muktiarafi.turu.shared.CrashUploads
 
 /** What Turu's crash records and uploads say about it (the shared module's `CrashApp`). */
@@ -70,5 +71,9 @@ class TuruService private constructor() {
         /** Called by the Rust side (any thread): the phone got hot, sent to Sentry as a warning. */
         @JvmStatic
         fun phoneHot(summary: String) = CrashUploads.phoneHot(summary)
+
+        /** Called by the Rust side (any thread): whether this device is a Transsion phone (Infinix, TECNO, itel). */
+        @JvmStatic
+        fun transsion(): Boolean = CrashReports.transsion()
     }
 }
