@@ -43,6 +43,7 @@ abstract class SlotService(private val slot: Int) : Service() {
     private var running = false
     private var paused = false
     private var startable = false
+    private var awake = false
     private var held = false
 
     /** Quit Turu was tapped while scripts run: the notification asks first ([ACTION_QUIT]). */
@@ -74,8 +75,10 @@ abstract class SlotService(private val slot: Int) : Service() {
             startForeground(NOTIFICATION + slot, build())
         }
         postSummary()
-        // Held while the tab is logged in or has active background work (`status`: in game,
-        // script, Auto, snippet, Scheduler, Butler follow, or relogin).
+        // Wake lock stays held while the tab has active background work or relogin (`status`:
+        // script, Auto, snippet, Scheduler, Butler follow, or relogin). On Android 10+,
+        // `WifiLockManager` ignores `WIFI_MODE_FULL_LOW_LATENCY` while off screen, so `wifiLock`
+        // is only held while both `awake` and `appOnScreen` are true ([updateLocks]).
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "turu:slot$slot")
         wakeLock.setReferenceCounted(false)
@@ -163,11 +166,11 @@ abstract class SlotService(private val slot: Int) : Service() {
         } else {
             postSummary(without = NOTIFICATION + slot)
         }
+        if (instance === this) instance = null
         if (wakeLock.isHeld) wakeLock.release()
         wifiLock?.let { lock ->
             runCatching { if (lock.isHeld) lock.release() }
         }
-        if (instance === this) instance = null
         super.onDestroy()
         // The tab was closed: the process is only its engine, which would otherwise keep playing
         // (logged in) until Android reclaims the process. Ended with an exit status, not
@@ -304,6 +307,31 @@ abstract class SlotService(private val slot: Int) : Service() {
         manager.notify(NOTIFICATION, summary)
     }
 
+    /**
+     * Holds [wakeLock] while [awake] (active background work or relogin), and [wifiLock]
+     * (`WIFI_MODE_FULL_LOW_LATENCY`) only while [awake] and [appOnScreen] (Android 10+ ignores
+     * low-latency Wi-Fi locks off screen, and holding them in background triggers OEM power
+     * killers). Main thread only.
+     */
+    private fun updateLocks() {
+        if (instance !== this) return
+        if (awake && !wakeLock.isHeld) {
+            wakeLock.acquire()
+        } else if (!awake && wakeLock.isHeld) {
+            wakeLock.release()
+        }
+        val wantWifi = awake && appOnScreen
+        wifiLock?.let { lock ->
+            runCatching {
+                if (wantWifi && !lock.isHeld) {
+                    lock.acquire()
+                } else if (!wantWifi && lock.isHeld) {
+                    lock.release()
+                }
+            }
+        }
+    }
+
     private fun show(title: String, text: String, running: Boolean, paused: Boolean, startable: Boolean, awake: Boolean, held: Boolean) {
         this.held = held
         this.title = title
@@ -311,20 +339,8 @@ abstract class SlotService(private val slot: Int) : Service() {
         this.running = running
         this.paused = paused
         this.startable = startable
-        if (awake && !wakeLock.isHeld) {
-            wakeLock.acquire()
-        } else if (!awake && wakeLock.isHeld) {
-            wakeLock.release()
-        }
-        wifiLock?.let { lock ->
-            runCatching {
-                if (awake && !lock.isHeld) {
-                    lock.acquire()
-                } else if (!awake && lock.isHeld) {
-                    lock.release()
-                }
-            }
-        }
+        this.awake = awake
+        updateLocks()
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION + slot, build())
         postSummary()
     }
@@ -335,6 +351,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         Log.w(TAG, "Slot $slot: the shell died; letting its surface go")
         shell = null
         appOnScreen = false
+        handler.post { if (instance === this) updateLocks() }
         thread(name = "Turu Detach") { nativeDetach() }
     }
 
@@ -400,6 +417,7 @@ abstract class SlotService(private val slot: Int) : Service() {
                 }
                 MSG_ON_SCREEN -> {
                     appOnScreen = msg.data.getBoolean("on")
+                    updateLocks()
                     1
                 }
                 MSG_TOUCH -> {
@@ -512,9 +530,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         /**
          * The tab's notification: [running] and [paused] are its script's (Pause and Stop act on
-         * it), [startable] says its loaded script can start (Start), [awake] whether the CPU and
-         * Wi-Fi stay awake (logged in, active background work, or relogin), [held] that it came
-         * back held after kills for memory (Start again).
+         * it), [startable] says its loaded script can start (Start), [awake] whether the CPU stays
+         * awake in the background (active work or relogin; low-latency Wi-Fi lock is held only
+         * while on screen), [held] that it came back held after kills for memory (Start again).
          * Called from Rust.
          */
         @JvmStatic

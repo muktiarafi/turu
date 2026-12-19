@@ -2358,6 +2358,38 @@ pub fn busy(bot: &turu_bot::Bot) -> bool {
     bot.scripts.status().is_active() || bot.scripts.is_snippet_running() || bot.auto.is_running()
 }
 
+/// Whether this tab needs the CPU kept awake in the background: a script, Auto Attack / Auto Hunt,
+/// Console snippet, Scheduler playlist, Butler follow, or an auto-relogin under way (which stops
+/// the script while it reconnects).
+///
+/// An idle logged-in tab (`in_game`) does not hold a wake lock: holding wake and high-power Wi-Fi
+/// locks across idle tabs makes OEM power managers kill background processes.
+#[must_use]
+pub fn keep_awake(bot: &Bot) -> bool {
+    keep_awake_for(KeepAwake {
+        script: bot.scripts.is_running(),
+        auto: bot.auto.is_running(),
+        snippet: bot.scripts.is_snippet_running(),
+        scheduler: bot.scheduler.is_running(),
+        relogging: bot.servers.is_relogging(),
+        butler_follow: bot.butler.following().is_some(),
+    })
+}
+
+#[derive(Default)]
+struct KeepAwake {
+    script: bool,
+    auto: bool,
+    snippet: bool,
+    scheduler: bool,
+    relogging: bool,
+    butler_follow: bool,
+}
+
+fn keep_awake_for(state: KeepAwake) -> bool {
+    state.script || state.auto || state.snippet || state.scheduler || state.relogging || state.butler_follow
+}
+
 /// What the tab's automation is doing, for the tab strip.
 pub fn tab_activity(bot: &turu_bot::Bot) -> crate::shell::TabActivity {
     tab_activity_for(
@@ -2604,5 +2636,66 @@ mod tests {
             state.username = Some("Questwalker".into());
         }
         assert_eq!(tab_label(&bot), "Questwalker");
+    }
+
+    #[test]
+    fn keep_awake_ignores_idle_in_game_and_tracks_active_work() {
+        let bot = Arc::new(Bot::new());
+        // Logged out and idle.
+        assert!(!keep_awake(&bot), "logged-out idle tab should not hold wake lock");
+
+        // Logged in but idle: must not hold wake lock.
+        bot.state.lock().in_game = true;
+        assert!(!keep_awake(&bot), "idle in_game tab should not hold wake lock");
+
+        // Active work (a running snippet) holds the wake lock, and stopping releases it.
+        turu_bot::script::snippet::start(
+            &bot,
+            turu_bot::script::snippet::SnippetRun {
+                source: "bot.sleep(10000);".into(),
+                what: None,
+                holder: turu_bot::runs::Holder::User,
+                deadline: None,
+                after: None,
+            },
+        )
+        .expect("snippet starts on idle bot");
+        assert!(keep_awake(&bot), "running snippet should hold wake lock");
+
+        turu_bot::script::stop_snippet(&bot);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while keep_awake(&bot) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!keep_awake(&bot), "stopped snippet should release wake lock");
+    }
+
+    #[test]
+    fn keep_awake_triggers_on_every_active_signal() {
+        assert!(!keep_awake_for(KeepAwake::default()));
+        assert!(keep_awake_for(KeepAwake {
+            script: true,
+            ..Default::default()
+        }));
+        assert!(keep_awake_for(KeepAwake {
+            auto: true,
+            ..Default::default()
+        }));
+        assert!(keep_awake_for(KeepAwake {
+            snippet: true,
+            ..Default::default()
+        }));
+        assert!(keep_awake_for(KeepAwake {
+            scheduler: true,
+            ..Default::default()
+        }));
+        assert!(keep_awake_for(KeepAwake {
+            relogging: true,
+            ..Default::default()
+        }));
+        assert!(keep_awake_for(KeepAwake {
+            butler_follow: true,
+            ..Default::default()
+        }));
     }
 }

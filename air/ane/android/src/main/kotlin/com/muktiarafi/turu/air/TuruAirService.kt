@@ -16,6 +16,7 @@ import android.os.PowerManager
 import com.muktiarafi.turu.shared.CrashApp
 import com.muktiarafi.turu.shared.CrashReports
 import com.muktiarafi.turu.shared.CrashUploads
+import com.muktiarafi.turu.shared.Foreground
 
 /** What Turu Mas's crash records and uploads say about it (the shared module's `CrashApp`). */
 internal val CRASH_APP = CrashApp(
@@ -33,11 +34,13 @@ internal val CRASH_APP = CrashApp(
  * freezes the process nor cuts its network. As Turu's TuruService does for the Ruffle build, its
  * notification shows the loaded script's state (`notify.rs`, through [Bridge.status]) with Pause
  * and Stop while it runs and Start while it's loaded and stopped, and it holds a partial wake lock
- * and low-latency Wi-Fi lock while any tab is logged in or has active background work.
+ * while any tab has active background work or relogin (plus a low-latency Wi-Fi lock while on
+ * screen).
  */
 class TuruAirService : Service() {
     private lateinit var wakeLock: PowerManager.WakeLock
     private var wifiLock: WifiManager.WifiLock? = null
+    private var stopScreenListen: (() -> Unit)? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -55,6 +58,7 @@ class TuruAirService : Service() {
                     ?.apply { setReferenceCounted(false) }
             }.getOrNull()
         }
+        stopScreenListen = Foreground.listen { updateLocks() }
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, appName(), NotificationManager.IMPORTANCE_LOW),
@@ -84,22 +88,35 @@ class TuruAirService : Service() {
         }
     }
 
-    /** Shows [shown], and holds the wake and Wi-Fi locks while a tab needs to stay awake. */
-    private fun apply() {
-        if (shown.awake && !wakeLock.isHeld) {
+    /**
+     * Holds [wakeLock] while [shown.awake] (active background work or relogin), and [wifiLock]
+     * (`WIFI_MODE_FULL_LOW_LATENCY`) only while [shown.awake] and [Foreground.activity] is on
+     * screen (Android 10+ ignores low-latency Wi-Fi locks off screen, and holding them in
+     * background triggers OEM power killers). Main thread only.
+     */
+    private fun updateLocks() {
+        if (instance !== this) return
+        val awake = shown.awake
+        if (awake && !wakeLock.isHeld) {
             wakeLock.acquire()
-        } else if (!shown.awake && wakeLock.isHeld) {
+        } else if (!awake && wakeLock.isHeld) {
             wakeLock.release()
         }
+        val wantWifi = awake && Foreground.activity != null
         wifiLock?.let { lock ->
             runCatching {
-                if (shown.awake && !lock.isHeld) {
+                if (wantWifi && !lock.isHeld) {
                     lock.acquire()
-                } else if (!shown.awake && lock.isHeld) {
+                } else if (!wantWifi && lock.isHeld) {
                     lock.release()
                 }
             }
         }
+    }
+
+    /** Shows [shown], and updates the wake and Wi-Fi locks. */
+    private fun apply() {
+        updateLocks()
         getSystemService(NotificationManager::class.java).notify(ID, build())
     }
 
@@ -137,7 +154,9 @@ class TuruAirService : Service() {
     private fun appName(): String = applicationInfo.loadLabel(packageManager).toString()
 
     override fun onDestroy() {
-        instance = null
+        stopScreenListen?.invoke()
+        stopScreenListen = null
+        if (instance === this) instance = null
         if (wakeLock.isHeld) {
             wakeLock.release()
         }
@@ -156,7 +175,7 @@ class TuruAirService : Service() {
         val running: Boolean = false,
         val paused: Boolean = false,
         val startable: Boolean = false,
-        /** Some tab is logged in or has active background work: the wake and Wi-Fi locks are held. */
+        /** Some tab has active background work or relogin: the wake lock is held (and Wi-Fi lock while on screen). */
         val awake: Boolean = false,
     )
 
