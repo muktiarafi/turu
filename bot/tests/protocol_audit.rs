@@ -44,7 +44,6 @@ const KNOWN_ROOTS: &[&str] = &[
     "logout",
     "connectTo",
     "gotoAndPlay",
-    "toggleItemEquip",
     "showCharPage",
     "loaderInfo",
 ];

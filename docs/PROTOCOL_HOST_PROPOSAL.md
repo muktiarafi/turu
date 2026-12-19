@@ -277,7 +277,7 @@ trait (real Unix epoch ms in production; virtual/tape time in tests):
     `disableDeathAd`, `setBackgroundValues`, `setPacketCapture`, `catchPackets`, `loadPolicyFile`,
     `loadPolicyFiles`, `setFrameReport`, and `setLever` are clean no-ops / flag updates.
   - **`callGameFunction` dispatch:** Includes `login`, `logout`, `connectTo`, `gotoAndPlay`,
-    `toggleItemEquip`, `showCharPage`, `sfc.sendString`, `sfc.sendJson`, `world.*` actions, and clean
+    `showCharPage`, `sfc.sendString`, `sfc.sendJson`, `world.*` actions, and clean
     `"null"` no-ops for visual-only functions called by Cosmetics/Butler (`world.myAvatar.unloadMovieAtES`,
     `world.destroyPet`, `world.destroyPetMC`, `world.myAvatar.unloadPet`,
     `world.myAvatar.pMC.updateColor`, `world.myAvatar.pMC.draw`; `world.toggleMonsters` flips
