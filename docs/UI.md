@@ -367,8 +367,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   `DiscordWebhookService`): one thread posting embeds, two a second, retrying on 429; the health
   pings' snapshot is read on that thread. The drop alert has no screenshot (VibeSkua attaches
   one). Failures go to the Debug log. Monitor & Control (in place of VibeSkua's Skua Nexus webhook):
-  Enable Monitor & Control, Allow Other Devices, Allow Control (on by default: the page can start,
-  stop and relog bots), Monitor Port (applied half a second after the last change), Monitor Link (Open, Copy Link with the key after `#`, the network address with Allow
+  Enable Monitor & Control, Allow Other Devices, Allow Control (on by default: the page can load,
+  start and stop scripts, and relog bots), Monitor Port (applied half a second after the last change), Monitor Link (Open, Copy Link with the key after `#`, the network address with Allow
   Other Devices; Copy Key), Phone QR Code (Show / Hide: that link as a QR code, needs Allow
   Other Devices), Regenerate Key (asks twice) and Push Key (Copy Report Settings: this monitor's
   address and push key for another machine; Regenerate, asking twice), with the server's state

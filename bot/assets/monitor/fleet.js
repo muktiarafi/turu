@@ -5,7 +5,7 @@ import { trace } from "./charts.js";
 import { button, job } from "./commands.js";
 import { machineLine, machineNamed } from "./machines.js";
 import {
-  AUTO, AUTO_STOP, FORGET, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
+  AUTO, AUTO_STOP, FORGET, LOAD, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
   readOnly, scriptRuns, status, trouble,
 } from "./model.js";
 import { bar, brief, clock, esc, fmt, icon, plural, span, who } from "./ui.js";
@@ -143,7 +143,7 @@ export function pickGroup(key) {
 // The selection --------------------------------------------------------------------------------
 
 /** What a selection can do, each counting the bots it applies to. */
-export const BULK = [START, STOP, RELOGIN, AUTO, AUTO_STOP, FORGET];
+export const BULK = [START, LOAD, STOP, RELOGIN, AUTO, AUTO_STOP, FORGET];
 export const chosen = command => [...fleet.picked].map(byId).filter(b => b && applies[command.route](b) && !readOnly(b));
 
 export function bulkHtml() {

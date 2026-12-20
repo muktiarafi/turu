@@ -63,10 +63,18 @@ const GAP_MS: u64 = 10 * 60_000;
 pub const STALLED_AFTER_MS: u64 = 20 * 60_000;
 
 /// The control API's reads the page may ask for.
-pub const READS: [&str; 2] = ["/log", "/script/options"];
+pub const READS: [&str; 4] = [
+    "/log",
+    "/script/options",
+    "/scripts/search",
+    "/scripts/info",
+];
 
-/// The control API routes a command may name: the page's buttons and its Script Options form.
-pub const COMMANDS: [&str; 12] = [
+/// The control API routes a command may name: the page's buttons, its Script Options form and
+/// its Search Scripts.
+pub const COMMANDS: [&str; 14] = [
+    "/script/load",
+    "/scripts/refresh",
     "/script/start",
     "/script/options",
     "/script/stop",
@@ -83,7 +91,14 @@ pub const COMMANDS: [&str; 12] = [
 
 /// What this Turu lets a monitor do with its bots, by the name the page asks for. A milestone
 /// that adds routes adds its name, so a page shows only what a bot's machine can do.
-pub const FEATURES: [&str; 5] = ["script", "scriptOptions", "move", "auto", "log"];
+pub const FEATURES: [&str; 6] = [
+    "script",
+    "scriptOptions",
+    "scriptLoad",
+    "move",
+    "auto",
+    "log",
+];
 /// A reporting machine's feature names past this, or longer than this, are dropped.
 const MAX_FEATURES: usize = 64;
 
@@ -121,22 +136,60 @@ impl Capabilities {
 }
 
 /// A command or a read the monitor may pass on: a POST in [`COMMANDS`] or a GET in [`READS`],
-/// spelled exactly so (no `..`, no escapes). `/script/start` only starts what is loaded: no `path`, in the query or
-/// in a body (its JSON form).
+/// spelled exactly so (no `..`, no escapes). A script it names is one of Search Scripts' paths
+/// ([`script_path`]), once: in the query, or for `/script/start` in the body's JSON form. A read
+/// downloads nothing: reads pass where commands don't.
 pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     let path = route.split('?').next().unwrap_or_default();
+    if !(if post { &COMMANDS[..] } else { &READS[..] }).contains(&path) {
+        return false;
+    }
     // The query as the control API reads it: names decoded (`%70ath` is `path`).
-    let names_path = || {
-        reqwest::Url::parse(&format!("http://turu{route}")).map_or(true, |url| {
-            url.query_pairs().any(|(name, _)| name == "path")
-        })
+    let Ok(url) = reqwest::Url::parse(&format!("http://turu{route}")) else {
+        return false;
     };
-    if post {
-        COMMANDS.contains(&path)
-            && (path != "/script/start"
-                || (!names_path() && body.iter().all(u8::is_ascii_whitespace)))
-    } else {
-        READS.contains(&path)
+    let given = |name: &str| url.query_pairs().filter(|(n, _)| n == name).count();
+    // The hub's own word to the control API ([`confined`]).
+    if given("confined") > 0 {
+        return false;
+    }
+    let names_a_script = || {
+        given("path") == 1
+            && url
+                .query_pairs()
+                .any(|(name, path)| name == "path" && script_path(&path))
+    };
+    match path {
+        "/script/load" => names_a_script(),
+        "/scripts/info" => names_a_script() && given("download") == 0,
+        "/script/start" => {
+            given("path") == 0
+                && crate::control_api::start_path(body)
+                    .is_ok_and(|path| path.is_none_or(|path| script_path(&path)))
+        }
+        _ => true,
+    }
+}
+
+/// `path` is written as Search Scripts writes one: a script in the scripts folder, in no hidden
+/// folder of it (the agent's own scripts are in one).
+fn script_path(path: &str) -> bool {
+    crate::repo::safe_relative(path).is_some() && !path.split('/').any(|part| part.starts_with('.'))
+}
+
+/// `route` as the control API gets it: a script the page picked has to be in the scripts folder,
+/// which only the bot's own machine can tell (a link there may lead elsewhere, and a name that
+/// isn't there would be looked for in the working folder). A search leaves such links out.
+fn confined(route: &str) -> String {
+    let (path, query) = route.split_once('?').unwrap_or((route, ""));
+    match path {
+        "/script/load" | "/script/start" | "/scripts/search" if query.is_empty() => {
+            format!("{path}?confined=1")
+        }
+        "/script/load" | "/script/start" | "/scripts/search" => {
+            format!("{path}?confined=1&{query}")
+        }
+        _ => route.to_owned(),
     }
 }
 
@@ -1016,10 +1069,12 @@ impl Hub {
         if !allowed_route(post, route, body) {
             return (403, json!({ "error": "the monitor doesn't pass that on" }));
         }
+        // A reporting machine's own hub confines it there, after its own check of the route.
+        let confined = confined(route);
         match control {
-            Control::Tab(bot) => crate::control_api::local(&bot, post, route, body),
+            Control::Tab(bot) => crate::control_api::local(&bot, post, &confined, body),
             Control::Army(army, client) => {
-                match army.forward(&client, post, route, body.to_vec()) {
+                match army.forward(&client, post, &confined, body.to_vec()) {
                     Ok(value) => (200, value),
                     Err(e) => (502, json!({ "error": e })),
                 }
@@ -1032,7 +1087,7 @@ impl Hub {
                     api,
                     &token,
                     post,
-                    route,
+                    &confined,
                     body.to_vec(),
                     timeout,
                 ) {
@@ -1831,11 +1886,67 @@ mod tests {
             b""
         ));
         assert!(allowed_route(true, "/script/start?configure=1", b""));
-        assert!(!allowed_route(
+        // The body's JSON form names a script of Search Scripts, or none.
+        let starts = |body: &str| allowed_route(true, "/script/start", body.as_bytes());
+        assert!(starts(r#"{"path":"farm/GoldFarm.ts","download":true}"#));
+        assert!(allowed_route(
             true,
-            "/script/start",
-            br#"{"path":"/tmp/evil.ts"}"#
+            "/script/start?stop=1",
+            br#"{"path":"farm/GoldFarm.ts"}"#
         ));
+        assert!(starts(r#"{"options":{"a":1}}"#));
+        for bad in [
+            r#"{"path":"/tmp/evil.ts"}"#,
+            r#"{"path":"../evil.ts"}"#,
+            r#"{"path":"farm/../../evil.ts"}"#,
+            r#"{"path":"farm\\evil.ts"}"#,
+            r#"{"path":"C:/evil.ts"}"#,
+            r#"{"path":".agent/questwalker/Left.ts"}"#,
+            r#"{"path":"farm/GoldFarm"}"#,
+            r#"{"path":""}"#,
+            r#"{"path":"farm/GoldFarm.ts","path":"/tmp/evil.ts"}"#,
+            r#"{"p\u0061th":"/tmp/evil.ts"}"#,
+            r#"{"run":"farm/GoldFarm.ts"}"#,
+            "farm/GoldFarm.ts",
+        ] {
+            assert!(!starts(bad), "{bad}");
+        }
+        // So do a load and a script's details, in the query.
+        for (post, route) in [(true, "/script/load"), (false, "/scripts/info")] {
+            let names = |query: &str| allowed_route(post, &format!("{route}?{query}"), b"");
+            assert!(names("path=farm/GoldFarm.ts"), "{route}");
+            assert!(names("path=nation%2FVoid%20Highlord.ts"), "{route}");
+            for bad in [
+                "",
+                "path=",
+                "path=/tmp/evil.ts",
+                "path=../evil.ts",
+                "path=farm/%2e%2e/%2e%2e/evil.ts",
+                "path=farm%5Cevil.ts",
+                "path=C:/evil.ts",
+                "path=.agent/questwalker/Left.ts",
+                "path=farm/GoldFarm.ts&path=/tmp/evil.ts",
+                "path=farm/GoldFarm.ts&%70ath=/tmp/evil.ts",
+                "path=farm/GoldFarm.ts&confined=0",
+            ] {
+                assert!(!names(bad), "{route}?{bad}");
+            }
+            assert!(!allowed_route(post, route, b""), "{route}");
+        }
+        // Reads pass with Accept Commands off: none downloads.
+        let load = "/script/load?path=farm/GoldFarm.ts&download=1&stop=1";
+        assert!(allowed_route(true, load, b""));
+        for info in ["download=1", "download=0", "d%6Fwnload=1"] {
+            let info = format!("/scripts/info?path=farm/GoldFarm.ts&{info}");
+            assert!(!allowed_route(false, &info, b""), "{info}");
+        }
+        assert!(allowed_route(
+            false,
+            "/scripts/search?q=gold&sort=size",
+            b""
+        ));
+        assert!(allowed_route(true, "/scripts/refresh", b""));
+        assert!(!allowed_route(false, "/scripts/refresh", b""));
         assert!(!allowed_route(true, "/game/options", b""));
         assert!(allowed_route(false, "/log?type=script&since=0", b""));
         assert!(!allowed_route(false, "/script/stop", b""));
@@ -1867,6 +1978,20 @@ mod tests {
         for command in COMMANDS.iter().filter(|c| !READS.contains(c)) {
             assert!(!allowed_route(false, command, b""), "GET {command}");
         }
+    }
+
+    #[test]
+    fn a_script_the_page_names_is_confined() {
+        assert_eq!(
+            confined("/script/load?path=a.ts"),
+            "/script/load?confined=1&path=a.ts"
+        );
+        assert_eq!(confined("/script/start"), "/script/start?confined=1");
+        assert_eq!(confined("/script/stop"), "/script/stop");
+        assert_eq!(
+            confined("/scripts/search?q=a"),
+            "/scripts/search?confined=1&q=a"
+        );
     }
 
     fn running(gold: i64, kills: u64, run_seconds: u64) -> Snapshot {

@@ -29,7 +29,7 @@ const TICK: Duration = Duration::from_secs(5);
 /// The inventory is read at least this often while logged in (equips send no event).
 const REFRESH: Duration = Duration::from_secs(30);
 /// How long [`equip`] waits for a script it stopped to end.
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Where an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -86,6 +86,21 @@
 </div>
 <div class="menu switcher" id="switcher" popover></div>
 
+<dialog id="picker" class="picker" tabindex="-1" aria-labelledby="pickerTitle">
+  <header class="hd">
+    <div class="who"><h2 id="pickerTitle">Choose a script</h2><p id="pickerFor"></p></div>
+    <button type="button" class="btn sq" data-do="picker-close" aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </header>
+  <div class="find">
+    <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search scripts</span><input type="search" id="pickerSearch" placeholder="Search scripts" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search"></label>
+    <label class="order"><span class="sr">Order</span><select id="pickerSort"><option value="name">By name</option><option value="updated">Newest first</option><option value="size">Largest first</option></select></label>
+    <div class="seg" id="pickerShow" role="group" aria-label="Show"></div>
+    <div class="chips" id="pickerFolders" role="group" aria-label="Folder"></div>
+    <div class="count" id="pickerCount"></div>
+  </div>
+  <div class="found" id="pickerList"></div>
+  <footer id="pickerFoot"></footer>
+</dialog>
 <dialog id="keyDialog" aria-labelledby="keyTitle">
   <form method="dialog">
     <h2 id="keyTitle">Monitor key</h2>

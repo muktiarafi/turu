@@ -21,7 +21,12 @@ const plain = text => String(text).replaceAll("_", " ");
 const fileName = path => String(path ?? "").split(/[\\/]/).pop();
 
 export const unsaved = () => edits.size > 0;
-export function reset() { of = null; options = null; problem = ""; edits.clear(); }
+function reset() { of = null; options = null; problem = ""; edits.clear(); }
+/** Another script was loaded on a bot: its options are read again. Another bot's, edits included, stay. */
+export function replaced(id) {
+  if (asking?.id === id) asking = null;
+  if (of?.id === id) reset();
+}
 
 /** Reads them if they aren't this bot's and this script's. */
 export async function sync(b) {
@@ -73,7 +78,7 @@ export function optionsHtml(b) {
   if (of?.id !== b.id) return `<div class="waiting" role="status" aria-label="Reading the Script Options"><i></i><i></i><i></i></div>`;
   if (!options) return `<p class="quiet">Couldn't read the Script Options: ${esc(problem)}</p><button type="button" class="btn" data-do="options-again">Try again</button>`;
   if (options.options === "none") {
-    return `<p class="quiet">${options.script ? "This script has no Script Options." : "Load a script in Turu to see its options here."}</p>`;
+    return `<p class="quiet">${options.script ? "This script has no Script Options." : "Its script's options show up here once one is loaded."}</p>`;
   }
   const locked = !!readOnly(b), saved = options.options === "saved", many = options.categories.length > 1;
   const note = invalid() ? "That isn't a whole number." : edits.size ? `${plural(edits.size, "change")} not saved` : scriptRuns(b) ? "Most scripts read these when they start." : "";

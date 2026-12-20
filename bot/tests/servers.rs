@@ -522,6 +522,45 @@ fn lost_connection_needs_the_watchdog() {
     assert!(!bot.servers.is_relogging());
 }
 
+/// "Stop and start" during a relogin that holds no script: no script can start then, so nothing is
+/// stopped for it.
+#[test]
+fn nothing_is_stopped_for_a_start_a_relogin_refuses() {
+    let game = FakeGame::new();
+    let bot = new_bot(&game);
+    {
+        let mut o = bot.options.write();
+        o.auto_relogin = true;
+        o.relogin_watchdog = true;
+    }
+    let script = bot.paths.scripts_dir().join("during-a-relogin.ts");
+    std::fs::create_dir_all(bot.paths.scripts_dir()).unwrap();
+    std::fs::write(&script, "export default function main(): void {}\n").unwrap();
+    let snippet = {
+        let bot = bot.clone();
+        std::thread::spawn(move || {
+            let wait = "while (!bot.shouldExit) bot.sleep(20);";
+            let _ = turu_bot::script::run_snippet(&bot, wait, |_| {});
+        })
+    };
+    assert!(wait_until(Duration::from_secs(5), || !bot
+        .runs
+        .all()
+        .is_empty()));
+    game.leave_world();
+    bot.on_flash_call("connectionLost", vec![]);
+    assert!(bot.servers.is_relogging());
+    let start = "/script/start?path=during-a-relogin&stop=1";
+    let (status, reply) = turu_bot::control_api::local(&bot, true, start, b"");
+    assert_eq!(status, 409, "{reply}");
+    assert!(bot.scripts.is_snippet_running(), "{reply}");
+    assert!(bot.scripts.loaded().is_none());
+
+    bot.on_flash_call("userIntentionalAction", vec![json!("logout")]);
+    turu_bot::script::stop_snippet(&bot);
+    snippet.join().unwrap();
+}
+
 #[test]
 fn scripted_relogin_picks_the_named_server_and_restores_auto_relogin() {
     let game = FakeGame::new();

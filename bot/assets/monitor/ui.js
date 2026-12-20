@@ -5,7 +5,7 @@ export const $ = s => document.querySelector(s);
 /** Text for markup. Every name, script, map and message goes through it: other machines send them. */
 export const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export const fmt = n => (n ?? 0).toLocaleString();
+export const fmt = n => Number(n ?? 0).toLocaleString();
 /** "2.3M", for where the exact figure has no room. */
 export const brief = n => Intl.NumberFormat([], { notation: "compact", maximumFractionDigits: 1 }).format(n ?? 0);
 export const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;

@@ -5,7 +5,7 @@ import { byId, machineOf, nameOf, readOnly } from "./model.js";
 import { ask, esc, icon, plural, toast, who } from "./ui.js";
 
 /** A command that takes longer than this says whom it waits for. */
-const SLOW_MS = 3000;
+export const SLOW_MS = 3000;
 
 let changed = () => {};
 /** The bot open beside the list, whose answers show there instead of in a toast. */
@@ -18,6 +18,8 @@ const pending = new Map();
 const said = new Map();
 
 const path = route => route.split("?")[0];
+/** When a bot's command was sent, while it's on its way (as performance.now()). */
+export const sentAt = (id, route) => pending.get(`${id} ${path(route)}`);
 export function answerOf(id) {
   const a = said.get(id);
   if (a && performance.now() > a.until) { said.delete(id); return null; }
@@ -32,7 +34,7 @@ export function say(id, text, bad = false) {
 
 /** A command's button for a bot: it spins while the command is on its way. A form's `submit` one leaves the sending to its form. */
 export function button(b, command, { filled = true, submit = false } = {}) {
-  const sent = pending.get(`${b.id} ${path(command.route)}`);
+  const sent = sentAt(b.id, command.route);
   const slow = sent != null && performance.now() - sent > SLOW_MS;
   const look = command.look === "pri" && !filled ? "" : command.look;
   const label = slow ? `Waiting for ${machineOf(b)}` : command.label;
@@ -40,8 +42,8 @@ export function button(b, command, { filled = true, submit = false } = {}) {
   return `<button ${does} class="btn ${look}" data-key="${esc(command.route)}"${sent != null ? ' aria-busy="true"' : ""}>${icon(command.icon)}<span>${esc(label)}</span></button>`;
 }
 
-/** Posts a command and keeps the page's record of it; answers the reply, or null once it has said why not. */
-export async function send(id, route, payload) {
+/** Posts a command and keeps the page's record of it; answers the reply, or null once it has said why not (with `throws`, its caller says it). */
+export async function send(id, route, payload, throws = false) {
   const b = byId(id), name = b ? nameOf(b) : id, key = `${id} ${path(route)}`;
   if (pending.has(key)) return null;
   pending.set(key, performance.now());
@@ -53,6 +55,7 @@ export async function send(id, route, payload) {
     return reply;
   } catch (e) {
     note(`POST ${route} failed: ${e.message}`, name);
+    if (throws) throw e;
     say(id, e.message, true);
     return null;
   } finally {
@@ -62,7 +65,7 @@ export async function send(id, route, payload) {
 }
 
 // A start that showed no Script Options window and had none saved.
-const usedDefaults = reply => reply?.options === "defaults" && reply.optionsWindow === false;
+export const usedDefaults = reply => reply?.options === "defaults" && reply.optionsWindow === false;
 
 /** Asks if the command needs it, sends it, and says what's worth saying. */
 export async function run(b, command, done = "") {
@@ -76,16 +79,17 @@ export async function run(b, command, done = "") {
 
 // A selection -------------------------------------------------------------------------------
 
-/** The command a selection is running or ran: { command, items: [{ id, name, state, why }] }. */
+/** The command a selection is running or ran: { command, items: [{ id, name, route, payload, state, why }] }. */
 export let job = null;
 export const clearJob = () => { job = null; };
 
-async function work({ route }, items) {
+async function work(items) {
   for (const item of items) Object.assign(item, { state: "wait", why: "" });
   changed();
   await Promise.all(items.map(async item => {
+    const { route, payload } = item;
     try {
-      const reply = await post(item.id, route);
+      const reply = await post(item.id, route, payload);
       item.state = "ok";
       item.why = usedDefaults(reply) ? "with the default Script Options (none saved)" : "";
       note(`POST ${route} done`, item.name);
@@ -102,7 +106,11 @@ export async function runMany(list, command) {
   if (!able.length) return;
   const title = `${command.label}: ${plural(able.length, "bot")}?`;
   if (!await ask(title, able.map(b => who(nameOf(b))).join(", "), command.label, command.look === "dan")) return;
-  job = { command, items: able.map(b => ({ id: b.id, name: nameOf(b) })) };
-  await work(command, job.items);
+  await each(command, able.map(b => ({ id: b.id, route: command.route })));
 }
-export const retry = () => job && work(job.command, job.items.filter(i => i.state === "bad"));
+/** Sends each bot its own request ({ id, route, payload }), and shows how they do as `command`'s. */
+export async function each(command, items) {
+  job = { command, items: items.map(item => ({ ...item, name: nameOf(byId(item.id) ?? { label: item.id }) })) };
+  await work(job.items);
+}
+export const retry = () => job && work(job.items.filter(i => i.state === "bad"));

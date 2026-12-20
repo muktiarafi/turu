@@ -1400,11 +1400,11 @@ fn repo_path(scripts: &Path, given: &str) -> Option<String> {
 pub fn start_api() {
     // The view models a native shell's screens read (`crate::models`).
     crate::models::register();
+    // What the reads (`/scripts/*`, `/map?items=1`) need from here: Search Scripts' repository and
+    // the map SWF reader. Without `--api` too: the web monitor asks for them in process.
+    turu_bot::reads::set_script_repo(|| script_repo().clone());
+    turu_bot::reads::set_map_item_scanner(&crate::map_items::scan);
     if let Some((addr, token)) = api_settings() {
-        // What the reads (`/scripts/*`, `/map?items=1`) need from here: Search Scripts'
-        // repository and the map SWF reader.
-        turu_bot::reads::set_script_repo(script_repo().clone());
-        turu_bot::reads::set_map_item_scanner(&crate::map_items::scan);
         let started =
             token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, with_agent_token(token)));
         report_api(started);
@@ -2483,6 +2483,14 @@ mod tests {
         assert_eq!(tab_activity_for(ScriptStatus::Error, false, false), TabActivity::Error);
         assert_eq!(tab_activity_for(ScriptStatus::Error, false, true), TabActivity::Running);
         assert_eq!(tab_activity_for(ScriptStatus::Error, true, false), TabActivity::Running);
+    }
+
+    /// The web monitor loads scripts in process: most of those who use it give no `--api`.
+    #[test]
+    fn the_monitor_has_the_script_repository_without_the_control_api() {
+        assert!(api_settings().is_none());
+        start_api();
+        assert!(turu_bot::reads::has_script_repo());
     }
 
     #[test]

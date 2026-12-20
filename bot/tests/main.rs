@@ -52,6 +52,7 @@ mod replay;
 mod reputation_auras;
 mod runtime;
 mod scheduler;
+mod script_picker;
 mod script_repo;
 mod servers;
 mod settings_merge;

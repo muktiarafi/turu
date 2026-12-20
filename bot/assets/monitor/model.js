@@ -78,6 +78,8 @@ export function trouble(b) {
 // What can be done. A command: label, route, icon, look ("pri", "dan" or none), and its question (markup).
 
 export const START = { label: "Start", route: "/script/start", icon: "play", look: "pri" };
+/** Opens Search Scripts: what it loads is chosen there. */
+export const LOAD = { label: "Load script", route: "/script/load", icon: "scripts", look: "" };
 export const RESUME = { label: "Resume", route: "/script/resume", icon: "play", look: "" };
 export const PAUSE = { label: "Pause", route: "/script/pause", icon: "pause", look: "" };
 export const STOP = { label: "Stop", route: "/script/stop", icon: "stop", look: "dan", ask: b => `Stop ${esc(b.snapshot?.script.name ?? "the script")} on ${who(nameOf(b))}?` };
@@ -92,6 +94,7 @@ export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: 
 /** Which bots a command applies to now. */
 export const applies = {
   [START.route]: b => b.online && !!b.snapshot?.script.name && !b.snapshot.script.running && !b.snapshot.auto,
+  [LOAD.route]: b => b.online && !!b.snapshot && can(b, "scriptLoad"),
   [STOP.route]: scriptRuns,
   [AUTO.route]: b => b.online && b.snapshot?.state === "playing" && !b.snapshot.script.running && !b.snapshot.auto,
   [AUTO_STOP.route]: b => b.online && !!b.snapshot?.auto,

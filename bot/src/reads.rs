@@ -14,7 +14,8 @@
 //!   (`shared_job`); afterwards it reads the file, kept as a compact index until the file changes.
 //! * `/scripts/search` fetches the repository's index when it's over a day old (an ETag request,
 //!   tried at most every 10 minutes, never alongside Search Scripts' tasks or another tab's
-//!   update), and `/scripts/info?download=1` downloads a script with what it imports.
+//!   update), `/scripts/refresh` fetches it now, and `/scripts/info?download=1` downloads a script
+//!   with what it imports; those two wait their turn.
 //! * `/map?items=1` may download the map's SWF to read its items (kept per map file afterwards;
 //!   a map without any, for the session).
 
@@ -29,6 +30,8 @@ use crate::repo::{self, ScriptRepo, Status as RepoStatus};
 use crate::{Bot, shared_job};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -47,11 +50,15 @@ pub struct Hooks {
     pub map_item_scanner: RwLock<Option<&'static Scanner>>,
 }
 
-static SCRIPT_REPO: RwLock<Option<Arc<ScriptRepo>>> = RwLock::new(None);
+/// Gives the process's repository, making it the first time.
+pub type RepoSource = fn() -> Arc<ScriptRepo>;
+
+static SCRIPT_REPO: RwLock<Option<RepoSource>> = RwLock::new(None);
 static MAP_ITEM_SCANNER: RwLock<Option<&'static Scanner>> = RwLock::new(None);
 
-/// The repository `/scripts/search` and `/scripts/info` read: the process's, shared by its tabs.
-pub fn set_script_repo(repo: Arc<ScriptRepo>) {
+/// Where the repository `/scripts/search` and `/scripts/info` read comes from: the process's,
+/// shared by its tabs, asked for at the first read (making it reads the whole scripts folder).
+pub fn set_script_repo(repo: RepoSource) {
     *SCRIPT_REPO.write() = Some(repo);
 }
 
@@ -60,9 +67,17 @@ pub fn set_map_item_scanner(scan: &'static Scanner) {
     *MAP_ITEM_SCANNER.write() = Some(scan);
 }
 
+/// Whether [`set_script_repo`] was called: without it every `/scripts/*` read answers 501.
+pub fn has_script_repo() -> bool {
+    SCRIPT_REPO.read().is_some()
+}
+
 fn script_repo(bot: &Bot) -> Option<Arc<ScriptRepo>> {
     let own = bot.read_hooks.script_repo.read().clone();
-    own.or_else(|| SCRIPT_REPO.read().clone())
+    own.or_else(|| {
+        let process = *SCRIPT_REPO.read();
+        process.map(|repo| repo())
+    })
 }
 
 fn map_item_scanner(bot: &Bot) -> Option<&'static Scanner> {
@@ -841,6 +856,7 @@ fn script_row(entry: &repo::Entry, description: usize) -> ScriptRow {
         description: short(&entry.info.description, description),
         tags: entry.info.tags.clone(),
         status: status_name(entry.status).to_owned(),
+        ..ScriptRow::default()
     }
 }
 
@@ -856,16 +872,22 @@ const INDEX_RETRY: Duration = Duration::from_secs(10 * 60);
 /// How long a download waits for another tab updating the scripts.
 const SCRIPTS_WAIT: Duration = Duration::from_secs(25);
 
-/// Fetches the index when it was never fetched or is over a day old (headless skips the launch
-/// update), at most every 10 minutes, never alongside Search Scripts' own tasks or another tab
-/// updating the scripts (`script-update`, the launch update's lock). A failure is logged: the
+/// Whether the index was fetched less than `max_age` ago.
+fn is_fresh(repo: &ScriptRepo, max_age: Duration) -> bool {
+    repo.snapshot()
+        .fetched_ago()
+        .is_some_and(|age| age < max_age)
+}
+
+/// Fetches the index when it was never fetched or is over a day old (headless skips the
+/// launch update), at most every 10 minutes, never alongside Search Scripts' own tasks or another
+/// tab updating the scripts (`script-update`, the launch update's lock). A failure is logged: the
 /// old index answers.
 fn refresh_index(repo: &ScriptRepo, root: &Path) {
-    let fresh = repo
-        .snapshot()
-        .fetched_ago()
-        .is_some_and(|age| age < INDEX_MAX_AGE);
-    if fresh {
+    if repo.is_behind() {
+        repo.run_here("Script list", ScriptRepo::catch_up);
+    }
+    if is_fresh(repo, INDEX_MAX_AGE) {
         return;
     }
     // Search Scripts' slot first, then the lock other processes share: the order its own tasks
@@ -888,6 +910,99 @@ fn refresh_index(repo: &ScriptRepo, root: &Path) {
     }
 }
 
+/// Runs `work` with Search Scripts' slot and then the lock other processes share, waiting up to
+/// [`SCRIPTS_WAIT`] for each.
+fn change_scripts<T>(
+    bot: &Bot,
+    repo: &ScriptRepo,
+    task: &str,
+    work: impl FnOnce(&ScriptRepo) -> Result<T, ReadError>,
+) -> Result<T, ReadError> {
+    let dir = shared_job::dir(&bot.paths.root);
+    repo.run_waiting(task, SCRIPTS_WAIT, |repo| {
+        let held = shared_job::hold_waiting(&dir, "script-update", SCRIPTS_WAIT)
+            .map_err(|e| ReadError::Io(format!("{}: {e}", dir.display())))?;
+        if held.is_none() {
+            return Err(ReadError::Failed(
+                "another tab is updating the scripts: ask again shortly".into(),
+            ));
+        }
+        work(repo)
+    })
+    .unwrap_or_else(|| {
+        Err(ReadError::Failed(
+            "Search Scripts is busy with another task: ask again shortly".into(),
+        ))
+    })
+}
+
+/// `POST /scripts/refresh`: fetches the index now (an ETag request, so nothing new costs little).
+pub fn refresh_scripts(bot: &Bot) -> Result<turu_api_types::ScriptsRefreshed, ReadError> {
+    let repo = repo_of(bot)?;
+    let message = change_scripts(bot, &repo, "Script list", |repo| {
+        repo.refresh().map_err(ReadError::Failed)
+    })?;
+    let snapshot = repo.snapshot();
+    Ok(turu_api_types::ScriptsRefreshed {
+        message,
+        commit: snapshot.commit,
+        fetched: snapshot.fetched,
+    })
+}
+
+/// `/scripts/search`'s `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptStatusFilter {
+    /// In the scripts folder, whatever its version.
+    Downloaded,
+    /// The repository has a newer one.
+    Outdated,
+    /// The user's own, not in the repository.
+    Local,
+}
+
+impl ScriptStatusFilter {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "downloaded" => Self::Downloaded,
+            "outdated" => Self::Outdated,
+            "local" => Self::Local,
+            _ => return None,
+        })
+    }
+
+    fn takes(self, status: RepoStatus) -> bool {
+        match self {
+            Self::Downloaded => status.is_downloaded(),
+            Self::Outdated => status == RepoStatus::Outdated,
+            Self::Local => status == RepoStatus::Local,
+        }
+    }
+}
+
+/// `/scripts/search`'s `sort`. With `q`, how well a script matches comes first, as in Search
+/// Scripts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScriptSort {
+    #[default]
+    Name,
+    /// Last changed first; scripts without a date last.
+    Updated,
+    /// Largest first.
+    Size,
+}
+
+impl ScriptSort {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "name" => Self::Name,
+            "updated" => Self::Updated,
+            "size" => Self::Size,
+            _ => return None,
+        })
+    }
+}
+
 /// `/scripts/search`'s filters, all of which a script must pass.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptFilter {
@@ -899,7 +1014,16 @@ pub struct ScriptFilter {
     pub map: Option<String>,
     /// A folder of its path starts with it (`farm`, `nation`, ...).
     pub category: Option<String>,
+    pub status: Option<ScriptStatusFilter>,
+    pub sort: ScriptSort,
+    /// How many matches to skip: the next page's start.
+    pub offset: usize,
     pub limit: usize,
+    /// Each row's size and date, and the categories (a picker's, not an agent's).
+    pub details: bool,
+    /// Leaves out the scripts a link leads to outside the scripts folder: the monitor and the
+    /// agent can't load them, nor see what's in them.
+    pub confined: bool,
 }
 
 /// `GET /scripts/search`: the scripts (not the libraries) that pass every filter, best match
@@ -913,6 +1037,15 @@ pub fn script_search(bot: &Bot, filter: &ScriptFilter) -> Result<ScriptSearch, R
         .entries
         .iter()
         .filter(|e| !e.info.library)
+        .filter(|e| filter.status.is_none_or(|s| s.takes(e.status)))
+        // What's told of the others comes from the repository's list.
+        .filter(|e| {
+            !filter.confined
+                || !matches!(e.status, RepoStatus::Local | RepoStatus::Removed)
+                || repo
+                    .local_path(&e.info.path)
+                    .is_some_and(|file| stays_inside(bot, &file))
+        })
         .filter(|e| {
             filter.tag.as_deref().is_none_or(|t| {
                 e.info
@@ -937,17 +1070,47 @@ pub fn script_search(bot: &Bot, filter: &ScriptFilter) -> Result<ScriptSearch, R
         })
         .filter_map(|e| repo::search_rank(&e.info, q, repo::Scope::All).map(|rank| (rank, e)))
         .collect();
-    found.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.info.name.cmp(&y.info.name)));
+    found.sort_by_cached_key(|(rank, e)| {
+        let (updated, size) = match filter.sort {
+            ScriptSort::Name => ("", 0),
+            ScriptSort::Updated => (e.info.updated.as_str(), 0),
+            ScriptSort::Size => ("", e.info.size),
+        };
+        (
+            *rank,
+            Reverse((updated, size)),
+            e.info.name.to_lowercase(),
+            e.info.path.as_str(),
+        )
+    });
     let limit = filter.limit.clamp(1, ScriptSearch::MAX_LIMIT);
+    let categories = filter.details.then(|| {
+        let folders: BTreeSet<&str> = snapshot
+            .entries
+            .iter()
+            .filter(|e| !e.info.library)
+            .filter_map(|e| e.info.category())
+            .collect();
+        folders.into_iter().map(str::to_owned).collect()
+    });
     Ok(ScriptSearch {
         matched: found.len(),
         scripts: found
             .into_iter()
+            .skip(filter.offset)
             .take(limit)
-            .map(|(_, e)| script_row(e, 200))
+            .map(|(_, e)| {
+                let mut row = script_row(e, 200);
+                if filter.details {
+                    row.size = Some(e.info.size);
+                    row.updated = Some(e.info.updated.clone()).filter(|at| !at.is_empty());
+                }
+                row
+            })
             .collect(),
         commit: snapshot.commit.clone(),
         fetched: snapshot.fetched.clone(),
+        categories,
     })
 }
 
@@ -989,10 +1152,34 @@ pub fn script_info(bot: &Bot, path: &str, download: bool) -> Result<ScriptDetail
             .find(|e| e.info.path == path)
             .cloned()
     };
+    if repo.is_behind() {
+        // Another process may have found it, or a newer version of it, since.
+        if download {
+            repo.run_waiting("Script list", SCRIPTS_WAIT, ScriptRepo::catch_up);
+        } else {
+            repo.run_here("Script list", ScriptRepo::catch_up);
+        }
+    }
     let mut entry = find(&repo);
     if entry.is_none() && !local.is_file() {
-        // A fresh install hasn't fetched the index yet.
-        refresh_index(&repo, &bot.paths.root);
+        if download {
+            // Picked from another machine's newer list, or sent to several bots before this
+            // folder has one: their turn at fetching it, then what it found.
+            change_scripts(bot, &repo, "Script list", |repo| {
+                repo.catch_up();
+                if find(repo).is_none()
+                    && !is_fresh(repo, INDEX_RETRY)
+                    && repo.may_try(INDEX_RETRY)
+                    && let Err(e) = repo.refresh()
+                {
+                    return Err(ReadError::Failed(e));
+                }
+                Ok(())
+            })?;
+        } else {
+            // A fresh install hasn't fetched the index yet.
+            refresh_index(&repo, &bot.paths.root);
+        }
         entry = find(&repo);
     }
     if entry.is_none() && !local.is_file() {
@@ -1001,37 +1188,26 @@ pub fn script_info(bot: &Bot, path: &str, download: bool) -> Result<ScriptDetail
     let mut note = None;
     if download && let Some(found) = entry.as_ref().filter(|e| e.status != RepoStatus::Local) {
         // Every file the download would write stays in the scripts folder, links followed.
-        let deps = found.info.deps.iter().filter_map(|d| repo.local_path(d));
-        if let Some(outside) = std::iter::once(local.clone())
-            .chain(deps)
-            .find(|file| !stays_inside(bot, file))
-        {
-            return Err(ReadError::Invalid(format!(
-                "{} leads outside the scripts folder",
-                outside.display()
-            )));
-        }
-        let dir = shared_job::dir(&bot.paths.root);
-        // Search Scripts' slot first, then the lock other processes share (see `refresh_index`).
-        let downloaded = repo.run_here("Script download", |repo| {
-            let held = shared_job::hold_waiting(&dir, "script-update", SCRIPTS_WAIT)
-                .map_err(|e| ReadError::Io(format!("{}: {e}", dir.display())))?;
-            if held.is_none() {
-                return Err(ReadError::Failed(
-                    "another tab is updating the scripts: ask again shortly".into(),
-                ));
-            }
-            repo.ensure(&path).map_err(ReadError::Failed)
-        });
-        match downloaded {
-            None => {
-                return Err(ReadError::Failed(
-                    "Search Scripts is busy with another task: ask again shortly".into(),
-                ));
-            }
-            Some(result) => {
-                result?;
-            }
+        let check = |found: &repo::Entry| {
+            let deps = found.info.deps.iter().filter_map(|d| repo.local_path(d));
+            let outside = std::iter::once(local.clone())
+                .chain(deps)
+                .find(|file| !stays_inside(bot, file));
+            outside.map_or(Ok(()), |outside| {
+                Err(ReadError::Invalid(format!(
+                    "{} leads outside the scripts folder",
+                    outside.display()
+                )))
+            })
+        };
+        check(found)?;
+        if repo.is_behind() || repo.ready(&path).is_none() {
+            change_scripts(bot, &repo, "Script download", |repo| {
+                // The list may have changed while this waited, and what the script imports.
+                repo.catch_up();
+                find(repo).as_ref().map_or(Ok(()), check)?;
+                repo.ensure(&path).map_err(ReadError::Failed)
+            })?;
         }
         entry = find(&repo);
     }
@@ -1071,6 +1247,7 @@ pub fn script_info(bot: &Bot, path: &str, download: bool) -> Result<ScriptDetail
                     description: short(&header.description, 2000),
                     tags: header.tags,
                     status: status_name(RepoStatus::Local).to_owned(),
+                    ..ScriptRow::default()
                 },
                 Vec::new(),
                 Vec::new(),

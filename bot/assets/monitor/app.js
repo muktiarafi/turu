@@ -10,8 +10,9 @@ import * as bot from "./bot.js";
 import { clearJob, job, retry, run, runMany, say, wire as wireCommands } from "./commands.js";
 import { BULK, VIEWS, bulkHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, sortBy, summary } from "./fleet.js";
 import { keepHours, machineTrouble, machinesPage, wire as wireMachines } from "./machines.js";
-import { AUTO, AUTO_STOP, FORGET, HOUSE, LOGIN, LOGOUT, PAUSE, RELOGIN, RESUME, START, STOP, bots, byId, mute } from "./model.js";
+import { AUTO, AUTO_STOP, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESUME, START, STOP, bots, byId, mute } from "./model.js";
 import * as options from "./options.js";
+import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
 import { $, ask, clock, copy, esc, exact, icon, patch, store, who } from "./ui.js";
 
 const VIEW = "turu-monitor-view", SECTION = "turu-monitor-section", STREAMER = "turu-monitor-streamer";
@@ -64,7 +65,7 @@ function arrive(to, from) {
 }
 const open = (id, section) => go({ page: "bot", id, section: section ?? (place.page === "bot" ? place.section : store.get(SECTION) ?? "overview") });
 const closeBot = () => go({ page: "bots" });
-window.addEventListener("popstate", () => { const from = place; readPlace(); if (address(place) !== address(from)) arrive(place, from); });
+window.addEventListener("popstate", () => { moved(); const from = place; readPlace(); if (address(place) !== address(from)) arrive(place, from); });
 
 // Drawing --------------------------------------------------------------------------------------
 
@@ -129,6 +130,7 @@ function render() {
   $("#select").textContent = fleet.selecting ? "Done" : "Select";
   if (bulk) patch($("#bulk"), bulkHtml());
   if (state) keepHours();
+  drawPicker();
 }
 
 // Clicks ---------------------------------------------------------------------------------------
@@ -149,8 +151,17 @@ function pickOne(id, on) {
   on ? fleet.picked.add(id) : fleet.picked.delete(id);
   render();
 }
+/** Opens Search Scripts for the open bot, or for a selection. */
+async function pickScript(ids, many) {
+  if (options.unsaved() && ids.includes(place.id)) {
+    if (!await ask("Change the script without saving?", "The Script Options you changed aren't saved.", "Discard them", true)) return;
+    options.discard();
+  }
+  openPicker(ids, many);
+}
 const DO = {
   "close-bot": closeBot,
+  picker: () => pickScript([place.id], false),
   "clear-filter": () => { $("#filter").value = fleet.filter = ""; render(); $("#filter").focus(); },
   "clear-picked": () => { fleet.picked.clear(); fleet.selecting = false; render(); },
   "clear-job": () => { clearJob(); fleet.picked.clear(); fleet.selecting = false; render(); },
@@ -187,6 +198,7 @@ document.addEventListener("click", e => {
     const b = byId(d.id);
     if (b && COMMANDS[d.command]) run(b, COMMANDS[d.command]);
   }
+  else if (d.bulk === LOAD.route) pickScript(chosen(LOAD).map(b => b.id), true);
   else if (d.bulk) { const command = BULK.find(c => c.route === d.bulk); runMany(chosen(command), command); }
   else if (d.pickGroup != null) { pickGroup(d.pickGroup); render(); }
   else if (d.sort != null) { sortBy(+d.sort); render(); }
@@ -250,6 +262,9 @@ wireCommands(render, () => place.page === "bot" ? place.id : null);
 wireMachines(render);
 options.wire(render);
 bot.wire(render);
+wirePicker();
 readPlace();
 render();
+// The page was loaded again with Search Scripts open.
+moved();
 stream();

@@ -6,7 +6,7 @@ import { answerOf, button } from "./commands.js";
 import { mapHtml, needs } from "./fleet.js";
 import { processLine } from "./machines.js";
 import {
-  AUTO, AUTO_STOP, EVENT_KIND, HOUSE, LOGIN, LOGOUT, RELOGIN, START, applies, bots, can, goldPerHour, inGame, isMuted,
+  AUTO, AUTO_STOP, EVENT_KIND, HOUSE, LOAD, LOGIN, LOGOUT, RELOGIN, START, applies, bots, can, goldPerHour, inGame, isMuted,
   machineOf, nameOf, paused, perHour, placeOf, readOnly, runCommands, scriptRuns, stalledFor, status,
 } from "./model.js";
 import { optionsHtml, sync } from "./options.js";
@@ -39,9 +39,13 @@ export function runHtml(b) {
   const facts = !b.online ? [`Last seen ${b.lastSeen ? `${span(app.state.now - b.lastSeen)} ago` : "earlier"}`]
     : scriptRuns(b) ? [clock(s.stats.runSeconds), paused(b) && "paused", gold != null && `<span class="priv">${fmt(gold)}</span> gold/h`, gain && `<span class="priv">+${brief(gain.gold)}</span> gold`]
     : [s?.auto, s?.script.name && s.script.status.replace(/^\[|\]$/g, "").toLowerCase()].map(text => text && esc(text));
-  const acts = readOnly(b) ? "" : runCommands(b).map(c => button(b, c)).join("");
+  const commands = readOnly(b) ? [] : runCommands(b);
+  const acts = commands.map(c => button(b, c)).join("") || (mayLoad(b) && !s.script.name ? chooser("Choose a script") : "");
   return `<div class="what"><b title="${esc(s?.script.name ?? "")}">${esc(s?.script.name ?? "No script")}</b><small>${facts.filter(Boolean).join(" · ") || "&nbsp;"}</small></div><div class="acts">${acts}</div>`;
 }
+const mayLoad = b => !readOnly(b) && applies[LOAD.route](b);
+/** Opens Search Scripts for the open bot. */
+const chooser = (label, filled = true) => `<button type="button" class="btn${filled ? " pri" : ""}" data-key="picker" data-do="picker">${icon("scripts")}<span>${label}</span></button>`;
 export const sectionsOf = b => SECTIONS.filter(([, , feature]) => !b || !feature || can(b, feature));
 export const indexHtml = (b, section) => sectionsOf(b).map(([id, label]) =>
   `<button type="button" role="tab" id="tab-${id}" class="${id}" data-key="${id}" data-tab="${id}" aria-selected="${id === section}" aria-controls="botBody" tabindex="${id === section ? 0 : -1}">${icon(id)}<span>${label}</span></button>`).join("");
@@ -142,11 +146,12 @@ function control(b) {
 
 function scripts(b) {
   const s = b.snapshot, name = s?.script.name;
-  const status = !name ? "Load a script in Turu and it shows up here."
+  const status = !name ? (mayLoad(b) ? "Choose one to load it, or to start it at once." : "Load a script in Turu and it shows up here.")
     : scriptRuns(b) ? `${paused(b) ? "Paused" : "Running"} for ${clock(s.stats.runSeconds)}.`
     : b.online ? (s.script.status === "[Error]" ? "It stopped with an error: the Log says why." : "Not running.") : "Loaded when it was last seen.";
-  const start = !readOnly(b) && applies[START.route](b) ? button(b, START, { filled: false }) : "";
-  return `<section><h3>${name ? esc(name) : "No script"}</h3><p class="quiet">${status}</p>${start}</section>
+  const why = readOnly(b);
+  const acts = [!why && applies[START.route](b) && button(b, START, { filled: false }), mayLoad(b) && chooser(name ? "Change script" : "Choose a script", !name)].filter(Boolean).join("");
+  return `<section><h3>${name ? esc(name) : "No script"}</h3><p class="quiet">${status}</p>${acts ? `<div class="acts">${acts}</div>` : ""}${why && b.online ? `<p class="aside">${esc(why)}</p>` : ""}</section>
     <section><h3>Script Options</h3>${b.online ? optionsHtml(b) : `<p class="quiet">They're read from the bot while it runs.</p>`}</section>`;
 }
 

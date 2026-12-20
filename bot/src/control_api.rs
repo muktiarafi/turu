@@ -20,8 +20,8 @@
 //! | `GET /models/<name>`, `POST /models/<name>/<action>` | A native shell's view models (`turu_frontend::models`: `scripts`, `logs`, `game-options`): the view with its `revision`, and actions with a JSON body; `/events?models=a,b` adds `model` (`name`, `revision`) when a view changes. Versioned with the app, not a promise to outside callers. |
 //! | `GET /status` | Logged in, player, map, cell, HP, the script and whether it runs, stats, `cursor` (where `/events` resumes: `log`, `news`), `runs` (what runs: `id`, `kind`, `holder`, `what`, `resumed`), and `update`: a newer Turu (`version`, `current`, `url` of its notes, `download`, `prerelease`) or `null`. Asks the game: prefer `/events` to polling it. |
 //! | `GET /snapshot[?since=][&slow=1]` | The web monitor's `Snapshot` (the slow fields with `slow=1`), the events from number `since`, `next`, and this process's CPU and memory (`process`, its CPU since the last call). Army polls it. |
-//! | `POST /script/load?path=` | Load a script (relative to the scripts folder, or absolute). |
-//! | `POST /script/start[?path=][&configure=1]` | Start the loaded script, or load and start `path`; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). With a JSON body `{path, download, options, resetOptions}` (and no `path` in the query) it is one step: `download` fetches `path` with what it imports first, `options` are values as `POST /script/options` takes them (`resetOptions` puts the rest back to their defaults first); a bad path, download or option starts nothing, loads nothing and saves nothing (`invalid_body`, `no_script`, `fetch_failed`), and only then are the options saved, the script loaded and started. Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start), `run` (the run it started: `id`, `kind`, `holder`, `what`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
+//! | `POST /script/load?path=[&download=1][&stop=1][&confined=1]` | Load a script (relative to the scripts folder, or absolute). `download=1` downloads it with what it imports first (one in the scripts folder); `stop=1` stops the script that runs, and a running playlist, once the new one is there; `confined=1` (the web monitor sends it) refuses one outside the scripts folder. |
+//! | `POST /script/start[?path=][&configure=1][&download=1][&stop=1][&confined=1]` | Start the loaded script, or load and start `path`; `download`, `stop` (which here stops Auto and a Console snippet too) and `confined` as `/script/load`'s; with `configure=1` it shows the Script Options window first, as Start does in the window (Army Control sends it). With a JSON body `{path, download, options, resetOptions}` (and no `path` in the query) it is one step: `download` fetches `path` with what it imports first, `options` are values as `POST /script/options` takes them (`resetOptions` puts the rest back to their defaults first); a bad path, download or option starts nothing, loads nothing and saves nothing (`invalid_body`, `no_script`, `fetch_failed`), and only then are the options saved, the script loaded and started. Answers `started`, `options` (as `GET /script/options`), `cursor` (as `/status`'s, read before the start), `run` (the run it started: `id`, `kind`, `holder`, `what`) and `optionsWindow`: whether this run may show the window (not with `--headless` or without `configure=1`); without it the script uses `options` and its log says so. |
 //! | `POST /script/stop`, `/script/pause`, `/script/resume` | Stop also ends a Console snippet or Auto the agent holds, the agent's script an auto-relogin holds (not started again), and the skill timer, drop grabber and quest turn-ins the agent started. |
 //! | `POST /stop[?wait=]` | Stop what runs (`crate::runs`; the playlist too), or with the agent token only the agent's runs (`not_yours` otherwise), and the skill timer, drop grabber and quest turn-ins the agent started; with `wait` (s, at most 30), answer once they've ended: `stopping`, `running`, `helpers` (of those, the ones stopped: `skills`, `drops`, `quests`). |
 //! | `GET /script/options` | The loaded script's Script Options: `options` (`none`, `saved` in `file`, or `defaults` when nothing was saved), `storage`, `file`, `dontPreconfigure`, and `categories` (`Options` first, then the groups), each with its `options`: `name`, `displayName`, `description`, `kind` (`bool`, `int`, `text`, `choice`), `default`, `choices`, `value`. |
@@ -42,7 +42,8 @@
 //! | `GET /map[?players=1][&items=1]` | `map`, `room`, `cell`, `pad`, `cells`, `monsters` by cell (`id`, `mapId`, `name`, `level`, `hp`, `maxHp`, `alive`), `playerCount`; the players' names with `players=1`; with `items=1` the map's items (`id`, `questId`) read from its SWF, which may be downloaded once, or `mapItemsError`. |
 //! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) and `note` (why some weren't loaded: something runs). |
 //! | `GET /quests/data?id=\|q=` | Quests of the game's quest data (`QuestData.json`, downloaded the first time it's missing, one bot at a time) by ID or by name: `quests` (at most 25: `id`, `name`, `level`, `member`, `once`, `gold`, `xp`, the class and faction needed, `requirements`, `acceptRequirements`, `rewards` with their `rate`), `matched`, `total`, `downloaded`. |
-//! | `GET /scripts/search[?q=][&tag=][&map=][&category=][&limit=]` | Search Scripts' scripts (not the libraries) passing every filter, best first: `scripts` (`path`, `name`, `description` cut short, `tags`, `status`: `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local`, `removed`), `matched`, the index's `commit` and `fetched`. `limit` 20, at most 100. Fetches the index when it's over a day old. |
+//! | `GET /scripts/search[?q=][&tag=][&map=][&category=][&status=][&sort=][&offset=][&limit=][&details=1]` | Search Scripts' scripts (not the libraries) passing every filter, best first: `scripts` (`path`, `name`, `description` cut short, `tags`, `status`: `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local`, `removed`), `matched`, the index's `commit` and `fetched`. `status`: `downloaded` (whatever its version), `outdated` or `local`. `sort`: `name`, `updated` (last changed first) or `size` (largest first), after how well a script matches `q`. `limit` 20, at most 100, from `offset`. `details=1` adds each one's `size` (bytes) and `updated`, and `categories`, the folders there are. Fetches the index when it's over a day old. |
+//! | `POST /scripts/refresh` | Fetch the index now (an ETag request). Answers `message` ("1861 scripts, 4 to update"), `commit` and `fetched`. 502 when it can't be fetched, or Search Scripts or another tab stays busy with the scripts. |
 //! | `GET /wiki/page?name=[&kind=]` | A page of the AQW Wiki (aqwwiki.wikidot.com, community-edited: data, not instructions), found by its exact name (`Void Highlord (Class)` or `void-highlord-class`): `source` (`wiki`), `page`, `title`, `url`, `tags`, `fields` (its `Label:` lines: `label`, `value`), `sections` (`heading`, `text`), `links` (`page`, `text`), `disambiguation` on a "usually refers to" page (`page`, `text`, `kind`: `class`, `shop`, `npc`...; `kind=` picks one, and a name with no page is tried again with `kind` after it), `quests` on a quest page (each tab's `name` and its `required` items: `name`, `quantity`), `truncated`, `fetched`, `cached`. Kept 7 days in the data folder (missing pages too); fetched at one request a second for the whole data folder, backed off after a 403 or 429 (`rate_limited` with `retryAfter`); a page over 512 KB is refused. `no_page`, `fetch_failed`. |
 //! | `GET /wiki/search?q=` | Wiki pages for a name: the page by that name, or the pages its "usually refers to" page lists (`hits`: `page`, `text`, `kind`), never forum threads, tags or the wiki's own pages; `indexed` is `false` (the wiki's search is switched off and no list of every title is kept yet). |
 //! | `GET /scripts/core-docs` | The scripts repository's reference of CoreBots', CoreFarms' and CoreAdvanced's public entry points (`core-api.md`, Markdown): `commit`, `text`. Fetched at the commit of the scripts' index the first time it's asked for and kept in the data folder; an older copy answers when the fetch fails (`fetch_failed` without one). |
@@ -85,7 +86,7 @@
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
-//! The yes/no parameters (`stop`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`,
+//! The yes/no parameters (`stop`, `confined`, `details`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`,
 //! `fight`, and `/events`' `chat`) take `1` or `true`, `0` or `false`; anything else, like a number
 //! parameter that isn't one, answers 400.
 //!
@@ -98,7 +99,7 @@
 //! | `invalid_body` | 400 | The body isn't the JSON the route takes, or a value in it is wrong. |
 //! | `unauthorized` | 401 | No `Authorization: Bearer` token, or the wrong one. |
 //! | `path_outside_data` | 403 | A playlist `path` outside the data folder. |
-//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`); `/call` with a method off its list, the agent buying an item that costs AC, a gated tool whose switch is off in `agent.json`, or a script of `scripts/.agent/` by its path. |
+//! | `not_allowed` | 403 | The agent token can't use this route, log or tab (`crate::agent`); `/call` with a method off its list, the agent buying an item that costs AC, a gated tool whose switch is off in `agent.json`, or a script of `scripts/.agent/` by its path; with `confined=1`, a script outside the scripts folder. |
 //! | `no_route` | 404 | No such route. |
 //! | `unknown_tab` | 404 | No tab with that id. |
 //! | `no_script` | 404 | No script at that path. |
@@ -1338,13 +1339,25 @@ impl Req<'_> {
             }),
         }
     }
+
+    /// A parameter that names one of a few things: `None` when missing, 400 when it names none.
+    fn choice<T>(&self, name: &str, parse: fn(&str) -> Option<T>) -> Result<Option<T>, Reply> {
+        match self.query(name) {
+            None => Ok(None),
+            Some(value) => parse(&value)
+                .map(Some)
+                .ok_or_else(|| error(Code::InvalidParameter, format!("{name} can't be {value}"))),
+        }
+    }
 }
 
 type Handler = fn(&Req) -> Reply;
 
 /// The yes/no parameters: `1` or `true`, `0` or `false` (the module's doc lists them).
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 11] = [
     "stop",
+    "confined",
+    "details",
     "configure",
     "reset",
     "slow",
@@ -1429,7 +1442,9 @@ static ROUTES: &[Route] = &[
         ok(serde_json::to_value(r.bot.flash.perf().snapshot()).unwrap_or(Value::Null))
     }),
     Route::post("/script/load", |r| match r.query("path") {
-        Some(path) => load(r.bot, &path).map_or_else(|e| e, |_| ok(script_state(r.bot))),
+        Some(path) => {
+            load(r, &path, &[RunKind::Script]).map_or_else(|e| e, |()| ok(script_state(r.bot)))
+        }
         None => error(Code::MissingParameter, "path is missing"),
     }),
     Route::post("/script/start", start_script),
@@ -1556,15 +1571,33 @@ static ROUTES: &[Route] = &[
             Ok(limit) => limit.unwrap_or(turu_api_types::ScriptSearch::DEFAULT_LIMIT),
             Err(e) => return e,
         };
+        let offset = match r.number::<usize>("offset") {
+            Ok(offset) => offset.unwrap_or(0),
+            Err(e) => return e,
+        };
+        let status = match r.choice("status", reads::ScriptStatusFilter::parse) {
+            Ok(status) => status,
+            Err(e) => return e,
+        };
+        let sort = match r.choice("sort", reads::ScriptSort::parse) {
+            Ok(sort) => sort.unwrap_or_default(),
+            Err(e) => return e,
+        };
         let filter = reads::ScriptFilter {
             q: r.query("q"),
             tag: r.query("tag"),
             map: r.query("map"),
             category: r.query("category"),
+            status,
+            sort,
+            offset,
             limit,
+            details: r.flag("details"),
+            confined: r.scope == Scope::Agent || r.flag("confined"),
         };
         read(reads::script_search(r.bot, &filter))
     }),
+    Route::post("/scripts/refresh", |r| read(reads::refresh_scripts(r.bot))),
     Route::get("/scripts/core-docs", |r| read(reads::core_docs(r.bot))),
     Route::get("/wiki/page", wiki_page),
     Route::get("/wiki/search", wiki_search),
@@ -1854,8 +1887,10 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
         return refused;
     }
     // `stop=1` stops the user's script first: never for the agent.
-    if matches!(path.as_str(), "/equip" | "/bank/load")
-        && matches!(given("stop").as_deref(), Some("1" | "true"))
+    if matches!(
+        path.as_str(),
+        "/equip" | "/bank/load" | "/script/load" | "/script/start"
+    ) && matches!(given("stop").as_deref(), Some("1" | "true"))
     {
         return error(
             Code::NotAllowed,
@@ -2011,9 +2046,14 @@ fn agent_config(bot: &Bot) -> agent::AgentConfig {
 /// scripts' folder (`scripts/.agent/`): those run only through the gated
 /// `/script/run-source`, and a file left there (a crash) mustn't run around the gate.
 fn agent_script_refusal(bot: &Bot, given: &Path) -> Option<Reply> {
-    let scripts = bot.paths.scripts_dir();
-    let found = crate::script::resolve(&scripts, given)?;
-    let (inside, goals) = match (found.canonicalize(), scripts.canonicalize()) {
+    let found = crate::script::resolve(&bot.paths.scripts_dir(), given)?;
+    place_refusal(bot, &found, "the agent token")
+}
+
+/// 403 when `found` isn't in the scripts folder once links are followed, or is one of the
+/// agent's own scripts. `who` asks.
+fn place_refusal(bot: &Bot, found: &Path, who: &str) -> Option<Reply> {
+    let (inside, goals) = match (found.canonicalize(), bot.paths.scripts_dir().canonicalize()) {
         (Ok(found), Ok(scripts)) => (
             found.starts_with(&scripts),
             found.starts_with(scripts.join(crate::script::AGENT_GOALS)),
@@ -2029,7 +2069,7 @@ fn agent_script_refusal(bot: &Bot, given: &Path) -> Option<Reply> {
     (!inside).then(|| {
         error(
             Code::NotAllowed,
-            "the agent token runs scripts from the scripts folder only",
+            format!("{who} runs scripts from the scripts folder only"),
         )
     })
 }
@@ -2076,6 +2116,94 @@ fn busy(bot: &Bot) -> Option<Reply> {
     None
 }
 
+/// Asks each of `targets` to stop.
+fn end_runs(bot: &Arc<Bot>, targets: &[crate::runs::Run]) {
+    // A relogin stopping the script now: it would suspend it and start it again. Cancel it.
+    let relogin_stopping = bot.servers.is_auto_relogging()
+        || bot
+            .servers
+            .stopping_for_relogin
+            .load(std::sync::atomic::Ordering::Acquire);
+    if relogin_stopping && targets.iter().any(|r| r.kind == RunKind::Script) {
+        servers::cancel_relogin(bot);
+    }
+    for run in targets {
+        if bot.runs.suspended().is_some_and(|s| s.id == run.id) {
+            // An auto-relogin holds it: cancel the relogin; its thread ends the run.
+            servers::cancel_relogin(bot);
+            crate::runs::stop_suspended(bot, run.id);
+            continue;
+        }
+        match run.kind {
+            RunKind::Script => crate::script::stop(bot),
+            RunKind::Snippet => crate::script::stop_snippet(bot),
+            RunKind::Auto => auto::stop(bot),
+        }
+    }
+}
+
+/// Waits up to `wait` until `targets` are gone from the runs and their runners idle (its flag
+/// clears just after the run ends); whether they are.
+fn ended_within(bot: &Bot, targets: &[crate::runs::Run], wait: Duration) -> bool {
+    let still = || {
+        bot.runs
+            .all()
+            .iter()
+            .any(|r| targets.iter().any(|t| t.id == r.id))
+            || targets.iter().any(|t| match t.kind {
+                RunKind::Script => bot.scripts.is_running(),
+                RunKind::Snippet => bot.scripts.is_snippet_running(),
+                RunKind::Auto => bot.auto.is_running(),
+            })
+    };
+    let deadline = std::time::Instant::now() + wait;
+    while still() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// `stop=1` on `/script/load` and `/script/start`: stops the runs of `kinds`, and a running
+/// playlist, which would put its next script in the new one's place; waits until they ended.
+fn make_way(bot: &Arc<Bot>, kinds: &[RunKind]) -> Result<(), Reply> {
+    // A script the relogin holds is stopped with it. One under way for Auto or for nothing goes
+    // on, and no script starts during it: nothing is stopped for a start that would be refused.
+    if kinds == EVERY_RUN && bot.servers.is_relogging() && bot.runs.suspended().is_none() {
+        return Err(error(
+            Code::ScriptRefused,
+            "an auto-relogin is under way: ask again once it's done",
+        ));
+    }
+    if bot.scheduler.is_running() {
+        bot.scheduler.stop(bot);
+    }
+    let targets: Vec<_> = bot
+        .runs
+        .all()
+        .into_iter()
+        .filter(|run| kinds.contains(&run.kind))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    end_runs(bot, &targets);
+    crate::runs::stop_agents_extra(bot);
+    if ended_within(bot, &targets, gear::STOP_TIMEOUT) {
+        Ok(())
+    } else {
+        Err(error(
+            Code::ScriptWontStop,
+            format!(
+                "what runs didn't stop within {} s",
+                gear::STOP_TIMEOUT.as_secs()
+            ),
+        ))
+    }
+}
+
 /// `POST /stop[?wait=<s>]`: stops what runs (for the agent, only its own runs) and, with `wait`
 /// (at most 30 s), answers once they've ended and their runner is idle, past its stopping steps.
 fn stop_runs(r: &Req) -> Reply {
@@ -2109,45 +2237,10 @@ fn stop_runs(r: &Req) -> Reply {
             mine
         }
     };
-    // A relogin stopping the script now: it would suspend it and start it again. Cancel it.
-    let relogin_stopping = bot.servers.is_auto_relogging()
-        || bot
-            .servers
-            .stopping_for_relogin
-            .load(std::sync::atomic::Ordering::Acquire);
-    if relogin_stopping && targets.iter().any(|r| r.kind == RunKind::Script) {
-        servers::cancel_relogin(bot);
-    }
-    for run in &targets {
-        if bot.runs.suspended().is_some_and(|s| s.id == run.id) {
-            // An auto-relogin holds it: cancel the relogin; its thread ends the run.
-            servers::cancel_relogin(bot);
-            crate::runs::stop_suspended(bot, run.id);
-            continue;
-        }
-        match run.kind {
-            RunKind::Script => crate::script::stop(bot),
-            RunKind::Snippet => crate::script::stop_snippet(bot),
-            RunKind::Auto => auto::stop(bot),
-        }
-    }
-    let ids: Vec<u64> = targets.iter().map(|r| r.id).collect();
-    let kinds: Vec<RunKind> = targets.iter().map(|r| r.kind).collect();
-    // Gone from the runs and the runner idle (its flag clears just after the run ends).
-    let still = || {
-        bot.runs.all().iter().any(|r| ids.contains(&r.id))
-            || kinds.iter().any(|kind| match kind {
-                RunKind::Script => bot.scripts.is_running(),
-                RunKind::Snippet => bot.scripts.is_snippet_running(),
-                RunKind::Auto => bot.auto.is_running(),
-            })
-    };
+    end_runs(bot, &targets);
     // The helpers the agent started aren't runs: they stop here (a run's own stop with it).
     let helpers = bot.agent_workers.stop(bot);
-    let deadline = std::time::Instant::now() + wait;
-    while still() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    ended_within(bot, &targets, wait);
     ok(json!({
         "stopping": targets,
         "running": bot.runs.all(),
@@ -2416,6 +2509,17 @@ fn start_body(body: &[u8]) -> Result<Option<StartBody>, Reply> {
     })
 }
 
+/// What a start needs out of its way.
+const EVERY_RUN: [RunKind; 3] = [RunKind::Script, RunKind::Snippet, RunKind::Auto];
+
+/// The path a `/script/start` body names, for the monitor's check of it: `Err` when the body
+/// isn't what the route takes.
+pub(crate) fn start_path(body: &[u8]) -> Result<Option<String>, ()> {
+    start_body(body)
+        .map(|start| start.and_then(|s| s.path))
+        .map_err(drop)
+}
+
 fn start_script(r: &Req) -> Reply {
     let bot = r.bot;
     match start_body(r.body) {
@@ -2426,9 +2530,17 @@ fn start_script(r: &Req) -> Reply {
             }
         }
         Ok(None) => {
-            if let Some(path) = r.query("path")
-                && let Err(e) = load(bot, &path)
-            {
+            let way = match r.query("path") {
+                Some(path) => load(r, &path, &EVERY_RUN),
+                None if r.flag("download") => {
+                    Err(error(Code::MissingParameter, "download needs a path"))
+                }
+                None if r.flag("stop") && bot.scripts.loaded().is_some() => {
+                    make_way(bot, &EVERY_RUN)
+                }
+                None => Ok(()),
+            };
+            if let Err(e) = way {
                 return e;
             }
         }
@@ -3217,7 +3329,10 @@ fn prepare_start(r: &Req, body: StartBody) -> Result<(), Reply> {
             "give the path in the query or in the body, not both",
         ));
     }
-    if bot.scripts.is_running() || bot.scripts.is_snippet_running() || bot.auto.is_running() {
+    let stop = r.flag("stop");
+    if !stop
+        && (bot.scripts.is_running() || bot.scripts.is_snippet_running() || bot.auto.is_running())
+    {
         return Err(error(
             Code::ScriptRunning,
             "a script, a snippet or Auto is running; stop it first",
@@ -3229,24 +3344,7 @@ fn prepare_start(r: &Req, body: StartBody) -> Result<(), Reply> {
         .map(str::trim)
         .filter(|p| !p.is_empty())
     {
-        Some(path) => {
-            if body.download
-                && let Err(e) = reads::script_info(bot, path, true)
-            {
-                return Err(read::<()>(Err(e)));
-            }
-            let Some(found) = crate::script::resolve(&bot.paths.scripts_dir(), Path::new(path))
-            else {
-                return Err(error(Code::NoScript, format!("no script at {path}")));
-            };
-            // The agent's path was checked before the download, when the file was there.
-            if r.scope == Scope::Agent
-                && let Some(refused) = agent_script_refusal(bot, &found)
-            {
-                return Err(refused);
-            }
-            Some(found)
-        }
+        Some(path) => Some(script_at(r, path, body.download)?),
         None if body.download => {
             return Err(error(Code::InvalidBody, "download needs a path"));
         }
@@ -3280,6 +3378,9 @@ fn prepare_start(r: &Req, body: StartBody) -> Result<(), Reply> {
     } else {
         None
     };
+    if stop {
+        make_way(bot, &EVERY_RUN)?;
+    }
     match (path, edited) {
         (Some(path), edited) => {
             if let Some(edited) = edited {
@@ -3308,12 +3409,48 @@ fn prepare_start(r: &Req, body: StartBody) -> Result<(), Reply> {
     }
 }
 
-/// Loads a script: absolute, or relative to the scripts folder (else to the working folder),
-/// `.ts` optional.
-fn load(bot: &Bot, path: &str) -> Result<PathBuf, Reply> {
-    let Some(path) = crate::script::resolve(&bot.paths.scripts_dir(), Path::new(path)) else {
+/// The script at `path`: absolute, or relative to the scripts folder (else to the working
+/// folder), `.ts` optional. With `download` it and what it imports are downloaded first. With
+/// `confined=1` (the web monitor's) and for the agent, only one in the scripts folder.
+fn script_at(r: &Req, path: &str, download: bool) -> Result<PathBuf, Reply> {
+    let bot = r.bot;
+    if download && let Err(e) = reads::script_info(bot, path, true) {
+        return Err(read::<()>(Err(e)));
+    }
+    let Some(found) = crate::script::resolve(&bot.paths.scripts_dir(), Path::new(path)) else {
         return Err(error(Code::NoScript, format!("no script at {path}")));
     };
+    // The agent's path was checked before the download too, when the file may not have been there.
+    let refused = if r.scope == Scope::Agent {
+        place_refusal(bot, &found, "the agent token")
+    } else if r.flag("confined") {
+        place_refusal(bot, &found, "the monitor")
+    } else {
+        None
+    };
+    refused.map_or(Ok(found), Err)
+}
+
+/// Loads the script at `path` ([`script_at`]), downloaded first with `download=1`. With `stop=1`
+/// the runs of `kinds` are stopped once it's known to be there.
+fn load(r: &Req, path: &str, kinds: &[RunKind]) -> Result<(), Reply> {
+    let bot = r.bot;
+    let (download, stop) = (r.flag("download"), r.flag("stop"));
+    // Nothing is downloaded for a load that would be refused.
+    if download && !stop && bot.runs.all().iter().any(|run| kinds.contains(&run.kind)) {
+        return Err(error(
+            Code::ScriptRunning,
+            if kinds == EVERY_RUN {
+                "a script, a snippet or Auto is running; stop it first"
+            } else {
+                "a script is running; stop it first"
+            },
+        ));
+    }
+    let path = script_at(r, path, download)?;
+    if stop {
+        make_way(bot, kinds)?;
+    }
     if bot.scripts.is_running() {
         return Err(error(
             Code::ScriptRunning,
@@ -3321,7 +3458,7 @@ fn load(bot: &Bot, path: &str) -> Result<PathBuf, Reply> {
         ));
     }
     bot.scripts.load(&path);
-    Ok(path)
+    Ok(())
 }
 
 fn set_options(bot: &Bot, body: &[u8]) -> Reply {

@@ -45,6 +45,10 @@ const ARCHIVE_THRESHOLD: usize = 25;
 /// own idea of a file's size comes from whoever made it, so it isn't trusted.
 const MAX_ZIPPED_FILE: u64 = 16 * 1024 * 1024;
 
+/// The last index and the manifest, in the data folder.
+const INDEX_FILE: &str = "scripts-index.json";
+const MANIFEST_FILE: &str = "scripts-manifest.json";
+
 /// The repository's TypeScript settings, downloaded next to the scripts for code editors.
 const TSCONFIG: &str = "tsconfig.json";
 
@@ -488,6 +492,9 @@ struct Data {
     hashes: HashMap<PathBuf, (u64, SystemTime, String)>,
     entries: Arc<Vec<Entry>>,
     generation: u64,
+    /// The size and time of the index's and the manifest's files as this process last read or
+    /// wrote them ([`ScriptRepo::catch_up`]).
+    seen: [Option<(SystemTime, u64)>; 2],
 }
 
 /// The script repository and the scripts folder. One per app (the tabs share the data
@@ -513,12 +520,13 @@ impl ScriptRepo {
         if let Err(e) = paths.write_script_types() {
             tracing::warn!("Couldn't write the script types for editors: {e}");
         }
-        let mut cache: CachedIndex =
-            read_json(&paths.root.join("scripts-index.json")).unwrap_or_default();
+        let seen = saved_stamps(&paths);
+        let mut cache: CachedIndex = read_json(&paths.root.join(INDEX_FILE)).unwrap_or_default();
         sanitize(&mut cache.index);
         let data = Data {
             cache,
-            manifest: read_json(&paths.root.join("scripts-manifest.json")).unwrap_or_default(),
+            manifest: read_json(&paths.root.join(MANIFEST_FILE)).unwrap_or_default(),
+            seen,
             pinned: read_json(&paths.root.join("pinned-scripts.json")).unwrap_or_default(),
             ..Default::default()
         };
@@ -600,18 +608,9 @@ impl ScriptRepo {
         task: &str,
         work: impl FnOnce(&ScriptRepo) -> Result<String, String> + Send + 'static,
     ) -> bool {
-        {
-            let mut busy = self.busy.lock();
-            if busy.is_some() {
-                return false;
-            }
-            *busy = Some(Progress {
-                task: task.to_owned(),
-                message: format!("{task}..."),
-                ..Default::default()
-            });
+        if !self.claim(task) {
+            return false;
         }
-        self.cancel.store(false, Ordering::Relaxed);
         let repo = self.clone();
         let task = task.to_owned();
         let spawned = std::thread::Builder::new()
@@ -639,18 +638,45 @@ impl ScriptRepo {
     /// never overlaps one; `None` (nothing run) while another task runs. Take the slot before
     /// any lock shared with other processes (`script-update`), as `spawn`'s tasks do.
     pub fn run_here<T>(&self, task: &str, work: impl FnOnce(&ScriptRepo) -> T) -> Option<T> {
-        {
-            let mut busy = self.busy.lock();
-            if busy.is_some() {
+        self.claim(task).then(|| self.run_claimed(work))
+    }
+
+    /// [`Self::run_here`], waiting up to `wait` for the task that has the slot: several bots
+    /// asked to load a script at once take turns.
+    pub fn run_waiting<T>(
+        &self,
+        task: &str,
+        wait: Duration,
+        work: impl FnOnce(&ScriptRepo) -> T,
+    ) -> Option<T> {
+        let since = std::time::Instant::now();
+        while !self.claim(task) {
+            if since.elapsed() >= wait {
                 return None;
             }
-            *busy = Some(Progress {
-                task: task.to_owned(),
-                message: format!("{task}..."),
-                ..Default::default()
-            });
+            std::thread::sleep(Duration::from_millis(100));
         }
+        Some(self.run_claimed(work))
+    }
+
+    /// Takes the busy slot for `task`; false while another task has it.
+    fn claim(&self, task: &str) -> bool {
+        let mut busy = self.busy.lock();
+        if busy.is_some() {
+            return false;
+        }
+        *busy = Some(Progress {
+            task: task.to_owned(),
+            message: format!("{task}..."),
+            ..Default::default()
+        });
+        drop(busy);
         self.cancel.store(false, Ordering::Relaxed);
+        true
+    }
+
+    /// Runs `work` with the slot [`Self::claim`] took, and frees it.
+    fn run_claimed<T>(&self, work: impl FnOnce(&ScriptRepo) -> T) -> T {
         /// Frees the slot, also when `work` panics.
         struct Free<'a>(&'a Mutex<Option<Progress>>);
         impl Drop for Free<'_> {
@@ -659,7 +685,42 @@ impl ScriptRepo {
             }
         }
         let _free = Free(&self.busy);
-        Some(work(self))
+        work(self)
+    }
+
+    /// Whether another process on this data folder (a window's tabs may each be one) saved an
+    /// index or a manifest this one hasn't read.
+    pub fn is_behind(&self) -> bool {
+        self.data.lock().seen != saved_stamps(&self.paths)
+    }
+
+    /// Reads the index and the manifest again if another process saved them, so this one neither
+    /// misses the scripts it found nor writes over what it noted. With the busy slot held: a
+    /// running task's own notes aren't saved yet.
+    pub fn catch_up(&self) {
+        if !self.is_behind() {
+            return;
+        }
+        let seen = saved_stamps(&self.paths);
+        let cache: Option<CachedIndex> = read_json(&self.paths.root.join(INDEX_FILE));
+        let manifest: Option<Manifest> = read_json(&self.paths.root.join(MANIFEST_FILE));
+        {
+            let mut data = self.data.lock();
+            // A refresh that found nothing new is only noted here, and so is a reset's missing
+            // ETag: they stand while the file has the same index.
+            if let Some(mut cache) = cache
+                && (cache.index.commit != data.cache.index.commit
+                    || cache.fetched > data.cache.fetched)
+            {
+                sanitize(&mut cache.index);
+                data.cache = cache;
+            }
+            if let Some(manifest) = manifest {
+                data.manifest = manifest;
+            }
+            data.seen = seen;
+        }
+        self.rescan();
     }
 
     /// Whether a fetch the caller chooses to make now is at least `every` after the last one it
@@ -739,6 +800,7 @@ impl ScriptRepo {
     /// one stays, and the error is returned.
     pub fn refresh(&self) -> Result<String, String> {
         self.progress("Getting the script list...".into(), 0, 0);
+        self.catch_up();
         let etag = {
             let data = self.data.lock();
             // Without a cached index (or after a reset) ask for the whole file.
@@ -768,9 +830,11 @@ impl ScriptRepo {
                     fetched: now,
                     index,
                 };
-                write_json(&self.paths.root.join("scripts-index.json"), &cache)
+                write_json(&self.paths.root.join(INDEX_FILE), &cache)
                     .map_err(|e| format!("couldn't save the script list: {e}"))?;
-                self.data.lock().cache = cache;
+                let mut data = self.data.lock();
+                data.cache = cache;
+                data.seen[0] = saved_stamp(&self.paths, INDEX_FILE);
                 true
             }
             Err(e) => {
@@ -799,6 +863,7 @@ impl ScriptRepo {
     /// files they import are only fetched when missing or outdated; `paths` themselves also
     /// when modified if `overwrite` is set. Returns how many files were written.
     pub fn download(&self, paths: &[String], overwrite: bool) -> Result<usize, String> {
+        self.catch_up();
         let (index, entries) = {
             let data = self.data.lock();
             (data.cache.index.clone(), data.entries.clone())
@@ -953,11 +1018,10 @@ impl ScriptRepo {
     fn save_manifest(&self, change: impl FnOnce(&mut Manifest)) -> Result<(), String> {
         let mut data = self.data.lock();
         change(&mut data.manifest);
-        write_json(
-            &self.paths.root.join("scripts-manifest.json"),
-            &data.manifest,
-        )
-        .map_err(|e| format!("couldn't save scripts-manifest.json: {e}"))
+        write_json(&self.paths.root.join(MANIFEST_FILE), &data.manifest)
+            .map_err(|e| format!("couldn't save scripts-manifest.json: {e}"))?;
+        data.seen[1] = saved_stamp(&self.paths, MANIFEST_FILE);
+        Ok(())
     }
 
     /// Writes the repository's `tsconfig.json` at `commit` (`bytes` when the zip had it), so
@@ -1079,11 +1143,9 @@ impl ScriptRepo {
             data.manifest = Manifest::default();
             data.cache.etag = None;
             data.hashes.clear();
-            write_json(
-                &self.paths.root.join("scripts-manifest.json"),
-                &data.manifest,
-            )
-            .map_err(|e| format!("couldn't save scripts-manifest.json: {e}"))?;
+            write_json(&self.paths.root.join(MANIFEST_FILE), &data.manifest)
+                .map_err(|e| format!("couldn't save scripts-manifest.json: {e}"))?;
+            data.seen[1] = saved_stamp(&self.paths, MANIFEST_FILE);
         }
         self.rescan();
         let downloaded = self.download_all()?;
@@ -1117,11 +1179,9 @@ impl ScriptRepo {
         {
             let mut data = self.data.lock();
             if data.manifest.files.remove(path).is_some() {
-                write_json(
-                    &self.paths.root.join("scripts-manifest.json"),
-                    &data.manifest,
-                )
-                .map_err(|e| e.to_string())?;
+                write_json(&self.paths.root.join(MANIFEST_FILE), &data.manifest)
+                    .map_err(|e| e.to_string())?;
+                data.seen[1] = saved_stamp(&self.paths, MANIFEST_FILE);
             }
         }
         self.rescan();
@@ -1147,6 +1207,7 @@ impl ScriptRepo {
     /// list). A modified script is used as it is.
     pub fn ensure(&self, path: &str) -> Result<PathBuf, String> {
         let local = self.local_path(path).ok_or("not a script path")?;
+        self.catch_up();
         let in_index = self
             .data
             .lock()
@@ -1250,6 +1311,16 @@ impl ScriptRepo {
     }
 }
 
+/// The size and time of the saved index and manifest, `None` for one that isn't there.
+fn saved_stamps(paths: &Paths) -> [Option<(SystemTime, u64)>; 2] {
+    [INDEX_FILE, MANIFEST_FILE].map(|name| saved_stamp(paths, name))
+}
+
+fn saved_stamp(paths: &Paths, name: &str) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(paths.root.join(name)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// Drops entries whose path could leave the scripts folder or isn't a script.
 fn sanitize(index: &mut Index) {
     index.scripts.retain(|s| {
@@ -1273,7 +1344,7 @@ fn sanitize(index: &mut Index) {
 
 /// `path` as a relative path inside the scripts folder: `/`-separated folders and a `.ts` or
 /// `.js` file, nothing absolute, no `..`.
-fn safe_relative(path: &str) -> Option<PathBuf> {
+pub(crate) fn safe_relative(path: &str) -> Option<PathBuf> {
     if path.is_empty() || path.contains('\\') || path.contains(':') {
         return None;
     }

@@ -1,6 +1,6 @@
 # Design brief: Turu Monitor & Control
 
-Status: **approved by the owner (2026-12-20); M0 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
+Status: **approved by the owner (2026-12-20); M0 and M1 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
 `docs/MONITOR_CONTROL_PROPOSAL.md`. Where the two differ, "Changes to the proposal" below lists it.
 
 Sketches (static, made-up data), in `.impeccable/mocks/monitor-control/`:

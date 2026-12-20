@@ -123,6 +123,10 @@ cast a shadow, because only they float.
   with a dot for trouble. Large in Overview, with drops too and a switch to six hours.
 * **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a
   phone; the open one is larger.
+* **Search Scripts** (choosing a script): a panel on the right half, the whole page on a phone, in
+  the colour of where it was opened (violet for a bot, cobalt for a selection), saying whom it's
+  for. Search, order, status and folders stay above the list; the chosen row is tinted and opens
+  in place; its buttons, its question ("Stop it and load ...?") and its failure share the foot.
 * **Run line:** the script, its time and gains, Pause and Stop; in the header, or above the index
   on a phone.
 

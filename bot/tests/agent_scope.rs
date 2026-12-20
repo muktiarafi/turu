@@ -386,7 +386,12 @@ fn the_agent_cant_reach_a_crowded_server_any_way() {
 fn the_agent_never_stops_or_configures_the_users_script() {
     let (bot, base) = start();
     quiet_server(&base);
-    for route in ["/equip?item=Sword&stop=1", "/bank/load?stop=true"] {
+    for route in [
+        "/equip?item=Sword&stop=1",
+        "/bank/load?stop=true",
+        "/script/load?path=inside&stop=1",
+        "/script/start?stop=1",
+    ] {
         let (code, body) = agent("POST", &base, route);
         assert_eq!(
             (code, &body["code"]),

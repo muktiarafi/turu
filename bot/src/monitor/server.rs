@@ -10,6 +10,9 @@
 //! | `GET /api/bots/<id>/log?type=script\|debug[&since=]` | Its log lines from number `since` (the control API's `/log`). |
 //! | `GET /api/bots/<id>/log/stream?type=script\|debug[&since=]` | Server-Sent Events: the same lines as `event: lines` (`lines`, `next`) as they're logged, read every half second, until the bot goes. |
 //! | `GET /api/bots/<id>/script/options` | Its loaded script's Script Options (the control API's `/script/options`). |
+//! | `GET /api/bots/<id>/scripts/search[?q=][&category=][&status=][&sort=][&offset=][&limit=][&details=1]`, `/scripts/info?path=` | Its machine's Search Scripts and one script of it (the control API's; `path` in the scripts folder, and `info` downloads nothing). |
+//! | `POST /api/bots/<id>/scripts/refresh` | Control: fetch its script list now. |
+//! | `POST /api/bots/<id>/script/load?path=[&download=1][&stop=1]` | Control: load a script of its scripts folder, downloaded first. `/script/start` takes the same in its JSON form (`{path, download, options, resetOptions}`). |
 //! | `POST /api/bots/<id>/script/options[?reset=1]` | Control: set and save them (body as the control API's). |
 //! | `POST /api/bots/<id>/script/start\|stop\|pause\|resume`, `/login`, `/logout`, `/relogin[?server=]`, `/map/join?map=[&cell=][&pad=]`, `/map/house`, `/auto/attack`, `/auto/stop` | Control: the control API's route of that name, for a tab or an Army client. |
 //! | `POST /api/bots/<id>/forget` | Control: drops an offline entry. |
@@ -61,7 +64,7 @@ macro_rules! asset {
 
 /// What the page loads besides itself. Its modules import each other from here (a test follows
 /// the imports).
-const ASSETS: [(&str, &str, &[u8]); 18] = [
+const ASSETS: [(&str, &str, &[u8]); 19] = [
     asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
     asset!("/assets/app.js", SCRIPT, "app.js"),
     asset!("/assets/api.js", SCRIPT, "api.js"),
@@ -72,6 +75,7 @@ const ASSETS: [(&str, &str, &[u8]); 18] = [
     asset!("/assets/machines.js", SCRIPT, "machines.js"),
     asset!("/assets/model.js", SCRIPT, "model.js"),
     asset!("/assets/options.js", SCRIPT, "options.js"),
+    asset!("/assets/picker.js", SCRIPT, "picker.js"),
     asset!("/assets/ui.js", SCRIPT, "ui.js"),
     asset!("/assets/archivo.woff2", "font/woff2", "archivo.woff2"),
     asset!(
@@ -564,18 +568,17 @@ async fn bot_route(
             }
             log_stream(shared.clone(), id, kind, since)
         }
-        (false, "/script/options") => {
-            forward(hub, &id, false, "/script/options".into(), body).await
-        }
-        (true, command) if allowed_route(true, command, &body) => {
+        _ => {
             let route = if query.is_empty() {
-                command.to_owned()
+                tail.to_owned()
             } else {
-                format!("{command}?{query}")
+                format!("{tail}?{query}")
             };
-            forward(hub, &id, true, route, body).await
+            if !allowed_route(post, &route, &body) {
+                return error(StatusCode::NOT_FOUND, "no such route");
+            }
+            forward(hub, &id, post, route, body).await
         }
-        _ => error(StatusCode::NOT_FOUND, "no such route"),
     }
 }
 

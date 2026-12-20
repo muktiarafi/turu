@@ -484,9 +484,15 @@ pub struct ScriptRow {
     pub tags: Vec<String>,
     /// `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local` or `removed`.
     pub status: String,
+    /// With `details=1`: its size in bytes, and when it last changed in the repository (RFC 3339;
+    /// missing for a script that isn't there).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
 }
 
-/// `GET /scripts/search[?q=][&tag=][&map=][&category=][&limit=]`.
+/// `GET /scripts/search[?q=][&tag=][&map=][&category=][&status=][&sort=][&offset=][&limit=][&details=1]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScriptSearch {
@@ -494,6 +500,20 @@ pub struct ScriptSearch {
     /// How many matched: more than `scripts` holds when cut at `limit`.
     pub matched: usize,
     /// The index's commit, and when it was fetched (RFC 3339; empty before the first fetch).
+    pub commit: String,
+    pub fetched: String,
+    /// With `details=1`: the folders scripts are in, for `category`, in order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<String>>,
+}
+
+/// `POST /scripts/refresh`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptsRefreshed {
+    /// What it found ("1861 scripts, 4 to update").
+    pub message: String,
+    /// The index's commit, and when it was fetched (RFC 3339).
     pub commit: String,
     pub fetched: String,
 }

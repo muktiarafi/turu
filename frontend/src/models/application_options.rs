@@ -476,7 +476,7 @@ fn vibeskua_entries() -> Vec<Entry> {
         entry!(
             Monitor,
             "Allow Control",
-            "The page can start, stop, pause and relog bots, send them to a map and forget offline ones",
+            "The page can load, start, stop and pause scripts (any of Search Scripts and your scripts folder), relog bots, send them to a map and forget offline ones",
             Field::Bool(|s| &mut s.monitor_allow_control)
         ),
         entry!(
@@ -525,7 +525,7 @@ fn vibeskua_entries() -> Vec<Entry> {
         entry!(
             Report,
             "Accept Commands",
-            "Run the commands that monitor sends (start, stop, relog, ...). Its log views work either way",
+            "Run the commands that monitor sends (load a script, start, stop, relog, ...). Its log views work either way",
             Field::Bool(|s| &mut s.monitor_accept_commands)
         ),
     ]

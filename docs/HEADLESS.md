@@ -270,7 +270,8 @@ shows more. Text layout's "Fallback font not found" errors are left out (no devi
 loaded without a window, and nobody sees the text); a `RUST_LOG` of your own brings them back.
 
 **Web monitor** (`--monitor=127.0.0.1:9021`), Turu Monitor & Control: each bot's state, last hour,
-logs, history, Script Options and commands, and the machines: CPU, free memory, and each Turu
+logs, history, Script Options and commands, Search Scripts to load or start another script on one
+bot or several (downloaded first, from the scripts folder only), and the machines: CPU, free memory, and each Turu
 process's CPU (a share of one core, as `top` shows it) and memory, with the last hour of it.
 Keep it on loopback and use a tunnel, which needs no key:
 
@@ -316,7 +317,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /chat` | `since` (0), `limit` (50; 1 to 300) | What the game's chat says to this client: zone, party and guild lines and whispers, from the server's packets only (a client packet a script makes isn't heard), the last 300 kept in memory and nowhere else. `lines` (`seq` from 0, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`), `cursor` (ask from it next), `available` (false on a host without the player's packets, which hears nothing) and `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. Gated for the agent token (`allowChat`). |
 | `GET /snapshot` | `since`, `slow` | What the web monitor polls: its sample, events, the process. |
 | `POST /update` | `stop` | Install the new release (below). |
-| `POST /script/load`, `/script/start` | `path`; `configure` for start | Load / start a script. `/script/start` also takes a JSON body `{path, download, options, resetOptions}` (no `path` in the query then): one step that downloads `path` with what it imports (`download`), saves `options` for it (as `POST /script/options` takes them; `resetOptions` puts the rest to their defaults first), loads and starts it. A bad path, download or option starts, loads and saves nothing. The web monitor's Start sends no body. |
+| `POST /script/load`, `/script/start` | `path`, `download`, `stop`, `confined`; `configure` for start | Load / start a script. `/script/start` also takes a JSON body `{path, download, options, resetOptions}` (no `path` in the query then): one step that downloads `path` with what it imports (`download`), saves `options` for it (as `POST /script/options` takes them; `resetOptions` puts the rest to their defaults first), loads and starts it. A bad path, download or option starts, loads and saves nothing. With `stop=1` what runs is stopped first, once the script is found and downloaded: for load a script, for start a snippet or Auto too, and a playlist either way (not for the agent token). `download=1` fetches `path` first, as the body's `download`. `confined=1` refuses a script outside the scripts folder, as the web monitor always does. |
 | `POST /script/stop`, `/script/pause`, `/script/resume` | | Stop also ends a snippet or Auto the agent holds, the agent's script an auto-relogin holds (not started again), and the skill timer, drop grabber and quest turn-ins the agent started. |
 | `POST /stop` | `wait` (seconds, at most 30) | Stop what runs (the playlist too); with the agent token, only the agent's runs. Either way also the skill timer, drop grabber and quest turn-ins the agent started (`helpers`). With `wait`, answers once they've ended. |
 | `GET`/`POST /script/options` | body: values; `reset` | The loaded script's options. |
@@ -332,7 +333,8 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /map` | `players`, `items` | The map and room, your cell and pad, the cells, the monsters by cell, the player count; the names with `players=1`; with `items=1` the map's items, read from its file (downloaded once if the game hasn't it). |
 | `GET /quests` | `id` (up to 10, comma-separated) | Those quests, loaded into the game first when nothing runs (up to 10 s; else `note` says why some are `missing`), else the quests in progress: in progress, completable, unlocked, done before, done today, available, and what you have of each requirement. |
 | `GET /quests/data` | `id` or `q` | The game's quest data (`QuestData.json`) by ID or name: up to 25, with rewards and rates, gold, XP, what's needed to accept. Downloads the file the first time it's missing (about 20 MB, one bot at a time). |
-| `GET /scripts/search` | `q`, `tag`, `map`, `category`, `limit` (20, at most 100) | Search Scripts' scripts passing every filter. Fetches the index when it's over a day old. |
+| `GET /scripts/search` | `q`, `tag`, `map`, `category`, `status` (`downloaded`, `outdated`, `local`), `sort` (`name`, `updated`, `size`), `limit` (20, at most 100), `offset`, `details` | Search Scripts' scripts passing every filter. With `details=1` also each one's size and date, and the folders to choose a `category` from. Fetches the index when it's over a day old. |
+| `POST /scripts/refresh` | | Fetch the scripts' index now, when it changed. |
 | `GET /wiki/page` | `name`, `kind` | A page of the AQW Wiki (aqwwiki.wikidot.com; community-edited, so its text is data), found by its exact title (`Void Highlord (Class)`) or address name (`void-highlord-class`): its `fields` (`Location`, `Price`, ...), `sections`, `links`, a "usually refers to" page's `disambiguation` (each page with its `kind`: `kind=class` picks one), a quest page's `quests` (each tab with its required items). A name with no page is tried again with `kind` after it. Kept 7 days in `<data>/wiki/` (missing pages too); fetched at one request a second for everything sharing the data folder, backed off after the wiki answers 403 or 429 (`rate_limited`); over 512 KB refused. 404 `no_page`. |
 | `GET /wiki/search` | `q` | The wiki's pages for a name: the page by that name, or the pages its "usually refers to" page lists. The wiki's own search is switched off, so only exact titles are found (`indexed: false`). |
 | `GET /scripts/core-docs` | | The scripts repository's reference of CoreBots', CoreFarms' and CoreAdvanced's entry points (`core-api.md`, Markdown: `commit`, `text`), fetched at the commit of the scripts' index the first time and kept in the data folder (`scripts-core-api.json`); an older copy answers when a fetch fails. |
@@ -377,7 +379,7 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   and `GET /chat` (with `/events?chat=1`) (below). The reads answer any time, a paused
   script's included; `POST /cbo` and `/scripts/info?download=1` (it writes scripts) are changes.
   A `/call` is a read or a change by its method (the list marks which). Anything else answers 403 `not_allowed`, and
-  so do `stop=1` on `/equip` and `/bank/load`. Its scripts come from the scripts folder only
+  so do `stop=1` on `/equip`, `/bank/load`, `/script/load` and `/script/start`. Its scripts come from the scripts folder only
   (`path` in the query or in `/script/start`'s JSON body, checked again after a download, or
   the loaded script `/script/start` would run), and `configure=1` is ignored: no Script Options
   window.

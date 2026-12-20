@@ -235,7 +235,14 @@ roster, details, SSE, Script Options, and machine strips unchanged; PWA installs
 
 ---
 
-### M1 — Script Browser, Load/Run & Repository Sync
+### M1 — Script Browser, Load/Run & Repository Sync (built 2026-12-20)
+
+> Built for one bot and for a selection. `capabilities.features` gained `scriptLoad`. Two things
+> were added: `stop=1` on `/script/load` and `/script/start` (stop what runs first, the playlist
+> too, as the page's "Stop and load"), and `confined=1`, which the hub puts on every request it
+> passes on, so each machine checks its own scripts folder. Not built: Turu asking once on the host
+> before wider control, which comes with launching, gear and chat (M3 and later). The Scheduler
+> and Army Queue pickers come with M5.
 
 **Goal:** Eliminate the biggest daily pain point — having to walk back to the PC/SSH to switch
 scripts.

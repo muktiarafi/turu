@@ -335,8 +335,8 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   once; `GET /runs/result` says how each ended and what it got. A hunt cleans up as a script does
   (skills, drops, quests, options); the Console's snippets don't, as before. `POST /script/start`
   also takes a JSON body `{path, download, options, resetOptions}`: one step that starts, loads
-  and saves nothing unless every check passed (the web monitor's Start sends no body and can't
-  name a path in one). The agent's runs leave how they ended at `/runs/result`, its scripts
+  and saves nothing unless every check passed (the web monitor's
+  Load and start sends `{path, download}`). The agent's runs leave how they ended at `/runs/result`, its scripts
   included, and `GET /scripts/core-docs` serves the scripts repository's `core-api.md`.
   `turu-mcp` (crate `turu_mcp`, docs/MCP.md) is an MCP server over stdio on
   these, with the agent token: the reads (M2), the direct actions (M3a: moves, quests, drops,
@@ -710,7 +710,7 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   format (`bot/src/junk.rs`; a VibeSkua file, or `auqw/Scripts`' community list, can be copied
   over). Tested against a fake game (`bot/tests/junk.rs`); not yet sold in game.
 - **Web monitor, Turu Monitor & Control** (`docs/WEB_MONITOR_PROPOSAL.md`, replacing the Skua
-  Nexus webhook; being extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, of which M0 is built, with
+  Nexus webhook; being extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, of which M0 and M1 are built, with
   the look and layouts of `docs/MONITOR_CONTROL_DESIGN.md`): Options > Application > Monitor &
   Control serves a page (`bot/assets/monitor/`: HTML, CSS and ES modules served as they are, no
   build step, nothing inline and nothing from elsewhere) on `127.0.0.1:9021`, or on every interface
@@ -721,8 +721,8 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   filter, commands for several bots with each one's outcome and a Retry, and streamer mode. A bot
   opens beside the list, or as its own page under 1180 px, with an address of its own
   (`#/bot/<id>/<section>`): Overview (HP / MP / target, the last hour or six, this run, events,
-  where it is, gear, quests), Control (join a map, House, Auto Attack, relogin), Scripts (its
-  Script Options) and Log (events, script and debug log, streamed as it's written:
+  where it is, gear, quests), Control (join a map, House, Auto Attack, relogin), Scripts (the
+  loaded script, Change script, its Script Options) and Log (events, script and debug log, streamed as it's written:
   `/api/bots/<id>/log/stream`, server-sent events read every half second through the hub, so
   tabs, Army clients and other machines alike). Phones get their own layout and can install it
   (`/manifest.webmanifest`; over plain `http://` on a LAN browsers only offer a shortcut).
@@ -764,8 +764,22 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   first 10 minutes, seen for 20). The thresholds are constants in the page's `machines.js`.
   Checked by hand against a stub server with made-up states and history (every rule firing, and
   a phone low on memory staying quiet); not yet on a real server running out.
-  **Control** (Allow Control, on by default): Start / Pause / Resume / Stop the loaded script, Log
-  in, Relogin, Log out, House and Join map, on one bot or the selected ones (asking first for the
+  **Search Scripts** (`picker.js`; M1): a bot's Change script, or Load script for a selection,
+  opens the scripts of the bot's machine (the first one's, for a selection) to search, by folder,
+  by status (downloaded, outdated, local) and by name, date or size, 50 at a time; Refresh list
+  fetches the index. Load or Load and start downloads the script with what it imports first, and
+  asks in place before it stops what runs (a playlist too). It goes through `GET /scripts/search`
+  and `/scripts/info`, `POST /script/load`, `/script/start` and `/scripts/refresh`, on tabs, Army
+  clients and other machines alike; the hub lets no path outside the scripts folder through and
+  adds `confined=1`, so the bot's own Turu checks it again, links included. Clients sharing a data
+  folder take turns at downloading, and pick up an index another one fetched. A script runs with
+  its saved Script Options, or its defaults (the page says so). Tested against a fake repository
+  over a tab and a reporting machine (`bot/tests/script_picker.rs`), the page with the demo's
+  made-up bots, and `turu-headless --monitor` (no `--api`, not logged in) loading Gold Farm from
+  the real repository; not yet with a real phone or game. Turu doesn't ask on the host before the wider
+  control: that comes with launching, gear and chat (docs/MONITOR_CONTROL_DESIGN.md).
+  **Control** (Allow Control, on by default): load and start a script, Start / Pause / Resume /
+  Stop the loaded one, Log in, Relogin, Log out, House and Join map, on one bot or the selected ones (asking first for the
   ones that interrupt), and Forget for offline entries. The hub (`monitor/hub.rs`) keeps every
   entry: tabs from their sampler, Army clients from the Army poll's `GET /snapshot`; it saves to
   `monitor.json` every minute, so after a restart the last characters show offline for a day.

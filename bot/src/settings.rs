@@ -115,7 +115,7 @@ pub struct AppSettings {
     /// Listen on every network interface (other devices, Tailscale), not only this computer.
     pub monitor_allow_other_devices: bool,
     pub monitor_port: i32,
-    /// The page can start, stop and relog bots.
+    /// The page can load, start and stop scripts, and relog bots.
     pub monitor_allow_control: bool,
     /// Report this machine's bots to another machine's monitor (`monitor::push`): its address.
     pub monitor_report_to: String,

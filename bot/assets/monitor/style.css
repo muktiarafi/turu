@@ -23,6 +23,7 @@
 }
 [data-section=control] { --band: #b3238a; --sec: #b3238a; --fill: #b3238a; --tint: #f9e6f3; }
 [data-section=scripts] { --band: #5b3cc4; --sec: #5b3cc4; --fill: #5b3cc4; --tint: #ebe6fa; }
+[data-section=fleet] { --band: #2350d8; --sec: #2350d8; --fill: #2350d8; --tint: #e4eafb; }
 [data-section=log] { --band: #666e86; --sec: #555d7a; --fill: #555d7a; --tint: #e6e8ef; }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -35,6 +36,7 @@
   }
   [data-section=control] { --sec: #f08fd0; --fill: #b3238a; --on-fill: #fff; --tint: #3a1f3d; }
   [data-section=scripts] { --sec: #b7a3ff; --fill: #5b3cc4; --on-fill: #fff; --tint: #2b2650; }
+  [data-section=fleet] { --band: #2350d8; --sec: #8ea8ff; --fill: #2350d8; --on-fill: #fff; --tint: #202b52; }
   [data-section=log] { --sec: #c3c8da; --fill: #666e86; --on-fill: #fff; --tint: #2b3044; }
 }
 
@@ -270,7 +272,7 @@ main > #machines { margin-top: 0; }
 .bd { grid-area: bd; overflow-y: auto; padding: 0 24px 28px; }
 .section > * { margin-top: 20px; }
 .section h3 { font-size: 18px; color: var(--sec); margin-bottom: 10px; overflow-wrap: anywhere; }
-.section section > .btn, .section .quiet + .btn, .section .meter + .quiet { margin-top: 10px; }
+.section section > .btn, .section .quiet + .btn, .section .quiet + .acts, .section .acts + .aside, .section .meter + .quiet { margin-top: 10px; }
 .title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .title h3 { margin: 0; }
 .answer, .aside { padding: 10px 14px; border-radius: var(--r); background: var(--tint); max-width: 80ch; }
@@ -334,6 +336,47 @@ dialog::backdrop { background: rgb(13 18 38 / 45%); }
 dialog h2 { font-size: 18px; margin-bottom: 8px; } dialog p { overflow-wrap: anywhere; max-height: 40dvh; overflow-y: auto; }
 dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { max-height: 46dvh; }
 .ends { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+@keyframes slide { from { transform: translateX(28px); opacity: .4; } }
+/* Search Scripts: a panel beside what it's for, the whole of a phone. */
+.picker { width: min(720px, 100vw); max-width: none; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; border-radius: 0; overflow: hidden; }
+.picker[open] { display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); animation: slide .28s cubic-bezier(.16, 1, .3, 1); }
+.picker:focus { outline: none; }
+.picker .hd { grid-area: auto; align-items: center; padding-block: 16px; }
+.picker .hd h2 { font-size: 24px; margin: 0; }
+.picker p { max-height: none; overflow: visible; }
+.picker .hd p { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker .btn.pri { background: var(--fill); border-color: var(--fill); color: var(--on-fill); }
+.picker .btn.pri:hover { background: color-mix(in srgb, #000 12%, var(--fill)); }
+.picker .btn:disabled { color: var(--ink2); background: none; border-color: var(--line2); }
+.find { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 16px 24px 8px; border-bottom: 1px solid var(--line2); }
+.order { flex: 0 0 150px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; }
+.chips button { min-height: 28px; padding: 0 11px; border: 1px solid var(--line2); border-radius: 22px; white-space: nowrap; }
+.chips button:hover { background: var(--chosen); }
+.chips button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 600; }
+.count { flex: 1 1 100%; display: flex; align-items: center; gap: 4px 14px; color: var(--ink2); }
+.count > [role=status] { color: var(--ink); font-weight: 600; margin-right: auto; }
+.count .btn { margin-right: -12px; color: var(--ink); }
+.found { overflow-y: auto; overscroll-behavior: contain; }
+.found li { border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 78px; }
+.found li > button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 14px; width: 100%; padding: 11px 24px; text-align: left; }
+.found li > button:hover { background: color-mix(in srgb, var(--ink) 3%, var(--paper)); }
+.found li > button:focus-visible { outline-offset: -3px; }
+.found b { font-size: 14px; overflow-wrap: anywhere; }
+.found em { font-style: normal; color: var(--ink2); }
+.found span, .found small { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.found .chosen, .found .chosen > button:hover { background: var(--tint); }
+.found .chosen b { color: var(--sec); }
+.more { display: grid; gap: 6px; padding: 0 24px 14px; }
+.more p { max-width: 72ch; overflow-wrap: anywhere; white-space: pre-line; }
+.found > .btn { display: flex; margin: 14px auto; }
+.found .btn span { grid-column: auto; }
+.found[aria-busy=true] li { opacity: .6; }
+.found .waiting { padding: 4px 24px; } .found .waiting p { padding: 4px 0 8px; border-bottom: 1px solid var(--line); } .found .waiting i:first-child { width: 38%; }
+#pickerFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 16px; padding: 12px 24px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line2); background: var(--paper); }
+#pickerFoot p { flex: 1 1 240px; margin-right: auto; overflow-wrap: anywhere; }
+#pickerFoot.asking { background: var(--tint); }
 .toasts { position: fixed; z-index: 4; right: 16px; bottom: 16px; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
 .toast { display: flex; align-items: baseline; gap: 10px; padding: 11px 14px; border: 1px solid var(--line2); border-radius: 6px; background: var(--paper); box-shadow: var(--shadow); }
 .toast > span { color: var(--ink); overflow-wrap: anywhere; }
@@ -346,7 +389,6 @@ dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { m
 @media (min-width: 1180px) {
   .stage[data-page=bot] { grid-template-columns: minmax(0, 672fr) minmax(0, 768fr); }
   .ws { animation: slide .28s cubic-bezier(.16, 1, .3, 1); }
-  @keyframes slide { from { transform: translateX(28px); opacity: .4; } }
 }
 /* Between, and on a phone: one at a time. */
 @media (max-width: 1179px) {
@@ -355,7 +397,7 @@ dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { m
   .back { display: inline-flex; } .close { display: none; }
   [data-page=bot] .bulk { display: none; }
 }
-@media (pointer: coarse) { :root { --h: 44px; } .head button, th button { min-height: 44px; } .item { min-height: 48px; } }
+@media (pointer: coarse) { :root { --h: 44px; } .chips button { min-height: 44px; } .head button, th button { min-height: 44px; } .item { min-height: 48px; } }
 
 /* A phone: the fleet is a list, and a bot is a page of its own with the index under the thumb. */
 @media (max-width: 759px) {
@@ -421,6 +463,12 @@ dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { m
   .bulk > p { flex: 1; } .bulk > .acts { order: 3; flex: 1 1 100%; }
   .bulking main { padding-bottom: 170px; }
   .toasts { left: 12px; right: 12px; bottom: 150px; max-width: none; }
+  .picker .hd { padding: calc(10px + env(safe-area-inset-top)) 8px 12px 16px; } .picker .hd h2 { font-size: 22px; }
+  .find { gap: 8px; padding: 12px 16px 4px; } .find .search { flex: 1 1 150px; } .order { flex: 0 0 128px; }
+  #pickerShow { flex: 1 1 100%; } #pickerShow button { flex: 1 1 auto; padding: 0 6px; }
+  .chips { flex-wrap: nowrap; margin-inline: -16px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; } .chips button { flex: none; min-height: 44px; }
+  .found li > button { padding: 11px 16px; } .found b { font-size: 15px; } .more { padding: 0 16px 14px; } .found .waiting { padding-inline: 16px; }
+  #pickerFoot { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); } #pickerFoot .acts { flex: 1 1 100%; } #pickerFoot .acts .btn { flex: 1 1 0; }
   .switcher { inset: calc(92px + env(safe-area-inset-top)) 8px auto; width: auto; } .log:not(.section, button) { max-height: none; }
 }
 
