@@ -2,13 +2,15 @@
 //!
 //! | Route | What |
 //! |---|---|
-//! | `GET /`, `/assets/<name>`, `/manifest.webmanifest` | The page (`bot/assets/monitor/`, built in) and its manifest, for installing it as an app. |
+//! | `GET /`, `/assets/<name>`, `/manifest.webmanifest`, `/sw.js` | The page (`bot/assets/monitor/`, built in), its manifest, for installing it as an app, and the service worker phones need to show its notifications. |
 //! | `GET /api/state` | Every entry (latest snapshot, recent events), this machine's CPU and memory and Turu's (`machines`), Turu's version and uptime, a newer Turu (`update`, or null), whether control is allowed, and what this Turu can do (`capabilities`). |
 //! | `GET /api/events` | Server-Sent Events: the same state as an `event: state` when it changes (looked at every second), and a comment every 15 s. The page keeps its clock running between them. |
 //! | `GET /api/machines/<host>/history` | A machine's last hour, a point a minute, by its `host` in the state's `machines` (`this` for this one): `points` (`[[at, all of Turu's memory there, available memory], ...]`) and each Turu process's own (`turu`: `id`, `points`). |
 //! | `GET /api/bots/<id>` | One entry with all its events and its history. |
 //! | `GET /api/bots/<id>/log?type=script\|debug[&since=]` | Its log lines from number `since` (the control API's `/log`). |
 //! | `GET /api/bots/<id>/log/stream?type=script\|debug[&since=]` | Server-Sent Events: the same lines as `event: lines` (`lines`, `next`) as they're logged, read every half second, until the bot goes. |
+//! | `GET /api/bots/<id>/chat[?since=][&limit=]` | What the game's chat says to it (the control API's `/chat`). |
+//! | `GET /api/bots/<id>/chat/stream` | Server-Sent Events: the same as `event: chat`: first every line kept (none, with `available` false, from a host that can't read chat), then the new ones as they're said, read every half second. It ends when the bot goes or its chat starts over, so a page that opens it again shows what the first event has. |
 //! | `GET /api/bots/<id>/script/options` | Its loaded script's Script Options (the control API's `/script/options`). |
 //! | `GET /api/bots/<id>/scripts/search[?q=][&category=][&status=][&sort=][&offset=][&limit=][&details=1]`, `/scripts/info?path=` | Its machine's Search Scripts and one script of it (the control API's; `path` in the scripts folder, and `info` downloads nothing). |
 //! | `GET /api/bots/<id>/map[?players=1]`, `/skills/bar`, `/game/options` | Its map's cells and monsters (never the map's items, whose read may download its SWF), its action bar and its bot options (the control API's). |
@@ -17,6 +19,7 @@
 //! | `POST /api/bots/<id>/script/options[?reset=1]` | Control: set and save them (body as the control API's). |
 //! | `POST /api/bots/<id>/script/start\|stop\|pause\|resume`, `/login`, `/logout`, `/relogin[?server=]`, `/map/join?map=[&cell=][&pad=]`, `/map/jump?cell=[&pad=]`, `/map/house`, `/player/goto?name=`, `/player/rest`, `/auto/attack`, `/auto/hunt`, `/auto/stop`, `/combat/attack[?monster=][&maps=]`, `/combat/cancel-target`, `/combat/exit`, `/skills/use?index=` | Control: the control API's route of that name, for a tab or an Army client. |
 //! | `POST /api/bots/<id>/game/options` | Control: set bot options, only those the page shows (`hub::OPTION_SWITCHES`, `hub::OPTION_NUMBERS`). |
+//! | `POST /api/bots/<id>/chat/send` | Control: say something in the game's chat (body as the control API's: `{channel, to, text}`). |
 //! | `POST /api/bots/<id>/forget` | Control: drops an offline entry. |
 //! | `POST /api/ingest` | Another machine's [`Report`] (needs the push key, nothing else does). The reply carries the commands waiting for it, held up to 4 s for one to come. |
 //!
@@ -68,21 +71,26 @@ macro_rules! asset {
 
 /// What the page loads besides itself. Its modules import each other from here (a test follows
 /// the imports).
-const ASSETS: [(&str, &str, &[u8]); 21] = [
+const ASSETS: [(&str, &str, &[u8]); 25] = [
     asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
     asset!("/assets/app.js", SCRIPT, "app.js"),
     asset!("/assets/api.js", SCRIPT, "api.js"),
     asset!("/assets/bot.js", SCRIPT, "bot.js"),
     asset!("/assets/charts.js", SCRIPT, "charts.js"),
+    asset!("/assets/chat.js", SCRIPT, "chat.js"),
     asset!("/assets/commands.js", SCRIPT, "commands.js"),
     asset!("/assets/control.js", SCRIPT, "control.js"),
     asset!("/assets/fleet.js", SCRIPT, "fleet.js"),
     asset!("/assets/machines.js", SCRIPT, "machines.js"),
     asset!("/assets/model.js", SCRIPT, "model.js"),
+    asset!("/assets/news.js", SCRIPT, "news.js"),
+    asset!("/assets/notify.js", SCRIPT, "notify.js"),
     asset!("/assets/options.js", SCRIPT, "options.js"),
     asset!("/assets/picker.js", SCRIPT, "picker.js"),
     asset!("/assets/ui.js", SCRIPT, "ui.js"),
     asset!("/assets/vault.js", SCRIPT, "vault.js"),
+    // At the root: a service worker looks after the pages beside and under it.
+    asset!("/sw.js", SCRIPT, "sw.js"),
     asset!("/assets/archivo.woff2", "font/woff2", "archivo.woff2"),
     asset!(
         "/assets/archivo-OFL.txt",
@@ -114,7 +122,7 @@ const STREAM_EVERY: Duration = Duration::from_secs(1);
 /// How often a stream sends a comment when nothing changes (so proxies keep it open, and a
 /// browser that left is noticed).
 const STREAM_PING: Duration = Duration::from_secs(15);
-/// How often `/log/stream` asks for new lines.
+/// How often `/log/stream` and `/chat/stream` ask for new lines.
 const LOG_EVERY: Duration = Duration::from_millis(500);
 /// How often the accept loop and the streams look at the stop flag.
 const STOP_CHECK: Duration = Duration::from_millis(250);
@@ -248,7 +256,12 @@ impl Server {
         let serving = shared.clone();
         let thread = std::thread::Builder::new()
             .name("Turu Monitor Server".into())
-            .spawn(move || runtime.block_on(serve(listener, serving)))
+            .spawn(move || {
+                runtime.block_on(serve(listener, serving));
+                // Not dropped: that would wait for every command under way, up to two minutes for
+                // one to a machine that's gone (an open log or chat asks it all the time).
+                runtime.shutdown_background();
+            })
             .map_err(|e| e.to_string())?;
         Ok(Self {
             addr,
@@ -583,6 +596,12 @@ async fn bot_route(
             }
             log_stream(shared.clone(), id, kind, since)
         }
+        (false, "/chat/stream") => {
+            if hub.control(&id).is_none() {
+                return error(StatusCode::NOT_FOUND, "that bot isn't running");
+            }
+            chat_stream(shared.clone(), id)
+        }
         _ => {
             let route = if query.is_empty() {
                 tail.to_owned()
@@ -641,6 +660,72 @@ fn log_stream(shared: Arc<Shared>, id: String, kind: String, mut since: u64) -> 
         }
     });
     reply(StatusCode::OK, "text/event-stream", body.boxed())
+}
+
+/// `GET /api/bots/<id>/chat/stream`: what its chat says, through [`Hub::run`] as [`log_stream`].
+/// The first event always comes, with every line kept, so a page knows whether its host reads chat.
+fn chat_stream(shared: Arc<Shared>, id: String) -> Response<Body> {
+    let (mut tx, body) = Channel::<Bytes, Infallible>::new(4);
+    tokio::spawn(async move {
+        let mut sent = tokio::time::Instant::now();
+        let mut since: Option<u64> = None;
+        while !shared.stop.load(Ordering::Relaxed) {
+            let Some(control) = shared.hub.control(&id) else {
+                return;
+            };
+            let route = format!(
+                "/chat?since={}&limit={}",
+                since.unwrap_or(0),
+                crate::chat::KEPT
+            );
+            let hub = shared.hub.clone();
+            let asked =
+                tokio::task::spawn_blocking(move || hub.run(control, false, &route, b"")).await;
+            let Ok((200, reply)) = asked else {
+                return;
+            };
+            let Some(cursor) = chat_goes_on(since, &reply) else {
+                return;
+            };
+            let quiet = reply["lines"].as_array().is_none_or(Vec::is_empty);
+            let frame = if since.is_none() || !quiet {
+                Some(format!("event: chat\ndata: {reply}\n\n"))
+            } else if sent.elapsed() >= STREAM_PING {
+                Some(": ping\n\n".to_owned())
+            } else {
+                None
+            };
+            since = Some(cursor);
+            if let Some(frame) = frame {
+                sent = tokio::time::Instant::now();
+                // Fails once the browser has gone.
+                if tx.send_data(Bytes::from(frame)).await.is_err() {
+                    return;
+                }
+            }
+            // A host that can't read chat won't learn to: this only notices that it's gone.
+            let hears = reply["available"] != false;
+            tokio::time::sleep(if hears { LOG_EVERY } else { STREAM_PING }).await;
+        }
+    });
+    reply(StatusCode::OK, "text/event-stream", body.boxed())
+}
+
+/// Where to read on after `reply` to a read from `since`; `None` when the stream is over: the bot's
+/// Turu started again and counts from 0 (what the page shows is over), or a machine answered
+/// something that would bring the same lines again.
+fn chat_goes_on(since: Option<u64>, reply: &serde_json::Value) -> Option<u64> {
+    let cursor = reply["cursor"].as_u64()?;
+    let resumes = reply["gap"]["resumeAt"].as_u64();
+    match since {
+        Some(since) if cursor < since || resumes.is_some_and(|at| at < since) => None,
+        Some(since)
+            if cursor == since && reply["lines"].as_array().is_some_and(|l| !l.is_empty()) =>
+        {
+            None
+        }
+        _ => Some(cursor),
+    }
 }
 
 /// Runs a control API route for the entry ([`Hub::run`]), off the runtime's thread: a login can
@@ -782,6 +867,24 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(HOST, HeaderValue::from_str(value).unwrap());
         headers
+    }
+
+    #[test]
+    fn a_chat_stream_ends_rather_than_repeat_lines() {
+        let read = |lines: &[u64], cursor| json!({ "lines": lines, "cursor": cursor });
+        assert_eq!(chat_goes_on(None, &read(&[1, 2], 2)), Some(2));
+        assert_eq!(chat_goes_on(Some(2), &read(&[], 2)), Some(2));
+        assert_eq!(chat_goes_on(Some(2), &read(&[3], 3)), Some(3));
+        // Lines were dropped before they were read: it goes on after them.
+        let gap = |at, cursor| json!({ "lines": [9], "cursor": cursor, "gap": { "resumeAt": at } });
+        assert_eq!(chat_goes_on(Some(2), &gap(8, 9)), Some(9));
+        // The bot's Turu started again.
+        assert_eq!(chat_goes_on(Some(5), &gap(0, 1)), None);
+        assert_eq!(chat_goes_on(Some(5), &gap(0, 9)), None);
+        // What no Turu answers.
+        assert_eq!(chat_goes_on(Some(2), &read(&[1, 2], 2)), None);
+        assert_eq!(chat_goes_on(None, &json!({ "lines": [1] })), None);
+        assert_eq!(chat_goes_on(None, &json!(null)), None);
     }
 
     #[test]

@@ -24,6 +24,7 @@
 [data-section=control] { --band: #b3238a; --sec: #b3238a; --fill: #b3238a; --tint: #f9e6f3; }
 [data-section=vault] { --band: #0b7f8c; --sec: #08717d; --fill: #0b7f8c; --tint: #dff1f3; }
 [data-section=scripts] { --band: #5b3cc4; --sec: #5b3cc4; --fill: #5b3cc4; --tint: #ebe6fa; }
+[data-section=chat] { --band: #3d4a73; --sec: #3d4a73; --fill: #3d4a73; --tint: #e6e9f4; }
 [data-section=fleet] { --band: #2350d8; --sec: #2350d8; --fill: #2350d8; --tint: #e4eafb; }
 [data-section=log] { --band: #666e86; --sec: #555d7a; --fill: #555d7a; --tint: #e6e8ef; }
 @media (prefers-color-scheme: dark) {
@@ -38,6 +39,7 @@
   [data-section=control] { --sec: #f08fd0; --fill: #b3238a; --on-fill: #fff; --tint: #3a1f3d; }
   [data-section=vault] { --sec: #5cc7d2; --fill: #0b7f8c; --on-fill: #fff; --tint: #12343e; }
   [data-section=scripts] { --sec: #b7a3ff; --fill: #5b3cc4; --on-fill: #fff; --tint: #2b2650; }
+  [data-section=chat] { --sec: #b3bfe6; --fill: #52629a; --on-fill: #fff; --tint: #272f4f; --band: #3d4a73; }
   [data-section=fleet] { --band: #2350d8; --sec: #8ea8ff; --fill: #2350d8; --on-fill: #fff; --tint: #202b52; }
   [data-section=log] { --sec: #c3c8da; --fill: #666e86; --on-fill: #fff; --tint: #2b3044; }
 }
@@ -274,7 +276,7 @@ main > #machines { margin-top: 0; }
 .idx button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; flex: 0 1 84px; min-height: 56px; color: #fff; font-size: 12.5px; font-weight: 650; transition: flex-basis .15s cubic-bezier(.2, .8, .2, 1); }
 .idx button .i { width: 20px; height: 20px; }
 .idx button[aria-selected=true] { flex-basis: 132px; }
-.idx .overview { background: #141b34; } .idx .control { background: #b3238a; } .idx .vault { background: #0b7f8c; } .idx .scripts { background: #5b3cc4; } .idx .log { background: #666e86; }
+.idx .overview { background: #141b34; } .idx .control { background: #b3238a; } .idx .vault { background: #0b7f8c; } .idx .scripts { background: #5b3cc4; } .idx .chat { background: #3d4a73; } .idx .log { background: #666e86; }
 @media (prefers-color-scheme: dark) { .idx .overview { background: #2a3252; } }
 .bd { grid-area: bd; overflow-y: auto; padding: 0 24px 28px; }
 .section > * { margin-top: 20px; }
@@ -375,6 +377,19 @@ legend { padding: 18px 0 8px; font-weight: 600; font-size: 15px; }
 .fields label.wide { flex: 1 1 100%; } .fields label.tick { display: flex; align-items: center; gap: 9px; flex: 1 1 100%; min-height: var(--h); margin-top: 4px; color: var(--ink); font-size: 14px; } .fields .tick input { display: inline-block; margin: 0; }
 .lacks { flex: 1 1 100%; max-height: 24dvh; overflow-y: auto; color: var(--ink2); } .lacks li { padding: 3px 0; overflow-wrap: anywhere; }
 
+/* Chat: the feed scrolls by itself, with the line to say something under it. A whisper stands out. */
+.section.chat { display: flex; flex-direction: column; height: calc(100% + 12px); min-height: 340px; } .chat > * { flex: none; }
+.chat .feed { display: flex; flex-direction: column; flex: 1 1 0; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; }
+.feed li { display: grid; grid-template-columns: auto 62px minmax(0, 1fr); gap: 0 12px; padding: 7px 10px; border-radius: var(--r); }
+.feed li.whisper { background: var(--tint); } .feed li.whisper + .whisper { margin-top: 2px; }
+.feed em { font-style: normal; color: var(--ink2); } .feed .whisper em { color: var(--sec); font-weight: 600; }
+.feed > * { flex: none; margin-top: auto; } .feed .day { display: block; padding-block: 12px 4px; color: var(--ink2); font-weight: 600; }
+.feed p { overflow-wrap: anywhere; text-wrap: pretty; } .feed time { min-width: 38px; }
+.from { font-weight: 600; text-align: left; } .from:hover { text-decoration: underline; text-underline-offset: 3px; }
+.section .latest { align-self: center; margin-top: 8px; }
+#say { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } #say::before { content: ""; order: 1; flex: 1 1 100%; margin-top: -8px; } #say > :not(.seg) { order: 2; }
+#say .to { flex: 0 1 150px; } #say .text { flex: 1 1 200px; } .chat .said { margin: 0; } .chat .said:not(:empty) { margin-top: 8px; }
+
 .foot { position: sticky; bottom: -28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line2); background: var(--paper); }
 .foot span { margin-right: auto; color: var(--ink2); } .foot .bad { color: var(--bad); }
 .section.log { display: flex; flex-direction: column; min-height: 100%; }
@@ -400,6 +415,13 @@ dialog.wide { width: min(640px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgb(13 18 38 / 45%); }
 dialog h2 { font-size: 18px; margin-bottom: 8px; } dialog p { overflow-wrap: anywhere; max-height: 40dvh; overflow-y: auto; }
 dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { max-height: 46dvh; }
+.notify header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; } .notify h2 { margin: 0; } .notify header .btn { margin: -6px -8px -6px 0; border-color: transparent; }
+.notify > p { color: var(--ink2); } .notify h3 { margin: 22px 0 8px; font-size: 15px; } .notify p { max-height: none; overflow: visible; }
+#notifyBody { margin-top: 14px; } .notify .acts { margin-top: 10px; } .notify .said { flex: 1 1 200px; margin: 0; }
+.notify .opt select { flex: 0 1 136px; } .notify .opt label { overflow-wrap: anywhere; }
+.own { margin: 0 0 8px 2px; padding-left: 16px; border-left: 1px solid var(--line2); } .own .opt:first-child { border-top: 0; }
+.watch { display: block; margin-top: 4px; padding: 9px 0 4px; font-weight: 500; border-top: 1px solid var(--line); } .watch input { display: block; margin: 6px 0 4px; font-weight: 400; } .watch small { display: block; }
+code { font: 500 12.5px/1.5 ui-monospace, monospace; }
 .ends { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 @keyframes slide { from { transform: translateX(28px); opacity: .4; } }
@@ -545,6 +567,7 @@ dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { m
   .chips { flex-wrap: nowrap; margin-inline: -16px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; } .chips button { flex: none; min-height: 44px; }
   .found li > button { padding: 11px 16px; } .found b { font-size: 15px; } .more { padding: 0 16px 14px; } .found .waiting { padding-inline: 16px; }
   #pickerFoot { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); } #pickerFoot .acts { flex: 1 1 100%; } #pickerFoot .acts .btn { flex: 1 1 0; }
+  #say .to { flex: 1 1 100%; } #say .seg { flex: 1 1 100%; } #say .seg button { flex: 1 1 auto; padding-inline: 6px; } .feed li { grid-template-columns: auto 54px minmax(0, 1fr); gap: 0 8px; padding-inline: 8px; }
   .switcher { inset: calc(92px + env(safe-area-inset-top)) 8px auto; width: auto; } .log:not(.section, button) { max-height: none; }
 }
 

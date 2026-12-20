@@ -13,6 +13,10 @@
 //! target), 2 isn't ready, 3 costs too much mana and 5 is empty. Leaving combat doesn't end it
 //! while a script runs. Joining "nowhere" leaves the bot in battleon, and going to "Nobody" is refused.
 //!
+//! In the Chat, someone says something every 8 seconds. Kestrelle's host can't read chat, nobody has
+//! said anything to Ashenfold, and nobody is in a party, so a line to one never shows. With
+//! `--eventful`, something to be notified of happens every 8 seconds to one of the first three bots.
+//!
 //! Search Scripts lists made-up statuses of scripts by their real names. Loading one takes
 //! Duskwarden five seconds, and fails the first time on Ashenfold.
 
@@ -586,6 +590,8 @@ struct Now {
     /// Options > Game's options.
     game: Value,
     vault: Vault,
+    /// What its chat says; `None` where the host can't read it.
+    chat: Option<Vec<Value>>,
 }
 
 impl Now {
@@ -634,6 +640,135 @@ impl Now {
 
 fn monster_row(&(_, id, name): &(&str, i64, &str)) -> Value {
     json!({ "id": 100 + id, "mapId": id, "name": name, "level": 80, "hp": 62_000, "maxHp": 62_000, "alive": true })
+}
+
+/// How often someone says something in the zone.
+const TALK_EVERY: u64 = 8_000;
+/// What happens every [`TALK_EVERY`] with `--eventful`, to one of the first three bots.
+const NEWS: [(&str, &str); 5] = [
+    ("drop", "Void Aura x1"),
+    (
+        "scriptError",
+        "GoldFarm failed: no monster called Moonfarer",
+    ),
+    ("death", "Died"),
+    ("connectionLost", "Connection lost"),
+    ("scriptStopped", "Leveling finished"),
+];
+
+/// Who says what in the zone as time goes by.
+const TALK: [(&str, &str); 6] = [
+    ("Moonfarer", "anyone for the weekly?"),
+    ("Astra", "need one more healer, room 7731"),
+    ("Lumenward", "gz!"),
+    ("Moon Farer", "<b>brb</b> & back in 5%"),
+    (
+        "Moonfarer",
+        "does the larva drop the voucher or only the blademaster? I've been at it for an hour and the wiki says both, which can't be right for the non-member one",
+    ),
+    ("Astra", "ty all"),
+];
+
+fn chat_line(seq: usize, at: u64, region: &str, sender: &str, text: &str) -> Value {
+    json!({ "seq": seq, "at": at, "region": region, "sender": sender, "text": text, "mine": false, "map": "tercessuinotlim" })
+}
+
+/// What a bot's chat says at the start; Ashenfold's says nothing yet.
+fn chat(bot: usize, me: &str) -> Vec<Value> {
+    if me == "Ashenfold" {
+        return Vec::new();
+    }
+    let at = |minutes: u64| now() - minutes * MINUTE;
+    let mut lines = vec![
+        chat_line(
+            0,
+            at(1500),
+            "guild",
+            "Lumenward",
+            "war starts at eight, server time",
+        ),
+        chat_line(1, at(31), "zone", "Moonfarer", TALK[0].1),
+        chat_line(2, at(30), "zone", "Astra", TALK[1].1),
+        chat_line(3, at(12), "party", "Lumenward", "pulling in 3"),
+        chat_line(
+            4,
+            at(9),
+            "whisper",
+            "Moon Farer",
+            "are you there? you've been in this room all day",
+        ),
+        chat_line(5, at(8), "whisper", me, "yes, farming gems"),
+        chat_line(6, at(4), "zone", TALK[4].0, TALK[4].1),
+        chat_line(
+            7,
+            at(2),
+            "zone",
+            "AVeryLongCharacterNameThatGoesOnAndOn",
+            TALK[3].1,
+        ),
+    ];
+    lines[5]["mine"] = json!(true);
+    lines[5]["to"] = json!("Moon Farer");
+    lines.truncate(8 - bot % 2);
+    for older in 0..24 {
+        let (sender, text) = TALK[older % TALK.len()];
+        let at = at(1400 - older as u64 * 55);
+        lines.insert(1 + older, chat_line(0, at, "zone", sender, text));
+    }
+    for (seq, line) in lines.iter_mut().enumerate() {
+        line["seq"] = json!(seq);
+    }
+    lines
+}
+
+/// The answers of the Chat section's routes; `None` for any other. Nobody is in a party, so what's
+/// said there isn't shown.
+fn talked(
+    path: &str,
+    query: &dyn Fn(&str) -> String,
+    sent: &Value,
+    me: &str,
+    now: &mut Now,
+) -> Option<(u16, Value)> {
+    match path {
+        "/chat" => {
+            let Some(lines) = &now.chat else {
+                return Some((
+                    200,
+                    json!({ "lines": [], "cursor": 0, "available": false, "gap": null }),
+                ));
+            };
+            let since = query("since").parse().unwrap_or(0usize).min(lines.len());
+            Some((
+                200,
+                json!({ "lines": lines[since..], "cursor": lines.len(), "available": true, "gap": null }),
+            ))
+        }
+        "/chat/send" => {
+            let text = |name: &str| sent[name].as_str();
+            let saying = match turu_bot::chat::saying(
+                text("channel"),
+                text("to"),
+                text("text").unwrap_or_default(),
+            ) {
+                Ok(saying) => saying,
+                Err(why) => {
+                    return Some((400, json!({ "error": why, "code": "invalid_parameter" })));
+                }
+            };
+            let region = saying.region.name();
+            if let Some(lines) = now.chat.as_mut().filter(|_| region != "party") {
+                let mut line = chat_line(lines.len(), self::now(), region, me, &saying.text);
+                line["mine"] = json!(true);
+                if let Some(to) = &saying.to {
+                    line["to"] = json!(to);
+                }
+                lines.push(line);
+            }
+            Some((200, json!({ "channel": region, "to": saying.to })))
+        }
+        _ => None,
+    }
 }
 
 /// The answers of the Control section's routes; `None` for any other.
@@ -1354,7 +1489,7 @@ fn resources(machine: &str) -> Value {
 
 /// What the control API would answer, and what it does to the bot.
 /// The control API's answer, with its status.
-fn answer(route: &str, body: &str, now: &mut Now, library: &mut Library) -> (u16, Value) {
+fn answer(route: &str, body: &str, me: &str, now: &mut Now, library: &mut Library) -> (u16, Value) {
     let url = reqwest::Url::parse(&format!("http://turu{route}")).expect("a route");
     let query = |name: &str| {
         url.query_pairs()
@@ -1407,6 +1542,9 @@ fn answer(route: &str, body: &str, now: &mut Now, library: &mut Library) -> (u16
         }
     }
     if let Some(answered) = controlled(path, &query, &sent, now) {
+        return answered;
+    }
+    if let Some(answered) = talked(path, &query, &sent, me, now) {
         return answered;
     }
     if let Some(answered) = kept(path, &query, now) {
@@ -1503,6 +1641,7 @@ fn main() {
             target: None,
             game: game_options(),
             vault: Vault::new(i),
+            chat: (b.3 != "Kestrelle").then(|| chat(i, b.3)),
             how: b.8,
             script: script_of(b),
             options: script_options(),
@@ -1553,8 +1692,26 @@ fn main() {
     // Each with when it's ready.
     let mut results: HashMap<&str, Vec<(u64, CommandResult)>> = HashMap::new();
     let mut first = true;
+    // What happened to the bots since: the next number, and the events not reported yet.
+    let (mut next, mut happened) = ([8u64; BOTS.len()], vec![Vec::<Value>::new(); BOTS.len()]);
+    let mut beat = now() / TALK_EVERY;
     loop {
         bots.iter_mut().for_each(Now::fight);
+        if now() / TALK_EVERY != beat {
+            beat = now() / TALK_EVERY;
+            let (sender, text) = TALK[beat as usize % TALK.len()];
+            for lines in bots.iter_mut().filter_map(|b| b.chat.as_mut()) {
+                if !lines.is_empty() {
+                    lines.push(chat_line(lines.len(), now(), "zone", sender, text));
+                }
+            }
+            if asked("--eventful") {
+                let (i, (kind, text)) = (beat as usize % 3, NEWS[beat as usize % NEWS.len()]);
+                happened[i]
+                    .push(json!({ "seq": next[i], "at": now(), "kind": kind, "text": text }));
+                next[i] += 1;
+            }
+        }
         for machine in [HOME, VPS] {
             let shown: Vec<Value> = BOTS
                 .iter()
@@ -1567,8 +1724,8 @@ fn main() {
                     });
                     json!({
                         "id": b.1, "label": b.2, "snapshot": bots[i].live(snapshot(b, seed, bots[i].how, bots[i].script.as_deref(), started)),
-                        "events": if first { events(seed, bots[i].how) } else { json!([]) },
-                        "next": 8, "process": process,
+                        "events": if first { events(seed, bots[i].how) } else { json!(std::mem::take(&mut happened[i])) },
+                        "next": next[i], "process": process,
                     })
                 })
                 .collect();
@@ -1602,7 +1759,13 @@ fn main() {
                 };
                 println!("{} {} {}", BOTS[i].3, command.route, command.body);
                 let library = libraries.get_mut(machine).expect("its library");
-                let (status, body) = answer(&command.route, &command.body, &mut bots[i], library);
+                let (status, body) = answer(
+                    &command.route,
+                    &command.body,
+                    BOTS[i].3,
+                    &mut bots[i],
+                    library,
+                );
                 let slow = BOTS[i].3 == "Duskwarden" && command.post;
                 let at = now() + if slow { 5000 } else { 0 };
                 let result = CommandResult {

@@ -43,6 +43,7 @@ mod journal;
 mod junk;
 mod loader_grabber;
 mod monitor;
+mod monitor_chat;
 mod monitor_control;
 mod monitor_vault;
 mod monster_hud;

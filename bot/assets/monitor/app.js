@@ -8,10 +8,12 @@
 import { app, journal, onChange, setKey, stream } from "./api.js";
 import * as bot from "./bot.js";
 import { clearJob, each, job, retry, run, runMany, say, wire as wireCommands } from "./commands.js";
+import * as chat from "./chat.js";
 import * as control from "./control.js";
 import { VIEWS, bulkCommand, bulkHtml, bulkMoreHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, sortBy, summary } from "./fleet.js";
 import { keepHours, machineTrouble, machinesPage, wire as wireMachines } from "./machines.js";
 import { AUTO, AUTO_STOP, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESUME, START, STOP, bots, byId, mute, nameOf, roomless } from "./model.js";
+import * as notify from "./notify.js";
 import * as options from "./options.js";
 import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
 import { $, ask, clock, copy, esc, exact, fill, icon, patch, plural, store, who } from "./ui.js";
@@ -134,6 +136,8 @@ function render() {
   const menu = $("#bulkMore");
   if (menu.matches(":popover-open")) { if (bulk && $("#bulkMoreButton")) patch(menu, bulkMoreHtml()); else menu.hidePopover(); }
   if (state) keepHours();
+  notify.tell();
+  notify.draw();
   drawPicker();
 }
 
@@ -146,6 +150,7 @@ function setStreamer(on) {
   $("#streamer").setAttribute("aria-pressed", on);
   patch($("#streamer"), icon(on ? "eyeoff" : "eye"));
   store.set(STREAMER, on ? "1" : null);
+  if (on) notify.hide();
 }
 function showJournal() {
   patch($("#journal"), journal.length ? [...journal].reverse().map(([at, text, name]) => `<p><time>${exact(at)}</time> ${name ? `${who(name)} ` : ""}${esc(text)}</p>`).join("") : `<p class="quiet">Nothing sent yet.</p>`);
@@ -193,7 +198,8 @@ function bulk(id) {
   else if (command.asks) FILL[command.asks](command, list, `${command.label}: ${plural(list.length, "bot")}`, list.map(b => who(nameOf(b))).join(", "));
   else runMany(list, command);
 }
-const onVault = () => $("#stage").dataset.section === "vault";
+/** The section whose own buttons (`data-act`) are on the page. */
+const section = () => ({ vault, chat })[$("#stage").dataset.section] ?? control;
 const DO = {
   "more-options": control.toggleMore,
   "close-bot": closeBot,
@@ -209,6 +215,10 @@ const DO = {
   "copy-journal": () => copy(journal.map(([at, text, name]) => `${new Date(at).toISOString()} ${name ? `${name}: ` : ""}${text}`).join("\n")),
   key: () => { $("#menu").hidePopover(); $("#keyInput").value = app.key; $("#keyDialog").returnValue = ""; $("#keyDialog").showModal(); },
   journal: () => { $("#menu").hidePopover(); showJournal(); },
+  notify: notify.openPanel,
+  "notify-close": () => $("#notifyDialog").close(),
+  "notify-test": notify.test,
+  "quiet-bot": () => { const b = byId(place.id); if (b) notify.quiet(b); },
 };
 
 document.addEventListener("click", e => {
@@ -237,10 +247,10 @@ document.addEventListener("click", e => {
   else if (d.bulk) bulk(d.bulk);
   else if (d.act || d.skill) {
     const b = byId(place.id);
-    if (b?.snapshot) d.skill ? control.skill(b, Number(d.skill)) : (onVault() ? vault : control).pressed(b, d.act);
+    if (b?.snapshot) d.skill ? control.skill(b, Number(d.skill)) : section().pressed(b, d.act);
   }
   else if (d.vaultTab) vault.show(d.vaultTab);
-  else if (d.again) (onVault() ? vault : control).again(d.again);
+  else if (d.again) section().again(d.again);
   else if (d.pickGroup != null) { pickGroup(d.pickGroup); render(); }
   else if (d.sort != null) { sortBy(+d.sort); render(); }
   else if (d.view) { fleet.view = d.view; fleet.sort = null; store.set(VIEW, d.view); render(); }
@@ -268,6 +278,7 @@ document.addEventListener("change", e => {
   const d = e.target.dataset, b = place.page === "bot" ? byId(place.id) : null;
   if (d.form != null) control.edit(e.target);
   else if (d.vault) vault.edit(e.target);
+  else if (d.notify) notify.edit(e.target);
   else if (d.game && b) control.toggle(b, e.target);
   else if (d.number && b) control.number(b, e.target);
   if (e.target.dataset.pick != null) pickOne(e.target.dataset.pick, e.target.checked);
@@ -278,6 +289,8 @@ document.addEventListener("input", e => {
   if (d.option != null) options.edit(e.target);
   else if (d.form != null) control.edit(e.target);
   else if (d.vault) vault.edit(e.target);
+  else if (d.say) chat.edit(e.target);
+  else if (d.notify === "items") notify.edit(e.target);
   else if (d.number) control.typeNumber(e.target);
 });
 document.addEventListener("submit", async e => {
@@ -288,6 +301,7 @@ document.addEventListener("submit", async e => {
   else if (form.id === "keyForm") setKey(form.elements.key.value);
   else if (form.id === "move" || form.id === "goto") control.submit(form);
   else if (form.id === "quest") vault.submit();
+  else if (form.id === "say") chat.submit();
   else if (form.id === "join") {
     const b = byId(place.id), value = name => form.elements[name].value.trim();
     if (!b || !value("map")) { form.elements.map.focus(); return; }
@@ -337,6 +351,8 @@ wireMachines(render);
 options.wire(render);
 control.wire(render);
 vault.wire(render);
+chat.wire(render);
+notify.wire(render, id => id == null ? go({ page: "machines" }) : open(id, "log"));
 bot.wire(render);
 wirePicker();
 readPlace();

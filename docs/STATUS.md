@@ -777,7 +777,7 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   over a tab and a reporting machine (`bot/tests/script_picker.rs`), the page with the demo's
   made-up bots, and `turu-headless --monitor` (no `--api`, not logged in) loading Gold Farm from
   the real repository; not yet with a real phone or game. Turu doesn't ask on the host before the wider
-  control: whether launching and chat will is open (docs/MONITOR_CONTROL_DESIGN.md).
+  control: whether launching will is open (docs/MONITOR_CONTROL_DESIGN.md).
   **Moving, fighting and game options** (`control.js`, `bot/src/by_hand.rs`; M2): a bot's Control
   section jumps to a cell or joins a map at a cell and pad, goes to a player, home, or rests;
   attacks once (any monster or a chosen one), cancels the target, leaves combat, starts Auto
@@ -803,6 +803,17 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   loaded this session shows what can be worn, as last seen. Tested against a fake game
   (`bot/tests/monitor_vault.rs`) and the page with the demo's made-up bots; **not tested against a
   live game account, nor on a real phone.**
+  **Chat** (`chat.js`, `POST /chat/send`, `GET /api/bots/<id>/chat/stream`; M4): what the game's chat
+  says to a bot, as it's said, and a line to the zone, party, guild or one player. The stream is
+  open only while the section is, and the monitor keeps none of it. A host that can't read chat
+  says so and has no field. Allow Control covers speaking; reading works without it. Known limit:
+  the game doesn't answer a line it dropped (no party, player offline), so the page says only that
+  it hasn't shown.
+  **Notifications** (`notify.js`, `news.js`, `sw.js`; M4): the bell's panel turns them on per device
+  and chooses what to be told about, for all bots or one, or mutes a bot. They come from the open
+  page alone and need HTTPS or `localhost`; the panel says both. Tested against a fake game
+  (`bot/tests/monitor_chat.rs`), in Node (`tools/monitor/news.test.mjs`) and with the demo's
+  made-up bots in Chrome; **not tested against a live game account, nor on a real phone.**
   **Control** (Allow Control, on by default): load and start a script, Start / Pause / Resume /
   Stop the loaded one, Log in, Relogin, Log out, and the moves, fighting and options above, on one
   bot; on the selected ones Start, Load script, Stop and, under More, Relogin, Join map, Go to player, Auto Attack and its

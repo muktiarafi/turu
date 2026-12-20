@@ -25,11 +25,14 @@ const ACCEPTED = new Map([["flat-type-hierarchy", "the compact scale of a contro
 const flag = name => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const SIZES = flag("sizes")?.split(",").map(s => s.split("x").map(Number)) ?? [[1440, 900], [390, 844]];
 // What's done on the page to get to each view, in the page: `until(selector)`, `click(selector)`.
-const bot = tab => `(await until('#list [data-open]')); [...document.querySelectorAll('#list [data-open]')].find(b => b.textContent === '${flag("bot") ?? "Questwalker"}').click(); await click('[data-tab=${tab}]');`;
+const bot = (tab, name = flag("bot") ?? "Questwalker") => `(await until('#list [data-open]')); [...document.querySelectorAll('#list [data-open]')].find(b => b.textContent === '${name}').click(); await click('[data-tab=${tab}]');`;
 const picker = `${bot("scripts")} await click('#botBody [data-do=picker]'); await click('#pickerList li:nth-child(2) button');`;
 const several = `for (const n of ['Questwalker', 'Miravane']) await click('[aria-label="Select ' + n + '"]');`;
 const control = `${bot("control")} await until('[data-skill="1"]:enabled'); await until('.more-options'); await until('#move option[value=m1]');`;
 const vault = `${bot("vault")} await until('.items li'); await until('.sets :is(.btn, .set)');`;
+const chat = `${bot("chat")} await until('.feed li');`;
+const notify = "await until('#list [data-open]'); await click('#notify');";
+const change = (field, value) => `{ const f = await until('${field}'); f.value = '${value}'; f.dispatchEvent(new Event('change', { bubbles: true })); await sleep(300); }`;
 const VIEWS = [
   { name: "bots", steps: "await until('#list [data-open]');" },
   { name: "machines", steps: "await click('a[href=\"#/machines\"]');" },
@@ -43,8 +46,19 @@ const VIEWS = [
   { name: "vault-bank", steps: `${vault} await click('[data-vault-tab=bank]'); await until('.items li');` },
   { name: "vault-drops", steps: `${vault} await click('[data-vault-tab=drops]'); await click('[data-act="take-all"]');` },
   { name: "vault-quests", steps: `${vault} await click('[data-vault-tab=quests]'); await click('[data-act="hand-in 869"]'); await until('.choose'); const id = document.querySelector('[data-vault=quest]'); id.value = '2857'; id.dispatchEvent(new Event('input', { bubbles: true })); await click('#quest .btn'); await until('[data-key=found]');` },
-  { name: "vault-offline", steps: "(await until('#list [data-open]')); [...document.querySelectorAll('#list [data-open]')].find(b => b.textContent === 'Wrenlow').click(); await click('[data-tab=vault]');" },
+  { name: "vault-offline", steps: bot("vault", "Wrenlow") },
   { name: "vault-save", steps: `${vault} await click('[data-act=save]');` },
+  { name: "chat", steps: chat },
+  { name: "chat-whisper", steps: `${chat} await click('.feed .whisper .from'); const line = document.querySelector('#sayText'); line.value = '/ww hi'; line.dispatchEvent(new Event('input', { bubbles: true })); await click('#say .pri');` },
+  { name: "chat-above", steps: `${chat} document.querySelector('#feed').scrollTop = 0; await until('.latest');` },
+  { name: "chat-empty", steps: `${bot("chat", "Ashenfold")} await until('#feed .quiet');` },
+  { name: "chat-unavailable", steps: `${bot("chat", "Kestrelle")} await until('.section.chat > .quiet');` },
+  { name: "chat-offline", steps: `${bot("chat", "Wrenlow")} await until('#botBody .quiet');` },
+  { name: "notifications", steps: notify },
+  { name: "notifications-insecure", steps: `Object.defineProperty(window, 'isSecureContext', { value: false }); ${notify}` },
+  { name: "notifications-on", steps: `${notify} await click('#notifyOn'); await until('#tell-drops'); await click('[data-do=notify-test]'); ${change("#tell-drops", "list")}` },
+  { name: "notifications-bots", steps: `${notify} await click('#notifyOn'); ${change("#who-Duskwarden", "own")} ${change("#who-Miravane", "none")} document.querySelector('.own').scrollIntoView({ block: 'center' });` },
+  { name: "bot-muted", steps: `${notify} await click('#notifyOn'); await click('[data-do=notify-close]'); ${bot("overview")} await click('[data-do=quiet-bot]');` },
   { name: "loadout-dialog", steps: `${several} await click('#bulkMoreButton'); await click('[data-bulk="/loadout/equip"]'); await until('#fillLacks');` },
   { name: "more-menu", steps: `${several} await click('#bulkMoreButton');` },
   { name: "join-dialog", steps: `${several} await click('#bulkMoreButton'); await click('[data-bulk="/map/join"]');` },
@@ -136,6 +150,8 @@ async function main() {
   const devtools = await eventually("Chrome", 30, browser, () => Number(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]));
   const tab = await eventually("Chrome's page", 10, browser, async () => (await (await fetch(`http://127.0.0.1:${devtools}/json`)).json()).find(p => p.type === "page"));
   const cdp = await attach(tab.webSocketDebuggerUrl);
+  // Answered beforehand: nobody is there to click Allow.
+  await cdp.send("Browser.grantPermissions", { origin: page.slice(0, -1), permissions: ["notifications"] });
 
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
@@ -148,6 +164,8 @@ async function main() {
     // Before the page loads: changed on an open page, colours are measured halfway through a transition.
     await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     // By way of a blank page, or an address that differs only after the # wouldn't load again.
+    // What a view chose (notifications, a muted bot) isn't there for the next.
+    await cdp.send("Storage.clearDataForOrigin", { origin: page.slice(0, -1), storageTypes: "local_storage" });
     await cdp.send("Page.navigate", { url: "about:blank" });
     await sleep(200);
     await cdp.send("Page.navigate", { url: page });

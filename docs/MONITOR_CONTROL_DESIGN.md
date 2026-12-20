@@ -1,6 +1,6 @@
 # Design brief: Turu Monitor & Control
 
-Status: **approved by the owner (2026-12-20); M0 to M3 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
+Status: **approved by the owner (2026-12-20); M0 to M4 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
 `docs/MONITOR_CONTROL_PROPOSAL.md`. Where the two differ, "Changes to the proposal" below lists it.
 
 Sketches (static, made-up data), in `.impeccable/mocks/monitor-control/`:
@@ -292,6 +292,9 @@ names; `--sizes=360x800,1000x800`, `--bot=Kestrelle` and `--demo=--locked` (or `
 * **Not `impeccable detect <files>` alone**: the page's `/assets/style.css` isn't found from the
   file, so contrast and sizes go unchecked and the headings are reported wrongly.
 
+What the page notifies of has its own test, without a page: `node --test tools/monitor/news.test.mjs`
+(in CI). The demo's `--eventful` makes something to be told of happen every 8 seconds.
+
 It looks at the demo's data only: long names, a locked-down machine and the keyboard are still
 checked by hand.
 
@@ -319,5 +322,5 @@ Stated as assumptions when the owner approved, with no objection; say so before 
 * **The order:** M0 (with the new page and phone layout), M1, M2, then M3 to M6.
 * **Allow Control after an update.** Someone who left it on agreed to start and stop. So
   Turu asks once, on the host, before the new powers (launching, gear, chat) apply. Changed by the
-  owner on 2026-12-20: no question for gear, the bank, drops and quests. A loaded script could do
+  owner on 2026-12-20: no question for gear, the bank, drops and quests, and M4 took the same for chat. A loaded script could do
   all of that already, and without a window nobody would see it. The release notes say it instead.

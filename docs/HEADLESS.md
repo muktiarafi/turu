@@ -271,9 +271,10 @@ loaded without a window, and nobody sees the text); a `RUST_LOG` of your own bri
 
 **Web monitor** (`--monitor=127.0.0.1:9021`), Turu Monitor & Control: each bot's state, last hour,
 logs, history, Script Options and commands (moving it, attacking, its skills, and fifteen of
-Options > Game, until that Turu closes; its bag, bank, loadouts, drops and quests), Search Scripts to load or start another script on one
+Options > Game, until that Turu closes; its bag, bank, loadouts, drops and quests), its chat, read and answered, Search Scripts to load or start another script on one
 bot or several (downloaded first, from the scripts folder only), and the machines: CPU, free memory, and each Turu
 process's CPU (a share of one core, as `top` shows it) and memory, with the last hour of it.
+The open page can also notify you of what happens (its bell): over HTTPS or on `localhost` only.
 Keep it on loopback and use a tunnel, which needs no key:
 
 ```bash
@@ -316,6 +317,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /log` | `since`, `type` (`script`, `debug`, `packet`) | Log lines after `since`, and the next `since`. |
 | `GET /events` | `logs` (as `type`, comma-separated); `since_log`, `since_news`; `chat`, `since_chat` | Server-sent events (below). |
 | `GET /chat` | `since` (0), `limit` (50; 1 to 300) | What the game's chat says to this client: zone, party and guild lines and whispers, from the server's packets only (a client packet a script makes isn't heard), the last 300 kept in memory and nowhere else. `lines` (`seq` from 0, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`), `cursor` (ask from it next), `available` (false on a host without the player's packets, which hears nothing) and `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. Gated for the agent token (`allowChat`). |
+| `POST /chat/send` | body: `{channel, to, text}` | Say `text` in the game: `channel` is `zone`, `party`, `guild` or `whisper` (with `to`). Without a `channel`, `/p`, `/g`, `/w <name>` and `/z` at its start say where, anything else is for the zone, and another `/command` is refused. Answers the `channel` and `to` it went to; the game doesn't say whether anyone got it: your line in `GET /chat` does. One line a second: while others wait, 429 `rate_limited`. Not for the agent token. |
 | `GET /snapshot` | `since`, `slow` | What the web monitor polls: its sample, events, the process. |
 | `POST /update` | `stop` | Install the new release (below). |
 | `POST /script/load`, `/script/start` | `path`, `download`, `stop`, `confined`; `configure` for start | Load / start a script. `/script/start` also takes a JSON body `{path, download, options, resetOptions}` (no `path` in the query then): one step that downloads `path` with what it imports (`download`), saves `options` for it (as `POST /script/options` takes them; `resetOptions` puts the rest to their defaults first), loads and starts it. A bad path, download or option starts, loads and saves nothing. With `stop=1` what runs is stopped first, once the script is found and downloaded: for load a script, for start a snippet or Auto too, and a playlist either way (not for the agent token). `download=1` fetches `path` first, as the body's `download`. `confined=1` refuses a script outside the scripts folder, as the web monitor always does. |

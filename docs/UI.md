@@ -368,7 +368,7 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   pings' snapshot is read on that thread. The drop alert has no screenshot (VibeSkua attaches
   one). Failures go to the Debug log. Monitor & Control (in place of VibeSkua's Skua Nexus webhook):
   Enable Monitor & Control, Allow Other Devices, Allow Control (on by default: the page can load,
-  start and stop scripts, relog bots, move them, fight with them, change some of their game options, and change gear, the bank, drops and quests), Monitor Port (applied half a second after the last change), Monitor Link (Open, Copy Link with the key after `#`, the network address with Allow
+  start and stop scripts, relog bots, move them, fight with them, change some of their game options, change gear, the bank, drops and quests, and talk in the game's chat as them), Monitor Port (applied half a second after the last change), Monitor Link (Open, Copy Link with the key after `#`, the network address with Allow
   Other Devices; Copy Key), Phone QR Code (Show / Hide: that link as a QR code, needs Allow
   Other Devices), Regenerate Key (asks twice) and Push Key (Copy Report Settings: this monitor's
   address and push key for another machine; Regenerate, asking twice), with the server's state

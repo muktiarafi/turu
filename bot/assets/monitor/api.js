@@ -119,12 +119,19 @@ export async function get(path) {
 
 export const botPath = (id, route = "") => `/api/bots/${encodeURIComponent(id)}${route}`;
 
+/** When this page last started, stopped or logged a bot in or out (performance.now()): what comes of that is no news. */
+export const commanded = new Map();
+const ENDS = /^\/(script\/(load|start|stop)|login|logout|relogin|auto\/)/;
+
 /** Sends a command; answers its JSON, or throws an Error with the reason. */
 export async function post(id, route, payload) {
   const init = { method: "POST", headers: headers() };
   if (payload !== undefined) init.body = JSON.stringify(payload);
+  const mark = () => { if (ENDS.test(route) || /[?&]stop=1(&|$)/.test(route)) commanded.set(id, performance.now()); };
+  mark();
   const r = await fetch(botPath(id, route), init);
   const body = await r.json().catch(() => ({}));
+  mark();
   if (r.status === 401) unauthorized();
   if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
   return body;

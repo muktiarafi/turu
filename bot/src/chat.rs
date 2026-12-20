@@ -6,7 +6,8 @@
 //! Lines come from the server's socket only ([`crate::Bot::on_socket`]), never from the host
 //! SWF's `pext`: `send.clientPacket` and `send.clientMessage` reach that too, and would make a
 //! line with any sender. They're kept in memory and nowhere else: not in the logs, the journal,
-//! the web monitor or tapes. Recording runs on the player's thread while it's locked, so it takes
+//! `monitor.json` or tapes. The web monitor passes them on while a bot's Chat is open and keeps
+//! none. Recording runs on the player's thread while it's locked, so it takes
 //! a short lock of its own and never calls Flash.
 //!
 //! The packets, as the server sends them (fields after `%xt%`):
@@ -20,8 +21,10 @@
 //!
 //! Sending ([`outgoing`]) is the other way: hidden characters dropped, the same four escaped, and
 //! the text split as the game client splits it, at most [`CHUNK`] characters a packet after
-//! escaping (never inside an escape), each piece of a split line ending in `-`.
+//! escaping (never inside an escape), each piece of a split line ending in `-`. [`saying`] reads
+//! what a person wrote: a channel and text, or the shorthand `/p`, `/g` and `/w <name>`.
 
+use crate::control::ClockTime;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -45,6 +48,12 @@ pub enum Region {
 }
 
 impl Region {
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Zone, Self::Party, Self::Guild, Self::Whisper]
+            .into_iter()
+            .find(|region| region.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Zone => "zone",
@@ -249,6 +258,77 @@ pub fn outgoing(text: &str) -> Result<Vec<String>, String> {
     Ok(chunks)
 }
 
+/// What a person says, where, and to whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saying {
+    pub region: Region,
+    /// Whom a whisper is to; set for a whisper only.
+    pub to: Option<String>,
+    pub text: String,
+}
+
+/// What `/chat/send` is asked to say, or why it can't. With a `channel` the text is said as it is.
+/// Without one the text's own shorthand picks it: `/p`, `/g`, `/w <name>` (one word: a name with a
+/// space needs `to`) and `/z`, or the long forms; text without a `/` is said in the zone. Any other
+/// `/word` is refused: a mistyped `/w` would tell the whole room.
+pub fn saying(channel: Option<&str>, to: Option<&str>, text: &str) -> Result<Saying, String> {
+    // Before the shorthand is read: a character nobody sees in front of `/w` would tell the zone.
+    let shown: String = text.chars().filter(|c| !is_hidden(*c)).collect();
+    let text = shown.trim();
+    let (region, to, text) = match channel {
+        Some(name) => {
+            let region = Region::parse(name).ok_or_else(|| {
+                format!("no chat channel named {name:?}: zone, party, guild or whisper")
+            })?;
+            (region, to.map(str::trim), text)
+        }
+        None if to.is_some() => return Err("to goes with the channel whisper".into()),
+        None => match text.strip_prefix('/') {
+            None => (Region::Zone, None, text),
+            Some(rest) => {
+                let (word, said) = split_word(rest);
+                match word.to_ascii_lowercase().as_str() {
+                    "z" | "zone" => (Region::Zone, None, said),
+                    "p" | "party" => (Region::Party, None, said),
+                    "g" | "guild" => (Region::Guild, None, said),
+                    "w" | "whisper" => {
+                        let (name, said) = split_word(said);
+                        (Region::Whisper, Some(name), said)
+                    }
+                    _ => {
+                        return Err(format!(
+                            "/{word} isn't /p, /g, /w <name> or /z, and the game's own commands don't work here"
+                        ));
+                    }
+                }
+            }
+        },
+    };
+    match (region, to) {
+        (Region::Whisper, None | Some("")) => return Err("a whisper needs a name".into()),
+        (Region::Whisper, Some(name)) if !is_name(name) || name.contains('%') => {
+            return Err(format!("{name:?} can't be a player's name"));
+        }
+        (Region::Zone | Region::Party | Region::Guild, Some(_)) => {
+            return Err("only a whisper takes a name".into());
+        }
+        _ => {}
+    }
+    // Refused here as it would be on its way out, before anything is asked of the game.
+    outgoing(text)?;
+    Ok(Saying {
+        region,
+        to: to.map(str::to_owned),
+        text: text.to_owned(),
+    })
+}
+
+/// The first word of `text`, and what follows it.
+fn split_word(text: &str) -> (&str, &str) {
+    let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (word, rest.trim())
+}
+
 /// Text without hidden characters ([`is_hidden`]), cut at [`LONGEST_TEXT`].
 fn clean(text: &str) -> String {
     text.chars()
@@ -279,6 +359,9 @@ struct Lines {
 #[derive(Default)]
 pub struct Chat {
     lines: Mutex<Lines>,
+    /// Held while `/chat/send` says something: when its last packet went out, so the next line
+    /// keeps the same distance as the pieces of one. Scripts' `bot.send` doesn't take it.
+    pub(crate) by_hand: Mutex<Option<ClockTime>>,
 }
 
 fn now_ms() -> u64 {
@@ -502,6 +585,59 @@ mod tests {
         assert_eq!(back, percents);
         // Exactly CHUNK fits in one packet with no `-`.
         assert_eq!(outgoing(&"a".repeat(CHUNK)).unwrap(), ["a".repeat(CHUNK)]);
+    }
+
+    #[test]
+    fn a_channel_or_the_shorthand_says_where() {
+        let said = |channel, to, text| {
+            saying(channel, to, text).map(|s| (s.region, s.to.unwrap_or_default(), s.text))
+        };
+        let is = |region, to: &str, text: &str| Ok((region, to.to_owned(), text.to_owned()));
+        use Region::{Guild, Party, Whisper, Zone};
+        assert_eq!(said(None, None, " hi all "), is(Zone, "", "hi all"));
+        assert_eq!(said(None, None, "/p ready?"), is(Party, "", "ready?"));
+        assert_eq!(said(None, None, "/GUILD hi"), is(Guild, "", "hi"));
+        assert_eq!(said(None, None, "/z hi"), is(Zone, "", "hi"));
+        let whisper = is(Whisper, "Moonfarer", "over here");
+        assert_eq!(said(None, None, "/w Moonfarer  over here"), whisper);
+        assert_eq!(said(None, None, "/whisper Moonfarer over here"), whisper);
+        // A hidden character in front would otherwise tell the whole zone.
+        assert_eq!(said(None, None, "\u{200E}/w Moonfarer over here"), whisper);
+        assert_eq!(
+            said(Some("whisper"), Some(" Moon Farer "), "hi"),
+            is(Whisper, "Moon Farer", "hi")
+        );
+        // With a channel the text is only text.
+        assert_eq!(
+            said(Some("party"), None, "/w Moonfarer hi"),
+            is(Party, "", "/w Moonfarer hi")
+        );
+        let long = "x".repeat(LONGEST_SENDER + 1);
+        let hidden = "Moon\u{202E}farer";
+        for (channel, to, text) in [
+            (None, None, ""),
+            (None, None, "/p"),
+            (None, None, "/w"),
+            (None, None, "/w Moonfarer"),
+            (None, None, "/ww Moonfarer hi"),
+            (None, None, "/dance"),
+            (None, None, "/w Moon%farer hi"),
+            (None, Some("Moonfarer"), "hi"),
+            (Some("zone"), Some("Moonfarer"), "hi"),
+            (Some("zone"), None, " \n"),
+            (Some("Zone"), None, "hi"),
+            (Some("moderator"), None, "hi"),
+            (Some("whisper"), None, "hi"),
+            (Some("whisper"), Some(" "), "hi"),
+            (Some("whisper"), Some("Moon%zone"), "hi"),
+            (Some("whisper"), Some(long.as_str()), "hi"),
+            (Some("whisper"), Some(hidden), "hi"),
+        ] {
+            assert!(
+                saying(channel, to, text).is_err(),
+                "{channel:?} {to:?} {text:?}"
+            );
+        }
     }
 
     #[test]

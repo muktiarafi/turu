@@ -155,6 +155,8 @@ fn serves_the_pages_files() {
             .collect()
     };
     let mut waiting = named(&page);
+    // Registered by the page, from the root: there it looks after all of it.
+    waiting.push("/sw.js".into());
     let mut seen = std::collections::BTreeSet::new();
     while let Some(path) = waiting.pop() {
         if !seen.insert(path.clone()) {

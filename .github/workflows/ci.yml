@@ -399,6 +399,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Test what the web monitor notifies of
+        run: node --test tools/monitor/news.test.mjs
+
       - name: Type-check scripts
         working-directory: scripts
         run: npx -y -p typescript@5.9.3 tsc --noEmit -p .

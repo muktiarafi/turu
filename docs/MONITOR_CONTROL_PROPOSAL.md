@@ -1,6 +1,6 @@
 # Proposal: Turu Monitor & Control (VibeSkua Android Control Parity)
 
-Status: **approved; M0 to M3 built** (2026-12-20). M4 to M6 aren't.
+Status: **approved; M0 to M4 built** (2026-12-20). M5 and M6 aren't.
 Builds on `docs/WEB_MONITOR_PROPOSAL.md` (phases 1–4 built), `docs/MONITOR_RESOURCES_PROPOSAL.md`
 (phases 1–3 built), and `docs/ARMY_EQUIPMENT_PROPOSAL.md` (phase 3 web monitor gear).
 Reference inspected: `../VibeSkua` (`Skua.App.Android/app/src/main/java/com/vibeskua/controller/*`,
@@ -242,7 +242,7 @@ roster, details, SSE, Script Options, and machine strips unchanged; PWA installs
 > were added: `stop=1` on `/script/load` and `/script/start` (stop what runs first, the playlist
 > too, as the page's "Stop and load"), and `confined=1`, which the hub puts on every load, start
 > and search it passes on, so each machine checks its own scripts folder. Not built: Turu asking once on the host
-> before wider control, which is open for launching and chat (gear needs none: M3). The Scheduler
+> before wider control, which is open for launching (gear and chat need none: M3, M4). The Scheduler
 > and Army Queue pickers come with M5.
 
 **Goal:** Eliminate the biggest daily pain point — having to walk back to the PC/SSH to switch
@@ -385,7 +385,26 @@ verifying bank load and equip timings.
 
 ---
 
-### M4 — Live In-Game Chat & Browser Notifications
+### M4 — Live In-Game Chat & Browser Notifications (built 2026-12-20)
+
+> Built for one bot (`bot/assets/monitor/chat.js`, `notify.js`, `news.js`, `sw.js`). What differs
+> from the text below, or wasn't settled in it:
+>
+> * **No question before it applies**, as for M3: a loaded script can already talk
+>   (`bot.send.chat`). Allow Control and Accept Commands cover speaking, and their descriptions say
+>   so; the release notes must too. `capabilities.features` gained `chat`.
+> * **Not for the agent token.** `POST /chat/send` is for the owner's token and the monitor.
+> * **A line isn't shown until the game shows it.** The server answers no line it dropped, so after
+>   ten seconds without it the page says the likely reason (no party, player offline).
+> * **One line a second** of those said from here (a script's own lines don't count): the next waits, and
+>   a third gets 429.
+> * **The stream's first event has every kept line**, so a page that reconnects replaces its list.
+> * **Notifications are told once**: by `seq` and time (numbers start over with the bot's Turu), and
+>   what was there when the page opened is never told. What you stop or log out from the page isn't
+>   told either, for 30 s. "No gains" was added, and Not responding and an offline bot count as
+>   disconnected. Death and drops are off at first.
+> * **The per-bot Mute** is a bell in the bot's header (there's no bot More menu yet) and in the panel.
+
 
 **Goal:** Real-time communication and proactive alerting when running unattended.
 

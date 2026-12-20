@@ -65,6 +65,50 @@ impl Channel {
     }
 }
 
+/// Why [`by_hand`] said nothing.
+#[derive(Debug)]
+pub enum Unsaid {
+    NotLoggedIn,
+    /// Another line is still on its way out.
+    Busy,
+    Failed(BotError),
+}
+
+impl From<BotError> for Unsaid {
+    fn from(e: BotError) -> Self {
+        Self::Failed(e)
+    }
+}
+
+/// Says what a person wrote (`/chat/send`), one line at a time: a line waits until [`CHUNK_GAP`]
+/// after the last one, and is refused while another is on its way. Blocks for that and for the
+/// pieces of a long line, at most [`crate::chat::MOST_CHUNKS`] gaps; a paused or stopped script
+/// doesn't hold it up. The game doesn't answer, so `Ok` means it took the packets.
+pub fn by_hand(bot: &Bot, saying: &crate::chat::Saying) -> Result<(), Unsaid> {
+    use crate::chat::Region;
+    let Some(mut last) = bot.chat.by_hand.try_lock() else {
+        return Err(Unsaid::Busy);
+    };
+    if !super::player::logged_in(bot)? {
+        return Err(Unsaid::NotLoggedIn);
+    }
+    if let Some(last) = *last {
+        let left = CHUNK_GAP.saturating_sub(bot.control.now().since(last));
+        if !left.is_zero() {
+            bot.control.sleep(left)?;
+        }
+    }
+    let said = match (saying.region, &saying.to) {
+        (Region::Zone, _) => chat(bot, Channel::Zone, &saying.text),
+        (Region::Party, _) => chat(bot, Channel::Party, &saying.text),
+        (Region::Guild, _) => chat(bot, Channel::Guild, &saying.text),
+        (Region::Whisper, to) => whisper(bot, to.as_deref().unwrap_or_default(), &saying.text),
+    };
+    // Also after a failure: a part of it may be out.
+    *last = Some(bot.control.now());
+    Ok(said?)
+}
+
 /// The packets of `text`, or why it can't be sent.
 fn chunks(text: &str) -> BotResult<Vec<String>> {
     crate::chat::outgoing(text).map_err(BotError::InvalidArgument)

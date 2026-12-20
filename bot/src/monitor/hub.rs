@@ -63,7 +63,7 @@ const GAP_MS: u64 = 10 * 60_000;
 pub const STALLED_AFTER_MS: u64 = 20 * 60_000;
 
 /// The control API's reads the page may ask for.
-pub const READS: [&str; 13] = [
+pub const READS: [&str; 14] = [
     "/map",
     "/game/options",
     "/skills/bar",
@@ -77,12 +77,13 @@ pub const READS: [&str; 13] = [
     "/drops",
     "/quests",
     "/quests/data",
+    "/chat",
 ];
 
 /// The control API routes a command may name: the page's buttons, its Script Options form, its
-/// Search Scripts, its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]) and its Vault
-/// ([`vault_query`]).
-pub const COMMANDS: [&str; 38] = [
+/// Search Scripts, its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]), its Vault
+/// ([`vault_query`]) and its Chat.
+pub const COMMANDS: [&str; 39] = [
     "/script/load",
     "/scripts/refresh",
     "/script/start",
@@ -121,6 +122,7 @@ pub const COMMANDS: [&str; 38] = [
     "/quests/abandon",
     "/quest/register",
     "/quest/unregister",
+    "/chat/send",
 ];
 
 /// Whether `route` waits for Allow Control, or Accept Commands on a machine that reports: every
@@ -161,7 +163,8 @@ pub const OPTION_NUMBERS: [(&str, std::ops::RangeInclusive<i64>); 2] =
 /// `move` is joining a map and the house, `goto` a jump to a cell, going to a player and resting;
 /// `auto` is Auto Attack, `fight` the rest of fighting: attack once, Auto Hunt, cancel the target,
 /// leave combat and the skill bar. `vault` is the bag, the bank, loadouts, drops and quests.
-pub const FEATURES: [&str; 10] = [
+/// `chat` is reading the game's chat and saying things in it.
+pub const FEATURES: [&str; 11] = [
     "script",
     "scriptOptions",
     "scriptLoad",
@@ -172,6 +175,7 @@ pub const FEATURES: [&str; 10] = [
     "gameOptions",
     "log",
     "vault",
+    "chat",
 ];
 /// What a Turu that says nothing of its features can do: the routes v0.4.0-beta.10, the last
 /// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page has the
@@ -221,7 +225,8 @@ impl Capabilities {
 /// ([`script_path`]), once: in the query, or for `/script/start` in the body's JSON form. The
 /// options it sets are the page's ([`page_options`]). A read downloads nothing: reads pass where
 /// commands don't (`/quests/data` may, so it waits with them: [`needs_control`]). The
-/// Vault's routes take only the parameters the page sends, each once ([`vault_query`]).
+/// Vault's routes take only the parameters the page sends, each once ([`vault_query`]), and so do
+/// the Chat's.
 pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     let path = route.split('?').next().unwrap_or_default();
     if !(if post { &COMMANDS[..] } else { &READS[..] }).contains(&path) {
@@ -250,6 +255,18 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
             .query_pairs()
             .any(|(name, _)| name.trim().eq_ignore_ascii_case("items")),
         "/game/options" if post => page_options(body),
+        // What's said is in the body alone: a query would end up in logs of routes.
+        "/chat/send" => {
+            url.query().is_none()
+                && url.fragment().is_none()
+                && crate::control_api::says_something(body)
+        }
+        "/chat" => url.query_pairs().all(|(name, value)| {
+            (name == "since" || name == "limit")
+                && given(&name) == 1
+                && !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+        }),
         "/script/start" => {
             given("path") == 0
                 && crate::control_api::start_path(body)
@@ -1275,9 +1292,10 @@ impl Hub {
                     Err(_) => {
                         let mut queue = self.queue.lock();
                         queue.waiting.remove(&seq);
-                        for list in queue.pending.values_mut() {
+                        queue.pending.retain(|_, list| {
                             list.retain(|c| c.seq != seq);
-                        }
+                            !list.is_empty()
+                        });
                         (504, json!({ "error": format!("{machine} didn't answer") }))
                     }
                 }
@@ -2208,6 +2226,60 @@ mod tests {
         }
     }
 
+    /// A line goes out in the form `/chat/send` takes and no other; what it says is the route's to
+    /// judge.
+    #[test]
+    fn checks_the_chats_routes() {
+        let says = |body: &str| allowed_route(true, "/chat/send", body.as_bytes());
+        for good in [
+            r#"{"channel":"zone","text":"hi"}"#,
+            r#"{"channel":"whisper","to":"Moonfarer","text":"hi"}"#,
+            r#"{"text":"/p ready"}"#,
+            r#"{"channel":null,"text":"hi"}"#,
+        ] {
+            assert!(says(good), "{good}");
+        }
+        for bad in [
+            "",
+            "{}",
+            "null",
+            r#""hi""#,
+            r#"{"channel":"zone"}"#,
+            r#"{"channel":"zone","text":1}"#,
+            r#"{"channel":"zone","text":"hi","packet":"%xt%"}"#,
+            r#"{"channel":"zone","channel":"whisper","text":"hi"}"#,
+            r#"{"text":"hi","te\u0078t":"/w Moonfarer hi"}"#,
+            r#"{"text":"hi"} {}"#,
+        ] {
+            assert!(!says(bad), "{bad}");
+        }
+        let body = br#"{"text":"hi"}"#;
+        for route in [
+            "/chat/send?text=hi",
+            "/chat/send?",
+            "/chat/send#x",
+            "/chat/send/",
+            "/chat",
+        ] {
+            assert!(!allowed_route(true, route, body), "POST {route}");
+        }
+        let reads = |query: &str| allowed_route(false, &format!("/chat{query}"), b"");
+        assert!(reads("") && reads("?since=0") && reads("?since=12&limit=300"));
+        for bad in [
+            "?since=",
+            "?since=-1",
+            "?since=x",
+            "?since=0&since=1",
+            "?limit=5&l%69mit=6",
+            "?from=1",
+            "/send",
+            "/",
+        ] {
+            assert!(!reads(bad), "GET /chat{bad}");
+        }
+        assert!(needs_control(true, "/chat/send") && !needs_control(false, "/chat?since=0"));
+    }
+
     /// What a monitor may set on a machine: the options the page shows, and nothing else.
     #[test]
     fn only_the_pages_options_are_set() {
@@ -2285,7 +2357,14 @@ mod tests {
         assert_eq!((part.commands, part.features), (false, before.features));
         let now = Capabilities::new(true).features;
         assert!(FEATURES_BEFORE.iter().all(|f| now.iter().any(|n| n == f)));
-        for new in ["scriptLoad", "goto", "fight", "gameOptions", "vault"] {
+        for new in [
+            "scriptLoad",
+            "goto",
+            "fight",
+            "gameOptions",
+            "vault",
+            "chat",
+        ] {
             assert!(now.iter().any(|f| f == new), "{new}");
         }
     }

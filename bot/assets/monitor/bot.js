@@ -1,6 +1,7 @@
 // One bot: its header, the index of its sections, and what each section holds.
 
 import { app, botPath, get, headers, readEvents } from "./api.js";
+import { chatHtml, sync as syncChat } from "./chat.js";
 import { MEASURES, hourChart, sixHourChart } from "./charts.js";
 import { answerOf, button } from "./commands.js";
 import { controlHtml, sync as syncControl } from "./control.js";
@@ -10,12 +11,13 @@ import {
   EVENT_KIND, LOAD, START, applies, bots, can, goldPerHour, inGame, isMuted,
   machineOf, nameOf, paused, perHour, placeOf, readOnly, runCommands, scriptRuns, stalledFor, status,
 } from "./model.js";
+import { bellHtml } from "./notify.js";
 import { optionsHtml, sync } from "./options.js";
 import { bar, brief, clock, copy, esc, exact, fmt, icon, patch, short, span } from "./ui.js";
 import { sync as syncVault, vaultHtml } from "./vault.js";
 
 /** The index, in order: section, label, icon, and the feature its machine needs. */
-const SECTIONS = [["overview", "Overview"], ["control", "Control", "script"], ["vault", "Vault", "vault"], ["scripts", "Scripts", "scriptOptions"], ["log", "Log"]];
+const SECTIONS = [["overview", "Overview"], ["control", "Control", "script"], ["vault", "Vault", "vault"], ["scripts", "Scripts", "scriptOptions"], ["chat", "Chat", "chat"], ["log", "Log"]];
 export const isSection = name => SECTIONS.some(s => s[0] === name);
 
 /** What's open in the sections, kept from bot to bot. */
@@ -31,7 +33,7 @@ export function headHtml(b) {
   const is = [`${placeOf(b)} on ${esc(machineOf(b))}`, s?.class && `${esc(s.class)}${s.level ? ` ${s.level}` : ""}`].filter(Boolean).join(" · ");
   return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to the bots">${icon("back")}</button>
     <div class="who"><h2 id="botName"><span class="priv">${esc(nameOf(b))}</span></h2><p>${dot(kind, label)}<span>${is}</span></p></div>
-    <button type="button" class="btn sq switch-bot" popovertarget="switcher" aria-label="Another bot">${icon("down")}</button>
+    ${bellHtml(b)}<button type="button" class="btn sq switch-bot" popovertarget="switcher" aria-label="Another bot">${icon("down")}</button>
     <button type="button" class="btn sq close" data-do="close-bot" aria-label="Close">${icon("x")}</button>`;
 }
 /** The run line: what it runs and the buttons for it, in the header, or over the index on a phone. */
@@ -63,7 +65,7 @@ export function bodyHtml(b, section) {
   if (!b) return `<div class="empty"><p>It was forgotten, its tab closed, or its Turu started again.</p></div>`;
   const answer = answerOf(b.id);
   const said = answer ? `<p class="answer${answer.bad ? " bad" : ""}" role="status">${esc(answer.text)}</p>` : "";
-  const html = { overview, control: controlHtml, vault: vaultHtml, scripts, log }[section](b);
+  const html = { overview, control: controlHtml, vault: vaultHtml, scripts, chat: chatHtml, log }[section](b);
   // Another bot or section starts at the top, with nothing left of the last one.
   return `<div class="section ${section}" data-key="${esc(`${b.id} ${section}`)}">${said}${html}</div>`;
 }
@@ -92,6 +94,7 @@ export function follow(b, section) {
   if (b?.online && section === "scripts") sync(b);
   syncControl(section === "control" ? b : null);
   syncVault(section === "vault" ? b : null);
+  syncChat(section === "chat" ? b : null);
   followLog(section === "log" && look.log !== "events" && b?.online ? b : null);
 }
 

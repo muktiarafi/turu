@@ -82,7 +82,7 @@ bot is.
 | Scripts | `#5b3cc4` | `#5b3cc4` / `#b7a3ff` |
 | Vault | `#0b7f8c` | `#08717d` / `#5cc7d2` |
 | Log | `#666e86` | `#555d7a` / `#c3c8da` |
-| Chat (later) | `#3d4a73` | `#3d4a73` / `#b3bfe6` |
+| Chat | `#3d4a73` | `#3d4a73` / `#b3bfe6` |
 
 | State | Light | Dark | Means |
 |---|---|---|---|
@@ -145,6 +145,11 @@ cast a shadow, because only they float.
   Cancel and the filled answer. Used where only one row is meant; a dialog asks for several.
 * **Loadouts:** a button each, in a row per source; one that's worn is tinted with a check and is no
   button, one with items missing says how many.
+* **Chat:** the feed scrolls by itself, newest at the bottom, with where and what to say under it.
+  Time, channel word, who and what, in columns; a whisper is tinted. A name is a button that
+  whispers back. Scrolled up, a button counts the new lines.
+* **Notifications panel:** a narrow dialog of switches. Where they can't work, the reason takes the
+  switch's place. One bot's own choices open under its row, with a line down their left.
 * **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a
   phone; the open one is larger.
 * **Search Scripts** (choosing a script): a panel on the right half, the whole page on a phone, in

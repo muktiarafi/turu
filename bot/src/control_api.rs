@@ -76,6 +76,7 @@
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
 //! | `GET /chat[?since=][&limit=]` | What the game's chat says to this client (`crate::chat`): zone, party and guild lines and whispers, from the server's socket only, the last 300 kept in memory. `lines` (`seq`, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`) from number `since` (from the oldest kept), at most `limit` (50, up to 300); `cursor` (the number to ask from next); `available` (false on a host without the player's packets, which hears nothing); `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. The agent needs `allowChat` in `agent.json`. |
+//! | `POST /chat/send` | Body `{"channel": "zone"\|"party"\|"guild"\|"whisper", "to": "...", "text": "..."}`: say a line in the game's chat (`crate::api::send`), `to` naming whom a whisper is to. Without `channel` the text's own shorthand picks it (`/p`, `/g`, `/w <name>`, `/z`; else the zone), and another `/word` is refused. Escaped and split as the game client does, at most 4 packets, each 1 s after the last (the line before counts). Answers `channel` and `to` once the game took it: it doesn't say whether it was delivered. Not for the agent token (`send.chat` through `/call`, under `allowSendChat`). |
 //! | `GET /guild` | This character's guild and its members (`crate::guild`), from the server's socket only (the login's own `initUserData`, then each `updateGuild`): `available` (false on a host without the player's packets), `received` (the roster came this session: it's cleared at each login, logout and lost connection), `guild` (its name; `null` in no guild or before `received`), `members` (`name`, `rank`: 3 leader, 2 officer, 1 member; `server`, `Offline` when logged out). Not for the agent token. |
 //! | `POST /follow?player=[&fight=1][&timeout=]` | Follow `player` on your server as a Console snippet run (`crate::routines`): a jump to their cell when they change cell, a goto when they leave the room (5 s apart, or the agent's `joinEverySeconds` when longer; the skills stopped and out of combat first), and with `fight` an attack on the monsters in their cell with the class's skill set. Fails with "lost <player>" after 4 gotos that didn't find them; stopped after `timeout` seconds (600, 10 to 3600: `timedOut`). Not your own name. Answers as `/hunt` does. |
 //! | `POST /hunt?monster=[&map=][&cell=][&pad=][&item=][&quantity=][&temp=1][&count=][&timeout=]` | Kill `monster` ("A\|B", "*") as a Console snippet run (`crate::routines`): join `map` unless you're in it, jump to `cell` and kill there (else hunt through the map's cells), start the class's skill set, then kill `count` (1) or until you have `quantity` (1) of `item` (its drops taken, `temp` for the temp inventory). Stopped after `timeout` seconds (60, 5 to 1800: outcome `timedOut`). It cleans up as a script does (skills, drops, options). Once logged in, and not while a script, a snippet or Auto runs (`script_refused`). Answers `run`, `cursor` and `deadline` at once; its end is at `/runs/result`. |
@@ -141,7 +142,7 @@
 //! | `not_yours` | 409 | Agent token: `/stop`, but what runs is the user's. |
 //! | `relogin_server` | 409 | Agent token: the Relogin Server is crowded or unset, or Relogin Fallback or Auto Relogin Any is on (or the body would set one). |
 //! | `body_too_large` | 413 | The body is over 64 KiB. |
-//! | `rate_limited` | 429 | Agent token: over its budget of game changes; or the wiki asked Turu to slow down (`/wiki/*`, any token). `retryAfter`, seconds. |
+//! | `rate_limited` | 429 | Agent token: over its budget of game changes; or the wiki asked Turu to slow down (`/wiki/*`, any token); or `/chat/send` while the last line is still going out. `retryAfter`, seconds. |
 //! | `backing_off` | 429 | Agent token: its last run failed quickly; no run starts before `retryAfter` seconds. |
 //! | `game_error` | 500 | The game call failed. |
 //! | `internal` | 500 | Something failed in Turu (a file it couldn't write, ...). |
@@ -1791,6 +1792,7 @@ static ROUTES: &[Route] = &[
     Route::post("/hunt", start_hunt),
     Route::post("/follow", start_follow),
     Route::get("/chat", chat),
+    Route::post("/chat/send", say),
     Route::get("/guild", |r| {
         let roster = r.bot.guild.roster();
         ok(json!(roster.into_api(r.bot.flash.player_packets())))
@@ -3028,6 +3030,50 @@ fn chat(r: &Req) -> Reply {
     }
     let reply = r.bot.chat.read(since, limit, r.bot.flash.player_packets());
     ok(serde_json::to_value(reply).unwrap_or(Value::Null))
+}
+
+/// `POST /chat/send`'s body: what to say, for [`crate::chat::saying`].
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SayBody {
+    channel: Option<String>,
+    to: Option<String>,
+    text: String,
+}
+
+/// Whether `body` has the form `/chat/send` takes, for the monitor's check of it. What's in it is
+/// the route's to judge: it says why a line can't be sent.
+pub(crate) fn says_something(body: &[u8]) -> bool {
+    serde_json::from_slice::<SayBody>(body).is_ok()
+}
+
+/// `POST /chat/send`: what a person says in the game's chat. Never the agent's: it has `/call`'s
+/// `send.chat` under `allowSendChat`.
+fn say(r: &Req) -> Reply {
+    let body: SayBody = match serde_json::from_slice(r.body) {
+        Ok(body) => body,
+        Err(e) => {
+            return error(
+                Code::InvalidBody,
+                format!("the body isn't {{channel, to, text}}: {e}"),
+            );
+        }
+    };
+    let saying = match crate::chat::saying(body.channel.as_deref(), body.to.as_deref(), &body.text)
+    {
+        Ok(saying) => saying,
+        Err(why) => return error(Code::InvalidParameter, why),
+    };
+    match send::by_hand(r.bot, &saying) {
+        Ok(()) => ok(json!({ "channel": saying.region.name(), "to": saying.to })),
+        Err(send::Unsaid::NotLoggedIn) => error(Code::NotLoggedIn, "not logged in"),
+        Err(send::Unsaid::Busy) => error_with(
+            Code::RateLimited,
+            "the last line is still being sent: try again in a moment",
+            json!({ "retryAfter": retry_after(send::CHUNK_GAP) }),
+        ),
+        Err(send::Unsaid::Failed(e)) => bot_error(e),
+    }
 }
 
 /// `POST /follow`.

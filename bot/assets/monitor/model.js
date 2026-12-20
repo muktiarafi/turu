@@ -23,7 +23,7 @@ export const scriptRuns = b => !!(b.online && b.snapshot?.script.running);
 /** Where it runs, as markup: its tab, Army client (whose label is an account's), or a past run. */
 export const placeOf = b => b.kind === "offline" ? "Last run" : b.id.includes("army:") ? (b.label === nameOf(b) ? "Army" : `Army · <span class="priv">${esc(b.label)}</span>`) : esc(b.label);
 
-const answersLate = b => b.online && b.kind === "tab" && b.snapshot && app.link === "live"
+export const answersLate = b => b.online && b.kind === "tab" && b.snapshot && app.link === "live"
   // While nobody watched, the bots were read twice a minute: give the first reading time to come.
   && performance.now() - app.since > STALE_MS && app.state.now - b.snapshot.sampledAt > STALE_MS;
 
