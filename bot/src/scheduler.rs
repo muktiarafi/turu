@@ -87,12 +87,14 @@ impl Entry {
     }
 
     /// The storage its options are saved in: `Queue_<file stem>_<id>`.
+    /// Both segments are restricted to safe filename characters so an entry's options file can
+    /// never escape `<data>/options/`.
     pub fn storage(&self) -> String {
         let stem = self
             .path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        format!("Queue_{stem}_{}", self.id)
+        format!("Queue_{}_{}", safe_segment(&stem), safe_segment(&self.id))
     }
 
     /// The TIME column: "00:00" until a run ended, then "hh:mm:ss".
@@ -318,7 +320,12 @@ impl Scheduler {
             .filter(|item| !item.path.is_empty())
             .filter_map(|item| {
                 let found = script::resolve(scripts, Path::new(&item.path))?;
-                let mut entry = Entry::new(&found, item.id);
+                let id = if is_safe_id(&item.id) {
+                    item.id
+                } else {
+                    new_id()
+                };
+                let mut entry = Entry::new(&found, id);
                 if !item.name.is_empty() {
                     entry.name = item.name;
                 }
@@ -671,6 +678,32 @@ fn embed(bot: &Bot, title: &str, text: &str, color: u32, fields: Vec<(String, St
 fn clock(time: Duration) -> String {
     let s = time.as_secs();
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Whether a playlist entry ID is safe as part of an options filename (GUIDs, simple tokens):
+/// non-empty, <= 128 bytes, ASCII `[A-Za-z0-9._-]`, not starting with `.` and containing no `..`.
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn safe_segment(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cleaned.replace("..", "_")
 }
 
 /// A random GUID, as .NET writes it ("d" format).

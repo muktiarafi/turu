@@ -270,9 +270,10 @@ shows more. Text layout's "Fallback font not found" errors are left out (no devi
 loaded without a window, and nobody sees the text); a `RUST_LOG` of your own brings them back.
 
 **Web monitor** (`--monitor=127.0.0.1:9021`), Turu Monitor & Control: each bot's state, last hour,
-logs, history, Script Options and commands (moving it, attacking, its skills, and fifteen of
-Options > Game, until that Turu closes; its bag, bank, loadouts, drops and quests), its chat, read and answered, Search Scripts to load or start another script on one
-bot or several (downloaded first, from the scripts folder only), and the machines: CPU, free memory, and each Turu
+logs, history, Script Options, Scheduler playlist and commands (moving it, attacking, its skills, and fifteen of
+Options > Game, until that Turu closes; its bag, bank, loadouts, drops and quests), its chat, read and answered,
+Butler summoning and following, Search Scripts to load or start another script on one
+bot or several (downloaded first, from the scripts folder only), saved account launching and Army Queue on desktop hosts, and the machines: CPU, free memory, and each Turu
 process's CPU (a share of one core, as `top` shows it) and memory, with the last hour of it.
 The open page can also notify you of what happens (its bell): over HTTPS or on `localhost` only.
 Keep it on loopback and use a tunnel, which needs no key:

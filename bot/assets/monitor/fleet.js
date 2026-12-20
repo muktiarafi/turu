@@ -3,6 +3,7 @@
 import { app } from "./api.js";
 import { trace } from "./charts.js";
 import { button, job } from "./commands.js";
+import { savedAccounts, savedGroups } from "./launch.js";
 import { machineLine, machineNamed } from "./machines.js";
 import {
   AUTO, AUTO_STOP, EQUIP_SET, FORGET, GOTO, HEADLESS, JOIN, LAG_KILLER, LOAD, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
@@ -138,6 +139,71 @@ export function pickGroup(key) {
   const group = shown().filter(b => key === (b.online ? `on ${machineOf(b)}` : "off"));
   const all = group.every(b => fleet.picked.has(b.id));
   for (const b of group) all ? fleet.picked.delete(b.id) : fleet.picked.add(b.id);
+}
+
+/** Matches a saved account group's members (username or display name) against currently shown bots. */
+function botsInSavedGroup(group) {
+  const byUser = new Map(savedAccounts().map(a => [a.username.toLowerCase(), a.label?.toLowerCase()]));
+  const members = new Set();
+  for (const u of group.accounts ?? []) {
+    const low = u.toLowerCase();
+    members.add(low);
+    const label = byUser.get(low);
+    if (label) members.add(label);
+  }
+  return shown().filter(b => members.has(nameOf(b).toLowerCase()) || members.has((b.label ?? "").toLowerCase()));
+}
+
+/** Quick-select popover menu: All shown, each machine, and each saved account group with matching bots. */
+export function pickMenuHtml() {
+  const list = shown();
+  if (!list.length) return `<p>No bots to select.</p>`;
+  const allPicked = list.every(b => fleet.picked.has(b.id));
+  const items = [
+    `<button type="button" class="item" data-pick-quick="all">${icon("check")}<span>${allPicked ? "Deselect all" : "Select all"}</span><em>${list.length}</em></button>`,
+  ];
+  const machines = [...new Set(list.filter(b => b.online).map(machineOf))];
+  if (machines.length > 1) {
+    for (const m of machines) {
+      const n = list.filter(b => b.online && machineOf(b) === m).length;
+      items.push(`<button type="button" class="item" data-pick-quick="machine:${esc(m)}">${icon("machine")}<span>${esc(m)}</span><em>${n}</em></button>`);
+    }
+  }
+  for (const g of savedGroups()) {
+    const matched = botsInSavedGroup(g);
+    if (matched.length) {
+      items.push(`<button type="button" class="item" data-pick-quick="group:${esc(g.name)}">${icon("launch")}<span>Group: ${esc(g.name)}</span><em>${matched.length}</em></button>`);
+    }
+  }
+  if (fleet.picked.size) {
+    items.push(`<button type="button" class="item" data-pick-quick="none">${icon("x")}<span>Clear selection</span><em>${fleet.picked.size}</em></button>`);
+  }
+  return items.join("");
+}
+
+export function pickQuick(spec) {
+  const list = shown();
+  if (spec === "none") { fleet.picked.clear(); fleet.selecting = false; return; }
+  if (spec === "all") {
+    const allPicked = list.every(b => fleet.picked.has(b.id));
+    for (const b of list) allPicked ? fleet.picked.delete(b.id) : fleet.picked.add(b.id);
+    return;
+  }
+  if (spec.startsWith("machine:")) {
+    const m = spec.slice("machine:".length);
+    const matched = list.filter(b => b.online && machineOf(b) === m);
+    const all = matched.every(b => fleet.picked.has(b.id));
+    for (const b of matched) all ? fleet.picked.delete(b.id) : fleet.picked.add(b.id);
+    return;
+  }
+  if (spec.startsWith("group:")) {
+    const name = spec.slice("group:".length);
+    const group = savedGroups().find(g => g.name === name);
+    if (!group) return;
+    const matched = botsInSavedGroup(group);
+    const all = matched.every(b => fleet.picked.has(b.id));
+    for (const b of matched) all ? fleet.picked.delete(b.id) : fleet.picked.add(b.id);
+  }
 }
 
 // The selection --------------------------------------------------------------------------------

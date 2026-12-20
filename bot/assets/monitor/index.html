@@ -17,6 +17,12 @@
 <body>
 <svg class="sprite" aria-hidden="true">
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-launch" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h10M17 11l4 3-4 3z"/></symbol>
+  <symbol id="i-butler" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="16.5" cy="9.5" r="2.2"/><path d="M15.5 14.5c2.2.3 4.5 1.8 4.5 4.5"/></symbol>
+  <symbol id="i-focus" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M8.5 20h7M12 16.5V20M9 10.5l3-3 3 3M12 7.5v6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M7 14l5-5 5 5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-machine" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="10" rx="1.5"/><path d="M9 19h6M12 15v4"/></symbol>
   <symbol id="i-overview" viewBox="0 0 24 24"><path d="M4 19.5h16M7 16v-5M12 16V5M17 16V9"/></symbol>
   <symbol id="i-control" viewBox="0 0 24 24"><path d="M12 3.500v17M3.500 12h17M9.500 6 12 3.500 14.500 6M9.500 18l2.500 2.500 2.500-2.500M6 9.500 3.500 12 6 14.500M18 9.500l2.500 2.500-2.500 2.500"/></symbol>
@@ -70,9 +76,13 @@
     <div class="tools" id="tools">
       <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Filter bots</span><input type="search" id="filter" placeholder="Filter bots, scripts, maps" autocomplete="off" spellcheck="false"></label>
       <button class="btn only-phone" type="button" id="select" aria-pressed="false">Select</button>
+      <button class="btn" type="button" id="pickMenuBtn" popovertarget="pickMenu"><span>Select</span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
       <div class="seg" id="views" role="group" aria-label="Show"></div>
     </div>
     <div id="list"></div>
+    <div id="launch"></div>
+    <div id="queue"></div>
+    <div id="butler"></div>
     <div id="machines"></div>
   </main>
   <section class="ws" id="bot" aria-labelledby="botName" hidden>
@@ -92,6 +102,8 @@
   <p id="about"></p>
 </div>
 <div class="menu switcher" id="switcher" popover></div>
+<div class="menu" id="botMenu" popover aria-label="More actions for this bot"></div>
+<div class="menu" id="pickMenu" popover aria-label="Quick select bots"></div>
 <div class="menu above" id="bulkMore" popover aria-label="More for the selected bots"></div>
 
 <dialog id="picker" class="picker" tabindex="-1" aria-labelledby="pickerTitle">

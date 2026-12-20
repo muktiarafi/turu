@@ -136,3 +136,17 @@ export async function post(id, route, payload) {
   if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
   return body;
 }
+
+/** Sends a host-level POST request (`/api/host/...`); answers its JSON or throws an Error. */
+export async function postHost(path, payload) {
+  const init = { method: "POST", headers: headers() };
+  if (payload !== undefined) {
+    init.headers = { ...init.headers, "Content-Type": "application/json" };
+    init.body = JSON.stringify(payload);
+  }
+  const r = await fetch(path, init);
+  const body = await r.json().catch(() => ({}));
+  if (r.status === 401) unauthorized();
+  if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
+  return body;
+}

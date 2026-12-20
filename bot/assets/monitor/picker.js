@@ -2,7 +2,7 @@
 // chosen, on the bot whose Scripts section is open or on a selection. A panel over the page, the
 // whole of a phone's; Back closes it.
 
-import { app, botPath, get } from "./api.js";
+import { app, botPath, get, postHost } from "./api.js";
 import { each, say, send, sentAt, SLOW_MS, usedDefaults } from "./commands.js";
 import { LOAD, START, applies, byId, can, machineOf, nameOf, readOnly, scriptRuns } from "./model.js";
 import * as options from "./options.js";
@@ -23,13 +23,18 @@ const look = { q: "", status: "", category: "", sort: "name" };
 
 const dialog = () => $("#picker");
 const targets = () => {
+  if (pick.custom) return pick.custom.botId ? [byId(pick.custom.botId)].filter(Boolean) : [];
   const here = pick.ids.map(byId).filter(Boolean);
   // Of a selection, those that can load one now: some may have closed or gone offline since.
   const able = pick.many ? here.filter(b => applies[LOAD.route](b) && !readOnly(b)) : here;
   return able.length ? able : here;
 };
-/** The bot whose machine's scripts are shown. */
-const source = () => targets().find(b => b.online)?.id ?? pick.ids[0];
+/** The bot whose machine's scripts are shown, or null for the host's own repository. */
+const source = () => {
+  if (pick.custom) return pick.custom.botId ?? null;
+  return targets().find(b => b.online)?.id ?? pick.ids[0];
+};
+const apiFor = (from, route) => from ? botPath(from, route) : `/api/host${route}`;
 const machines = () => [...new Set(targets().map(machineOf))];
 const fileName = path => path.split("/").pop().replace(/\.[tj]s$/, "");
 const titleOf = s => s.name || fileName(s.path);
@@ -62,6 +67,21 @@ export function openPicker(ids, many = false) {
   (matchMedia("(pointer: coarse)").matches ? d : $("#pickerSearch")).focus();
   search();
 }
+/** Opens Search Scripts to pick a single script for another place (a bot's playlist, an Army Queue step). */
+export function openScriptPicker({ section = "fleet", forLabel, actionLabel = "Choose script", botId = null, onPick }) {
+  if (pick) return;
+  pick = { ids: botId ? [botId] : [], many: false, custom: { forLabel, actionLabel, botId, onPick }, rows: null, matched: 0, fetched: 0, categories: [], more: false, chosen: null, details: new Map(), question: null, sending: null, problem: "", refreshing: false };
+  const d = dialog();
+  d.dataset.section = section;
+  Object.assign(look, { q: "", status: "", category: "" });
+  $("#pickerSearch").value = "";
+  $("#pickerSort").value = look.sort;
+  history.pushState({ ...history.state, picker: true }, "");
+  draw();
+  d.showModal();
+  (matchMedia("(pointer: coarse)").matches ? d : $("#pickerSearch")).focus();
+  search();
+}
 function closed() {
   pick = null;
   asked++;
@@ -91,7 +111,7 @@ async function search(more = false) {
   at.searching = true;
   drawList();
   try {
-    const found = await get(botPath(from, `/scripts/search?${query}`));
+    const found = await get(apiFor(from, `/scripts/search?${query}`));
     if (mine !== asked) return;
     const rows = (Array.isArray(found.scripts) ? found.scripts : []).filter(s => typeof s?.path === "string").map(script);
     // A list that changed between two pages may give a script again.
@@ -132,15 +152,34 @@ const DO = {
   "picker-refresh": refresh,
   "picker-load": () => go("load"),
   "picker-start": () => go("start"),
+  "picker-choose": () => pickCustom(),
   "picker-sure": () => go(pick.question, true),
   "picker-cancel": () => { const was = pick.question; pick.question = null; drawFoot(); $(`#picker [data-do="picker-${was}"]`)?.focus(); },
 };
+async function pickCustom() {
+  const at = pick;
+  if (!at?.custom || !at.chosen || at.sending) return;
+  Object.assign(at, { problem: "", sending: "choose" });
+  drawFoot();
+  try {
+    await at.custom.onPick(at.chosen);
+    at.sending = null;
+    if (pick === at) dialog().close();
+  } catch (e) {
+    at.sending = null;
+    if (pick === at) {
+      at.problem = e.message || "Couldn't pick that script.";
+      drawFoot();
+    }
+  }
+}
 async function refresh() {
   const at = pick;
   at.refreshing = true;
   at.stale = "";
   drawCount();
-  const reply = await send(source(), "/scripts/refresh", undefined, true).catch(e => { at.stale = e.message; });
+  const from = source();
+  const reply = await (from ? send(from, "/scripts/refresh", undefined, true) : postHost("/api/host/scripts/refresh")).catch(e => { at.stale = e.message; });
   at.refreshing = false;
   if (pick !== at) return;
   if (!reply) at.stale ||= "it's being refreshed already.";
@@ -164,7 +203,7 @@ async function inform({ path }) {
   const mine = {}, current = () => at.details.get(path) === mine;
   at.details.set(path, mine);
   try {
-    const read = await get(botPath(source(), `/scripts/info?path=${encodeURIComponent(path)}`));
+    const read = await get(apiFor(source(), `/scripts/info?path=${encodeURIComponent(path)}`));
     if (current()) at.details.set(path, read);
   } catch {
     if (current()) at.details.delete(path);
@@ -227,6 +266,7 @@ function draw() {
   near();
 }
 function drawHead() {
+  if (pick.custom) { patch($("#pickerFor"), pick.custom.forLabel); return; }
   const list = targets();
   patch($("#pickerFor"), pick.many ? `for ${plural(list.length, "bot")}: ${list.map(b => who(nameOf(b))).join(", ")}` : list[0] ? `for ${who(nameOf(list[0]))} on ${esc(machineOf(list[0]))}` : "This bot is gone.");
 }
@@ -239,12 +279,14 @@ function drawCount() {
   const found = !pick.rows ? "" : plural(pick.matched, "script");
   const age = pick.fetched && app.state ? span(app.state.now - pick.fetched) : "";
   const where = machines().length > 1 ? ` on ${esc(machineOf(byId(source()) ?? {}))}` : "";
-  const b = byId(source());
-  patch($("#pickerCount"), `<span role="status">${pick.stale ? `<span class="bad">Couldn't refresh the list: ${esc(pick.stale)}</span>` : found}</span>${age ? `<span>List${where} from ${age} ago</span>` : ""}${b?.online && can(b, "scriptLoad") && !readOnly(b) ? `<button type="button" class="btn quietly" data-do="picker-refresh"${pick.refreshing || sentAt(b.id, "/scripts/refresh") != null ? ' aria-busy="true"' : ""}>${icon("relog")}<span>Refresh list</span></button>` : ""}`);
+  const from = source(), b = from ? byId(from) : null;
+  const mayRefresh = from ? (b?.online && can(b, "scriptLoad") && !readOnly(b)) : !!app.state?.allowControl;
+  const busyRefresh = pick.refreshing || (b && sentAt(b.id, "/scripts/refresh") != null);
+  patch($("#pickerCount"), `<span role="status">${pick.stale ? `<span class="bad">Couldn't refresh the list: ${esc(pick.stale)}</span>` : found}</span>${age ? `<span>List${where} from ${age} ago</span>` : ""}${mayRefresh ? `<button type="button" class="btn quietly" data-do="picker-refresh"${busyRefresh ? ' aria-busy="true"' : ""}>${icon("relog")}<span>Refresh list</span></button>` : ""}`);
 }
 
 /** The script the open bot has loaded, as a path in its scripts folder. */
-const isLoaded = path => !pick.many && `/${(targets()[0]?.snapshot?.script.path ?? "").replaceAll("\\", "/")}`.endsWith(`/scripts/${path}`);
+const isLoaded = path => !pick.many && !pick.custom && `/${(targets()[0]?.snapshot?.script.path ?? "").replaceAll("\\", "/")}`.endsWith(`/scripts/${path}`);
 function rowHtml(s, i, first) {
   const chosen = s.path === pick.chosen?.path, status = STATUS.get(s.status) ?? "";
   const says = s.description;
@@ -296,7 +338,25 @@ function cannot() {
   return readOnly(b) ?? (!b.online ? "It's offline. Scripts load only while it runs." : !can(b, "scriptLoad") ? "Its Turu is older and can't load scripts from here." : "");
 }
 function drawFoot() {
-  const foot = $("#pickerFoot"), s = pick.chosen, why = cannot();
+  const foot = $("#pickerFoot"), s = pick.chosen;
+  if (pick.custom) {
+    foot.classList.remove("asking");
+    let customWhy = "";
+    if (pick.custom.botId) {
+      const b = byId(pick.custom.botId);
+      customWhy = !b ? "It's gone: its tab closed, or its Turu started again."
+        : !b.online ? "It's offline. Scripts can only be added while it runs."
+        : readOnly(b) ?? "";
+    } else if (!app.state?.allowControl) {
+      customWhy = "Control is off. Turn on Allow Control in Turu: Options › Application › Monitor & Control.";
+    }
+    if (customWhy) { patch(foot, `<p role="status">${esc(customWhy)}</p>`); return; }
+    if (!s) { patch(foot, `<p class="quiet">Choose a script from the list.</p>`); return; }
+    const name = esc(titleOf(s));
+    patch(foot, `<p>${pick.problem ? `<span class="bad" role="alert">${esc(pick.problem)}</span>` : `<b>${name}</b>`}</p><div class="acts"><button type="button" class="btn pri" data-do="picker-choose"${pick.sending ? ' aria-busy="true"' : ""}>${icon("scripts")}<span>${esc(pick.custom.actionLabel)}</span></button></div>`);
+    return;
+  }
+  const why = cannot();
   foot.classList.toggle("asking", !!(pick.question && s && !why));
   if (why) { patch(foot, `<p role="status">${esc(why)}</p>`); return; }
   if (!s) { patch(foot, `<p class="quiet">Choose a script to load it${pick.many ? ` on ${plural(targets().length, "bot")}` : ""}.</p>`); return; }

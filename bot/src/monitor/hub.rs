@@ -22,6 +22,7 @@
 //! [`HISTORY_KEPT`] minutes. From them the state carries each bot's last hour ([`View::hour`])
 //! and, for a running script that gains nothing, since when ([`View::stalled_since`]).
 
+use super::host::{HostCapabilities, HostControl, HostReply};
 use super::resources::{
     self, HostHistory, MachineReading, MachineResources, MachineView, MinuteRing, ProcessHistory,
     ProcessReading, Recorder, TuruProcess,
@@ -63,7 +64,7 @@ const GAP_MS: u64 = 10 * 60_000;
 pub const STALLED_AFTER_MS: u64 = 20 * 60_000;
 
 /// The control API's reads the page may ask for.
-pub const READS: [&str; 14] = [
+pub const READS: [&str; 17] = [
     "/map",
     "/game/options",
     "/skills/bar",
@@ -78,12 +79,15 @@ pub const READS: [&str; 14] = [
     "/quests",
     "/quests/data",
     "/chat",
+    "/scheduler",
+    "/scheduler/options",
+    "/butler",
 ];
 
 /// The control API routes a command may name: the page's buttons, its Script Options form, its
 /// Search Scripts, its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]), its Vault
-/// ([`vault_query`]) and its Chat.
-pub const COMMANDS: [&str; 39] = [
+/// ([`vault_query`]), its Chat, its Scheduler ([`fleet_query`]) and its Butler.
+pub const COMMANDS: [&str; 55] = [
     "/script/load",
     "/scripts/refresh",
     "/script/start",
@@ -123,6 +127,22 @@ pub const COMMANDS: [&str; 39] = [
     "/quest/register",
     "/quest/unregister",
     "/chat/send",
+    "/scheduler/add",
+    "/scheduler/remove",
+    "/scheduler/move",
+    "/scheduler/rename",
+    "/scheduler/clear",
+    "/scheduler/load",
+    "/scheduler/save",
+    "/scheduler/options",
+    "/scheduler/start",
+    "/scheduler/stop",
+    "/butler/summon",
+    "/butler/release",
+    "/butler/summon-all",
+    "/butler/release-all",
+    "/butler/follow",
+    "/butler/unfollow",
 ];
 
 /// Whether `route` waits for Allow Control, or Accept Commands on a machine that reports: every
@@ -163,8 +183,9 @@ pub const OPTION_NUMBERS: [(&str, std::ops::RangeInclusive<i64>); 2] =
 /// `move` is joining a map and the house, `goto` a jump to a cell, going to a player and resting;
 /// `auto` is Auto Attack, `fight` the rest of fighting: attack once, Auto Hunt, cancel the target,
 /// leave combat and the skill bar. `vault` is the bag, the bank, loadouts, drops and quests.
-/// `chat` is reading the game's chat and saying things in it.
-pub const FEATURES: [&str; 11] = [
+/// `chat` is reading the game's chat and saying things in it. `scheduler` is a bot's playlist,
+/// `butler` is Butler summoning and following.
+pub const FEATURES: [&str; 13] = [
     "script",
     "scriptOptions",
     "scriptLoad",
@@ -176,6 +197,8 @@ pub const FEATURES: [&str; 11] = [
     "log",
     "vault",
     "chat",
+    "scheduler",
+    "butler",
 ];
 /// What a Turu that says nothing of its features can do: the routes v0.4.0-beta.10, the last
 /// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page has the
@@ -192,6 +215,14 @@ pub struct Capabilities {
     pub commands: bool,
     /// [`FEATURES`] there.
     pub features: Vec<String>,
+    /// Can read saved accounts and launch accounts or groups from this host.
+    pub can_launch_accounts: bool,
+    /// Can bring a local desktop tab (and its window) to the front.
+    pub can_focus_tabs: bool,
+    /// Can close a local desktop tab.
+    pub can_close_tabs: bool,
+    /// Can read and control this host's Army Queue.
+    pub has_army_queue: bool,
 }
 
 impl Default for Capabilities {
@@ -200,15 +231,27 @@ impl Default for Capabilities {
         Self {
             commands: true,
             features: FEATURES_BEFORE.iter().map(|f| (*f).to_owned()).collect(),
+            can_launch_accounts: false,
+            can_focus_tabs: false,
+            can_close_tabs: false,
+            has_army_queue: false,
         }
     }
 }
 
 impl Capabilities {
     pub fn new(commands: bool) -> Self {
+        Self::with_host(commands, HostCapabilities::default())
+    }
+
+    pub fn with_host(commands: bool, host: HostCapabilities) -> Self {
         Self {
             commands,
             features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+            can_launch_accounts: host.can_launch_accounts,
+            can_focus_tabs: host.can_focus_tabs,
+            can_close_tabs: host.can_close_tabs,
+            has_army_queue: host.has_army_queue,
         }
     }
 
@@ -272,8 +315,69 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
                 && crate::control_api::start_path(body)
                     .is_ok_and(|path| path.is_none_or(|path| script_path(&path)))
         }
-        _ => vault_query(post, path, &url).unwrap_or(true),
+        _ => fleet_query(post, path, &url)
+            .or_else(|| vault_query(post, path, &url))
+            .unwrap_or(true),
     }
+}
+
+/// Whether a Scheduler or Butler route's query is one the page sends; `None` for another route.
+fn fleet_query(post: bool, path: &str, url: &reqwest::Url) -> Option<bool> {
+    let (needs, may): (&[&str], &[&str]) = match (post, path) {
+        (false, "/scheduler" | "/butler") => (&[], &[]),
+        (false, "/scheduler/options") => (&["id"], &[]),
+        (true, "/scheduler/add") => (&["path"], &["download"]),
+        (true, "/scheduler/remove") => (&["id"], &[]),
+        (true, "/scheduler/move") => (&["id", "by"], &[]),
+        (true, "/scheduler/rename") => (&["id", "name"], &[]),
+        (true, "/scheduler/clear" | "/scheduler/start" | "/scheduler/stop") => (&[], &[]),
+        (true, "/scheduler/load") => (&[], &["path"]),
+        (true, "/scheduler/save") => (&["path"], &[]),
+        (true, "/scheduler/options") => (&["id"], &["reset"]),
+        (true, "/butler/summon" | "/butler/release") => (&["user"], &[]),
+        (true, "/butler/summon-all" | "/butler/release-all" | "/butler/unfollow") => (&[], &[]),
+        (true, "/butler/follow") => (&["master"], &[]),
+        _ => return None,
+    };
+    let pairs: Vec<_> = url.query_pairs().collect();
+    let count = |name: &str| pairs.iter().filter(|(n, _)| n == name).count();
+    Some(
+        needs.iter().all(|name| count(name) == 1)
+            && may.iter().all(|name| count(name) <= 1)
+            && pairs.iter().all(|(name, value)| {
+                let name = name.as_ref();
+                (needs.contains(&name) || may.contains(&name))
+                    && match name {
+                        "path" if path == "/scheduler/add" => script_path(value),
+                        "path" => safe_playlist_name(value),
+                        "download" | "reset" => value == "1",
+                        "by" => value == "-1" || value == "1",
+                        "id" => crate::scheduler::is_safe_id(value),
+                        "name" => !value.trim().is_empty() && value.len() <= 200,
+                        "user" | "master" => !value.trim().is_empty() && value.len() <= 64,
+                        _ => !value.trim().is_empty() && value.len() <= 128,
+                    }
+            }),
+    )
+}
+
+/// A playlist file name safe to read or write inside `<data>/playlists/`: one normal path
+/// component, not hidden, no separators, colons, or traversal.
+fn safe_playlist_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 120
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.contains("..")
+        || name.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let mut comps = std::path::Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
 }
 
 /// Whether a Vault route's query is one the page sends; `None` for another route. The game's
@@ -338,8 +442,56 @@ fn page_options(body: &[u8]) -> bool {
 
 /// `path` is written as Search Scripts writes one: a script in the scripts folder, in no hidden
 /// folder of it (the agent's own scripts are in one).
-fn script_path(path: &str) -> bool {
+pub(crate) fn script_path(path: &str) -> bool {
     crate::repo::safe_relative(path).is_some() && !path.split('/').any(|part| part.starts_with('.'))
+}
+
+/// Validates that `rel` is a safe script path AND that no existing component or target inside
+/// `scripts_dir` is a symlink escaping `scripts_dir` (including dangling links) or pointing into
+/// `scripts/.agent/`. Also checks `with_extension("ts")` whenever it differs from `rel` (e.g.
+/// `foo.js` -> `foo.ts`), matching `script::resolve`.
+pub(crate) fn confined_script_path(
+    scripts_dir: &std::path::Path,
+    rel: &str,
+) -> Result<(), &'static str> {
+    if !script_path(rel) {
+        return Err("invalid script path");
+    }
+    let Ok(canonical_root) = scripts_dir.canonicalize() else {
+        // scripts_dir does not exist yet on disk; lexical check above holds.
+        return Ok(());
+    };
+    let agent_dir = canonical_root.join(crate::script::AGENT_GOALS);
+    let check_candidate = |candidate: &str| -> Result<(), &'static str> {
+        let mut cur = scripts_dir.to_path_buf();
+        for part in candidate.split('/') {
+            cur.push(part);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    let real = cur.canonicalize().map_err(|_| "dangling symlink")?;
+                    if !real.starts_with(&canonical_root) || real.starts_with(&agent_dir) {
+                        return Err("symlink escapes scripts folder");
+                    }
+                } else {
+                    let real = cur.canonicalize().map_err(|_| "unreadable path")?;
+                    if !real.starts_with(&canonical_root) || real.starts_with(&agent_dir) {
+                        return Err("path escapes scripts folder");
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    check_candidate(rel)?;
+    // `script::resolve` tries `path.with_extension("ts")` (e.g. `foo.js` -> `foo.ts`), so check
+    // that candidate too whenever it differs from `rel`.
+    let with_ts = std::path::Path::new(rel).with_extension("ts");
+    if let Some(with_ts) = with_ts.to_str()
+        && with_ts != rel
+    {
+        check_candidate(with_ts)?;
+    }
+    Ok(())
 }
 
 /// `route` as the control API gets it: a script the page picked has to be in the scripts folder,
@@ -349,10 +501,14 @@ fn script_path(path: &str) -> bool {
 fn confined(route: &str) -> String {
     let (path, query) = route.split_once('?').unwrap_or((route, ""));
     match path {
-        "/script/load" | "/script/start" | "/scripts/search" if query.is_empty() => {
+        "/script/load" | "/script/start" | "/scripts/search" | "/scripts/info"
+        | "/scheduler/add" | "/scheduler/load" | "/scheduler/save"
+            if query.is_empty() =>
+        {
             format!("{path}?confined=1")
         }
-        "/script/load" | "/script/start" | "/scripts/search" => {
+        "/script/load" | "/script/start" | "/scripts/search" | "/scripts/info"
+        | "/scheduler/add" | "/scheduler/load" | "/scheduler/save" => {
             format!("{path}?confined=1&{query}")
         }
         "/quest/register" => format!("{path}?known=1&{query}"),
@@ -874,6 +1030,7 @@ pub struct Hub {
     queue: Mutex<Queue>,
     tabs: Mutex<Option<Sources>>,
     peers: Mutex<Option<Peers>>,
+    host: Mutex<Option<Arc<dyn HostControl>>>,
     file: Option<PathBuf>,
     /// Whether this process saves `file` (one of several on a data folder may: M3).
     saving: std::sync::atomic::AtomicBool,
@@ -935,6 +1092,7 @@ impl Hub {
             queue: Mutex::default(),
             tabs: Mutex::new(None),
             peers: Mutex::new(None),
+            host: Mutex::new(None),
             file,
             saving: std::sync::atomic::AtomicBool::new(true),
             started: Instant::now(),
@@ -945,6 +1103,168 @@ impl Hub {
 
     pub fn set_tabs(&self, sources: Sources) {
         *self.tabs.lock() = Some(sources);
+    }
+
+    /// Installs host-level orchestration hooks (account spawner, Army Queue, tab focus/close).
+    pub fn set_host(&self, host: Arc<dyn HostControl>) {
+        *self.host.lock() = Some(host);
+    }
+
+    /// The installed host controller, if any.
+    pub fn host(&self) -> Option<Arc<dyn HostControl>> {
+        self.host.lock().clone()
+    }
+
+    /// Host capabilities advertised in `GET /api/state`.
+    pub fn host_capabilities(&self) -> HostCapabilities {
+        self.host()
+            .map_or_else(HostCapabilities::default, |h| h.capabilities())
+    }
+
+    /// Full [`Capabilities`] for this machine's monitor state.
+    pub fn capabilities(&self, commands: bool) -> Capabilities {
+        Capabilities::with_host(commands, self.host_capabilities())
+    }
+
+    /// Lowercased character and label names of live local bots (tabs and Army clients), for
+    /// marking which saved accounts are already running.
+    pub fn local_online_names(&self) -> Vec<String> {
+        let now = now_ms();
+        let entries = self.entries.lock();
+        let mut names = Vec::new();
+        for entry in entries.values() {
+            if !matches!(entry.kind, Kind::Tab | Kind::Army) || !entry.online(now) {
+                continue;
+            }
+            if let Some(character) = entry.character() {
+                names.push(character.to_lowercase());
+            }
+            if !entry.label.trim().is_empty() {
+                names.push(entry.label.trim().to_lowercase());
+            }
+        }
+        names
+    }
+
+    /// Focuses a local desktop tab (`tab:<n>`).
+    pub fn focus_bot(&self, id: &str) -> HostReply {
+        let tab_id = {
+            let entries = self.entries.lock();
+            let Some(entry) = entries.get(id) else {
+                return (404, json!({ "error": "no such bot" }));
+            };
+            if entry.kind != Kind::Tab || !entry.online(now_ms()) {
+                return (
+                    409,
+                    json!({ "error": "Only a running local tab can be focused on PC." }),
+                );
+            }
+            id.strip_prefix("tab:").and_then(|n| n.parse::<u32>().ok())
+        };
+        let Some(tab_id) = tab_id else {
+            return (
+                409,
+                json!({ "error": "Only a local tab can be focused on PC." }),
+            );
+        };
+        let Some(host) = self.host() else {
+            return (
+                409,
+                json!({ "error": "This host doesn't support focusing tabs." }),
+            );
+        };
+        if !host.capabilities().can_focus_tabs {
+            return (
+                409,
+                json!({ "error": "This host doesn't support focusing tabs." }),
+            );
+        }
+        host.focus_tab(tab_id)
+    }
+
+    /// Closes a local desktop tab (`tab:<n>`) or a local Army client (`army:<user>`).
+    pub fn close_bot(&self, id: &str) -> HostReply {
+        enum CloseTarget {
+            Tab(u32),
+            Army(Arc<Army>, Arc<Client>),
+        }
+        let target = {
+            let entries = self.entries.lock();
+            let Some(entry) = entries.get(id) else {
+                return (404, json!({ "error": "no such bot" }));
+            };
+            match &entry.target {
+                Target::Tab(_) | Target::Peer { .. } => {
+                    match id.strip_prefix("tab:").and_then(|n| n.parse::<u32>().ok()) {
+                        Some(tab_id) => CloseTarget::Tab(tab_id),
+                        None => {
+                            return (
+                                409,
+                                json!({ "error": "This tab can't be closed from here." }),
+                            );
+                        }
+                    }
+                }
+                Target::Army(army, client) => match (army.upgrade(), client.upgrade()) {
+                    (Some(army), Some(client)) => CloseTarget::Army(army, client),
+                    _ => return (404, json!({ "error": "that Army client is already gone" })),
+                },
+                _ => {
+                    return (
+                        409,
+                        json!({ "error": "Only a local tab or Army client can be closed from here." }),
+                    );
+                }
+            }
+        };
+        match target {
+            CloseTarget::Tab(tab_id) => {
+                let Some(host) = self.host() else {
+                    return (
+                        409,
+                        json!({ "error": "This host doesn't support closing tabs." }),
+                    );
+                };
+                if !host.capabilities().can_close_tabs {
+                    return (
+                        409,
+                        json!({ "error": "This host doesn't support closing tabs." }),
+                    );
+                }
+                host.close_tab(tab_id)
+            }
+            CloseTarget::Army(army, client) => {
+                army.close(&client.username);
+                (200, json!({ "closed": id }))
+            }
+        }
+    }
+
+    /// Restarts a local Army client (`army:<user>`). May read the OS keychain; call off the async
+    /// runtime thread.
+    pub fn restart_bot(&self, id: &str) -> HostReply {
+        let target = {
+            let entries = self.entries.lock();
+            let Some(entry) = entries.get(id) else {
+                return (404, json!({ "error": "no such bot" }));
+            };
+            match &entry.target {
+                Target::Army(army, client) => match (army.upgrade(), client.upgrade()) {
+                    (Some(army), Some(client)) => (army, client),
+                    _ => return (404, json!({ "error": "that Army client is already gone" })),
+                },
+                _ => {
+                    return (
+                        409,
+                        json!({ "error": "Only a local Army client can be restarted from here." }),
+                    );
+                }
+            }
+        };
+        match target.0.restart(&target.1.username) {
+            Ok(_) => (200, json!({ "restarted": id })),
+            Err(e) => (500, json!({ "error": e })),
+        }
     }
 
     /// Lists this window's tabs in other processes, and starts polling them (once).
@@ -2159,7 +2479,82 @@ mod tests {
             "/script/options?reset=1",
             br#"{"a":1}"#
         ));
-        assert!(!allowed_route(false, "/scheduler/options?id=1", b""));
+        assert!(allowed_route(false, "/scheduler/options?id=1", b""));
+        assert!(allowed_route(
+            true,
+            "/scheduler/options?id=1&reset=1",
+            br#"{"a":1}"#
+        ));
+        assert!(allowed_route(false, "/scheduler", b""));
+        assert!(allowed_route(
+            true,
+            "/scheduler/add?path=farm/GoldFarm.ts&download=1",
+            b""
+        ));
+        assert!(allowed_route(true, "/scheduler/move?id=abc&by=-1", b""));
+        assert!(allowed_route(true, "/scheduler/move?id=abc&by=1", b""));
+        assert!(allowed_route(true, "/scheduler/remove?id=abc", b""));
+        assert!(allowed_route(
+            true,
+            "/scheduler/rename?id=abc&name=Farm",
+            b""
+        ));
+        assert!(allowed_route(true, "/scheduler/clear", b""));
+        assert!(allowed_route(true, "/scheduler/start", b""));
+        assert!(allowed_route(true, "/scheduler/stop", b""));
+        assert!(allowed_route(true, "/scheduler/save?path=daily.json", b""));
+        assert!(allowed_route(true, "/scheduler/load?path=daily.json", b""));
+        for bad in [
+            "/scheduler/add?path=../evil.ts",
+            "/scheduler/add?path=/tmp/evil.ts",
+            "/scheduler/add?path=.agent/x.ts",
+            "/scheduler/add?path=farm/GoldFarm.ts&confined=0",
+            "/scheduler/move?id=abc&by=2",
+            "/scheduler/save?path=../settings.json",
+            "/scheduler/save?path=/tmp/x.json",
+            "/scheduler/save?path=.hidden.json",
+            "/scheduler/save?path=C:evil.json",
+            "/scheduler/save?path=foo:bar.json",
+            "/scheduler/load?path=sub/file.json",
+            "/scheduler/clear?extra=1",
+        ] {
+            assert!(!allowed_route(true, bad, b""), "{bad}");
+        }
+        assert_eq!(
+            confined("/scheduler/add?path=farm/GoldFarm.ts"),
+            "/scheduler/add?confined=1&path=farm/GoldFarm.ts"
+        );
+        assert_eq!(
+            confined("/scheduler/load?path=daily.json"),
+            "/scheduler/load?confined=1&path=daily.json"
+        );
+        assert_eq!(
+            confined("/scheduler/save?path=daily.json"),
+            "/scheduler/save?confined=1&path=daily.json"
+        );
+        assert_eq!(
+            confined("/scripts/info?path=farm/GoldFarm.ts"),
+            "/scripts/info?confined=1&path=farm/GoldFarm.ts"
+        );
+        assert!(allowed_route(false, "/butler", b""));
+        assert!(allowed_route(true, "/butler/summon?user=Miravane", b""));
+        assert!(allowed_route(true, "/butler/release?user=Miravane", b""));
+        assert!(allowed_route(true, "/butler/summon-all", b""));
+        assert!(allowed_route(true, "/butler/release-all", b""));
+        assert!(allowed_route(
+            true,
+            "/butler/follow?master=Questwalker",
+            b""
+        ));
+        assert!(allowed_route(true, "/butler/unfollow", b""));
+        for bad in [
+            "/butler/summon",
+            "/butler/summon?user=",
+            "/butler/follow?master=",
+            "/butler/unfollow?extra=1",
+        ] {
+            assert!(!allowed_route(true, bad, b""), "{bad}");
+        }
         // The map, but not its items: they may download its SWF.
         assert!(allowed_route(false, "/map", b""));
         assert!(allowed_route(false, "/map?players=1", b""));

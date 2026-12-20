@@ -1,29 +1,37 @@
 // The page: where it is (the address), what it draws, and what each click does.
 //
 //   #/                   the bots
+//   #/launch             saved accounts and groups launcher
+//   #/queue              Army Queue
+//   #/butler             Butler
 //   #/machines           the machines
 //   #/bot/<id>/<section> a bot, beside the bots on a wide screen
 //   #key=<key>           a link from Turu: the key is kept on this device and taken off the address
 
 import { app, journal, onChange, setKey, stream } from "./api.js";
 import * as bot from "./bot.js";
+import * as butler from "./butler.js";
 import { clearJob, each, job, retry, run, runMany, say, wire as wireCommands } from "./commands.js";
 import * as chat from "./chat.js";
 import * as control from "./control.js";
-import { VIEWS, bulkCommand, bulkHtml, bulkMoreHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, sortBy, summary } from "./fleet.js";
+import { VIEWS, bulkCommand, bulkHtml, bulkMoreHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, pickMenuHtml, pickQuick, sortBy, summary } from "./fleet.js";
+import * as launch from "./launch.js";
 import { keepHours, machineTrouble, machinesPage, wire as wireMachines } from "./machines.js";
-import { AUTO, AUTO_STOP, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESUME, START, STOP, bots, byId, mute, nameOf, roomless } from "./model.js";
+import { AUTO, AUTO_STOP, CLOSE, FOCUS, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESTART, RESUME, START, STOP, bots, byId, mute, nameOf, roomless } from "./model.js";
 import * as notify from "./notify.js";
 import * as options from "./options.js";
 import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
+import * as queue from "./queue.js";
+import * as scheduler from "./scheduler.js";
 import { $, ask, clock, copy, esc, exact, fill, icon, patch, plural, store, who } from "./ui.js";
 import * as vault from "./vault.js";
 
 const VIEW = "turu-monitor-view", SECTION = "turu-monitor-section", STREAMER = "turu-monitor-streamer";
+const FLEET_PAGES = new Set(["bots", "launch", "queue", "butler", "machines"]);
 
 // The address ----------------------------------------------------------------------------------
 
-/** Where the page is: { page: "bots" | "machines" | "bot", id, section }. */
+/** Where the page is: { page: "bots" | "launch" | "queue" | "butler" | "machines" | "bot", id, section }. */
 let place = { page: "bots" };
 /** How far down the bots were when they were left. */
 let listAt = 0;
@@ -36,9 +44,9 @@ function readPlace() {
   }
   const [, page, id, section] = location.hash.split("/");
   if (page === "bot" && id) place = { page: "bot", id: decode(id), section: bot.isSection(section) ? section : "overview" };
-  else place = { page: page === "machines" ? "machines" : "bots" };
+  else place = { page: FLEET_PAGES.has(page) ? page : "bots" };
 }
-const address = p => p.page === "bot" ? `#/bot/${encodeURIComponent(p.id)}/${p.section}` : p.page === "machines" ? "#/machines" : "#/";
+const address = p => p.page === "bot" ? `#/bot/${encodeURIComponent(p.id)}/${p.section}` : p.page === "bots" ? "#/" : `#/${p.page}`;
 /** Goes there. Opening a bot adds to the history, so a phone's Back closes it; moving between bots and sections doesn't. */
 async function go(to) {
   const leaves = place.page === "bot" && place.section === "scripts" && (to.page !== "bot" || to.id !== place.id || to.section !== "scripts");
@@ -81,12 +89,19 @@ function render() {
   document.title = trouble ? `(${trouble}) ${TITLE}` : TITLE;
 
   // The bar and, on a phone, the fleet's places along the bottom.
-  const places = [["bots", "Bots", "list", state ? String(bots().length) : "", false], ["machines", "Machines", "machine", machines.length ? String(machines.length) : "", true]];
-  const here = place.page === "machines" ? "machines" : "bots";
-  const placesHtml = places.map(([id, label, i, count, bad]) => `<a href="${id === "bots" ? "#/" : "#/machines"}" data-go="${id}"${id === here ? ' aria-current="page"' : ""}>${icon(i)}<span>${label}</span>${count ? `<em${bad ? ' class="bad"' : ""}>${count}</em>` : ""}</a>`).join("");
+  const places = [
+    ["bots", "Bots", "list", state ? String(bots().length) : "", false],
+    ["launch", "Launch", "launch", "", false],
+    ["queue", "Army Queue", "queue", "", false],
+    ["butler", "Butler", "butler", "", false],
+    ["machines", "Machines", "machine", machines.length ? String(machines.length) : "", true],
+  ];
+  const here = place.page === "bot" ? "bots" : place.page;
+  const placesHtml = places.map(([id, label, i, count, bad]) => `<a href="${id === "bots" ? "#/" : `#/${id}`}" data-go="${id}"${id === here ? ' aria-current="page"' : ""}>${icon(i)}<span>${label}</span>${count ? `<em${bad ? ' class="bad"' : ""}>${count}</em>` : ""}</a>`).join("");
   patch($("#places"), placesHtml);
   patch($("#placesLow"), placesHtml);
-  $("#placeName").textContent = here === "bots" ? "Bots" : "Machines";
+  const PLACE_TITLE = { bots: "Bots", launch: "Launch", queue: "Army Queue", butler: "Butler", machines: "Machines" };
+  $("#placeName").textContent = PLACE_TITLE[here] ?? "Bots";
   patch($("#placeSum"), state ? summary() : "");
   // The age moves every second: not something to read out each time.
   const age = state ? `<span aria-hidden="true">, figures ${clock((performance.now() - app.heard) / 1000)} old</span>` : "";
@@ -97,17 +112,38 @@ function render() {
 
   patch($("#notice"), locked ? `<section class="sheet empty"><h2>${app.key ? "That key isn't right" : "This device needs the monitor key"}</h2><p>${app.key ? "It's wrong, or Turu made a new one." : "Turu gives its key to the devices you choose."} Copy it in Turu: Options › Application › Monitor &amp; Control, Copy Link or Copy Key.</p><form id="keyForm" class="fields"><label>Monitor key<input type="password" name="key" data-keep autocomplete="off" required></label><button class="btn pri">Use this key</button></form></section>` : "");
 
-  const bare = locked && !state, onBot = place.page === "bot" && !bare, onMachines = place.page === "machines" && !bare;
-  for (const [id, hidden] of [["needs", bare || onMachines], ["tools", bare || onMachines || !bots().length], ["list", bare || onMachines], ["machines", !onMachines], ["bot", !onBot]]) $(`#${id}`).hidden = hidden;
+  const bare = locked && !state;
+  const onBot = place.page === "bot" && !bare;
+  const onBots = (place.page === "bots" || place.page === "bot") && !bare;
+  const onLaunch = place.page === "launch" && !bare;
+  const onQueue = place.page === "queue" && !bare;
+  const onButler = place.page === "butler" && !bare;
+  const onMachines = place.page === "machines" && !bare;
+  for (const [id, hidden] of [
+    ["needs", !onBots],
+    ["tools", !onBots || !bots().length],
+    ["list", !onBots],
+    ["launch", !onLaunch],
+    ["queue", !onQueue],
+    ["butler", !onButler],
+    ["machines", !onMachines],
+    ["bot", !onBot],
+  ]) $(`#${id}`).hidden = hidden;
   const stage = $("#stage");
   stage.dataset.page = onBot ? "bot" : here;
   document.body.dataset.page = stage.dataset.page;
-  if (onMachines) patch($("#machines"), machinesPage(machines));
+  if (onLaunch) patch($("#launch"), launch.launchPage());
+  else if (onQueue) patch($("#queue"), queue.queuePage());
+  else if (onButler) patch($("#butler"), butler.butlerPage());
+  else if (onMachines) patch($("#machines"), machinesPage(machines));
   else if (!bare) {
     patch($("#needs"), needsHtml(list, machines));
     patch($("#views"), VIEWS.map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === fleet.view}">${label}</button>`).join(""));
     patch($("#list"), listHtml(onBot ? place.id : null));
   }
+  launch.syncLaunch(onLaunch);
+  queue.syncQueue(onQueue);
+  butler.syncButler(onButler);
 
   if (onBot && state) {
     const b = byId(place.id);
@@ -126,7 +162,7 @@ function render() {
   }
 
   for (const id of fleet.picked) if (!byId(id)) fleet.picked.delete(id);
-  const bulk = (fleet.picked.size > 0 || !!job) && !onMachines && !!state;
+  const bulk = (fleet.picked.size > 0 || !!job) && onBots && !!state;
   $("#bulk").hidden = !bulk;
   document.body.classList.toggle("selecting", fleet.selecting || fleet.picked.size > 0);
   document.body.classList.toggle("bulking", bulk);
@@ -135,6 +171,13 @@ function render() {
   if (bulk) patch($("#bulk"), bulkHtml());
   const menu = $("#bulkMore");
   if (menu.matches(":popover-open")) { if (bulk && $("#bulkMoreButton")) patch(menu, bulkMoreHtml()); else menu.hidePopover(); }
+  const bmenu = $("#botMenu");
+  if (bmenu.matches(":popover-open")) {
+    const b = onBot ? byId(place.id) : null;
+    if (b) patch(bmenu, bot.botMenuHtml(b)); else bmenu.hidePopover();
+  }
+  const pmenu = $("#pickMenu");
+  if (pmenu.matches(":popover-open")) { if (onBots) patch(pmenu, pickMenuHtml()); else pmenu.hidePopover(); }
   if (state) keepHours();
   notify.tell();
   notify.draw();
@@ -143,7 +186,7 @@ function render() {
 
 // Clicks ---------------------------------------------------------------------------------------
 
-const COMMANDS = Object.fromEntries([START, RESUME, PAUSE, STOP, AUTO, AUTO_STOP, HOUSE, RELOGIN, LOGOUT, LOGIN, FORGET].map(c => [c.route, c]));
+const COMMANDS = Object.fromEntries([START, RESUME, PAUSE, STOP, AUTO, AUTO_STOP, HOUSE, RELOGIN, LOGOUT, LOGIN, FORGET, FOCUS, RESTART, CLOSE].map(c => [c.route, c]));
 
 function setStreamer(on) {
   document.body.classList.toggle("streamer", on);
@@ -218,7 +261,7 @@ const DO = {
   notify: notify.openPanel,
   "notify-close": () => $("#notifyDialog").close(),
   "notify-test": notify.test,
-  "quiet-bot": () => { const b = byId(place.id); if (b) notify.quiet(b); },
+  "quiet-bot": () => { if ($("#botMenu").matches(":popover-open")) $("#botMenu").hidePopover(); const b = byId(place.id); if (b) notify.quiet(b); },
 };
 
 document.addEventListener("click", e => {
@@ -240,11 +283,33 @@ document.addEventListener("click", e => {
     else open(d.open, d.section);
   }
   else if (d.tab) open(place.id, d.tab);
+  else if (d.scriptsTab) { bot.look.scriptsTab = d.scriptsTab; render(); }
   else if (d.command) {
+    if ($("#botMenu").matches(":popover-open")) $("#botMenu").hidePopover();
     const b = byId(d.id);
-    if (b && COMMANDS[d.command]) run(b, COMMANDS[d.command]);
+    if (b && COMMANDS[d.command]) {
+      const done = d.command === FOCUS.route ? "Shown on PC." : d.command === CLOSE.route ? "Closed." : d.command === RESTART.route ? "Restarting." : "";
+      run(b, COMMANDS[d.command], done);
+    }
   }
   else if (d.bulk) bulk(d.bulk);
+  else if (d.pickQuick) { $("#pickMenu").hidePopover(); pickQuick(d.pickQuick); render(); }
+  else if (d.launchGroup) launch.launchGroup(d.launchGroup);
+  else if (d.launchUser) launch.launchAccount(d.launchUser, d.launchLabel || d.launchUser);
+  else if (d.launch === "again") launch.keepAccounts(true);
+  else if (d.queue === "again") queue.readQueue(true);
+  else if (d.queue) queue.queueAction(d.queue);
+  else if (d.queuePick != null) queue.chooseStepScript(Number(d.queuePick), d.queueMember != null ? Number(d.queueMember) : null);
+  else if (d.queueClear != null) queue.clearStepScript(Number(d.queueClear), d.queueMember != null ? Number(d.queueMember) : null);
+  else if (d.butler === "again") butler.readButler(true);
+  else if (d.butlerCmd) {
+    const label = d.butlerMsg && d.butlerUser ? `${esc(d.butlerMsg)} ${who(d.butlerUser)}.`
+      : d.butlerMsg ? esc(d.butlerMsg) : "";
+    butler.butlerAction(d.butlerCmd, d.butlerRoute, label);
+  }
+  else if (d.sched === "again") { const b = byId(place.id); if (b) scheduler.read(b, true); }
+  else if (d.sched === "add") { const b = byId(place.id); if (b) scheduler.addScript(b); }
+  else if (d.schedCmd) { const b = byId(place.id); if (b) scheduler.action(b, d.schedCmd, d.schedRoute); }
   else if (d.act || d.skill) {
     const b = byId(place.id);
     if (b?.snapshot) d.skill ? control.skill(b, Number(d.skill)) : section().pressed(b, d.act);
@@ -273,6 +338,28 @@ $("#bulkMore").addEventListener("beforetoggle", e => {
   e.target.style.bottom = `${innerHeight - at.top + 8}px`;
   e.target.style.left = `${Math.max(8, Math.min(at.left, innerWidth - 268))}px`;
 });
+$("#botMenu").addEventListener("beforetoggle", e => {
+  if (e.newState !== "open") return;
+  const b = byId(place.id);
+  patch(e.target, bot.botMenuHtml(b));
+  const btn = $("#botMenuBtn");
+  if (!btn) return;
+  const at = btn.getBoundingClientRect();
+  e.target.style.maxHeight = `${Math.max(120, innerHeight - at.bottom - 16)}px`;
+  e.target.style.top = `${at.bottom + 6}px`;
+  e.target.style.right = `${Math.max(8, innerWidth - at.right)}px`;
+  e.target.style.left = "auto";
+});
+$("#pickMenu").addEventListener("beforetoggle", e => {
+  if (e.newState !== "open") return;
+  launch.keepAccounts(false);
+  patch(e.target, pickMenuHtml());
+  const at = $("#pickMenuBtn").getBoundingClientRect();
+  e.target.style.maxHeight = `${Math.max(120, innerHeight - at.bottom - 16)}px`;
+  e.target.style.top = `${at.bottom + 6}px`;
+  e.target.style.left = `${Math.max(8, Math.min(at.left, innerWidth - 268))}px`;
+  e.target.style.right = "auto";
+});
 $("#fillCancel").addEventListener("click", () => $("#fillDialog").close());
 document.addEventListener("change", e => {
   const d = e.target.dataset, b = place.page === "bot" ? byId(place.id) : null;
@@ -281,6 +368,8 @@ document.addEventListener("change", e => {
   else if (d.notify) notify.edit(e.target);
   else if (d.game && b) control.toggle(b, e.target);
   else if (d.number && b) control.number(b, e.target);
+  else if (d.queuePreset != null && e.target.value) queue.queueAction("preset", { name: e.target.value });
+  else if (d.butlerMaster != null) butler.selectMaster(e.target.value);
   if (e.target.dataset.pick != null) pickOne(e.target.dataset.pick, e.target.checked);
   else if (e.target.dataset.option != null) options.edit(e.target);
 });
@@ -292,6 +381,8 @@ document.addEventListener("input", e => {
   else if (d.say) chat.edit(e.target);
   else if (d.notify === "items") notify.edit(e.target);
   else if (d.number) control.typeNumber(e.target);
+  else if (d.launchFilter != null) launch.setFilter(e.target.value);
+  else if (d.butlerTarget != null) butler.setFollowTarget(e.target.value);
 });
 document.addEventListener("submit", async e => {
   const form = e.target;
@@ -302,6 +393,7 @@ document.addEventListener("submit", async e => {
   else if (form.id === "move" || form.id === "goto") control.submit(form);
   else if (form.id === "quest") vault.submit();
   else if (form.id === "say") chat.submit();
+  else if (form.id === "butlerFollow") butler.submitFollow();
   else if (form.id === "join") {
     const b = byId(place.id), value = name => form.elements[name].value.trim();
     if (!b || !value("map")) { form.elements.map.focus(); return; }
@@ -323,12 +415,16 @@ document.addEventListener("keydown", e => {
   if (typing) return;
   const move = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
   if (!move) return;
-  const item = e.target.closest("#bulkMore .item"), opens = e.target.id === "bulkMoreButton" && $("#bulkMore").matches(":popover-open");
-  if (item || opens) {
-    const items = [...document.querySelectorAll("#bulkMore .item")];
-    e.preventDefault();
-    items[(item ? items.indexOf(item) + move + items.length : move > 0 ? 0 : items.length - 1) % items.length]?.focus();
-    return;
+  for (const [menuId, btnId] of [["bulkMore", "bulkMoreButton"], ["botMenu", "botMenuBtn"], ["pickMenu", "pickMenuBtn"]]) {
+    const pop = $(`#${menuId}`);
+    const item = e.target.closest(`#${menuId} .item`), opens = e.target.id === btnId && pop?.matches(":popover-open");
+    if (item || opens) {
+      const items = [...document.querySelectorAll(`#${menuId} .item`)];
+      if (!items.length) return;
+      e.preventDefault();
+      items[(item ? items.indexOf(item) + move + items.length : move > 0 ? 0 : items.length - 1) % items.length]?.focus();
+      return;
+    }
   }
   const tab = e.target.closest("[role=tab]"), row = e.target.closest("#list [data-open]");
   const all = tab ? [...tab.closest("[role=tablist]").querySelectorAll("[role=tab]")] : row ? [...document.querySelectorAll("#list [data-open]")] : null;
@@ -336,7 +432,11 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
   const next = all[(all.indexOf(tab ?? row) + move + all.length) % all.length];
   next.focus();
-  if (tab) next.dataset.vaultTab ? vault.show(next.dataset.vaultTab) : open(place.id, next.dataset.tab);
+  if (tab) {
+    if (next.dataset.vaultTab) vault.show(next.dataset.vaultTab);
+    else if (next.dataset.scriptsTab) { bot.look.scriptsTab = next.dataset.scriptsTab; render(); }
+    else open(place.id, next.dataset.tab);
+  }
 });
 
 // Going ----------------------------------------------------------------------------------------
@@ -348,6 +448,10 @@ setStreamer(store.get(STREAMER) === "1");
 onChange(render);
 wireCommands(render, () => place.page === "bot" ? place.id : null);
 wireMachines(render);
+launch.wire(render);
+queue.wire(render);
+butler.wire(render);
+scheduler.wire(render);
 options.wire(render);
 control.wire(render);
 vault.wire(render);

@@ -710,7 +710,7 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   format (`bot/src/junk.rs`; a VibeSkua file, or `auqw/Scripts`' community list, can be copied
   over). Tested against a fake game (`bot/tests/junk.rs`); not yet sold in game.
 - **Web monitor, Turu Monitor & Control** (`docs/WEB_MONITOR_PROPOSAL.md`, replacing the Skua
-  Nexus webhook; being extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, of which M0 and M1 are built, with
+  Nexus webhook; being extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, of which M0 to M5 are built, with
   the look and layouts of `docs/MONITOR_CONTROL_DESIGN.md`): Options > Application > Monitor &
   Control serves a page (`bot/assets/monitor/`: HTML, CSS and ES modules served as they are, no
   build step, nothing inline and nothing from elsewhere) on `127.0.0.1:9021`, or on every interface
@@ -814,6 +814,15 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   page alone and need HTTPS or `localhost`; the panel says both. Tested against a fake game
   (`bot/tests/monitor_chat.rs`), in Node (`tools/monitor/news.test.mjs`) and with the demo's
   made-up bots in Chrome; **not tested against a live game account, nor on a real phone.**
+  **Fleet orchestration** (`launch.js`, `queue.js`, `butler.js`, `scheduler.js`, `bot/src/monitor/host.rs`,
+  `shell/src/desktop.rs`; M5): top-level `Launch` (saved groups and accounts from `accounts.json`,
+  never passwords), `Army Queue` (presets, squads, Start/Pause/Resume/Stop, script picking via
+  Search Scripts), `Butler` (Summon, Release, Summon/Release All, Follow/Unfollow, unavailable
+  reasons), quick-select menu in the Roster (All, Machine, Saved Group), per-bot Scripts `Playlist`
+  sub-tab (Scheduler CRUD + Start/Stop), and bot header More menu (`Show on PC`, `Restart client`,
+  `Close`, `Mute notifications`, `Forget`). Tested over HTTP (`bot/tests/monitor_fleet.rs`), in
+  `turu_shell` (`host_events_focus_and_close_tabs`), and with the demo; **not tested against a live
+  game account, nor on a real phone.**
   **Control** (Allow Control, on by default): load and start a script, Start / Pause / Resume /
   Stop the loaded one, Log in, Relogin, Log out, and the moves, fighting and options above, on one
   bot; on the selected ones Start, Load script, Stop and, under More, Relogin, Join map, Go to player, Auto Attack and its

@@ -352,3 +352,59 @@ fn monitor_event_is_broadcast_to_connected_tabs() {
     assert_eq!(*monitor, off);
     assert_eq!(shell.monitor, off);
 }
+
+#[test]
+fn host_events_focus_and_close_tabs() {
+    let mut shell = shell();
+    shell.window_opened();
+    let (tab1, _s1) = running_tab(1);
+    let (tab2, _s2) = running_tab(2);
+    shell.tabs.push(tab1);
+    shell.tabs.push(tab2);
+    shell.shown = 1;
+    let _ = shell.actions();
+
+    // Focus tab 2 switches selection and asks the front to focus the window.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    shell.handle(Event::Host(HostEvent::FocusTab { id: 2, reply: tx }));
+    assert_eq!(rx.recv().unwrap(), Ok(()));
+    assert_eq!(shell.shown(), 2);
+    assert!(shell.actions().contains(&Action::Focus));
+
+    // Focusing an unknown tab fails cleanly.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    shell.handle(Event::Host(HostEvent::FocusTab { id: 99, reply: tx }));
+    assert!(rx.recv().unwrap().is_err());
+
+    // Closing tab 2 succeeds while two tabs exist.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    shell.handle(Event::Host(HostEvent::CloseTab { id: 2, reply: tx }));
+    assert_eq!(rx.recv().unwrap(), Ok(()));
+    assert_eq!(shell.tabs().len(), 1);
+
+    // Closing the last remaining tab is refused.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    shell.handle(Event::Host(HostEvent::CloseTab { id: 1, reply: tx }));
+    assert!(rx.recv().unwrap().is_err());
+    assert_eq!(shell.tabs().len(), 1);
+
+    // OpenTab respects tab_limit when reached.
+    let prev_limit = turu_frontend::turu::bot().settings.read().tab_limit;
+    turu_frontend::turu::bot().settings.write().tab_limit = 1;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    shell.handle(Event::Host(HostEvent::OpenTab {
+        args: Vec::new(),
+        password: None,
+        reply: tx,
+    }));
+    let refused = rx.recv().unwrap();
+    turu_frontend::turu::bot().settings.write().tab_limit = prev_limit;
+    assert!(refused.is_err());
+    assert_eq!(shell.tabs().len(), 1);
+}
+
+#[test]
+fn shell_host_control_registers_script_repo() {
+    let _host = ShellHostControl::<NoSurface>::new(Arc::new(|_| true), Arc::new(Mutex::new(Vec::new())));
+    assert!(turu_bot::reads::has_script_repo());
+}

@@ -12,6 +12,7 @@
 //! * [`resources`] reads this process's and this machine's CPU and memory; the hub keeps them.
 //! * [`server`] serves the page, the hub's entries, and commands for them.
 
+pub mod host;
 pub mod hub;
 pub mod push;
 pub mod resources;

@@ -105,6 +105,21 @@ pub enum ReadError {
     NotSupported(String),
 }
 
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotLoggedIn => f.write_str("not logged in"),
+            Self::Invalid(s)
+            | Self::NoScript(s)
+            | Self::InvalidBody(s)
+            | Self::Failed(s)
+            | Self::Io(s)
+            | Self::NotSupported(s) => f.write_str(s),
+            Self::Game(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 impl From<BotError> for ReadError {
     fn from(e: BotError) -> Self {
         Self::Game(e)
@@ -1297,12 +1312,16 @@ fn stays_inside(bot: &Bot, file: &Path) -> bool {
     let Ok(scripts) = bot.paths.scripts_dir().canonicalize() else {
         return false;
     };
-    let Some(existing) = file.ancestors().find(|p| p.exists()) else {
+    let agent = scripts.join(crate::script::AGENT_GOALS);
+    let Some(existing) = file
+        .ancestors()
+        .find(|p| std::fs::symlink_metadata(p).is_ok())
+    else {
         return false;
     };
     existing
         .canonicalize()
-        .is_ok_and(|found| found.starts_with(scripts))
+        .is_ok_and(|found| found.starts_with(&scripts) && !found.starts_with(&agent))
 }
 
 // ---------------------------------------------------------------------------------------

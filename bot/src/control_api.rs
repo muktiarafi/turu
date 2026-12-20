@@ -1731,7 +1731,18 @@ static ROUTES: &[Route] = &[
     Route::get("/wiki/page", wiki_page),
     Route::get("/wiki/search", wiki_search),
     Route::get("/scripts/info", |r| match r.query("path") {
-        Some(path) => read(reads::script_info(r.bot, &path, r.flag("download"))),
+        Some(path) => {
+            if r.scope == Scope::Agent {
+                if let Some(refused) = preflight_agent_script(r.bot, &path) {
+                    return refused;
+                }
+            } else if r.flag("confined")
+                && let Some(refused) = preflight_confined_script(r.bot, &path, "the monitor")
+            {
+                return refused;
+            }
+            read(reads::script_info(r.bot, &path, r.flag("download")))
+        }
         None => error(Code::MissingParameter, "path is missing"),
     }),
     Route::both(
@@ -1812,9 +1823,15 @@ static ROUTES: &[Route] = &[
         let Some(path) = r.query("path") else {
             return error(Code::MissingParameter, "path is missing");
         };
-        let Some(found) = crate::script::resolve(&r.bot.paths.scripts_dir(), Path::new(&path))
-        else {
-            return error(Code::NoScript, format!("no script at {path}"));
+        if r.bot.scheduler.is_running() {
+            return error(
+                Code::SchedulerRefused,
+                "Cannot add scripts while the playlist is running.",
+            );
+        }
+        let found = match script_at(r, &path, r.flag("download")) {
+            Ok(found) => found,
+            Err(e) => return e,
         };
         edited(r.bot, r.bot.scheduler.add(&found))
     }),
@@ -1846,11 +1863,22 @@ static ROUTES: &[Route] = &[
         let Some(path) = r.query("path") else {
             return error(Code::MissingParameter, "path is missing");
         };
-        let file = match playlist_file(r.bot, &path) {
+        let confined = r.flag("confined");
+        let file = match playlist_file(r.bot, &path, confined) {
             Ok(file) => file,
             Err(e) => return e,
         };
-        if let Some(dir) = file.parent()
+        if confined {
+            if let Err(e) = std::fs::create_dir_all(r.bot.paths.playlists_dir()) {
+                return error(
+                    Code::Internal,
+                    format!("couldn't make playlists folder: {e}"),
+                );
+            }
+            if let Err(e) = confined_playlist(r.bot, &file) {
+                return e;
+            }
+        } else if let Some(dir) = file.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
             return error(
@@ -2898,26 +2926,67 @@ fn login(r: &Req, fresh: bool) -> Reply {
 fn load_playlist(r: &Req) -> Reply {
     let bot = r.bot;
     let scripts = bot.paths.scripts_dir();
-    let loaded = match r.query("path") {
-        Some(path) => match playlist_file(bot, &path) {
-            Ok(file) => bot.scheduler.load(&file, &scripts),
+    let confined = r.flag("confined");
+    let text = match r.query("path") {
+        Some(path) => match playlist_file(bot, &path, confined) {
+            Ok(file) => {
+                if confined && let Err(e) = confined_playlist(bot, &file) {
+                    return e;
+                }
+                match std::fs::read_to_string(&file) {
+                    Ok(text) => text,
+                    Err(e) => return error(Code::InvalidBody, e.to_string()),
+                }
+            }
             Err(e) => return e,
         },
         None => match std::str::from_utf8(r.body) {
-            Ok(text) => bot.scheduler.load_json(text, &scripts),
-            Err(e) => Err(e.to_string()),
+            Ok(text) => text.to_owned(),
+            Err(e) => return error(Code::InvalidBody, e.to_string()),
         },
     };
-    match loaded {
+    if confined {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(rename_all = "PascalCase", default)]
+        struct Item {
+            path: String,
+            id: String,
+        }
+        let items: Vec<Item> = match serde_json::from_str(&text) {
+            Ok(items) => items,
+            Err(e) => return error(Code::InvalidBody, e.to_string()),
+        };
+        for item in &items {
+            if !item.id.is_empty() && !crate::scheduler::is_safe_id(&item.id) {
+                return error(
+                    Code::InvalidBody,
+                    "playlist entry id contains invalid characters",
+                );
+            }
+            if item.path.is_empty() {
+                continue;
+            }
+            if let Some(refused) = preflight_confined_script(bot, &item.path, "the monitor") {
+                return refused;
+            }
+            if let Some(found) = crate::script::resolve(&scripts, Path::new(&item.path))
+                && let Some(refused) = place_refusal(bot, &found, "the monitor")
+            {
+                return refused;
+            }
+        }
+    }
+    match bot.scheduler.load_json(&text, &scripts) {
         Ok(_) => ok(scheduler(bot)),
         Err(e) if bot.scheduler.is_running() => error(Code::SchedulerRefused, e),
         Err(e) => error(Code::InvalidBody, e),
     }
 }
 
-/// A playlist file the API may read or write: relative to the `playlists` folder, or absolute
-/// inside the data folder; no `..`. 403 otherwise.
-fn playlist_file(bot: &Bot, path: &str) -> Result<PathBuf, Reply> {
+/// A playlist file the API may read or write: relative to the `playlists` folder, or (when not
+/// confined to the monitor) absolute inside the data folder; no `..` or Windows prefixes. 403 otherwise.
+fn playlist_file(bot: &Bot, path: &str, confined: bool) -> Result<PathBuf, Reply> {
+    let raw = path;
     let path = Path::new(path);
     let outside = || {
         error(
@@ -2925,17 +2994,107 @@ fn playlist_file(bot: &Bot, path: &str) -> Result<PathBuf, Reply> {
             "playlists are read and saved inside the data folder only",
         )
     };
-    if path.components().any(|c| c == Component::ParentDir) {
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    {
         return Err(outside());
     }
     if path.is_relative() {
+        if raw.contains(':') {
+            return Err(outside());
+        }
         return Ok(bot.paths.playlists_dir().join(path));
     }
-    if path.starts_with(&bot.paths.root) {
+    if !confined && path.starts_with(&bot.paths.root) {
         Ok(path.to_owned())
     } else {
         Err(outside())
     }
+}
+
+/// Checks that a playlist path (and its parent folder) resolves inside `playlists/` without
+/// escaping via symlinks (including dangling symlinks).
+fn confined_playlist(bot: &Bot, file: &Path) -> Result<(), Reply> {
+    let outside = || {
+        error(
+            Code::PathOutsideData,
+            "playlists are read and saved inside the playlists folder only",
+        )
+    };
+    let playlists = bot
+        .paths
+        .playlists_dir()
+        .canonicalize()
+        .map_err(|_| outside())?;
+    let parent = file
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .ok_or_else(outside)?;
+    if !parent.starts_with(&playlists) {
+        return Err(outside());
+    }
+    // Check symlink_metadata (does not follow links) so dangling symlinks are rejected too.
+    if let Ok(meta) = std::fs::symlink_metadata(file) {
+        if meta.file_type().is_symlink() {
+            return Err(outside());
+        }
+        let real = file.canonicalize().map_err(|_| outside())?;
+        if !real.starts_with(&playlists) {
+            return Err(outside());
+        }
+    }
+    Ok(())
+}
+
+/// Pre-flight confinement check for the monitor (`confined=1`): requires a safe relative
+/// `.ts`/`.js` script path under `scripts_dir` with no escaping or `.agent/` symlinks.
+fn preflight_confined_script(bot: &Bot, path: &str, who: &str) -> Option<Reply> {
+    if let Err(reason) = crate::monitor::hub::confined_script_path(&bot.paths.scripts_dir(), path) {
+        return Some(error(
+            Code::NotAllowed,
+            format!("{who} runs scripts from the scripts folder only ({reason})"),
+        ));
+    }
+    None
+}
+
+/// Pre-flight symlink/confinement check for `Scope::Agent`: allows extensionless relative paths
+/// (e.g. `farm/GoldFarm`) and absolute paths inside `scripts_dir`, while rejecting traversal,
+/// dangling/escaping symlinks, and `scripts/.agent/` before any top-level JS executes.
+fn preflight_agent_script(bot: &Bot, path: &str) -> Option<Reply> {
+    let scripts_dir = bot.paths.scripts_dir();
+    let Ok(canonical_root) = scripts_dir.canonicalize() else {
+        return None;
+    };
+    let agent_dir = canonical_root.join(crate::script::AGENT_GOALS);
+    let candidate_base = if Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        scripts_dir.join(path)
+    };
+    let mut candidates = vec![candidate_base.clone()];
+    let with_ts = candidate_base.with_extension("ts");
+    if with_ts != candidate_base {
+        candidates.push(with_ts);
+    }
+    for candidate in candidates {
+        if let Some(existing) = candidate
+            .ancestors()
+            .find(|p| std::fs::symlink_metadata(p).is_ok())
+        {
+            let inside = existing.canonicalize().is_ok_and(|real| {
+                real.starts_with(&canonical_root) && !real.starts_with(&agent_dir)
+            });
+            if !inside {
+                return Some(error(
+                    Code::NotAllowed,
+                    "the agent token runs scripts from the scripts folder only",
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// `/scheduler/options`: a playlist entry's options, read (`GET`) or set (`POST`).
@@ -3737,20 +3896,26 @@ fn prepare_start(r: &Req, body: StartBody) -> Result<(), Reply> {
 /// `confined=1` (the web monitor's) and for the agent, only one in the scripts folder.
 fn script_at(r: &Req, path: &str, download: bool) -> Result<PathBuf, Reply> {
     let bot = r.bot;
+    let confined_who = if r.scope == Scope::Agent {
+        if let Some(refused) = preflight_agent_script(bot, path) {
+            return Err(refused);
+        }
+        Some("the agent token")
+    } else if r.flag("confined") {
+        if let Some(refused) = preflight_confined_script(bot, path, "the monitor") {
+            return Err(refused);
+        }
+        Some("the monitor")
+    } else {
+        None
+    };
     if download && let Err(e) = reads::script_info(bot, path, true) {
         return Err(read::<()>(Err(e)));
     }
     let Some(found) = crate::script::resolve(&bot.paths.scripts_dir(), Path::new(path)) else {
         return Err(error(Code::NoScript, format!("no script at {path}")));
     };
-    // The agent's path was checked before the download too, when the file may not have been there.
-    let refused = if r.scope == Scope::Agent {
-        place_refusal(bot, &found, "the agent token")
-    } else if r.flag("confined") {
-        place_refusal(bot, &found, "the monitor")
-    } else {
-        None
-    };
+    let refused = confined_who.and_then(|who| place_refusal(bot, &found, who));
     refused.map_or(Ok(found), Err)
 }
 

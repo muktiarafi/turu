@@ -93,6 +93,9 @@ export const RELOGIN = { label: "Relogin", route: "/relogin", icon: "relog", loo
 export const LOGOUT = { label: "Log out", route: "/logout", icon: "logout", look: "dan", ask: b => `Log ${who(nameOf(b))} out? Auto Relogin won't bring it back.` };
 export const LOGIN = { label: "Log in", route: "/login", icon: "login", look: "pri" };
 export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: "dan", ask: b => `Forget ${who(nameOf(b))}? Its saved events and history go too.` };
+export const FOCUS = { label: "Show on PC", route: "/focus", icon: "focus", look: "" };
+export const RESTART = { label: "Restart client", route: "/restart", icon: "relog", look: "", ask: b => `Restart ${who(nameOf(b))}? Its client will close and launch again.` };
+export const CLOSE = { label: "Close", route: "/close", icon: "x", look: "dan", ask: b => `Close ${who(nameOf(b))}?` };
 
 /** Those a selection has besides. Two that share a route differ in `id`; `asks` names the dialog that fills them in. */
 export const JOIN = { label: "Join map", route: "/map/join", icon: "pin", look: "", asks: "join" };

@@ -287,6 +287,12 @@ impl ShellApp {
                 Action::ChooseGraphics { tab, value } => {
                     tracing::warn!("Shell: tab {tab} asked for graphics {value:?}, which this system doesn't choose");
                 }
+                Action::Focus => {
+                    if let Some(window) = &self.window {
+                        window.set_minimized(false);
+                        window.focus_window();
+                    }
+                }
                 Action::Quit => event_loop.exit(),
             }
         }

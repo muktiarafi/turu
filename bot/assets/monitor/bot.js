@@ -8,11 +8,12 @@ import { controlHtml, sync as syncControl } from "./control.js";
 import { mapHtml, needs } from "./fleet.js";
 import { processLine } from "./machines.js";
 import {
-  EVENT_KIND, LOAD, START, applies, bots, can, goldPerHour, inGame, isMuted,
+  CLOSE, EVENT_KIND, FOCUS, FORGET, LOAD, RESTART, START, applies, bots, can, goldPerHour, inGame, isMuted,
   machineOf, nameOf, paused, perHour, placeOf, readOnly, runCommands, scriptRuns, stalledFor, status,
 } from "./model.js";
-import { bellHtml } from "./notify.js";
+import { bellHtml, isQuiet } from "./notify.js";
 import { optionsHtml, sync } from "./options.js";
+import { playlistHtml, sync as syncScheduler } from "./scheduler.js";
 import { bar, brief, clock, copy, esc, exact, fmt, icon, patch, short, span } from "./ui.js";
 import { sync as syncVault, vaultHtml } from "./vault.js";
 
@@ -21,7 +22,7 @@ const SECTIONS = [["overview", "Overview"], ["control", "Control", "script"], ["
 export const isSection = name => SECTIONS.some(s => s[0] === name);
 
 /** What's open in the sections, kept from bot to bot. */
-export const look = { hours: "1", measure: "kills", log: "events" };
+export const look = { hours: "1", measure: "kills", log: "events", scriptsTab: "script" };
 
 const dot = (kind, text) => `<span class="state ${kind}"><i class="dot"></i><span>${esc(text)}</span></span>`;
 
@@ -33,8 +34,34 @@ export function headHtml(b) {
   const is = [`${placeOf(b)} on ${esc(machineOf(b))}`, s?.class && `${esc(s.class)}${s.level ? ` ${s.level}` : ""}`].filter(Boolean).join(" · ");
   return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to the bots">${icon("back")}</button>
     <div class="who"><h2 id="botName"><span class="priv">${esc(nameOf(b))}</span></h2><p>${dot(kind, label)}<span>${is}</span></p></div>
-    ${bellHtml(b)}<button type="button" class="btn sq switch-bot" popovertarget="switcher" aria-label="Another bot">${icon("down")}</button>
+    ${bellHtml(b)}<button type="button" class="btn sq" id="botMenuBtn" popovertarget="botMenu" aria-label="More actions">${icon("more")}</button>
+    <button type="button" class="btn sq switch-bot" popovertarget="switcher" aria-label="Another bot">${icon("down")}</button>
     <button type="button" class="btn sq close" data-do="close-bot" aria-label="Close">${icon("x")}</button>`;
+}
+
+/** The bot's More menu: Show on PC, Restart client, Close, Mute notifications, Forget. */
+export function botMenuHtml(b) {
+  if (!b) return "";
+  const caps = app.state?.capabilities ?? {};
+  const local = !b.machine;
+  const allow = !readOnly(b);
+  const items = [];
+  if (allow && b.online && local && b.kind === "tab" && caps.canFocusTabs) {
+    items.push(`<button type="button" class="item" data-command="${FOCUS.route}" data-id="${esc(b.id)}">${icon(FOCUS.icon)}<span>${FOCUS.label}</span></button>`);
+  }
+  if (allow && b.online && local && b.kind === "army") {
+    items.push(`<button type="button" class="item" data-command="${RESTART.route}" data-id="${esc(b.id)}">${icon(RESTART.icon)}<span>${RESTART.label}</span></button>`);
+  }
+  if (allow && b.online && local && ((b.kind === "tab" && caps.canCloseTabs) || b.kind === "army")) {
+    const label = b.kind === "tab" ? "Close tab" : "Close client";
+    items.push(`<button type="button" class="item dan" data-command="${CLOSE.route}" data-id="${esc(b.id)}">${icon(CLOSE.icon)}<span>${label}</span></button>`);
+  }
+  const muted = isQuiet(b);
+  items.push(`<button type="button" class="item" data-do="quiet-bot">${icon(muted ? "bell" : "belloff")}<span>${muted ? "Unmute notifications" : "Mute notifications"}</span></button>`);
+  if (allow && applies[FORGET.route](b)) {
+    items.push(`<button type="button" class="item dan" data-command="${FORGET.route}" data-id="${esc(b.id)}">${icon(FORGET.icon)}<span>${FORGET.label}</span></button>`);
+  }
+  return items.join("");
 }
 /** The run line: what it runs and the buttons for it, in the header, or over the index on a phone. */
 export function runHtml(b) {
@@ -92,6 +119,7 @@ const detailOf = b => detail?.id === b.id ? detail : null;
 export function follow(b, section) {
   if (b && (section === "overview" ? look.hours === "6" : section === "log" && look.log === "events")) keepDetail(b);
   if (b?.online && section === "scripts") sync(b);
+  syncScheduler(section === "scripts" && look.scriptsTab === "playlist" ? b : null);
   syncControl(section === "control" ? b : null);
   syncVault(section === "vault" ? b : null);
   syncChat(section === "chat" ? b : null);
@@ -138,13 +166,23 @@ function overview(b) {
 
 function scripts(b) {
   const s = b.snapshot, name = s?.script.name;
+  const hasScheduler = !b.online || can(b, "scheduler");
+  const tab = hasScheduler && look.scriptsTab === "playlist" ? "playlist" : "script";
+  const tabs = hasScheduler ? `<div class="tabs" role="tablist" aria-label="Scripts">
+    <button type="button" role="tab" id="scripts-tab-script" data-scripts-tab="script" aria-selected="${tab === "script"}" tabindex="${tab === "script" ? 0 : -1}"><b>Script &amp; Options</b></button>
+    <button type="button" role="tab" id="scripts-tab-playlist" data-scripts-tab="playlist" aria-selected="${tab === "playlist"}" tabindex="${tab === "playlist" ? 0 : -1}"><b>Playlist</b>${s?.script.scheduler ? `<span class="ok">Running</span>` : ""}</button>
+  </div>` : "";
+  if (tab === "playlist") {
+    return `${tabs}<div role="tabpanel" aria-labelledby="scripts-tab-playlist">${playlistHtml(b)}</div>`;
+  }
   const status = !name ? (mayLoad(b) ? "Choose one to load it, or to start it at once." : "Load a script in Turu and it shows up here.")
     : scriptRuns(b) ? `${paused(b) ? "Paused" : "Running"} for ${clock(s.stats.runSeconds)}.`
     : b.online ? (s.script.status === "[Error]" ? "It stopped with an error: the Log says why." : "Not running.") : "Loaded when it was last seen.";
   const why = readOnly(b);
   const acts = [!why && applies[START.route](b) && button(b, START, { filled: false }), mayLoad(b) && chooser(name ? "Change script" : "Choose a script", !name)].filter(Boolean).join("");
-  return `<section><h3>${name ? esc(name) : "No script"}</h3><p class="quiet">${status}</p>${acts ? `<div class="acts">${acts}</div>` : ""}${why && b.online ? `<p class="aside">${esc(why)}</p>` : ""}</section>
+  const inner = `<section><h3>${name ? esc(name) : "No script"}</h3><p class="quiet">${status}</p>${acts ? `<div class="acts">${acts}</div>` : ""}${why && b.online ? `<p class="aside">${esc(why)}</p>` : ""}</section>
     <section><h3>Script Options</h3>${b.online ? optionsHtml(b) : `<p class="quiet">They're read from the bot while it runs.</p>`}</section>`;
+  return hasScheduler ? `${tabs}<div role="tabpanel" aria-labelledby="scripts-tab-script">${inner}</div>` : inner;
 }
 
 // Log ------------------------------------------------------------------------------------------

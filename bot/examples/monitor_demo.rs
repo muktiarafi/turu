@@ -22,8 +22,10 @@
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use turu_bot::monitor::Hub;
+use turu_bot::monitor::host::{HostCapabilities, HostControl, HostReply};
 use turu_bot::monitor::hub::{Capabilities, CommandResult, Report};
 use turu_bot::monitor::server::{Key, Server};
 
@@ -592,6 +594,12 @@ struct Now {
     vault: Vault,
     /// What its chat says; `None` where the host can't read it.
     chat: Option<Vec<Value>>,
+    /// Per-bot Scheduler playlist entries and whether it runs.
+    playlist: Vec<Value>,
+    playlist_running: bool,
+    /// Butler followers summoned by this bot, and optional master it follows.
+    butler_followers: Vec<String>,
+    butler_following: Option<String>,
 }
 
 impl Now {
@@ -1598,9 +1606,495 @@ fn answer(route: &str, body: &str, me: &str, now: &mut Now, library: &mut Librar
                 .collect();
             json!({ "lines": lines, "next": next })
         }
+        "/scheduler" => demo_scheduler(now),
+        "/scheduler/add" => {
+            if now.playlist_running {
+                return (
+                    409,
+                    json!({ "error": "Cannot add scripts while the playlist is running." }),
+                );
+            }
+            let p = query("path");
+            let file = p.rsplit('/').next().unwrap_or(&p);
+            let id = format!("demo-{}", now.playlist.len() + 1);
+            now.playlist.push(
+                json!({ "id": id, "name": file, "path": p, "status": "Queued", "seconds": null }),
+            );
+            demo_scheduler(now)
+        }
+        "/scheduler/remove" => {
+            if now.playlist_running {
+                return (
+                    409,
+                    json!({ "error": "Cannot remove scripts while the playlist is running." }),
+                );
+            }
+            let id = query("id");
+            now.playlist
+                .retain(|e| e["id"].as_str() != Some(id.as_str()));
+            demo_scheduler(now)
+        }
+        "/scheduler/move" => {
+            if now.playlist_running {
+                return (
+                    409,
+                    json!({ "error": "Cannot reorder scripts while the playlist is running." }),
+                );
+            }
+            let id = query("id");
+            let by: isize = query("by").parse().unwrap_or(0);
+            if let Some(i) = now
+                .playlist
+                .iter()
+                .position(|e| e["id"].as_str() == Some(id.as_str()))
+            {
+                let to = i as isize + by.signum();
+                if (0..now.playlist.len() as isize).contains(&to) {
+                    now.playlist.swap(i, to as usize);
+                }
+            }
+            demo_scheduler(now)
+        }
+        "/scheduler/clear" => {
+            if now.playlist_running {
+                return (
+                    409,
+                    json!({ "error": "Cannot remove scripts while the playlist is running." }),
+                );
+            }
+            now.playlist.clear();
+            demo_scheduler(now)
+        }
+        "/scheduler/start" => {
+            if now.playlist.is_empty() {
+                return (409, json!({ "error": "The playlist is empty." }));
+            }
+            now.playlist_running = true;
+            if let Some(first) = now.playlist.first_mut() {
+                first["status"] = json!("Running");
+            }
+            demo_scheduler(now)
+        }
+        "/scheduler/stop" => {
+            now.playlist_running = false;
+            for entry in &mut now.playlist {
+                if entry["status"] == "Running" {
+                    entry["status"] = json!("Stopped");
+                }
+            }
+            demo_scheduler(now)
+        }
+        "/butler" => demo_butler(me, now, None),
+        "/butler/summon" => {
+            let user = query("user");
+            if !now
+                .butler_followers
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&user))
+            {
+                now.butler_followers.push(user.clone());
+            }
+            demo_butler(me, now, Some(format!("Summoned {user}.")))
+        }
+        "/butler/release" => {
+            let user = query("user");
+            now.butler_followers
+                .retain(|u| !u.eq_ignore_ascii_case(&user));
+            demo_butler(me, now, Some(format!("Released {user}.")))
+        }
+        "/butler/summon-all" => {
+            for user in ["Miravane", "Duskwarden"] {
+                if !user.eq_ignore_ascii_case(me)
+                    && !now
+                        .butler_followers
+                        .iter()
+                        .any(|u| u.eq_ignore_ascii_case(user))
+                {
+                    now.butler_followers.push(user.into());
+                }
+            }
+            demo_butler(me, now, Some("Summoned available accounts.".into()))
+        }
+        "/butler/release-all" => {
+            now.butler_followers.clear();
+            demo_butler(me, now, Some("Released all followers.".into()))
+        }
+        "/butler/follow" => {
+            let master = query("master");
+            now.butler_following = Some(master.clone());
+            demo_butler(me, now, Some(format!("Following {master}.")))
+        }
+        "/butler/unfollow" => {
+            now.butler_following = None;
+            demo_butler(me, now, Some("Stopped following.".into()))
+        }
         _ => json!({ "ok": true }),
     };
     (200, body)
+}
+
+fn demo_scheduler(now: &Now) -> Value {
+    let count = now.playlist.len();
+    let summary = if now.playlist_running {
+        format!("Started at 14:20:00 · running 1 of {count}")
+    } else if count == 1 {
+        "1 script".into()
+    } else {
+        format!("{count} scripts")
+    };
+    json!({
+        "running": now.playlist_running,
+        "summary": summary,
+        "current": now.playlist_running.then_some(0),
+        "entries": now.playlist,
+    })
+}
+
+fn demo_butler(who: &str, now: &Now, message: Option<String>) -> Value {
+    let following = now
+        .butler_following
+        .as_ref()
+        .map(|master| json!({ "master": master, "summoned": false, "parked": false }));
+    let summoned = |u: &str| {
+        now.butler_followers
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(u))
+    };
+    let roster = [
+        (
+            "Miravane",
+            "Twig",
+            "tercessuinotlim-7731",
+            "m2",
+            "ArchPaladin",
+            None,
+            None,
+        ),
+        (
+            "Duskwarden",
+            "Twig",
+            "battleon-1",
+            "Enter",
+            "Lord of Order",
+            None,
+            None,
+        ),
+        (
+            "Tinderfox",
+            "Twig",
+            "icestormarena-4402",
+            "r3",
+            "Legion Revenant",
+            Some("SwagTokenA"),
+            Some("Running SwagTokenA"),
+        ),
+        (
+            "Oakhollow",
+            "Yorumi",
+            "battleon-1",
+            "Enter",
+            "LightCaster",
+            None,
+            Some("On Yorumi, not Twig"),
+        ),
+    ];
+    let accounts: Vec<Value> = roster
+        .iter()
+        .filter(|(u, ..)| !u.eq_ignore_ascii_case(who))
+        .map(|(u, server, map, cell, class, script, unavail)| {
+            let is_sum = summoned(u);
+            json!({
+                "username": u,
+                "server": server,
+                "map": map,
+                "cell": cell,
+                "class": class,
+                "attacking": is_sum,
+                "following": if is_sum { who } else { "" },
+                "followers": [],
+                "script": script,
+                "parking": false,
+                "summoned": is_sum,
+                "unavailable": if is_sum { None } else { *unavail },
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "enabled": true,
+        "username": who,
+        "server": "Twig",
+        "following": following,
+        "followers": now.butler_followers,
+        "suspended": null,
+        "accounts": accounts,
+    });
+    if let Some(msg) = message {
+        out["message"] = json!(msg);
+    }
+    out
+}
+
+struct DemoHost {
+    available: bool,
+    launched: Mutex<Vec<String>>,
+    queue_state: Mutex<Value>,
+    library: Mutex<Library>,
+}
+
+impl DemoHost {
+    fn new(available: bool) -> Self {
+        Self {
+            available,
+            launched: Mutex::new(Vec::new()),
+            queue_state: Mutex::new(demo_queue_initial()),
+            library: Mutex::new(Library::new()),
+        }
+    }
+}
+
+fn demo_queue_initial() -> Value {
+    json!({
+        "available": true,
+        "config": {
+            "name": "Daily Ultras",
+            "delayBetweenStepsSeconds": 5,
+            "delayBetweenLaunchesSeconds": 3,
+            "timeoutMinutes": 30,
+            "steps": [
+                {
+                    "name": "Squad 1",
+                    "scriptPath": "nation/EmblemofNulgath.ts",
+                    "status": "Pending",
+                    "accounts": [
+                        { "username": "Questwalker", "displayName": "Questwalker", "label": "Questwalker", "scriptPath": null, "scriptLabel": "(Uses Squad Script)", "status": "Idle" },
+                        { "username": "Duskwarden", "displayName": "Duskwarden", "label": "Duskwarden", "scriptPath": null, "scriptLabel": "(Uses Squad Script)", "status": "Idle" },
+                        { "username": "Miravane", "displayName": "Miravane", "label": "Miravane", "scriptPath": "farm/GoldFarm.ts", "scriptLabel": "GoldFarm.ts", "status": "Idle" }
+                    ]
+                },
+                {
+                    "name": "Squad 2",
+                    "scriptPath": "farm/GoldFarm.ts",
+                    "status": "Pending",
+                    "accounts": [
+                        { "username": "Briarwick", "displayName": "Briarwick", "label": "Briarwick", "scriptPath": null, "scriptLabel": "(Uses Squad Script)", "status": "Idle" },
+                        { "username": "Cindervale", "displayName": "Cindervale", "label": "Cindervale", "scriptPath": null, "scriptLabel": "(Uses Squad Script)", "status": "Idle" }
+                    ]
+                }
+            ]
+        },
+        "presets": ["Daily Ultras", "Nation Farm"],
+        "status": {
+            "running": false,
+            "paused": false,
+            "canPause": false,
+            "canResume": false,
+            "text": "Ready to start queue.",
+            "activeStep": 0,
+            "progress": 0.0
+        }
+    })
+}
+
+impl HostControl for DemoHost {
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities {
+            can_launch_accounts: self.available,
+            can_focus_tabs: self.available,
+            can_close_tabs: self.available,
+            has_army_queue: self.available,
+        }
+    }
+
+    fn accounts(&self, _online_names: &[String]) -> Value {
+        if !self.available {
+            return json!({ "available": false, "accounts": [], "groups": [] });
+        }
+        let launched = self.launched.lock().unwrap();
+        let is_on = |u: &str| {
+            matches!(u, "Questwalker" | "Duskwarden" | "Miravane" | "Tinderfox")
+                || launched.iter().any(|x| x.eq_ignore_ascii_case(u))
+        };
+        let list = [
+            ("Questwalker", "", &["Farm", "Ultras"][..], &["Main"][..]),
+            ("Duskwarden", "", &["Ultras"][..], &["Support"][..]),
+            ("Miravane", "", &["Farm"][..], &["Gold"][..]),
+            ("Tinderfox", "", &["Ultras"][..], &[][..]),
+            ("Briarwick", "", &["Farm"][..], &["Alt"][..]),
+            ("Cindervale", "", &["Ultras"][..], &["Alt"][..]),
+        ];
+        let accounts: Vec<Value> = list
+            .iter()
+            .map(|(u, dn, groups, tags)| {
+                json!({
+                    "username": u, "displayName": dn, "label": u,
+                    "tags": tags, "groups": groups, "online": is_on(u),
+                })
+            })
+            .collect();
+        let groups: Vec<Value> = [
+            ("Farm", &["Questwalker", "Miravane", "Briarwick"][..]),
+            ("Ultras", &["Questwalker", "Duskwarden", "Tinderfox", "Cindervale"][..]),
+        ]
+        .iter()
+        .map(|(name, members)| {
+            let online = members.iter().filter(|m| is_on(m)).count();
+            json!({ "name": name, "accounts": members, "onlineCount": online, "totalCount": members.len() })
+        })
+        .collect();
+        json!({
+            "available": true,
+            "accounts": accounts,
+            "groups": groups,
+            "server": "Twig",
+            "mode": "tab",
+            "autoStart": true,
+            "script": "GoldFarm.ts",
+        })
+    }
+
+    fn launch_accounts(&self, body: &[u8], _online_names: &[String]) -> HostReply {
+        let req: Value = serde_json::from_slice(body).unwrap_or_default();
+        let mut launched = self.launched.lock().unwrap();
+        if let Some(u) = req["username"].as_str() {
+            launched.push(u.to_owned());
+            return (200, json!({ "launched": [u], "skipped": [], "failed": [] }));
+        }
+        if let Some(g) = req["group"].as_str() {
+            let add = if g.eq_ignore_ascii_case("Farm") {
+                "Briarwick"
+            } else {
+                "Cindervale"
+            };
+            launched.push(add.to_owned());
+            return (
+                200,
+                json!({ "launched": [add], "skipped": ["Questwalker"], "failed": [] }),
+            );
+        }
+        (400, json!({ "error": "Specify username or group." }))
+    }
+
+    fn focus_tab(&self, tab_id: u32) -> HostReply {
+        (200, json!({ "focused": format!("tab:{tab_id}") }))
+    }
+
+    fn close_tab(&self, tab_id: u32) -> HostReply {
+        (200, json!({ "closed": format!("tab:{tab_id}") }))
+    }
+
+    fn army_queue(&self) -> Value {
+        if !self.available {
+            return json!({ "available": false });
+        }
+        self.queue_state.lock().unwrap().clone()
+    }
+
+    fn army_queue_action(&self, action: &str, body: &[u8]) -> HostReply {
+        let mut q = self.queue_state.lock().unwrap();
+        match action {
+            "start" => {
+                q["status"] = json!({ "running": true, "paused": false, "canPause": true, "canResume": false, "text": "Running Squad 1 (3 accounts)...", "activeStep": 1, "progress": 25.0 });
+                q["config"]["steps"][0]["status"] = json!("Running");
+                q["config"]["steps"][0]["accounts"][0]["status"] = json!("Running");
+                q["config"]["steps"][0]["accounts"][1]["status"] = json!("Launching...");
+                q["config"]["steps"][0]["accounts"][2]["status"] = json!("Waiting");
+            }
+            "pause" => {
+                q["status"]["paused"] = json!(true);
+                q["status"]["canPause"] = json!(false);
+                q["status"]["canResume"] = json!(true);
+                q["status"]["text"] =
+                    json!("Queue PAUSED. Current squad will finish, then wait for Resume.");
+            }
+            "resume" => {
+                q["status"]["paused"] = json!(false);
+                q["status"]["canPause"] = json!(true);
+                q["status"]["canResume"] = json!(false);
+                q["status"]["text"] = json!("Running Squad 1 (3 accounts)...");
+            }
+            "stop" => {
+                *q = demo_queue_initial();
+            }
+            "preset" => {
+                let req: Value = serde_json::from_slice(body).unwrap_or_default();
+                if let Some(name) = req["name"].as_str() {
+                    q["config"]["name"] = json!(name);
+                }
+            }
+            "step-script" => {
+                let req: Value = serde_json::from_slice(body).unwrap_or_default();
+                let step = req["step"].as_u64().unwrap_or(0) as usize;
+                let path = req["path"].as_str().unwrap_or_default().trim();
+                let file = path.rsplit('/').next().unwrap_or(path);
+                if let Some(m) = req["member"].as_u64() {
+                    let m = m as usize;
+                    q["config"]["steps"][step]["accounts"][m]["scriptPath"] = if path.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(path)
+                    };
+                    q["config"]["steps"][step]["accounts"][m]["scriptLabel"] =
+                        json!(if path.is_empty() {
+                            "(Uses Squad Script)"
+                        } else {
+                            file
+                        });
+                } else {
+                    q["config"]["steps"][step]["scriptPath"] = if path.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(path)
+                    };
+                }
+            }
+            _ => return (404, json!({ "error": "no such Army Queue action" })),
+        }
+        (200, q.clone())
+    }
+
+    fn scripts_search(&self, query: &str) -> Option<HostReply> {
+        let lib = self.library.lock().unwrap();
+        let params: Vec<(String, String)> = reqwest::Url::parse(&format!("http://turu/?{query}"))
+            .map(|u| {
+                u.query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let get = |k: &str| {
+            params
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        Some((200, lib.search(&get)))
+    }
+
+    fn scripts_info(&self, query: &str) -> Option<HostReply> {
+        let mut lib = self.library.lock().unwrap();
+        let path = reqwest::Url::parse(&format!("http://turu/?{query}"))
+            .ok()
+            .and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| k == "path")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or_default();
+        let Some(row) = lib.find(&path) else {
+            return Some((404, json!({ "error": format!("no script at {path}") })));
+        };
+        let mut row = row.clone();
+        row["maps"] = json!(["tercessuinotlim", "evilwarnul", "battleon"]);
+        row["deps"] = json!(["core/CoreBots.ts", "core/CoreFarms.ts"]);
+        Some((200, row))
+    }
+
+    fn scripts_refresh(&self) -> Option<HostReply> {
+        let mut lib = self.library.lock().unwrap();
+        lib.fetched = ago(0);
+        Some((200, json!({ "fetched": lib.fetched })))
+    }
 }
 
 fn script_options() -> Value {
@@ -1642,6 +2136,18 @@ fn main() {
             game: game_options(),
             vault: Vault::new(i),
             chat: (b.3 != "Kestrelle").then(|| chat(i, b.3)),
+            playlist: if i == 0 {
+                vec![
+                    json!({ "id": "p1", "name": "SuppliesToSpinTheWheel.ts", "path": "nation/various/SuppliesToSpinTheWheel.ts", "status": "Queued", "seconds": 1840 }),
+                    json!({ "id": "p2", "name": "GoldFarm.ts", "path": "farm/GoldFarm.ts", "status": "Queued", "seconds": null }),
+                    json!({ "id": "p3", "name": "SwagTokenA.ts", "path": "nation/various/SwagTokenA.ts", "status": "Queued", "seconds": null }),
+                ]
+            } else {
+                Vec::new()
+            },
+            playlist_running: false,
+            butler_followers: if i == 0 { vec!["Miravane".into()] } else { Vec::new() },
+            butler_following: None,
             how: b.8,
             script: script_of(b),
             options: script_options(),
@@ -1677,7 +2183,8 @@ fn main() {
     let key = || Key::new("demo-demo-demo-demo-demo-demo-demo".into());
     let asked = |flag: &str| std::env::args().any(|a| a == flag);
     let allow_control = !asked("--read-only");
-    let (locked, older) = (asked("--locked"), asked("--older"));
+    let (locked, older, headless) = (asked("--locked"), asked("--older"), asked("--headless"));
+    hub.set_host(Arc::new(DemoHost::new(!headless)));
     let server = Server::start(
         ([127, 0, 0, 1], port).into(),
         key(),

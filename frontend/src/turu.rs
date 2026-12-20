@@ -1415,6 +1415,9 @@ pub fn start_api() {
 /// (`peers`, each a client process with a control API of its own), passed on to each tab's
 /// (`control_api::start_forwarding`), with the token [`start_api`] would use.
 pub fn start_shell_api(peers: turu_bot::monitor::hub::Peers) {
+    // Host-level Search Scripts & Army Queue downloads (`/api/host/scripts/*`, `step-script`)
+    // read from the process repository even when the desktop shell skips `start_api()`.
+    turu_bot::reads::set_script_repo(|| script_repo().clone());
     if let Some((addr, token)) = api_settings() {
         let started =
             token.and_then(|token| turu_bot::control_api::start_forwarding(peers, addr, with_agent_token(token)));

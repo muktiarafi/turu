@@ -135,6 +135,25 @@ pub enum Event<S> {
     Answered(u32, u32, u32, Option<String>),
     /// The shell's GPU is done with these surfaces (tab, process id, surface): back to their clients.
     Released(Vec<(u32, u32, u64)>),
+    /// A host-level monitor request (focus/close/open a tab from the web monitor).
+    Host(HostEvent),
+}
+
+/// Host-level tab requests sent by the web monitor to the desktop shell.
+pub enum HostEvent {
+    FocusTab {
+        id: u32,
+        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+    },
+    CloseTab {
+        id: u32,
+        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+    },
+    OpenTab {
+        args: Vec<String>,
+        password: Option<String>,
+        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+    },
 }
 
 /// Hands an [`Event`] to the front's event loop; false once the loop has gone (the threads end).
@@ -178,6 +197,8 @@ pub enum Action {
     /// A tab's Options > Application > Graphics: the front asks, saves and starts the shell
     /// again (`value` is "" for Automatic), or calls [`Shell::dialog_closed`].
     ChooseGraphics { tab: u32, value: String },
+    /// Bring the desktop window to the front (Monitor & Control's "Show on PC").
+    Focus,
     /// The only tab closed itself (`--exit-on-script-stop`): the window ends, as VibeSkua's
     /// process quits.
     Quit,
@@ -451,6 +472,8 @@ pub struct Shell<S: SharedSurface> {
     config: Config,
     /// The tabs' control APIs, for the monitor hub (`turu::monitor_hub`).
     peers: Arc<Mutex<Vec<PeerSource>>>,
+    /// Latest tab metadata, shared with the monitor host hooks (Army Queue, launcher).
+    tab_infos: Arc<Mutex<Vec<TabInfo>>>,
     /// Last web monitor and Report To state from `watch_monitor` (cached so connecting tabs
     /// never lock `MONITOR` on the event-loop thread).
     monitor: shell::MonitorInfo,
@@ -524,6 +547,7 @@ impl<S: SharedSurface> Shell<S> {
         Ok(Self {
             config,
             peers: Arc::default(),
+            tab_infos: Arc::default(),
             address,
             token,
             sink,
@@ -579,6 +603,10 @@ impl<S: SharedSurface> Shell<S> {
         turu::monitor_hub().set_peers(Arc::new(move || {
             listed.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }));
+        turu::monitor_hub().set_host(Arc::new(ShellHostControl::new(
+            self.sink.clone(),
+            self.tab_infos.clone(),
+        )));
         // `--api`: the same routes over the tabs, passed on to each tab's client's control API.
         let listed = self.peers.clone();
         turu::start_shell_api(Arc::new(move || {
@@ -709,6 +737,44 @@ impl<S: SharedSurface> Shell<S> {
             Event::Message(id, message) => self.message(id, message),
             Event::Gone(id, generation) => self.gone(id, generation),
             Event::Test(line) => self.test(&line),
+            Event::Host(req) => self.handle_host(req),
+        }
+    }
+
+    fn handle_host(&mut self, req: HostEvent) {
+        match req {
+            HostEvent::FocusTab { id, reply } => {
+                if !self.tabs.iter().any(|tab| tab.id == id) {
+                    let _ = reply.send(Err("That tab is gone.".into()));
+                    return;
+                }
+                self.select_requested(id);
+                if self.window && !self.actions.contains(&Action::Focus) {
+                    self.actions.push(Action::Focus);
+                }
+                let _ = reply.send(Ok(()));
+            }
+            HostEvent::CloseTab { id, reply } => {
+                if self.tabs.len() < 2 {
+                    let _ = reply.send(Err("Can't close the last tab.".into()));
+                    return;
+                }
+                if !self.tabs.iter().any(|tab| tab.id == id) {
+                    let _ = reply.send(Err("That tab is gone.".into()));
+                    return;
+                }
+                self.close(id);
+                let _ = reply.send(Ok(()));
+            }
+            HostEvent::OpenTab { args, password, reply } => {
+                let limit = turu::bot().settings.read().tab_limit;
+                if limit > 0 && self.tabs.len() >= limit as usize {
+                    let _ = reply.send(Err("The Tab Limit is reached.".into()));
+                    return;
+                }
+                self.open_tab(args, password);
+                let _ = reply.send(Ok(()));
+            }
         }
     }
 
@@ -996,6 +1062,7 @@ impl<S: SharedSurface> Shell<S> {
                 user: turu_frontend::slots::flag_value(&tab.args, "--user").map(str::to_owned),
             })
             .collect();
+        *self.tab_infos.lock().unwrap_or_else(|e| e.into_inner()) = tabs.clone();
         *self.peers.lock().unwrap_or_else(|e| e.into_inner()) = self
             .tabs
             .iter()
@@ -2460,6 +2527,323 @@ fn stop(tab: &mut Tab) {
         drop(child.stdin.take());
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+/// How long a monitor host request waits for the shell event loop to answer.
+const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Stagger delay between accounts when launching a group from the web monitor.
+const LAUNCH_STAGGER: Duration = Duration::from_millis(500);
+
+/// `QueueTabs` implementation backed by the desktop shell's event loop, for running Army Queue
+/// from Monitor & Control.
+struct ShellQueueTabs<S> {
+    sink: Sink<S>,
+    tab_infos: Arc<Mutex<Vec<TabInfo>>>,
+    accounts_file: PathBuf,
+}
+
+impl<S: SharedSurface> turu_bot::army::queue::QueueTabs for ShellQueueTabs<S> {
+    fn tabs(&self) -> Vec<turu_bot::army::queue::QueueTab> {
+        self.tab_infos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|tab| turu_bot::army::queue::QueueTab {
+                id: tab.id,
+                user: tab.user.clone(),
+                busy: tab.busy,
+                closed: tab.down.as_deref() == Some("closed"),
+            })
+            .collect()
+    }
+
+    fn open(&self, username: &str, script: &str, storage: Option<&str>) -> turu_bot::army::queue::Launched {
+        use turu_bot::accounts::{Accounts, HeadlessBackend, LaunchMode};
+        use turu_bot::army::queue::Launched;
+        let accounts = Accounts::load(&self.accounts_file);
+        let Some(account) = accounts.find(username) else {
+            return Launched::Missing;
+        };
+        let password = match turu_bot::accounts::password(&account.username) {
+            Ok(password) => password,
+            Err(e) => return Launched::Failed(e),
+        };
+        let script = script.trim();
+        let headless = accounts.mode == LaunchMode::Headless;
+        if headless
+            && accounts.headless_backend == HeadlessBackend::Protocol
+            && password.as_deref().is_none_or(str::is_empty)
+        {
+            return Launched::Failed("Headless Lite needs a saved password".into());
+        }
+        let server = Some(accounts.server.trim().to_owned()).filter(|s| !s.is_empty());
+        let script_path = (!script.is_empty()).then(|| script.to_owned());
+        let mut args =
+            turu_frontend::slots::open_args(Some(account.username.clone()), server, script_path, !script.is_empty());
+        args.extend(turu_frontend::slots::playlist_args(
+            None,
+            false,
+            storage.map(str::to_owned),
+        ));
+        args.extend(turu_frontend::slots::exit_args(true));
+        args.extend(turu_frontend::slots::headless_args(headless, accounts.headless_backend));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if !(self.sink)(Event::Host(HostEvent::OpenTab {
+            args,
+            password,
+            reply: tx,
+        })) {
+            return Launched::Failed("Turu is closing.".into());
+        }
+        match rx.recv_timeout(HOST_REPLY_TIMEOUT) {
+            Ok(Ok(())) => Launched::Started,
+            Ok(Err(e)) => Launched::Failed(e),
+            Err(_) => Launched::Failed("Turu didn't answer in time.".into()),
+        }
+    }
+
+    fn close(&self, id: u32) {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+        let _ = (self.sink)(Event::Host(HostEvent::CloseTab { id, reply: tx }));
+    }
+}
+
+/// Host orchestration hooks installed on `turu::monitor_hub()` by the desktop shell.
+struct ShellHostControl<S> {
+    sink: Sink<S>,
+    tab_infos: Arc<Mutex<Vec<TabInfo>>>,
+    queue: turu_bot::monitor::host::ArmyQueueHost,
+}
+
+impl<S: SharedSurface> ShellHostControl<S> {
+    fn new(sink: Sink<S>, tab_infos: Arc<Mutex<Vec<TabInfo>>>) -> Self {
+        let paths = turu::bot().paths.clone();
+        let queue_sink = sink.clone();
+        let queue_tabs = tab_infos.clone();
+        let accounts_file = paths.accounts_file();
+        let queue = turu_bot::monitor::host::ArmyQueueHost::new(
+            paths,
+            turu_bot::army::queue::QueueRunner::new(),
+            move |config| {
+                let accounts = turu_bot::accounts::Accounts::load(&accounts_file);
+                if accounts.mode == turu_bot::accounts::LaunchMode::Window {
+                    Arc::new(turu_bot::army::queue::ArmyLauncher {
+                        army: turu::army().clone(),
+                        accounts_file: accounts_file.clone(),
+                    })
+                } else {
+                    let timeout = Duration::from_secs(config.timeout_minutes.max(1) * 60);
+                    Arc::new(turu_bot::army::queue::TabLauncher::new(
+                        ShellQueueTabs {
+                            sink: queue_sink.clone(),
+                            tab_infos: queue_tabs.clone(),
+                            accounts_file: accounts_file.clone(),
+                        },
+                        timeout,
+                    ))
+                }
+            },
+        )
+        .with_downloader(|path| {
+            turu_bot::reads::script_info(&turu::bot(), path, true)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        turu_bot::reads::set_script_repo(|| turu::script_repo().clone());
+        Self { sink, tab_infos, queue }
+    }
+
+    fn all_online(&self, hub_online: &[String]) -> Vec<String> {
+        let mut names = hub_online.to_vec();
+        for tab in self.tab_infos.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            if tab.down.as_deref() == Some("closed") {
+                continue;
+            }
+            if let Some(user) = &tab.user
+                && !user.trim().is_empty()
+            {
+                names.push(user.trim().to_lowercase());
+            }
+        }
+        for client in turu::army().clients() {
+            if client.is_running() {
+                if !client.username.trim().is_empty() {
+                    names.push(client.username.trim().to_lowercase());
+                }
+                if !client.label.trim().is_empty() {
+                    names.push(client.label.trim().to_lowercase());
+                }
+            }
+        }
+        names
+    }
+
+    fn ask_shell(
+        &self,
+        make: impl FnOnce(std::sync::mpsc::SyncSender<Result<(), String>>) -> HostEvent,
+    ) -> Result<(), (u16, String)> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if !(self.sink)(Event::Host(make(tx))) {
+            return Err((503, "Turu is closing.".into()));
+        }
+        match rx.recv_timeout(HOST_REPLY_TIMEOUT) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err((409, e)),
+            Err(_) => Err((504, "Turu didn't answer in time.".into())),
+        }
+    }
+}
+
+impl<S: SharedSurface> turu_bot::monitor::host::HostControl for ShellHostControl<S> {
+    fn capabilities(&self) -> turu_bot::monitor::host::HostCapabilities {
+        turu_bot::monitor::host::HostCapabilities {
+            can_launch_accounts: true,
+            can_focus_tabs: true,
+            can_close_tabs: true,
+            has_army_queue: true,
+        }
+    }
+
+    fn accounts(&self, online_names: &[String]) -> turu_bot::monitor::host::Value {
+        let accounts = turu_bot::accounts::Accounts::load(&turu::bot().paths.accounts_file());
+        let online = self.all_online(online_names);
+        turu_bot::monitor::host::accounts_json(&accounts, &online, true)
+    }
+
+    fn launch_accounts(&self, body: &[u8], online_names: &[String]) -> turu_bot::monitor::host::HostReply {
+        use turu_bot::accounts::{Accounts, HeadlessBackend, LaunchMode};
+        use turu_bot::monitor::host;
+
+        let accounts = Accounts::load(&turu::bot().paths.accounts_file());
+        let requested = match host::parse_launch_request(&accounts, body) {
+            Ok(list) => list,
+            Err((status, msg)) => return host::error_reply(status, msg),
+        };
+        let online = self.all_online(online_names);
+        let is_online = |username: &str, label: &str| {
+            online
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(username) || n.eq_ignore_ascii_case(label))
+        };
+
+        let mut launched = Vec::new();
+        let mut skipped = Vec::new();
+        let mut failed = Vec::new();
+
+        let to_launch: Vec<_> = requested
+            .into_iter()
+            .filter(|account| {
+                if is_online(&account.username, account.label()) {
+                    skipped.push(account.username.clone());
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+
+        let server = Some(accounts.server.trim().to_owned()).filter(|s| !s.is_empty());
+        let script = accounts.script.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let headless = accounts.mode == LaunchMode::Headless;
+
+        for (i, account) in to_launch.into_iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(LAUNCH_STAGGER);
+            }
+            let password = match turu_bot::accounts::password(&account.username) {
+                Ok(password) => password,
+                Err(e) => {
+                    failed.push((account.username, e));
+                    continue;
+                }
+            };
+            if headless
+                && accounts.headless_backend == HeadlessBackend::Protocol
+                && password.as_deref().is_none_or(str::is_empty)
+            {
+                failed.push((account.username, "Headless Lite needs a saved password.".into()));
+                continue;
+            }
+            if accounts.mode == LaunchMode::Window {
+                let launch = turu_bot::army::Launch {
+                    username: account.username.clone(),
+                    label: account.label().to_owned(),
+                    password,
+                    server: server.clone(),
+                    script: accounts.script.clone(),
+                    run_script: accounts.auto_start,
+                    headless: false,
+                    headless_backend: accounts.headless_backend,
+                    options_storage: None,
+                    exit_on_stop: false,
+                };
+                match turu::army().launch(launch) {
+                    Ok(_) => launched.push(account.username),
+                    Err(e) => failed.push((account.username, e)),
+                }
+            } else {
+                let mut args = turu_frontend::slots::open_args(
+                    Some(account.username.clone()),
+                    server.clone(),
+                    script.clone(),
+                    accounts.auto_start,
+                );
+                args.extend(turu_frontend::slots::headless_args(headless, accounts.headless_backend));
+                match self.ask_shell(|reply| HostEvent::OpenTab { args, password, reply }) {
+                    Ok(()) => launched.push(account.username),
+                    Err((_, e)) => failed.push((account.username, e)),
+                }
+            }
+        }
+        host::launch_reply(&launched, &skipped, &failed)
+    }
+
+    fn focus_tab(&self, tab_id: u32) -> turu_bot::monitor::host::HostReply {
+        use turu_bot::monitor::host;
+        match self.ask_shell(|reply| HostEvent::FocusTab { id: tab_id, reply }) {
+            Ok(()) => host::ok_field("focused", format!("tab:{tab_id}")),
+            Err((status, msg)) => host::error_reply(status, msg),
+        }
+    }
+
+    fn close_tab(&self, tab_id: u32) -> turu_bot::monitor::host::HostReply {
+        use turu_bot::monitor::host;
+        match self.ask_shell(|reply| HostEvent::CloseTab { id: tab_id, reply }) {
+            Ok(()) => host::ok_field("closed", format!("tab:{tab_id}")),
+            Err((status, msg)) => host::error_reply(status, msg),
+        }
+    }
+
+    fn army_queue(&self) -> turu_bot::monitor::host::Value {
+        self.queue.state()
+    }
+
+    fn army_queue_action(&self, action: &str, body: &[u8]) -> turu_bot::monitor::host::HostReply {
+        self.queue.action(action, body)
+    }
+
+    fn scripts_search(&self, query: &str) -> Option<turu_bot::monitor::host::HostReply> {
+        let route = if query.is_empty() {
+            "/scripts/search?confined=1".to_owned()
+        } else {
+            format!("/scripts/search?confined=1&{query}")
+        };
+        Some(turu_bot::control_api::local(&turu::bot(), false, &route, b""))
+    }
+
+    fn scripts_info(&self, query: &str) -> Option<turu_bot::monitor::host::HostReply> {
+        let route = format!("/scripts/info?confined=1&{query}");
+        Some(turu_bot::control_api::local(&turu::bot(), false, &route, b""))
+    }
+
+    fn scripts_refresh(&self) -> Option<turu_bot::monitor::host::HostReply> {
+        Some(turu_bot::control_api::local(
+            &turu::bot(),
+            true,
+            "/scripts/refresh",
+            b"",
+        ))
     }
 }
 

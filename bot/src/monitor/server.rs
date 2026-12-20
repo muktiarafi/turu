@@ -71,22 +71,26 @@ macro_rules! asset {
 
 /// What the page loads besides itself. Its modules import each other from here (a test follows
 /// the imports).
-const ASSETS: [(&str, &str, &[u8]); 25] = [
+const ASSETS: [(&str, &str, &[u8]); 29] = [
     asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
     asset!("/assets/app.js", SCRIPT, "app.js"),
     asset!("/assets/api.js", SCRIPT, "api.js"),
     asset!("/assets/bot.js", SCRIPT, "bot.js"),
+    asset!("/assets/butler.js", SCRIPT, "butler.js"),
     asset!("/assets/charts.js", SCRIPT, "charts.js"),
     asset!("/assets/chat.js", SCRIPT, "chat.js"),
     asset!("/assets/commands.js", SCRIPT, "commands.js"),
     asset!("/assets/control.js", SCRIPT, "control.js"),
     asset!("/assets/fleet.js", SCRIPT, "fleet.js"),
+    asset!("/assets/launch.js", SCRIPT, "launch.js"),
     asset!("/assets/machines.js", SCRIPT, "machines.js"),
     asset!("/assets/model.js", SCRIPT, "model.js"),
     asset!("/assets/news.js", SCRIPT, "news.js"),
     asset!("/assets/notify.js", SCRIPT, "notify.js"),
     asset!("/assets/options.js", SCRIPT, "options.js"),
     asset!("/assets/picker.js", SCRIPT, "picker.js"),
+    asset!("/assets/queue.js", SCRIPT, "queue.js"),
+    asset!("/assets/scheduler.js", SCRIPT, "scheduler.js"),
     asset!("/assets/ui.js", SCRIPT, "ui.js"),
     asset!("/assets/vault.js", SCRIPT, "vault.js"),
     // At the root: a service worker looks after the pages beside and under it.
@@ -205,7 +209,7 @@ impl Shared {
             },
             now: if clock { super::snapshot::now_ms() } else { 0 },
             allow_control,
-            capabilities: Capabilities::new(allow_control),
+            capabilities: self.hub.capabilities(allow_control),
             update: crate::updates::status_json(),
             bots,
             machines,
@@ -480,6 +484,26 @@ async fn handle(
                 None => error(StatusCode::NOT_FOUND, "no such machine"),
             }
         }
+        (_, path) if path.starts_with("/api/host/") => {
+            let tail = &path["/api/host".len()..];
+            let body = if post {
+                match Limited::new(request.into_body(), MAX_COMMAND)
+                    .collect()
+                    .await
+                {
+                    Ok(body) => body.to_bytes(),
+                    Err(_) => {
+                        return error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "the body is too large or was cut off",
+                        );
+                    }
+                }
+            } else {
+                Bytes::new()
+            };
+            host_route(&shared, post, tail, &query, body).await
+        }
         (_, path) => match path.strip_prefix("/api/bots/") {
             Some(rest) => {
                 let body = if post {
@@ -571,6 +595,11 @@ async fn bot_route(
             } else {
                 error(StatusCode::CONFLICT, "only an offline bot can be forgotten")
             }
+        }
+        (true, "/focus") => run_blocking_reply(hub.clone(), move |hub| hub.focus_bot(&id)).await,
+        (true, "/close") => run_blocking_reply(hub.clone(), move |hub| hub.close_bot(&id)).await,
+        (true, "/restart") => {
+            run_blocking_reply(hub.clone(), move |hub| hub.restart_bot(&id)).await
         }
         (false, "/log") => {
             let kind = query_value(query, "type").unwrap_or_else(|| "script".into());
@@ -725,6 +754,143 @@ fn chat_goes_on(since: Option<u64>, reply: &serde_json::Value) -> Option<u64> {
             None
         }
         _ => Some(cursor),
+    }
+}
+
+/// Runs a blocking hub/host action off the async runtime thread and returns its JSON reply.
+async fn run_blocking_reply(
+    hub: Arc<Hub>,
+    f: impl FnOnce(Arc<Hub>) -> (u16, serde_json::Value) + Send + 'static,
+) -> Response<Body> {
+    match tokio::task::spawn_blocking(move || f(hub)).await {
+        Ok((status, value)) => json_reply(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            &value,
+        ),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// `/api/host/...`: saved accounts launcher, Army Queue, and host-level Search Scripts.
+async fn host_route(
+    shared: &Arc<Shared>,
+    post: bool,
+    tail: &str,
+    query: &str,
+    body: Bytes,
+) -> Response<Body> {
+    let hub = &shared.hub;
+    match (post, tail) {
+        (false, "/accounts") => {
+            run_blocking_reply(hub.clone(), |hub| {
+                let online = hub.local_online_names();
+                match hub.host() {
+                    Some(host) => (200, host.accounts(&online)),
+                    None => (
+                        200,
+                        json!({ "available": false, "accounts": [], "groups": [] }),
+                    ),
+                }
+            })
+            .await
+        }
+        (true, "/accounts/launch") => {
+            run_blocking_reply(hub.clone(), move |hub| {
+                let Some(host) = hub.host() else {
+                    return (
+                        409,
+                        json!({ "error": "This host can't launch saved accounts." }),
+                    );
+                };
+                if !host.capabilities().can_launch_accounts {
+                    return (
+                        409,
+                        json!({ "error": "This host can't launch saved accounts." }),
+                    );
+                }
+                let online = hub.local_online_names();
+                host.launch_accounts(&body, &online)
+            })
+            .await
+        }
+        (false, "/army-queue") => {
+            run_blocking_reply(hub.clone(), |hub| match hub.host() {
+                Some(host) => (200, host.army_queue()),
+                None => (200, json!({ "available": false })),
+            })
+            .await
+        }
+        (true, path) if let Some(action) = path.strip_prefix("/army-queue/") => {
+            let action = action.to_owned();
+            run_blocking_reply(hub.clone(), move |hub| {
+                let Some(host) = hub.host() else {
+                    return (409, json!({ "error": "This host doesn't run Army Queue." }));
+                };
+                if !host.capabilities().has_army_queue {
+                    return (409, json!({ "error": "This host doesn't run Army Queue." }));
+                }
+                host.army_queue_action(&action, &body)
+            })
+            .await
+        }
+        (false, "/scripts/search") => {
+            let route = if query.is_empty() {
+                "/scripts/search".to_owned()
+            } else {
+                format!("/scripts/search?{query}")
+            };
+            if !allowed_route(false, &route, b"") {
+                return error(StatusCode::NOT_FOUND, "no such route");
+            }
+            let query = query.to_owned();
+            run_blocking_reply(hub.clone(), move |hub| {
+                hub.host()
+                    .and_then(|host| host.scripts_search(&query))
+                    .unwrap_or_else(|| {
+                        (
+                            404,
+                            json!({ "error": "Host script search isn't available." }),
+                        )
+                    })
+            })
+            .await
+        }
+        (false, "/scripts/info") => {
+            let route = if query.is_empty() {
+                "/scripts/info".to_owned()
+            } else {
+                format!("/scripts/info?{query}")
+            };
+            if !allowed_route(false, &route, b"") {
+                return error(StatusCode::NOT_FOUND, "no such route");
+            }
+            let query = query.to_owned();
+            run_blocking_reply(hub.clone(), move |hub| {
+                hub.host()
+                    .and_then(|host| host.scripts_info(&query))
+                    .unwrap_or_else(|| {
+                        (404, json!({ "error": "Host script info isn't available." }))
+                    })
+            })
+            .await
+        }
+        (true, "/scripts/refresh") => {
+            if !query.is_empty() {
+                return error(StatusCode::NOT_FOUND, "no such route");
+            }
+            run_blocking_reply(hub.clone(), |hub| {
+                hub.host()
+                    .and_then(|host| host.scripts_refresh())
+                    .unwrap_or_else(|| {
+                        (
+                            404,
+                            json!({ "error": "Host script refresh isn't available." }),
+                        )
+                    })
+            })
+            .await
+        }
+        _ => error(StatusCode::NOT_FOUND, "no such route"),
     }
 }
 

@@ -148,6 +148,16 @@ cast a shadow, because only they float.
 * **Chat:** the feed scrolls by itself, newest at the bottom, with where and what to say under it.
   Time, channel word, who and what, in columns; a whisper is tinted. A name is a button that
   whispers back. Scrolled up, a button counts the new lines.
+* **Launch, Army Queue, Butler:** flat `.panel` sheets on `--desk`, cobalt fleet buttons, 1 px
+  dividers, `priv` on every account name. Launch lists groups then accounts with online state and
+  never reads passwords; Army Queue shows squads in order, presets, live progress bar, and opens
+  Search Scripts for step/member scripts; Butler chooses an acting master bot and lists online
+  accounts with Summon, Release, Follow, or the exact unavailable reason.
+* **Bot Scripts Playlist & More menu:** Scripts uses `.tabs` for Script & Options vs Playlist (with
+  Search Scripts to add, reorder/remove, Start/Stop/Clear). The bot header's More menu holds Show
+  on PC, Restart client, Close, Mute notifications, and Forget.
+* **Quick-select menu:** popover beside the roster filter for Select all, per-machine, and saved
+  account groups.
 * **Notifications panel:** a narrow dialog of switches. Where they can't work, the reason takes the
   switch's place. One bot's own choices open under its row, with a line down their left.
 * **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a

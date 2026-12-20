@@ -1,6 +1,6 @@
 # Proposal: Turu Monitor & Control (VibeSkua Android Control Parity)
 
-Status: **approved; M0 to M4 built** (2026-12-20). M5 and M6 aren't.
+Status: **approved; M0 to M5 built** (2026-12-20). M6 isn't.
 Builds on `docs/WEB_MONITOR_PROPOSAL.md` (phases 1–4 built), `docs/MONITOR_RESOURCES_PROPOSAL.md`
 (phases 1–3 built), and `docs/ARMY_EQUIPMENT_PROPOSAL.md` (phase 3 web monitor gear).
 Reference inspected: `../VibeSkua` (`Skua.App.Android/app/src/main/java/com/vibeskua/controller/*`,
@@ -436,7 +436,26 @@ live chat stream and notification triggers (including muted bot).
 
 ---
 
-### M5 — Fleet Orchestration: Account Launcher, Scheduler, Army Queue, Butler & Tab Lifecycle
+### M5 — Fleet Orchestration: Account Launcher, Scheduler, Army Queue, Butler & Tab Lifecycle (built 2026-12-20)
+
+> Built across `bot/src/monitor/host.rs`, `shell/src/desktop.rs`, `app/src/shell.rs`, and
+> `bot/assets/monitor/` (`launch.js`, `queue.js`, `butler.js`, `scheduler.js`). `capabilities`
+> gained `canLaunchAccounts`, `canFocusTabs`, `canCloseTabs`, `hasArmyQueue`, and `features`
+> gained `scheduler` and `butler`. What differs from the text below, or wasn't settled in it:
+>
+> * **Five fleet places in the top/bottom bar**: `Bots`, `Launch`, `Army Queue`, `Butler`,
+>   `Machines`, matching `docs/MONITOR_CONTROL_DESIGN.md`. On hosts without a desktop shell
+>   (headless servers), `Launch` and `Army Queue` show a clear one-line explanation.
+> * **Host-level Search Scripts** (`/api/host/scripts/search`, `/info`, `/refresh`) lets Army Queue
+>   choose squad and member scripts even when zero bots are online.
+> * **Confinement on playlists and Army Queue**: `/scheduler/add`, `/scheduler/load`,
+>   `/scheduler/save`, and `/api/host/army-queue/step-script` enforce scripts-folder and
+>   playlists-folder confinement (no traversal, symlinks, or hidden `.agent` folders).
+> * **Per-bot lifecycle** lives in the bot header's More menu (`Show on PC`, `Restart client`,
+>   `Close tab`/`Close client`, `Mute notifications`, `Forget`); `Close` refuses the last tab.
+>
+> Known limits: not yet tried on a live game account or a real phone; closing or launching tabs on
+> a desktop shell was verified with unit tests and the demo.
 
 **Goal:** Full multi-account orchestration from the browser (parity with VibeSkua's Army Command
 Deck + Manager Queue, plus Turu's Butler).

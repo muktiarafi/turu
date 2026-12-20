@@ -35,8 +35,15 @@ const notify = "await until('#list [data-open]'); await click('#notify');";
 const change = (field, value) => `{ const f = await until('${field}'); f.value = '${value}'; f.dispatchEvent(new Event('change', { bubbles: true })); await sleep(300); }`;
 const VIEWS = [
   { name: "bots", steps: "await until('#list [data-open]');" },
+  { name: "launch", steps: "await click('a[href=\"#/launch\"]'); await until('#launch .fleet-list li');" },
+  { name: "queue", steps: "await fetch('/api/host/army-queue/stop', { method: 'POST' }); await click('a[href=\"#/queue\"]'); await until('[data-queue=start]');" },
+  { name: "queue-running", steps: "await fetch('/api/host/army-queue/stop', { method: 'POST' }); await click('a[href=\"#/queue\"]'); await click('[data-queue=start]'); await until('.queue-bar');" },
+  { name: "butler", steps: "await click('a[href=\"#/butler\"]'); await until('#butler .fleet-list li');" },
   { name: "machines", steps: "await click('a[href=\"#/machines\"]');" },
+  { name: "pick-menu", steps: "await until('#list [data-open]'); const s = document.querySelector('#select'); if (s && getComputedStyle(s).display !== 'none') await click('#select'); await click('#pickMenuBtn'); await until('#pickMenu .item');" },
   ...["overview", "control", "scripts", "log"].map(tab => ({ name: tab, steps: bot(tab) })),
+  { name: "scripts-playlist", steps: `${bot("scripts")} await click('[data-scripts-tab=playlist]'); await until('.sched-row');` },
+  { name: "bot-menu", steps: `${bot("overview")} await click('#botMenuBtn'); await until('#botMenu .item');` },
   { name: "control-options", steps: `${control} await click('.more-options'); document.querySelector('.more-options').scrollIntoView();` },
   { name: "control-refused", steps: `${control} await click('[data-skill="2"]'); document.querySelector('.skills').scrollIntoView({ block: 'center' });` },
   { name: "control-join", steps: `${control} const map = document.querySelector('[data-form=map]'); map.focus(); map.value = 'battleon-1234'; map.dispatchEvent(new Event('input', { bubbles: true })); await sleep(300);` },

@@ -68,7 +68,7 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ScriptInfo {
     /// The file name without `.ts`.
     pub name: Option<String>,
@@ -76,6 +76,8 @@ pub struct ScriptInfo {
     /// `ScriptStatus::label`.
     pub status: String,
     pub running: bool,
+    /// The Scheduler's playlist is running (`bot.scheduler`).
+    pub scheduler: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -153,6 +155,7 @@ impl Snapshot {
                 path: path.map(|p| p.display().to_string()),
                 status: bot.scripts.status().label().into(),
                 running: bot.scripts.is_running(),
+                scheduler: bot.scheduler.is_running(),
             },
             auto: bot.auto.mode().map(|m| m.label().to_owned()),
             pending_drops,
