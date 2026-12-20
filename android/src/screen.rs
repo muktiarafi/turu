@@ -354,6 +354,8 @@ impl Screen {
         // Not under a paint still to come, nor while the render thread submits (wgpu can't
         // reconfigure a surface then: `render_thread::reconfiguring`).
         wait_for_paints(&self.paints);
+        // Any `lost` flag set by a paint drained above belonged to the previous configuration.
+        self.lost.store(false, Ordering::Release);
         let _gate = ruffle_render_wgpu::render_thread::reconfiguring();
         let device = &self.descriptors.device;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -374,6 +376,10 @@ impl Screen {
         );
         let error = pop_error_scope(memory).or(pop_error_scope(validation));
         self.configured = error.is_none();
+        if !self.configured {
+            // Keep `next_ui_draw` scheduling retries at `retry_configure` even while idle.
+            self.surface_dirty = true;
+        }
         self.retry_configure = Instant::now() + Duration::from_secs(1);
         if let Some(error) = error {
             tracing::warn!(
@@ -929,6 +935,24 @@ impl Screen {
         if self.surface.is_none() || ruffle_render_wgpu::device_lost().is_some() {
             return;
         }
+        // A surface the last paint found lost or out of date: reconfigure before queuing a new
+        // game render so `player.render()` doesn't race `surface.configure()` on the render thread
+        // or waste GPU work when the surface isn't configured yet.
+        if self.lost.swap(false, Ordering::AcqRel) {
+            self.configure();
+        }
+        if !self.configured {
+            if Instant::now() < self.retry_configure {
+                return;
+            }
+            self.configure();
+            if !self.configured {
+                return;
+            }
+        }
+        let Some(surface) = self.surface.clone() else {
+            return;
+        };
         // The rail and the tab strip keep clear of a cutout (a punch-hole camera, held sideways).
         let (cutout_left, cutout_right) = crate::ui::cutout();
         turu_egui::gui::set_cutout(
@@ -993,22 +1017,6 @@ impl Screen {
             .map_or(took.as_secs_f64() * 1000.0, |micros| micros as f64 / 1000.0);
             self.pacing.record_draw(picture_ms);
         }
-        // A surface the last paint found lost or out of date.
-        if self.lost.swap(false, Ordering::AcqRel) {
-            self.configure();
-        }
-        if !self.configured {
-            if Instant::now() < self.retry_configure {
-                return;
-            }
-            self.configure();
-            if !self.configured {
-                return;
-            }
-        }
-        let Some(surface) = self.surface.clone() else {
-            return;
-        };
 
         let ui_started = Instant::now();
         let ppp = self.pixels_per_point;
