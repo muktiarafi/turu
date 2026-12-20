@@ -1085,7 +1085,7 @@ above, and why:
 * **The rows say where each tab's game is** (2026-11-21, from the panel's critique): the slot's
   `Status` carries `game` (`shell::TabGame`: in game, logging back in, logged out, or dropped:
   in game before and not now, with no relogin under way), the map and the loaded script, and the
-  status line reads "Running GoldFarm · battleon", "Idle in battleon", "Waits for you: ...",
+  status line reads "Running GoldFarm · battleon", "In battleon", "Waits for you: ...",
   "Logging back in…" (amber ring), "Disconnected" (red), "Not logged in" or "At the login
   screen" (no saved login). A tab opened for a saved login that is out of the game has **Log
   in** ("Log in again" after a drop) under its status, the control API's `/login` (the error

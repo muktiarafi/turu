@@ -801,7 +801,7 @@ fn headless_status() -> HeadlessStatus {
             }
             _ => (
                 map.as_deref()
-                    .map_or_else(|| "Idle".to_owned(), |m| format!("Idle in {m}")),
+                    .map_or_else(|| "In game".to_owned(), |m| format!("In {m}")),
                 theme::MUTED,
             ),
         }

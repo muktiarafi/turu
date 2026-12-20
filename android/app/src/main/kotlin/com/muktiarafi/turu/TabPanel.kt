@@ -454,7 +454,7 @@ private fun statusLine(tab: ShellTab): String {
             else -> "At the login screen"
         }
         tab.busy -> (tab.script?.let { "Running $it" } ?: "Auto running") + where
-        else -> tab.map?.let { "Idle in $it" } ?: "Idle"
+        else -> tab.map?.let { "In $it" } ?: "In game"
     }
     return base + mode
 }
