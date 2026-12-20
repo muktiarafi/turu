@@ -188,7 +188,7 @@ function gear(b, place, route, as, verb, done) {
 function question(b, place, { title, ok, go }) {
   const script = b.snapshot?.script.name;
   now.said.delete(place);
-  now.question = { place, title, text: `${script ? `${script} is` : "A script is"} running and stays stopped after.`, ok: `Stop and ${ok.split(" ")[0]}`, go };
+  now.question = { place, title, text: `${script ? `${script} is` : "A script is"} running and will stay stopped afterward.`, ok: `Stop and ${ok.split(" ")[0]}`, go };
   changed();
   document.querySelector(".stops [data-act=no]")?.focus();
 }
@@ -210,7 +210,7 @@ function under(b, place, names) {
   return questionHtml(place) || (a ? `<p class="said${a.bad ? " bad" : ""}" role="alert">${esc(a.text)}</p>` : slow(b, names));
 }
 const waiting = what => `<div class="waiting" role="status" aria-label="Reading ${what}"><i></i><i></i><i></i></div>`;
-const problem = (name, what) => now.reads[name].problem ? `<p class="said bad" role="status">Couldn't read ${what}: ${esc(sentence(now.reads[name].problem))} <button type="button" class="link" data-again="${name}">Try again</button></p>` : "";
+const problem = (name, what) => now.reads[name].problem ? `<p class="said bad" role="status">Couldn't load ${what}: ${esc(sentence(now.reads[name].problem))} <button type="button" class="link" data-again="${name}">Try again</button></p>` : "";
 /** "Sword, AC", and how strong it is. */
 const about = i => [i.category, i.level > 0 && i.slot && `level ${i.level}`, i.ac && "AC"].filter(Boolean).map(esc).join(" · ");
 const amount = i => i.max > 1 ? `${fmt(i.quantity)} / ${fmt(i.max)}` : i.quantity > 1 ? fmt(i.quantity) : "";
@@ -228,10 +228,10 @@ function listed(name, items) {
 }
 function listHtml(b, name, items, acts) {
   const f = now.shows[name], q = f.q.trim(), kinds = KINDS.filter(([id]) => id !== "equipped" || name === "bag"), left = listed(name, items);
-  const none = !items.length ? (name === "bag" ? "The bag is empty." : "The bank is empty.") : `Nothing in the ${name} ${q ? `matches “${esc(q)}”` : "is of this kind"}.`;
-  return `<div class="narrow" data-key="narrow"><label class="search">${icon("search")}<span class="sr">Search the ${name}</span><input type="search" data-vault="q" value="${esc(f.q)}" placeholder="Search the ${name}" autocomplete="off" spellcheck="false"></label>
-      <label class="order"><span class="sr">Order</span><select data-vault="order">${Object.entries(ORDERS).map(([id, [label]]) => `<option value="${id}"${id === f.order ? " selected" : ""}>${label}</option>`).join("")}</select></label>
-      <div class="chips" role="group" aria-label="Kind">${kinds.map(([id, label]) => `<button type="button" data-key="${id}" data-act="kind ${id}" aria-pressed="${id === f.kind}">${label}</button>`).join("")}</div></div>
+  const none = !items.length ? (name === "bag" ? "Your bag is empty." : "Your bank is empty.") : q ? `No items in your ${name} match “${esc(q)}”.` : `No ${name} items in this category.`;
+  return `<div class="narrow" data-key="narrow"><label class="search">${icon("search")}<span class="sr">Search ${name}</span><input type="search" data-vault="q" value="${esc(f.q)}" placeholder="Search ${name}" autocomplete="off" spellcheck="false"></label>
+      <label class="order"><span class="sr">Sort by</span><select data-vault="order">${Object.entries(ORDERS).map(([id, [label]]) => `<option value="${id}"${id === f.order ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+      <div class="chips" role="group" aria-label="Category">${kinds.map(([id, label]) => `<button type="button" data-key="${id}" data-act="kind ${id}" aria-pressed="${id === f.kind}">${label}</button>`).join("")}</div></div>
     ${left.length ? `<ul class="items" data-key="items">${left.map(i => row(b, `${name} ${i.id}`, i, acts(i), [`equip ${i.id}`, `bank ${i.id}`, `withdraw ${i.id}`])).join("")}</ul>` : `<p class="quiet" data-key="none">${none}</p>`}`;
 }
 const worn = '<span class="worn">Equipped</span>';
@@ -245,9 +245,9 @@ function bankHtml(b, may) {
   const { value } = now.reads.bank;
   if (!value) return problem("bank", "the bank") || waiting("the bank");
   const age = bankAge(value), load = may ? act(b, "load", value.loaded ? "Reload" : "Load bank", { look: value.loaded || value.items.length ? "" : "pri" }) : "";
-  const text = value.loaded ? `${fmt(value.used)}${value.slots ? ` / ${fmt(value.slots)}` : ""} slots used. The game sent it ${age || "this session"}.`
-    : age ? `What can be worn, as Turu saw it ${age}. The game sends the whole bank once it's loaded.`
-    : "The game sends the bank only when it's opened, and it wasn't yet. Loading it opens it on the bot.";
+  const text = value.loaded ? `${fmt(value.used)}${value.slots ? ` / ${fmt(value.slots)}` : ""} slots used. Loaded ${age || "this session"}.`
+    : age ? `Showing wearable items cached ${age}. Click Load bank to see everything.`
+    : "Your bank hasn't been loaded yet. Click Load bank to open and read it.";
   const acts = i => may ? `${i.slot ? act(b, `equip ${i.id}`, "Equip", { about: `Equip ${i.name}` }) : ""}${act(b, `withdraw ${i.id}`, "To bag", { about: `${i.name} to the bag` })}` : "";
   return `<div class="title" data-key="bank state"><p class="quiet">${text}</p>${load}</div>${under(b, "load", ["load"])}${problem("bank", "it again")}${value.loaded || value.items.length ? listHtml(b, "bank", value.items, acts) : ""}`;
 }
@@ -267,7 +267,7 @@ function setsHtml(b, may) {
   const { value } = now.reads.sets, sets = value?.list ?? [];
   const groups = SOURCES.map(([source, label]) => [label, sets.filter(s => s.source === source)]).filter(([, of]) => of.length);
   const rows = groups.map(([label, of]) => `<div class="sets" data-key="${label}" role="group" aria-label="${label}"><h3>${label}</h3>${of.map(s => setHtml(b, s, may)).join("")}</div>`).join("");
-  const none = !value && !now.reads.sets.problem ? `<div class="sets" data-key="none"><h3>Loadouts</h3><p class="quiet" role="status">Reading them.</p></div>` : value && !groups.length ? `<div class="sets" data-key="none"><h3>Loadouts</h3><p class="quiet">None yet. ${may ? "Save current keeps what's worn as one." : ""}</p></div>` : "";
+  const none = !value && !now.reads.sets.problem ? `<div class="sets" data-key="none"><h3>Loadouts</h3><p class="quiet" role="status">Loading…</p></div>` : value && !groups.length ? `<div class="sets" data-key="none"><h3>Loadouts</h3><p class="quiet">No loadouts yet. ${may ? "Use Save current to save your equipped gear." : ""}</p></div>` : "";
   const acts = may ? `<div class="acts" data-key="acts">${act(b, "save", "Save current")}${act(b, "misc", "Bank AC misc")}</div>` : "";
   return `<div class="loadouts" data-key="sets"><div>${rows || none}</div>${acts}</div>
     ${questionHtml("sets") || `${said("sets")}${slow(b, ["misc", "save", ...sets.map(s => `set ${s.id}`)])}`}${problem("sets", "the loadouts")}${(value?.problems ?? []).map(p => `<p class="said bad">${esc(sentence(p))}</p>`).join("")}`;
@@ -276,20 +276,20 @@ function setsHtml(b, may) {
 const short = reply => [...texts(reply.missing).map(name => `${name} (not owned)`), ...list(reply.failed).map(f => `${f.item} (${f.reason})`)];
 const equipped = (reply, name, whole) => {
   const missed = short(reply);
-  if (missed.length) return { text: `${name} ${whole && texts(reply.equipped).length + texts(reply.alreadyWorn).length ? "is only partly on" : "isn't on"}: ${missed.join(", ")}.${also(reply)}`, here: true, bad: true };
-  const from = texts(reply.fromBank).length ? ", from the bank" : "";
-  return { text: `${name} ${texts(reply.equipped).length ? `is on now${from}` : "was on already"}.${also(reply)}` };
+  if (missed.length) return { text: `${name} ${whole && texts(reply.equipped).length + texts(reply.alreadyWorn).length ? "was only partially equipped" : "couldn't be equipped"}: ${missed.join(", ")}.${also(reply)}`, here: true, bad: true };
+  const from = texts(reply.fromBank).length ? " (withdrawn from bank)" : "";
+  return { text: `${name} ${texts(reply.equipped).length ? `equipped${from}` : "is already equipped"}.${also(reply)}` };
 };
 async function saveSet(b) {
   const mine = now;
-  const to = await fill("Save what's worn", "It becomes a loadout you can put on again.", `<label class="wide">Name<input type="text" name="name" required pattern=".*\\S.*" maxlength="64" autocomplete="off" value="${esc(b.snapshot?.class ?? "")}"></label><label class="pick">For<select name="to"><option value="account">This account</option><option value="army">Every account</option></select></label>`, "Save");
+  const to = await fill("Save current loadout", "Save your currently equipped gear as a reusable loadout.", `<label class="wide">Name<input type="text" name="name" required pattern=".*\\S.*" maxlength="64" autocomplete="off" value="${esc(b.snapshot?.class ?? "")}"></label><label class="pick">Scope<select name="to"><option value="account">This account</option><option value="army">All accounts</option></select></label>`, "Save");
   if (!to || mine !== now || !shown) return;
   const save = replace => press(b, "sets", `/loadout/save?${new URLSearchParams({ name: to.name, to: to.to, ...(replace ? { replace: 1 } : {}) })}`, "save", reply =>
-    reply.saved === true ? { text: `Saved as ${to.name}.`, here: true } : reply.reason === "exists" ? {} : { text: sentence(reply.message ?? "It wasn't saved"), here: true, bad: true });
+    reply.saved === true ? { text: `Saved loadout "${to.name}".`, here: true } : reply.reason === "exists" ? {} : { text: sentence(reply.message ?? "Couldn't save loadout"), here: true, bad: true });
   const reply = await save(false);
   if (reply?.reason !== "exists") return;
-  if (mine !== now || !shown) toast(`${to.name} wasn't saved: there's a loadout called that already.`, { name: nameOf(b), bad: true });
-  else if (await ask(`Replace ${to.name}?`, `There's a loadout called ${esc(to.name)} already. What's worn now takes its place.`, "Replace") && mine === now && shown) save(true);
+  if (mine !== now || !shown) toast(`Couldn't save "${to.name}": a loadout with that name already exists.`, { name: nameOf(b), bad: true });
+  else if (await ask(`Replace "${to.name}"?`, `A loadout named ${esc(to.name)} already exists. Overwrite it with your currently equipped gear?`, "Replace") && mine === now && shown) save(true);
 }
 
 // Drops --------------------------------------------------------------------------------------------
@@ -299,18 +299,18 @@ const dropReport = did => reply => {
   const left = list(reply.left), taken = texts(reply.picked), gone = texts(reply.rejected);
   const done = [taken.length && `Picked up ${names(taken)}.`, gone.length && `Rejected ${names(gone)}.`].filter(Boolean).join(" ");
   const rest = left.length ? `${done ? " " : ""}Not ${did}: ${names(left.map(l => `${l.item} (${l.reason})`))}.` : "";
-  return { text: `${done}${rest}` || "Nothing was left on the ground.", here: true, bad: left.length > 0 };
+  return { text: `${done}${rest}` || "No drops left.", here: true, bad: left.length > 0 };
 };
 function dropsHtml(b, may) {
   const { value } = now.reads.drops;
   if (!value) return problem("drops", "the drops") || waiting("the drops");
   const { items, temp } = value;
-  const does = value.all ? "Accept All Drops is on: Turu picks up everything." : value.none ? "Reject All Drops is on: Turu rejects what it doesn't keep."
-    : [value.ac && "Accept AC Drops is on.", value.takes.length && `The script picks up ${names(value.takes)} by itself${value.rest ? " and rejects the rest" : ""}.`].filter(Boolean).join(" ");
+  const does = value.all ? "Accept All Drops is on — Turu picks up everything." : value.none ? "Reject All Drops is on — Turu rejects unlisted drops."
+    : [value.ac && "Accept AC Drops is on.", value.takes.length && `The script automatically picks up ${names(value.takes)}${value.rest ? " and rejects the rest" : ""}.`].filter(Boolean).join(" ");
   const acts = may && items.length ? `<div class="acts">${act(b, "take-all", "Pick up all")}${act(b, "reject", "Reject all", { look: "dan" })}</div>` : "";
-  return `<section data-key="ground"><div class="title"><h3>On the ground</h3>${acts}</div>${said("drops")}${slow(b, ["take-all", "reject"])}${problem("drops", "them again")}
-      ${items.length ? `<ul class="items">${items.map(i => row(b, `drop ${i.id}`, i, may ? act(b, `take ${i.id}`, "Pick up", { about: `Pick up ${i.name}` }) : "", [`take ${i.id}`], value.refused.has(i.id) ? `${about(i) ? " · " : ""}refused last time` : "")).join("")}</ul>` : `<p class="quiet">No drops wait.</p>`}${does ? `<p class="quiet">${esc(does)}</p>` : ""}</section>
-    <section data-key="temp"><h3>Temporary items</h3>${temp.length ? `<ul class="items">${temp.sort(byName).map(i => row(b, `temp ${i.id}`, i, "")).join("")}</ul>` : `<p class="quiet">None. Quest items that go when it logs out show up here.</p>`}</section>`;
+  return `<section data-key="ground"><div class="title"><h3>Pending drops</h3>${acts}</div>${said("drops")}${slow(b, ["take-all", "reject"])}${problem("drops", "drops")}
+      ${items.length ? `<ul class="items">${items.map(i => row(b, `drop ${i.id}`, i, may ? act(b, `take ${i.id}`, "Pick up", { about: `Pick up ${i.name}` }) : "", [`take ${i.id}`], value.refused.has(i.id) ? `${about(i) ? " · " : ""}refused last time` : "")).join("")}</ul>` : `<p class="quiet">No pending drops.</p>`}${does ? `<p class="quiet">${esc(does)}</p>` : ""}</section>
+    <section data-key="temp"><h3>Temporary items</h3>${temp.length ? `<ul class="items">${temp.sort(byName).map(i => row(b, `temp ${i.id}`, i, "")).join("")}</ul>` : `<p class="quiet">No temporary items. Quest items that disappear on logout will appear here.</p>`}</section>`;
 }
 
 // Quests -------------------------------------------------------------------------------------------
@@ -318,22 +318,22 @@ function dropsHtml(b, may) {
 function questHtml(b, q, auto, may) {
   const place = `quest ${q.id}`, choosing = may && q.ready && now.choosing === q.id;
   const acts = may ? `${q.ready ? act(b, `hand-in ${q.id}`, "Turn in", { look: "pri", about: `Turn in ${q.name}` }) : ""}${auto ? act(b, `manual ${q.id}`, "Stop repeating", { about: `Stop repeating ${q.name}` }) : ""}${act(b, `abandon ${q.id}`, "Abandon", { about: `Abandon ${q.name}` })}` : "";
-  const choose = choosing ? `<div class="fields choose"><label class="wide">It gives one of these<select data-vault="reward">${q.rewards.map(r => `<option value="${r.id}"${r.id === now.reward ? " selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>${act(b, `hand-in-for ${q.id}`, "Turn in for it", { look: "pri" })}</div>` : "";
-  return `<li data-key="${place}"><div><b>${esc(q.name)}</b> <small>${q.id}</small>${q.ready ? '<span class="ok ready">Ready</span>' : ""}${auto ? "<small>Repeats by itself</small>" : ""}</div><div class="acts">${acts}</div>
+  const choose = choosing ? `<div class="fields choose"><label class="wide">Choose a reward<select data-vault="reward">${q.rewards.map(r => `<option value="${r.id}"${r.id === now.reward ? " selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>${act(b, `hand-in-for ${q.id}`, "Turn in", { look: "pri" })}</div>` : "";
+  return `<li data-key="${place}"><div><b>${esc(q.name)}</b> <small>${q.id}</small>${q.ready ? '<span class="ok ready">Ready</span>' : ""}${auto ? "<small>Auto-repeat</small>" : ""}</div><div class="acts">${acts}</div>
     <ul class="needed">${q.needs.map(n => `<li class="${n.have >= n.quantity ? "ok" : ""}"><span>${esc(n.name)}${n.temp ? " <small>(Temp)</small>" : ""}</span><em>${fmt(n.have)} / ${fmt(n.quantity)}</em></li>`).join("")}</ul>${choose}${under(b, place, [`hand-in ${q.id}`, `hand-in-for ${q.id}`, `abandon ${q.id}`, `manual ${q.id}`])}</li>`;
 }
 function lookupHtml(b) {
   const l = now.lookup, q = l.found;
   const asks = q && [q.level > 1 && `level ${q.level}`, q.member && "members only"].filter(Boolean).join(", ");
   return `<section data-key="accept"><h3>Accept a quest</h3><form id="quest" class="fields" novalidate><label class="pick">Quest ID<input type="text" inputmode="numeric" data-vault="quest" value="${esc(l.id)}" placeholder="2857" autocomplete="off" maxlength="9"></label><button class="btn"${l.asking ? ' aria-busy="true"' : ""}><span>Look up</span></button></form>
-    ${said("accept")}${l.problem ? `<p class="said bad" role="alert">${esc(l.problem)}</p>` : ""}${q ? `<div class="stops" data-key="found" role="group" aria-label="${esc(q.name)}"><p><b>${esc(q.name)}</b><span>${esc([`Quest ${q.id}`, asks, names(q.needs)].filter(Boolean).join(" · "))}</span></p><div class="acts">${act(b, `repeat ${q.id}`, "Repeat it")}${act(b, `accept ${q.id}`, "Accept", { look: "pri" })}</div></div>${slow(b, [`accept ${q.id}`, `repeat ${q.id}`])}` : l.problem ? "" : `<p class="quiet">The name shows first: the game disconnects a character that asks for a quest that doesn't exist. Repeat it accepts the quest and turns it in, over and over.</p>`}</section>`;
+    ${said("accept")}${l.problem ? `<p class="said bad" role="alert">${esc(l.problem)}</p>` : ""}${q ? `<div class="stops" data-key="found" role="group" aria-label="${esc(q.name)}"><p><b>${esc(q.name)}</b><span>${esc([`Quest ${q.id}`, asks, names(q.needs)].filter(Boolean).join(" · "))}</span></p><div class="acts">${act(b, `repeat ${q.id}`, "Auto-repeat")}${act(b, `accept ${q.id}`, "Accept", { look: "pri" })}</div></div>${slow(b, [`accept ${q.id}`, `repeat ${q.id}`])}` : l.problem ? "" : `<p class="quiet">We look up the quest name first because the game disconnects if you accept an invalid ID. Auto-repeat accepts and turns in the quest automatically.</p>`}</section>`;
 }
 function questsHtml(b, may) {
   const { value } = now.reads.quests;
-  if (!value) return problem("quests", "the quests") || waiting("the quests");
+  if (!value) return problem("quests", "quests") || waiting("quests");
   const quests = [...value.list].sort((a, b) => b.ready - a.ready || byName(a, b)), others = value.auto.filter(id => !quests.some(q => q.id === id));
-  return `<section data-key="doing"><h3>In progress</h3>${problem("quests", "them again")}${quests.length ? `<ul class="quests">${quests.map(q => questHtml(b, q, value.auto.includes(q.id), may)).join("")}</ul>` : `<p class="quiet">No quest is in progress.</p>`}
-      ${others.map(id => `<div class="title" data-key="auto ${id}"><p class="quiet">Quest ${id} repeats by itself.</p>${may ? act(b, `manual ${id}`, "Stop repeating") : ""}</div>${under(b, `quest ${id}`, [`manual ${id}`])}`).join("")}</section>
+  return `<section data-key="doing"><h3>Active quests</h3>${problem("quests", "quests")}${quests.length ? `<ul class="quests">${quests.map(q => questHtml(b, q, value.auto.includes(q.id), may)).join("")}</ul>` : `<p class="quiet">No active quests.</p>`}
+      ${others.map(id => `<div class="title" data-key="auto ${id}"><p class="quiet">Quest ${id} is set to auto-repeat.</p>${may ? act(b, `manual ${id}`, "Stop repeating") : ""}</div>${under(b, `quest ${id}`, [`manual ${id}`])}`).join("")}</section>
     ${may ? lookupHtml(b) : ""}`;
 }
 /** A quest looked up is dealt with: the next one can be, unless it was typed already. */
@@ -345,7 +345,7 @@ async function look(b) {
   const l = now.lookup, mine = now, id = l.id.trim();
   Object.assign(l, { found: null, problem: "" });
   if (!/^\d+$/.test(id) || !Number(id)) {
-    l.problem = "A quest ID is a number, as the wiki or a script gives it.";
+    l.problem = "Enter a numeric Quest ID (from the wiki or a script).";
     changed();
     $("#quest input")?.focus();
     return;
@@ -356,9 +356,9 @@ async function look(b) {
     const q = list((await get(botPath(b.id, `/quests/data?id=${Number(id)}`))).quests)[0];
     if (l.id.trim() !== id) return;
     if (q) l.found = { id: number(q.id), name: String(q.name ?? ""), level: number(q.level), member: q.member === true, needs: list(q.requirements).map(r => `${fmt(number(r.quantity))} ${r.name}`) };
-    else l.problem = `There's no quest ${id}.`;
+    else l.problem = `Quest ${id} was not found.`;
   } catch (e) {
-    if (l.id.trim() === id) l.problem = `Couldn't look it up: ${sentence(e.message)}`;
+    if (l.id.trim() === id) l.problem = `Couldn't look up quest: ${sentence(e.message)}`;
   } finally {
     l.asking = false;
     if (mine === now) changed();
@@ -368,8 +368,8 @@ async function look(b) {
 // What each button does ----------------------------------------------------------------------------
 
 const itemOf = (name, id) => (name === "bank" ? now.reads.bank.value?.items : now.reads[name].value?.items ?? now.reads[name].value)?.find(i => i.id === id);
-const moved = (where) => reply => reply.moved === true ? { text: `${reply.item} is in the ${where} now.${also(reply)}` } : { text: sentence(reply.message ?? "The game didn't move it") + also(reply), here: true, bad: true, of: reply.item };
-const quest = done => reply => reply.done === true ? { text: done(reply) } : { text: sentence(reply.message ?? "The game didn't take it"), here: true, bad: true, of: reply.name };
+const moved = (where) => reply => reply.moved === true ? { text: `Moved ${reply.item} to ${where}.${also(reply)}` } : { text: sentence(reply.message ?? "Couldn't move item") + also(reply), here: true, bad: true, of: reply.item };
+const quest = done => reply => reply.done === true ? { text: done(reply) } : { text: sentence(reply.message ?? "Quest action failed"), here: true, bad: true, of: reply.name };
 const ACTS = {
   no() { const { place } = now.question; now.question = null; changed(); focusRow(place); },
   yes() { const { place, go } = now.question; go(); focusRow(place); },
@@ -387,10 +387,10 @@ const ACTS = {
     if (item) gear(b, `bank ${id}`, `/bank/to-inventory?item=${id}`, `withdraw ${id}`, `withdraw ${item.name}`, moved("bag"));
   },
   load: b => gear(b, "load", "/bank/load", "load", "load the bank", reply => ({ text: `The bank is loaded.${also(reply)}` })),
-  misc: b => gear(b, "sets", "/bank/deposit-ac-misc", "misc", "bank the AC misc items", reply => {
+  misc: b => gear(b, "sets", "/bank/deposit-ac-misc", "misc", "bank AC misc items", reply => {
     const banked = texts(reply.banked), left = number(reply.left);
-    const rest = left ? ` ${plural(left, "more is", "more are")} in the bag: press it again for ${left === 1 ? "that one" : "those"}.` : "";
-    return { text: `${banked.length ? `Banked ${names(banked)}.` : left ? "The game banked none of them." : "There are no AC notes, resources or quest items to bank."}${rest}${also(reply)}`, here: true, bad: !banked.length && left > 0 };
+    const rest = left ? ` ${plural(left, "item remains", "items remain")} in your bag — click again to bank the rest.` : "";
+    return { text: `${banked.length ? `Banked ${names(banked)}.` : left ? "Couldn't bank any items." : "No AC misc items to bank."}${rest}${also(reply)}`, here: true, bad: !banked.length && left > 0 };
   }),
   set(b, id) {
     const set = now.reads.sets.value?.list.find(s => s.id === id);
@@ -401,7 +401,7 @@ const ACTS = {
   "take-all": b => press(b, "drops", "/drops/pickup-all", "take-all", dropReport("picked up")),
   async reject(b) {
     const items = now.reads.drops.value?.items ?? [], mine = now;
-    if (!items.length || !await ask(`Reject ${plural(items.length, "drop")}?`, `${esc(names(items.map(i => i.name), 12))}. They're gone for good.`, "Reject", true) || mine !== now || !shown) return;
+    if (!items.length || !await ask(`Reject ${plural(items.length, "drop")}?`, `${esc(names(items.map(i => i.name), 12))}. Rejected drops are gone permanently.`, "Reject", true) || mine !== now || !shown) return;
     press(b, "drops", `/drops/reject-all?ids=${items.map(i => i.id).join(",")}`, "reject", dropReport("rejected"));
   },
   async "hand-in"(b, id) {
@@ -419,15 +419,15 @@ const ACTS = {
   },
   async abandon(b, id) {
     const q = now.reads.quests.value?.list.find(q => q.id === Number(id)), mine = now;
-    if (q && await ask(`Abandon ${q.name}?`, "What it needs so far may be lost: temporary items go with it.", "Abandon", true) && mine === now && shown) press(b, `quest ${id}`, `/quests/abandon?id=${id}`, `abandon ${id}`, quest(r => `Gave up ${r.name}.`));
+    if (q && await ask(`Abandon ${q.name}?`, "Progress and temporary quest items may be lost.", "Abandon", true) && mine === now && shown) press(b, `quest ${id}`, `/quests/abandon?id=${id}`, `abandon ${id}`, quest(r => `Abandoned ${r.name}.`));
   },
-  manual: (b, id) => press(b, `quest ${id}`, `/quest/unregister?id=${id}`, `manual ${id}`, () => ({ text: "It isn't repeated any more. It may still be in progress." })),
+  manual: (b, id) => press(b, `quest ${id}`, `/quest/unregister?id=${id}`, `manual ${id}`, () => ({ text: "Auto-repeat disabled. The quest may still be active." })),
   async accept(b, id) {
-    const l = now.lookup, reply = await press(b, "accept", `/quests/accept?id=${id}`, `accept ${id}`, r => r.done === true ? { text: `Accepted ${r.name}.`, here: true } : { text: sentence(r.message ?? "The game didn't accept it"), here: true, bad: true });
+    const l = now.lookup, reply = await press(b, "accept", `/quests/accept?id=${id}`, `accept ${id}`, r => r.done === true ? { text: `Accepted ${r.name}.`, here: true } : { text: sentence(r.message ?? "Couldn't accept quest"), here: true, bad: true });
     if (reply?.done === true) found(l, id);
   },
   async repeat(b, id) {
-    const l = now.lookup, name = l.found?.name ?? `Quest ${id}`, reply = await press(b, "accept", `/quest/register?id=${id}`, `repeat ${id}`, () => ({ text: `${name} repeats by itself now.`, here: true }));
+    const l = now.lookup, name = l.found?.name ?? `Quest ${id}`, reply = await press(b, "accept", `/quest/register?id=${id}`, `repeat ${id}`, () => ({ text: `${name} is now set to auto-repeat.`, here: true }));
     if (reply) found(l, id);
   },
 };
@@ -473,8 +473,8 @@ function tabsHtml(b) {
 export function vaultHtml(b) {
   const s = b.snapshot;
   if (now.id !== b.id) now = fresh(b.id);
-  if (!b.online) return `<p class="quiet">It's offline${b.lastSeen ? `, last seen ${span(app.state.now - b.lastSeen)} ago` : ""}. Its bag and bank can be read again once it runs.</p>`;
-  if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Its bag and bank are there once it's logged in.</p>${readOnly(b) ? "" : button(b, LOGIN)}</section>`;
+  if (!b.online) return `<p class="quiet">This bot is offline${b.lastSeen ? ` (last seen ${span(app.state.now - b.lastSeen)} ago)` : ""}. Bag and bank data will be available once it's running again.</p>`;
+  if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Log in to view bag, bank, drops, and quests.</p>${readOnly(b) ? "" : button(b, LOGIN)}</section>`;
   if (!inGame(b)) return `<p class="quiet">The game isn't loaded yet.</p>`;
   const why = readOnly(b), html = { bag: bagHtml, bank: bankHtml, drops: dropsHtml, quests: questsHtml }[tab](b, !why);
   return `${tabsHtml(b)}${why ? `<p class="aside" data-key="why">${esc(why)}</p>` : ""}<div id="vaultBody" role="tabpanel" aria-labelledby="vault-${tab}" data-key="${tab}">${html}</div>`;
@@ -490,7 +490,7 @@ export async function chooseSet(bots) {
   const ok = $("#fillOk"), fields = $("#fillFields"), dialog = $("#fillDialog");
   if (dialog.open) return null;
   const read = new Map(), sets = new Map();
-  const asked = fill(`Equip loadout: ${plural(bots.length, "bot")}`, bots.map(b => who(nameOf(b))).join(", "), `<p class="quiet" role="status">Reading their loadouts.</p>`, "Equip");
+  const asked = fill(`Equip loadout: ${plural(bots.length, "bot")}`, bots.map(b => who(nameOf(b))).join(", "), `<p class="quiet" role="status">Loading loadouts…</p>`, "Equip");
   let open = true;
   asked.then(() => { open = false; ok.disabled = false; });
   ok.disabled = true;
@@ -506,7 +506,7 @@ export async function chooseSet(bots) {
   const choices = [...sets].sort(([, a], [, b]) => b.of.size - a.of.size || compare(a.label, b.label));
   if (!choices.length) {
     const failed = bots.map(b => [b, read.get(b.id).failed]).filter(([, why]) => why);
-    fields.innerHTML = `<p class="quiet" role="status">${failed.length ? failed.map(([b, why]) => `${who(nameOf(b))}: ${esc(sentence(why))}`).join(" ") : "None of them has a loadout yet. Save current in a bot's Vault makes one."}</p>`;
+    fields.innerHTML = `<p class="quiet" role="status">${failed.length ? failed.map(([b, why]) => `${who(nameOf(b))}: ${esc(sentence(why))}`).join(" ") : "No loadouts saved yet. Use Save current in a bot's Vault to create one."}</p>`;
     await asked;
     return null;
   }
@@ -516,10 +516,10 @@ export async function chooseSet(bots) {
     const at = sets.get(select.value);
     const lines = bots.map(b => {
       const set = at.of.get(b.id), { failed } = read.get(b.id), missing = set ? lacks(set) : [], b2 = byId(b.id) ?? b;
-      const why = failed ? `couldn't be read: ${failed}` : !set ? "doesn't have it, and is left out" : [missing.length && `lacks ${names(missing, 3)}`, scriptRuns(b2) && !stop.checked && "runs a script, and won't change"].filter(Boolean).join("; ");
+      const why = failed ? `couldn't be loaded: ${failed}` : !set ? "doesn't have this loadout (will be skipped)" : [missing.length && `missing ${names(missing, 3)}`, scriptRuns(b2) && !stop.checked && "running a script (will be skipped)"].filter(Boolean).join("; ");
       return why && `<li>${who(nameOf(b))} ${esc(why)}</li>`;
     }).filter(Boolean);
-    $("#fillLacks").innerHTML = lines.join("") || "<li>Every one of them has all of it.</li>";
+    $("#fillLacks").innerHTML = lines.join("") || "<li>All selected bots have every item in this loadout.</li>";
   };
   select.addEventListener("change", note);
   stop.addEventListener("change", note);
@@ -530,4 +530,4 @@ export async function chooseSet(bots) {
   return at ? { name: at.name, label: at.label, stop: answer.stop === true, ids: [...at.of.keys()] } : null;
 }
 /** Why a bot's equip didn't fully work, for the list of a selection. */
-export const notAll = reply => { const missed = short(reply); return missed.length ? `not put on: ${names(missed, 3)}` : ""; };
+export const notAll = reply => { const missed = short(reply); return missed.length ? `missing: ${names(missed, 3)}` : ""; };

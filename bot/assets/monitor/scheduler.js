@@ -139,11 +139,11 @@ const STATUS_KIND = {
 };
 
 export function playlistHtml(b) {
-  if (!b.online) return `<p class="quiet">The playlist is read from the bot while it runs.</p>`;
-  if (!can(b, "scheduler")) return `<p class="quiet">This bot's Turu is older and doesn't expose its playlist here.</p>`;
+  if (!b.online) return `<p class="quiet">Playlist is only available while the bot is online.</p>`;
+  if (!can(b, "scheduler")) return `<p class="quiet">This bot is running an older version of Turu that doesn't support remote playlists.</p>`;
   if (of !== b.id || !data) {
-    if (of === b.id && failed) return `<p class="bad" role="alert">Couldn't read the playlist: ${esc(failed)}</p><button type="button" class="btn" data-sched="again">Try again</button>`;
-    return `<div class="waiting" role="status" aria-label="Reading the playlist">${"<p><i></i><i></i></p>".repeat(3)}</div>`;
+    if (of === b.id && failed) return `<p class="bad" role="alert">Couldn't load playlist: ${esc(failed)}</p><button type="button" class="btn" data-sched="again">Try again</button>`;
+    return `<div class="waiting" role="status" aria-label="Loading playlist">${"<p><i></i><i></i></p>".repeat(3)}</div>`;
   }
   const why = readOnly(b);
   const allow = !why;

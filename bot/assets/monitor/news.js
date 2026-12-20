@@ -3,14 +3,14 @@
 
 /** What to be told about: [id, label, what it means]. Machines aren't a bot's, so no bot overrides them. */
 export const KINDS = [
-  ["script", "Script stopped or failed", "Not when you stop it from this page"],
-  ["gains", "No gains", "A script runs, but gained nothing for 20 minutes"],
-  ["connection", "Disconnected or logged out", "Or the game, or the bot's Turu, stopped answering"],
-  ["death", "Death", "The character died"],
+  ["script", "Script stopped or failed", "Excludes scripts you stop manually from this page"],
+  ["gains", "No gains", "Script is running but hasn't gained anything for 20 minutes"],
+  ["connection", "Disconnected or logged out", "Includes frozen game or unresponsive Turu client"],
+  ["death", "Character died", ""],
   ["drops", "Item dropped", ""],
-  ["machine", "Machine trouble", "Memory or CPU running out, as Needs you shows it"],
+  ["machine", "Machine health warning", "Low memory, container limit, or sustained high CPU"],
 ];
-export const DROPS = [["off", "Never"], ["list", "Only these"], ["all", "Every item"]];
+export const DROPS = [["off", "Never"], ["list", "Matching items"], ["all", "All drops"]];
 /** The kind each event of a bot is (bot/src/monitor/mod.rs, `EventKind`); the others are no news. */
 const OF_EVENT = { scriptStopped: "script", scriptError: "script", death: "death", connectionLost: "connection", relogin: "connection", logout: "connection", drop: "drops" };
 
@@ -148,9 +148,9 @@ export function compose(name, items, hidden) {
 }
 /** What can be told on this device: { can, why } from what the browser says of itself. */
 export function support({ secure, api, permission, apple, standalone, port }) {
-  if (!secure) return { can: false, why: "This address isn't secure, so the browser gives it no notifications. Open the page over HTTPS: on the computer that serves it, Tailscale Serve makes such an address with", command: `tailscale serve --bg ${port || 80}` };
-  if (apple && !standalone) return { can: false, why: "On an iPhone or iPad they work once the page is on the Home Screen. Tap Share, then Add to Home Screen, and open it from there." };
-  if (!api) return { can: false, why: "This browser has no notifications." };
-  if (permission === "denied") return { can: false, why: "This browser blocks them for this page. Allow notifications in its settings for this site, then come back." };
+  if (!secure) return { can: false, why: "Browser notifications require HTTPS or localhost. On the computer running Turu, enable HTTPS with Tailscale Serve:", command: `tailscale serve --bg ${port || 80}` };
+  if (apple && !standalone) return { can: false, why: "On iPhone and iPad, notifications only work after adding this page to your Home Screen. Tap Share, then Add to Home Screen, and open it from there." };
+  if (!api) return { can: false, why: "This browser doesn't support notifications." };
+  if (permission === "denied") return { can: false, why: "This browser blocks them for this page. Allow notifications in your browser's site settings, then reload." };
   return { can: true, why: "" };
 }

@@ -65,7 +65,7 @@
   <nav class="places" id="places" aria-label="Turu"></nav>
   <span class="live" id="live" role="status"></span>
   <span id="update"></span>
-  <button class="btn sq onbar" id="streamer" type="button" aria-pressed="false" title="Streamer mode: blur names, gold and room numbers" aria-label="Streamer mode"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></button>
+  <button class="btn sq onbar" id="streamer" type="button" aria-pressed="false" title="Streamer mode: blur names, gold, and room numbers" aria-label="Streamer mode"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></button>
   <button class="btn sq onbar" id="notify" type="button" data-do="notify" aria-haspopup="dialog" aria-label="Notifications"><svg class="i" aria-hidden="true"><use href="#i-belloff"/></svg></button>
   <button class="btn sq onbar" type="button" popovertarget="menu" aria-label="Menu"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
 </header>
@@ -126,14 +126,14 @@
 <dialog id="keyDialog" aria-labelledby="keyTitle">
   <form method="dialog">
     <h2 id="keyTitle">Monitor key</h2>
-    <p>Other devices need Turu's key. Copy it in Turu: Options › Application › Monitor &amp; Control, Copy Link or Copy Key.</p>
-    <input type="password" id="keyInput" autocomplete="off" aria-label="Monitor key" placeholder="Paste the key">
+    <p>Other devices need your monitor key to connect. Copy it in Turu under Options › Application › Monitor &amp; Control (Copy Link or Copy Key).</p>
+    <input type="password" id="keyInput" autocomplete="off" aria-label="Monitor key" placeholder="Paste your monitor key">
     <div class="ends"><button class="btn" value="cancel">Cancel</button><button class="btn pri" value="save">Save key</button></div>
   </form>
 </dialog>
 <dialog id="notifyDialog" class="notify" data-section="fleet" aria-labelledby="notifyTitle">
   <header><h2 id="notifyTitle">Notifications</h2><button type="button" class="btn sq" data-do="notify-close" aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></header>
-  <p>They come from this page, so keep it open in a tab or as an app. Once it's closed, or a phone has been locked for a while, none arrive. Turu's Discord webhook works without the page.</p>
+  <p>Notifications only arrive while this page stays open (in a tab or installed app). If you close the page or lock your phone for a while, alerts won't come through. Use Turu's Discord webhook for background alerts.</p>
   <div id="notifyBody"></div>
 </dialog>
 <dialog id="askDialog" aria-labelledby="askTitle" aria-describedby="askText">
@@ -154,7 +154,7 @@
 <dialog id="journalDialog" class="wide" aria-labelledby="journalTitle">
   <form method="dialog">
     <h2 id="journalTitle">Recent commands</h2>
-    <p>Connection state, what this page sent, and what came back. Gone when the page closes.</p>
+    <p>Live connection status, recent commands, and errors from this session. Cleared when you close the page.</p>
     <div class="diag-bar" id="journalMeta"></div>
     <div class="diag-tools">
       <div class="seg" id="journalFilter" role="group" aria-label="Filter log"></div>

@@ -135,6 +135,6 @@ export async function copy(text) {
     toast("Copied.");
   } catch {
     // Browsers give the clipboard only to HTTPS and localhost pages.
-    toast("The browser didn't allow copying: select the text and copy it yourself.", { bad: true });
+    toast("Couldn't copy automatically. Select the text and copy it manually.", { bad: true });
   }
 }

@@ -100,10 +100,10 @@ function botsHtml() {
   // By name: two entries of one character are one to be told about. Those with a choice stay when they're gone.
   const names = new Map(Object.values(prefs.bots).map(p => [p.name.toLowerCase(), p.name]));
   for (const b of bots()) if (b.snapshot?.name) names.set(nameOf(b).toLowerCase(), nameOf(b));
-  if (!names.size) return `<p class="quiet">They show up here once they're in the game.</p>`;
+  if (!names.size) return `<p class="quiet">Bots appear here once they log into the game.</p>`;
   return [...names.values()].sort((a, b) => a.localeCompare(b)).map(name => {
     const pref = prefOf(prefs, name), is = pref?.muted ? "none" : pref?.own ? "own" : "same", id = `who-${encodeURIComponent(name)}`;
-    const options = [["same", "As above"], ["own", "Its own"], ["none", "Muted"]];
+    const options = [["same", "Use default"], ["own", "Custom"], ["none", "Muted"]];
     return `<div class="opt" data-key="${esc(id)}"><label for="${esc(id)}" class="priv">${esc(name)}</label><select id="${esc(id)}" data-notify="bot" data-who="${esc(name)}">${options.map(([v, text]) => `<option value="${v}"${v === is ? " selected" : ""}>${text}</option>`).join("")}</select></div>
       ${is === "own" ? `<div class="own" data-key="own ${esc(name)}" role="group" aria-label="What to tell for this bot">${choices(pref.own, name)}</div>` : ""}`;
   }).join("");
@@ -113,11 +113,11 @@ const usesList = () => prefs.tell.drops === "list" || Object.values(prefs.bots).
 export function panelHtml() {
   const { can, why, command } = here(), on = telling();
   if (!can) return `<p class="aside">${esc(why)}${command ? ` <code>${esc(command)}</code>.` : ""}</p>`;
-  const first = toggle("notifyOn", "On this device", "", on || asking, 'data-notify="on"', asking ? ' aria-busy="true"' : "");
-  if (!on) return `${first}<p class="said" role="status">${asking ? "The browser is asking whether this page may notify you." : esc(said)}</p>`;
-  return `${first}<div class="acts"><button type="button" class="btn" data-do="notify-test">${icon("bell")}<span>Send a test</span></button><p class="said" role="status">${esc(said)}</p></div>
-    <h3>Tell me about</h3>${choices(prefs.tell)}
-    ${usesList() ? `<label class="watch" data-key="items">Items to watch for<input type="text" data-notify="items" class="text" value="${esc(prefs.items)}" placeholder="Void Aura, Nulgath Larvae" autocomplete="off" autocapitalize="none" spellcheck="false"><small>Parts of names, separated by commas.</small></label>` : ""}
+  const first = toggle("notifyOn", "Enable on this device", "", on || asking, 'data-notify="on"', asking ? ' aria-busy="true"' : "");
+  if (!on) return `${first}<p class="said" role="status">${asking ? "Waiting for browser notification permission…" : esc(said)}</p>`;
+  return `${first}<div class="acts"><button type="button" class="btn" data-do="notify-test">${icon("bell")}<span>Send test</span></button><p class="said" role="status">${esc(said)}</p></div>
+    <h3>Notify me when</h3>${choices(prefs.tell)}
+    ${usesList() ? `<label class="watch" data-key="items">Items to watch for<input type="text" data-notify="items" class="text" value="${esc(prefs.items)}" placeholder="Void Aura, Nulgath Larvae" autocomplete="off" autocapitalize="none" spellcheck="false"><small>Comma-separated keywords (partial item names work).</small></label>` : ""}
     <h3>Bots</h3>${botsHtml()}`;
 }
 export function draw() {
@@ -140,7 +140,7 @@ async function turnOn() {
     changed();
     const answer = await Notification.requestPermission().catch(() => "default");
     asking = false;
-    if (answer !== "granted") { said = answer === "default" ? "The browser didn't allow it. Turn it on again to be asked once more." : ""; changed(); return; }
+    if (answer !== "granted") { said = answer === "default" ? "Notification permission was dismissed. Toggle it on again to re-prompt." : ""; changed(); return; }
   }
   prefs.on = true;
   save();
@@ -149,9 +149,9 @@ async function turnOn() {
 export async function test() {
   said = "";
   try {
-    await show({ title: "Turu", body: "Notifications work on this device.", tag: `test ${Date.now()}` }, false);
-    said = "Sent. If nothing showed, look at the system's own notification settings for this browser, and its Do Not Disturb or Focus.";
-  } catch (e) { said = `It couldn't be shown: ${e.message}`; }
+    await show({ title: "Turu", body: "Notifications are working on this device.", tag: `test ${Date.now()}` }, false);
+    said = "Test notification sent. If you don't see it, check your OS notification settings and Do Not Disturb / Focus mode.";
+  } catch (e) { said = `Couldn't send notification: ${e.message}`; }
   changed();
 }
 /** A switch, a choice or the list changed. */
@@ -179,6 +179,6 @@ export function quiet(b) {
   const mute = !isQuiet(b);
   setPref(prefs, nameOf(b), { muted: mute });
   save();
-  toast(mute ? "muted: you get no notifications for it." : "isn't muted any more.", { name: nameOf(b) });
+  toast(mute ? "Notifications muted." : "Notifications unmuted.", { name: nameOf(b) });
 }
 export const bellHtml = b => telling() && b.snapshot?.name ? `<button type="button" class="btn sq" data-key="bell" data-do="quiet-bot" aria-pressed="${isQuiet(b)}" aria-label="Mute this bot's notifications" title="${isQuiet(b) ? "Muted" : "Mute this bot's notifications"}">${icon(isQuiet(b) ? "belloff" : "bell")}</button>` : "";

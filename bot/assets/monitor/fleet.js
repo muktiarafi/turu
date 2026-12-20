@@ -34,7 +34,7 @@ export function needsHtml(list, machines) {
   const gold = live.reduce((a, b) => a + (goldPerHour(b) ?? 0), 0);
   const sum = live.length ? `<p class="sum">${live.filter(scriptRuns).length} of ${live.length} running · <span class="priv">${fmt(gold)}</span> gold/h · ${fmt(kills)} kills</p>` : "";
   if (!bots().length) return "";
-  if (!n) return `<section class="needs calm"><h2>${live.length ? dot("ok", live.length === 1 ? "Your bot is fine." : `All ${live.length} bots are fine.`) : "No bot is online."}</h2>${sum}</section>`;
+  if (!n) return `<section class="needs calm"><h2>${live.length ? dot("ok", live.length === 1 ? "Your bot is running smoothly." : `All ${live.length} bots are running smoothly.`) : "No bots are online."}</h2>${sum}</section>`;
   const row = (key, kind, name, why, acts, secret = true) => `<li data-key="${esc(key)}"><i class="dot ${kind}"></i>${secret ? who(name) : `<b>${esc(name)}</b>`}<span>${esc(why)}</span><span class="acts">${acts}</span></li>`;
   const rows = [
     ...list.map(x => {
@@ -114,8 +114,8 @@ export function listHtml(openId) {
   const list = shown();
   if (!list.length) {
     return bots().length
-      ? `<div class="sheet empty"><h2>No bot matches “${esc(fleet.filter.trim())}”</h2><p>The filter looks at names, states, scripts, maps and machines.</p><button type="button" class="btn" data-do="clear-filter">Clear filter</button></div>`
-      : `<div class="sheet empty"><h2>No bots yet</h2><p>Open a game tab in Turu or start an Army, and each one shows up here.</p><p>Bots on other machines show up once those machines report here: Options › Application › Report to Another Monitor, on each.</p></div>`;
+      ? `<div class="sheet empty"><h2>No bots match “${esc(fleet.filter.trim())}”</h2><p>Search matches character names, status, scripts, maps, and machines.</p><button type="button" class="btn" data-do="clear-filter">Clear filter</button></div>`
+      : `<div class="sheet empty"><h2>No bots connected yet</h2><p>Open a game tab in Turu or start an Army to see your bots here.</p><p>To monitor bots on another computer, set up Report to Another Monitor under Options › Application.</p></div>`;
   }
   if (fleet.view !== "status") {
     const columns = COLUMNS[fleet.view];
@@ -225,7 +225,7 @@ export function bulkHtml() {
   }
   const acts = counted(BULK).map(([c, n]) => `<button type="button" class="btn ${c.look}" data-key="${idOf(c)}" data-bulk="${idOf(c)}">${icon(c.icon)}<span>${c.label}</span> ${n}</button>`).join("")
     + (counted(BULK_MORE).length ? `<button type="button" class="btn" data-key="more" id="bulkMoreButton" popovertarget="bulkMore">${icon("more")}<span>More</span></button>` : "");
-  const why = app.state.allowControl ? "Nothing to do with these now." : "Control is off in Turu's Options.";
+  const why = app.state.allowControl ? "No actions available for the selected bots." : "Control is off in Turu's Options.";
   return `<p><b>${fleet.picked.size}</b> selected</p><div class="acts">${acts || `<span>${why}</span>`}</div><button type="button" class="btn quietly" data-do="clear-picked">Clear</button>`;
 }
 const counted = commands => commands.map(c => [c, chosen(c).length]).filter(([, n]) => n);

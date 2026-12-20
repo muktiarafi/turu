@@ -71,7 +71,7 @@ export const usedDefaults = reply => reply?.options === "defaults" && reply.opti
 export async function run(b, command, done = "") {
   if (command.ask && !await ask(`${command.label}?`, command.ask(b), command.label, command.look === "dan")) return null;
   const reply = await send(b.id, command.route);
-  if (reply && usedDefaults(reply)) say(b.id, "Started with the default Script Options: none were saved.");
+  if (reply && usedDefaults(reply)) say(b.id, "Started with default Script Options (none were saved).");
   else if (reply && done) say(b.id, done);
   else if (reply && openBot() !== b.id && command.route !== "/forget") toast(`${command.label}: done.`, { name: nameOf(b) });
   return reply;
@@ -93,7 +93,7 @@ async function work(items) {
       // A 200 may still say that it didn't work out.
       const missed = item.missed?.(reply);
       item.state = missed ? "bad" : "ok";
-      item.why = missed || (usedDefaults(reply) ? "with the default Script Options (none saved)" : "");
+      item.why = missed || (usedDefaults(reply) ? "used default Script Options (none saved)" : "");
       note(`POST ${route} ${missed ? `answered: ${missed}` : "done"}`, item.name, missed ? "err" : "cmd");
     } catch (e) {
       item.state = "bad";

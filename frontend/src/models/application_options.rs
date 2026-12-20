@@ -464,19 +464,19 @@ fn vibeskua_entries() -> Vec<Entry> {
         entry!(
             Monitor,
             "Enable Monitor & Control",
-            "Show every tab's bot, live, on a web page: in a browser here, or on your phone",
+            "Serve a live web dashboard for all your bots, accessible from a browser or your phone",
             Field::Bool(|s| &mut s.monitor_enabled)
         ),
         entry!(
             Monitor,
             "Allow Other Devices",
-            "Listen on your network too, for phones and Tailscale Serve (tailscale serve --bg <port>). They need the key; don't forward the port on your router",
+            "Listen on your local network so phones and Tailscale Serve (tailscale serve --bg <port>) can connect. Other devices need the monitor key; never expose this port to the public internet",
             Field::Bool(|s| &mut s.monitor_allow_other_devices)
         ),
         entry!(
             Monitor,
             "Allow Control",
-            "The page can load, start, stop and pause scripts (any of Search Scripts and your scripts folder), edit and run playlists, relog bots, move them, fight with them, change their gear and bank, take drops, accept and turn in quests, talk in the game's chat as them, summon and follow with Butler, launch saved accounts and run Army Queue, focus or close tabs, change some of their game options, install Turu updates, and forget offline ones",
+            "Let the web dashboard control your bots: load/start/stop scripts and playlists, move, fight, manage gear/bank/drops/quests, send chat, use Butler, launch saved accounts, run Army Queue, manage tabs, change game options, and install Turu updates",
             Field::Bool(|s| &mut s.monitor_allow_control)
         ),
         entry!(
@@ -488,50 +488,50 @@ fn vibeskua_entries() -> Vec<Entry> {
         entry!(
             Monitor,
             "Monitor Port",
-            "The port the page is served on",
+            "TCP port used for the web dashboard",
             Field::Int(|s| &mut s.monitor_port, "", 1024, 65535)
         ),
         entry!(Monitor, "Monitor Link", "", Field::MonitorLinks),
         entry!(
             Monitor,
             "Phone QR Code",
-            "Scan it with your phone's camera: the link on your network, with the key (needs Allow Other Devices)",
+            "Scan with your phone's camera to open the dashboard with your monitor key (requires Allow Other Devices)",
             Field::PhoneQr
         ),
         entry!(
             Monitor,
             "Regenerate Key",
-            "Devices given the old key or link lose access",
+            "Generate a new monitor key; devices using the old key or link will lose access",
             Field::RegenerateMonitorKey
         ),
         entry!(
             Monitor,
             "Push Key",
-            "Other machines report their bots here with it: Copy Report Settings gives their Report To address and key",
+            "Used by other machines to report their bots here (use Copy Report Settings to copy the address and key together)",
             Field::PushKey
         ),
         entry!(
             Report,
             "Report To",
-            "Another Turu's monitor, e.g. https://my-pc.tail1234.ts.net or http://100.101.102.103:9021: this machine's bots show on its page. Empty: off",
+            "URL of another Turu monitor (e.g. https://my-pc.tail1234.ts.net or http://100.101.102.103:9021) to display this machine's bots there. Leave empty to disable",
             Field::Text(|s| &mut s.monitor_report_to)
         ),
         entry!(
             Report,
             "Push Key",
-            "The push key from that monitor's Copy Report Settings",
+            "Push key from the target monitor's Copy Report Settings",
             Field::Secret(|s| &mut s.monitor_report_key)
         ),
         entry!(
             Report,
             "Machine Name",
-            "This machine's name on that page; empty: the computer's name",
+            "Display name for this machine on the remote dashboard (defaults to this computer's hostname)",
             Field::Text(|s| &mut s.monitor_machine_name)
         ),
         entry!(
             Report,
             "Accept Commands",
-            "Run the commands that monitor sends (load a script, edit and run playlists, start, stop, relog, move, fight, change gear and bank, drops, quests, talk in the chat, summon with Butler, ...). Its log and chat views work either way",
+            "Allow the remote monitor to control this machine's bots (scripts, playlists, movement, combat, gear, drops, quests, chat, Butler, etc.). Viewing logs and chat works either way",
             Field::Bool(|s| &mut s.monitor_accept_commands)
         ),
     ]

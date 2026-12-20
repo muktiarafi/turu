@@ -169,12 +169,12 @@ function moveHtml(b) {
   const s = b.snapshot, jump = jumps(b), f = now.form, read = now.map.value;
   const cells = read?.cells ?? [], chosen = cells.includes(f.cell) ? f.cell : "";
   const cell = jump
-    ? `<label class="pick" data-key="cells">Cell<select data-form="cell"><option value="">${!read && !now.map.problem ? "Reading" : "Choose"}</option>${cells.map(c => `<option value="${esc(c)}"${c === chosen ? " selected" : ""}>${esc(c)}${sameText(c, s.cell) ? " (here)" : ""}</option>`).join("")}</select></label>`
+    ? `<label class="pick" data-key="cells">Cell<select data-form="cell"><option value="">${!read && !now.map.problem ? "Loading…" : "Choose"}</option>${cells.map(c => `<option value="${esc(c)}"${c === chosen ? " selected" : ""}>${esc(c)}${sameText(c, s.cell) ? " (here)" : ""}</option>`).join("")}</select></label>`
     : `<label class="pick" data-key="cell">Cell<input type="text" data-form="cell" value="${esc(f.cell)}" placeholder="Enter" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></label>`;
   const send = jump ? { label: "Jump", route: "/map/jump", icon: "pin", look: "" } : { label: "Join", route: "/map/join", icon: "pin", look: "" };
-  const note = !jump ? "Add a room number to pick the room: battleon-1234."
-    : /-\d+$/.test(f.map.trim()) && !sameText(f.map, s.map) ? "It's in this map already. To change rooms, join another map first."
-    : `It's in <b>${mapHtml(s.map)}</b>, ${esc(s.cell)}, ${esc(s.pad)}. Type another map to join it.`;
+  const note = !jump ? "Add a room number to join a specific room, e.g. battleon-1234."
+    : /-\d+$/.test(f.map.trim()) && !sameText(f.map, s.map) ? "Already in this map. Join a different map first to switch rooms."
+    : `Currently in <b>${mapHtml(s.map)}</b> (${esc(s.cell)}, ${esc(s.pad)}). Enter another map name to join it.`;
   return `<section data-key="move"><h3>Move</h3>
     <form id="move" class="fields" novalidate><label class="wide">Map<input type="text" class="priv" data-form="map" value="${esc(f.map)}" placeholder="${esc(roomless(s.map) || "battleon")}" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></label>${cell}<label class="pick">Pad<select data-form="pad">${options(PADS, padOf(b))}</select></label>${button(b, send, { submit: true })}</form>
     ${said("move")}${now.said.has("move") ? "" : `<p class="quiet">${note}</p>`}${problemHtml("this map", "map")}
@@ -189,7 +189,7 @@ async function move(b) {
   // A cell of the map it was in before isn't one of this one's.
   const cell = jump && !now.map.value?.cells.includes(f.cell) ? "" : f.cell.trim(), pad = padOf(b, cell);
   if (jump && !cell) {
-    tell("move", "Choose a cell to jump to, or type another map to join.");
+    tell("move", "Choose a cell to jump to, or enter another map to join.");
     document.querySelector('#move [data-form="cell"]')?.focus();
     return;
   }
@@ -197,7 +197,7 @@ async function move(b) {
   const mine = now;
   const reply = await press(b.id, "move", `/map/${jump ? "jump" : "join"}?${query}`, reply => {
     const there = (jump || sameText(reply.map, roomless(map))) && sameText(reply.cell, cell || "Enter");
-    return there ? `It's in ${place(reply)} now.` : `It ended up in ${place(reply)}.`;
+    return there ? `Moved to ${place(reply)}.` : `Ended up in ${place(reply)}.`;
   });
   // The map joined is the one it's in now: the form is ready to jump in it.
   if (reply && mine === now && !jump && f.map.trim() === map && sameText(reply.map, roomless(map))) {
@@ -210,7 +210,7 @@ async function move(b) {
 function goTo(b) {
   const name = now.form.player.trim();
   if (!name) { document.querySelector('#goto [data-form="player"]')?.focus(); return; }
-  press(b.id, "goto", `/player/goto?name=${encodeURIComponent(name)}`, () => `Asked the game to go to <b class="priv">${esc(name)}</b>. It works only while they're on the same server.`);
+  press(b.id, "goto", `/player/goto?name=${encodeURIComponent(name)}`, () => `Going to <b class="priv">${esc(name)}</b> (only works if they're on the same server).`);
 }
 
 // Fight --------------------------------------------------------------------------------------------
@@ -241,7 +241,7 @@ function fightHtml(b) {
   return `<section data-key="fight">${fightTitle(b)}${targetHtml(s)}
     <div class="fields fight"><label class="wide"><span class="sr">Monster</span><select data-form="monster"><option value="">Any monster here</option>${group("In this cell", all.filter(([, at]) => at.here.length))}${group("Elsewhere on this map", all.filter(([, at]) => !at.here.length))}</select></label>${act(b, "attack", { label: "Attack", route: "/combat/attack", look: "" })}${autos}</div>
     <div class="acts">${act(b, "cancel", { label: "Cancel target", route: "/combat/cancel-target", look: "" })}${act(b, "exit", { label: "Leave combat", route: "/combat/exit", look: "" })}</div>
-    ${said("fight")}${scriptRuns(b) ? `<p class="quiet">The script does the fighting. Stop it to use Auto Attack or Auto Hunt.</p>` : ""}
+    ${said("fight")}${scriptRuns(b) ? `<p class="quiet">A script is handling combat. Stop it to use Auto Attack or Auto Hunt.</p>` : ""}
     ${skillsHtml(b)}</section>`;
 }
 function skillsHtml(b) {
@@ -272,7 +272,7 @@ function aim(b, everywhere) {
   return null;
 }
 const ACTS = {
-  house: b => press(b.id, "goto", HOUSE.route, () => "Asked the game to go to its house."),
+  house: b => press(b.id, "goto", HOUSE.route, () => "Going to house."),
   rest: b => press(b.id, "goto", "/player/rest", () => "Resting."),
   attack(b) {
     const to = aim(b, false);
@@ -281,14 +281,14 @@ const ACTS = {
     press(b.id, "fight", `/combat/attack${to.ids.length ? `?maps=${to.ids.map(m => m.id).join(",")}` : ""}`, reply => {
       if (reply.attacked !== true) return missed(reply);
       const got = String(reply.target?.name ?? "");
-      return to.name && got && !sameText(got, to.name) ? `It attacks ${esc(got)} instead of ${esc(to.name)}.` : `It attacks ${esc(got || "a monster")}.`;
+      return to.name && got && !sameText(got, to.name) ? `Attacking ${esc(got)} instead of ${esc(to.name)}.` : `Attacking ${esc(got || "a monster")}.`;
     });
   },
   auto(b) { start(b, AUTO, false); },
   hunt(b) { start(b, HUNT, true); },
   "auto-stop": b => press(b.id, "fight", AUTO_STOP.route, () => ""),
-  cancel: b => press(b.id, "fight", "/combat/cancel-target", reply => reply.target?.name ? `It has a target again: ${esc(reply.target.name)}.` : "Target cancelled."),
-  exit: b => press(b.id, "fight", "/combat/exit", reply => reply.inCombat === true ? "The fight hasn't ended: it's still in combat." : "It left combat."),
+  cancel: b => press(b.id, "fight", "/combat/cancel-target", reply => reply.target?.name ? `Targeted ${esc(reply.target.name)} again.` : "Target cleared."),
+  exit: b => press(b.id, "fight", "/combat/exit", reply => reply.inCombat === true ? "Still in combat." : "Left combat."),
 };
 function start(b, command, everywhere) {
   const to = aim(b, everywhere);
@@ -318,7 +318,7 @@ function gameHtml(b) {
   if (!now.options.value) return `<section data-key="game">${title}${problemHtml("the options", "options") || `<div class="waiting" role="status" aria-label="Reading the game options"><i></i><i></i></div>`}</section>`;
   return `<section data-key="game">${title}${problemHtml("them again", "options")}<div class="opts">${DAILY.map(o => switchHtml(b, o)).join("")}<button type="button" class="opt more-options" data-key="more" data-do="more-options" aria-expanded="${more}" aria-controls="moreOptions"><span>${MORE.length + NUMBERS.length} more options</span>${icon("down")}</button></div>
     <div class="opts" id="moreOptions"${more ? "" : " hidden"}>${MORE.map(o => switchHtml(b, o)).join("")}${NUMBERS.map(o => numberHtml(b, o)).join("")}</div>
-    <p class="quiet">Changes last until that Turu closes. Save in its Options › Game keeps them.</p></section>`;
+    <p class="quiet">Changes apply until Turu closes. Save them in Options › Game to keep them permanently.</p></section>`;
 }
 export function toggleMore() { more = !more; changed(); }
 
@@ -352,13 +352,13 @@ export function number(b, field) {
   if (now.sending.has(name)) return;
   if (!/^-?\d+$/.test(text)) {
     cancelNumber(field);
-    tell(name, `${label} takes a whole number, ${least} to ${most}.`, true);
+    tell(name, `${label} must be a whole number between ${least} and ${most}.`, true);
     return;
   }
   const value = Math.min(most, Math.max(least, Number(text)));
   field.value = String(value);
   now.typed.delete(name);
-  const note = value === Number(text) ? "" : `${label} goes from ${least} to ${most}, so it's ${value}.`;
+  const note = value === Number(text) ? "" : `${label} must be between ${least} and ${most} — set to ${value}.`;
   if (value !== current(name)) set(b, name, value, note);
   else tell(name, note);
 }
@@ -376,19 +376,19 @@ function olderMove(b) {
   const s = b.snapshot;
   return `<section><h3>Move</h3>
     <form id="join" class="fields"><label class="wide">Map<input type="text" name="map" class="priv" data-keep placeholder="${esc(roomless(s.map) || "battleon")}" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><label class="pick">Cell<input type="text" name="cell" data-keep placeholder="Enter" autocomplete="off" spellcheck="false"></label><label class="pick">Pad<input type="text" name="pad" data-keep placeholder="Spawn" autocomplete="off" spellcheck="false"></label>${button(b, { label: "Join", route: "/map/join", icon: "pin", look: "" }, { submit: true })}</form>
-    <p class="quiet">It's in <b>${mapHtml(s.map)}</b>, ${esc(s.cell)}. Add a room number to a map to pick the room: battleon-1234.</p>${button(b, HOUSE)}</section>`;
+    <p class="quiet">Currently in <b>${mapHtml(s.map)}</b> (${esc(s.cell)}). Add a room number to pick a room, e.g. battleon-1234.</p>${button(b, HOUSE)}</section>`;
 }
 function olderFight(b) {
   const s = b.snapshot;
   return `<section>${fightTitle(b)}${targetHtml(s)}
-    ${s.auto ? button(b, { ...AUTO_STOP, label: `Stop ${s.auto}` }) : applies[AUTO.route](b) ? button(b, AUTO) : `<p class="quiet">${scriptRuns(b) ? "The script does the fighting. Stop it to use Auto Attack." : ""}</p>`}</section>`;
+    ${s.auto ? button(b, { ...AUTO_STOP, label: `Stop ${s.auto}` }) : applies[AUTO.route](b) ? button(b, AUTO) : `<p class="quiet">${scriptRuns(b) ? "A script is handling combat. Stop it to use Auto Attack." : ""}</p>`}</section>`;
 }
 /** Where nothing can be changed: what can be read. */
 function readable(b, why) {
   const s = b.snapshot, read = can(b, "gameOptions") && now.id === b.id ? now.options.value : null;
   const rows = read ? [...DAILY, ...MORE].map(([name, label]) => [label, read[name] === true ? "On" : "Off"]).concat(NUMBERS.map(([name, label]) => [label, esc(read[name])])) : [];
   return `<p class="aside">${esc(why)}</p>
-    <section><h3>Where it is</h3><p>${mapHtml(s.map)}, ${esc(s.cell)}, ${esc(s.pad)}</p></section>
+    <section><h3>Location</h3><p>${mapHtml(s.map)}, ${esc(s.cell)}, ${esc(s.pad)}</p></section>
     <section>${fightTitle(b)}${targetHtml(s)}</section>
     ${rows.length ? `<section><h3>Game options</h3><dl class="opts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl></section>` : ""}`;
 }
@@ -473,7 +473,7 @@ async function sendRawPacket(b) {
 export function controlHtml(b) {
   const why = readOnly(b), s = b.snapshot;
   if (now.id !== b.id) now = fresh(b.id);
-  if (!b.online) return `${why ? `<p class="aside">${esc(why)}</p>` : ""}<p class="quiet">It's offline. It can be controlled again once it runs.</p>`;
+  if (!b.online) return `${why ? `<p class="aside">${esc(why)}</p>` : ""}<p class="quiet">This bot is offline. Controls will be available once it's running again.</p>`;
   if (why) return inGame(b) ? readable(b, why) : `<p class="aside">${esc(why)}</p>`;
   if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Log in to move it, fight or start its script.</p>${button(b, LOGIN)}</section>`;
   if (!inGame(b)) return `<p class="quiet">The game isn't loaded yet.</p>`;

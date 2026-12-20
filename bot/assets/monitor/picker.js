@@ -12,7 +12,7 @@ const PAGE = 50;
 const TYPING_MS = 200;
 const SHOW = [["", "All"], ["downloaded", "Downloaded"], ["outdated", "Outdated"], ["local", "Local"]];
 /** What a script's status is called; one that isn't here yet says nothing. */
-const STATUS = new Map([["up_to_date", "Downloaded"], ["outdated", "Outdated"], ["modified", "Edited here"], ["local", "Local"], ["removed", "No longer published"]]);
+const STATUS = new Map([["up_to_date", "Downloaded"], ["outdated", "Outdated"], ["modified", "Edited locally"], ["local", "Local"], ["removed", "Removed from repo"]]);
 
 /** The open picker: who it's for, what's asked for and found, and what's chosen. Null when closed. */
 let pick = null;
@@ -182,7 +182,7 @@ async function refresh() {
   const reply = await (from ? send(from, "/scripts/refresh", undefined, true) : postHost("/api/host/scripts/refresh")).catch(e => { at.stale = e.message; });
   at.refreshing = false;
   if (pick !== at) return;
-  if (!reply) at.stale ||= "it's being refreshed already.";
+  if (!reply) at.stale ||= "Already refreshing.";
   else { at.details.clear(); if (at.chosen) inform(at.chosen); search(); }
   drawCount();
 }
@@ -242,9 +242,9 @@ async function go(what, sure = false) {
   if (reply) {
     options.replaced(id);
     if (pick === at) dialog().close();
-    say(id, what !== "start" ? `Loaded ${name}.` : usedDefaults(reply) ? `Started ${name} with the default Script Options: none were saved.` : `Started ${name}.`);
+    say(id, what !== "start" ? `Loaded ${name}.` : usedDefaults(reply) ? `Started ${name} with default Script Options (none were saved).` : `Started ${name}.`);
   } else if (pick === at) {
-    at.problem ||= "Another one is still on its way to this bot. Try again once it's done.";
+    at.problem ||= "Another script is already loading on this bot. Wait for it to finish and try again.";
     drawFoot();
   } else if (at.problem) say(id, `Couldn't load ${name}: ${at.problem}`, true);
 }
@@ -268,13 +268,13 @@ function draw() {
 function drawHead() {
   if (pick.custom) { patch($("#pickerFor"), pick.custom.forLabel); return; }
   const list = targets();
-  patch($("#pickerFor"), pick.many ? `for ${plural(list.length, "bot")}: ${list.map(b => who(nameOf(b))).join(", ")}` : list[0] ? `for ${who(nameOf(list[0]))} on ${esc(machineOf(list[0]))}` : "This bot is gone.");
+  patch($("#pickerFor"), pick.many ? `for ${plural(list.length, "bot")}: ${list.map(b => who(nameOf(b))).join(", ")}` : list[0] ? `for ${who(nameOf(list[0]))} on ${esc(machineOf(list[0]))}` : "Bot not found.");
 }
 const press = (name, items, now) => items.map(([id, label]) => `<button type="button" data-picker-${name}="${esc(id)}" aria-pressed="${id === now}">${esc(label)}</button>`).join("");
 function drawCount() {
   patch($("#pickerShow"), press("show", SHOW, look.status));
   const folders = pick.categories.length || !look.category ? pick.categories : [look.category];
-  patch($("#pickerFolders"), folders.length ? press("folder", [["", "Every folder"], ...folders.map(f => [f, folder(f)])], look.category) : "");
+  patch($("#pickerFolders"), folders.length ? press("folder", [["", "All folders"], ...folders.map(f => [f, folder(f)])], look.category) : "");
   $("#pickerFolders").hidden = !folders.length;
   const found = !pick.rows ? "" : plural(pick.matched, "script");
   const age = pick.fetched && app.state ? span(app.state.now - pick.fetched) : "";
@@ -282,7 +282,7 @@ function drawCount() {
   const from = source(), b = from ? byId(from) : null;
   const mayRefresh = from ? (b?.online && can(b, "scriptLoad") && !readOnly(b)) : !!app.state?.allowControl;
   const busyRefresh = pick.refreshing || (b && sentAt(b.id, "/scripts/refresh") != null);
-  patch($("#pickerCount"), `<span role="status">${pick.stale ? `<span class="bad">Couldn't refresh the list: ${esc(pick.stale)}</span>` : found}</span>${age ? `<span>List${where} from ${age} ago</span>` : ""}${mayRefresh ? `<button type="button" class="btn quietly" data-do="picker-refresh"${busyRefresh ? ' aria-busy="true"' : ""}>${icon("relog")}<span>Refresh list</span></button>` : ""}`);
+  patch($("#pickerCount"), `<span role="status">${pick.stale ? `<span class="bad">Couldn't refresh list: ${esc(pick.stale)}</span>` : found}</span>${age ? `<span>Updated${where} ${age} ago</span>` : ""}${mayRefresh ? `<button type="button" class="btn quietly" data-do="picker-refresh"${busyRefresh ? ' aria-busy="true"' : ""}>${icon("relog")}<span>Refresh list</span></button>` : ""}`);
 }
 
 /** The script the open bot has loaded, as a path in its scripts folder. */
@@ -299,26 +299,26 @@ function detailsHtml(s) {
   const maps = texts(read?.maps);
   const deps = texts(read?.deps).length, here = esc(machines().length > 1 ? "each machine" : machineOf(targets()[0] ?? {}));
   const does = new Map(Object.entries({
-    not_downloaded: `Loading downloads it${deps ? ` and the ${plural(deps, "file")} it needs` : ""} to ${here}.`,
-    outdated: "Loading brings the newer version first.",
-    modified: "Someone changed it there, so loading keeps that version.",
-    local: machines().length > 1 ? `It's only on ${esc(machineOf(targets()[0] ?? {}))}: bots on another machine can't load it.` : "Your own script, not from the repository.",
-    removed: "It's no longer in the repository; the downloaded one still loads.",
+    not_downloaded: `Will download this script${deps ? ` and ${plural(deps, "required file")}` : ""} to ${here}.`,
+    outdated: "Will download the latest version before loading.",
+    modified: "Edited locally — loading will keep your local changes.",
+    local: machines().length > 1 ? `Only exists on ${esc(machineOf(targets()[0] ?? {}))} — bots on other machines can't load it.` : "Local script (not from the repository).",
+    removed: "No longer in the repository, but your downloaded copy can still be loaded.",
   })).get(text(read?.status) || s.status);
   return `<div class="more">${says ? `<p>${esc(says)}</p>` : ""}${maps.length ? `<p class="quiet">Maps: ${esc(maps.slice(0, 12).join(", "))}${maps.length > 12 ? ` and ${maps.length - 12} more` : ""}</p>` : ""}${does ? `<p class="quiet">${does}</p>` : ""}</div>`;
 }
 function drawList() {
   const el = $("#pickerList"), rows = pick.rows;
   el.setAttribute("aria-busy", !!pick.searching);
-  const failed = pick.failed ? `<div class="empty"><h3>Couldn't read the scripts</h3><p>${esc(pick.failed)}</p><button type="button" class="btn" data-do="picker-again">Try again</button></div>` : "";
+  const failed = pick.failed ? `<div class="empty"><h3>Couldn't load scripts</h3><p>${esc(pick.failed)}</p><button type="button" class="btn" data-do="picker-again">Try again</button></div>` : "";
   if (!rows) {
-    patch(el, failed || `<div class="waiting" role="status" aria-label="Reading the scripts">${"<p><i></i><i></i></p>".repeat(7)}</div>`);
+    patch(el, failed || `<div class="waiting" role="status" aria-label="Loading scripts">${"<p><i></i><i></i></p>".repeat(7)}</div>`);
     return;
   }
   if (!rows.length) {
     const filtered = look.q || look.status || look.category;
-    patch(el, failed || (filtered ? `<div class="empty"><h3>No script matches</h3><p>${look.status === "outdated" && !look.q && !look.category ? "Every downloaded script is up to date." : "The search looks at names, descriptions, tags and folders."}</p><button type="button" class="btn" data-do="picker-clear">Clear search and filters</button></div>`
-      : `<div class="empty"><h3>No scripts yet</h3><p>Turu hasn't got the script list. Refresh it to try again.</p></div>`));
+    patch(el, failed || (filtered ? `<div class="empty"><h3>No matching scripts</h3><p>${look.status === "outdated" && !look.q && !look.category ? "All downloaded scripts are up to date." : "Search checks names, descriptions, tags, and folders."}</p><button type="button" class="btn" data-do="picker-clear">Clear search and filters</button></div>`
+      : `<div class="empty"><h3>No scripts available</h3><p>The script index hasn't been fetched yet. Click Refresh list to try again.</p></div>`));
     return;
   }
   const at = rows.findIndex(s => s.path === pick.chosen?.path), first = Math.max(0, at);
@@ -329,13 +329,13 @@ function drawList() {
 /** Why nothing can be loaded now, or "". */
 function cannot() {
   const list = targets();
-  if (!list.length) return "It's gone: its tab closed, or its Turu started again.";
+  if (!list.length) return "This bot is no longer available (tab closed or restarted).";
   if (pick.many) {
     if (list.some(b => applies[LOAD.route](b) && !readOnly(b))) return "";
-    return list.every(readOnly) ? readOnly(list[0]) : "None of them can load a script now: they're offline or closed.";
+    return list.every(readOnly) ? readOnly(list[0]) : "None of the selected bots can load a script right now (offline or closed).";
   }
   const [b] = list;
-  return readOnly(b) ?? (!b.online ? "It's offline. Scripts load only while it runs." : !can(b, "scriptLoad") ? "Its Turu is older and can't load scripts from here." : "");
+  return readOnly(b) ?? (!b.online ? "This bot is offline. Scripts can only be loaded while it's running." : !can(b, "scriptLoad") ? "This bot is running an older version of Turu that doesn't support remote script loading." : "");
 }
 function drawFoot() {
   const foot = $("#pickerFoot"), s = pick.chosen;

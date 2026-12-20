@@ -75,14 +75,14 @@ const find = key => {
 const invalid = () => [...edits].some(([key, value]) => find(key)?.kind === "int" && whole(value) == null);
 
 export function optionsHtml(b) {
-  if (of?.id !== b.id) return `<div class="waiting" role="status" aria-label="Reading the Script Options"><i></i><i></i><i></i></div>`;
-  if (!options) return `<p class="quiet">Couldn't read the Script Options: ${esc(problem)}</p><button type="button" class="btn" data-do="options-again">Try again</button>`;
+  if (of?.id !== b.id) return `<div class="waiting" role="status" aria-label="Loading Script Options"><i></i><i></i><i></i></div>`;
+  if (!options) return `<p class="quiet">Couldn't load Script Options: ${esc(problem)}</p><button type="button" class="btn" data-do="options-again">Try again</button>`;
   if (options.options === "none") {
-    return `<p class="quiet">${options.script ? "This script has no Script Options." : "Its script's options show up here once one is loaded."}</p>`;
+    return `<p class="quiet">${options.script ? "This script has no configurable options." : "Load a script to view its options here."}</p>`;
   }
   const locked = !!readOnly(b), saved = options.options === "saved", many = options.categories.length > 1;
-  const note = invalid() ? "That isn't a whole number." : edits.size ? `${plural(edits.size, "change")} not saved` : scriptRuns(b) ? "Most scripts read these when they start." : "";
-  return `<p class="quiet">${saved ? `Saved in ${esc(options.file)}.` : `Nothing is saved in ${esc(options.file)} yet: a run uses these defaults.`}</p>
+  const note = invalid() ? "Enter a whole number." : edits.size ? `${plural(edits.size, "unsaved change")}` : scriptRuns(b) ? "Most scripts only read these options when they start." : "";
+  return `<p class="quiet">${saved ? `Saved in ${esc(options.file)}.` : `Using defaults — not saved to ${esc(options.file)} yet.`}</p>
     <form id="options" novalidate>${options.categories.map((c, i) => `<fieldset>${many ? `<legend>${esc(plain(c.name))}</legend>` : ""}${c.options.map((o, j) => control(c.name, o, `option-${i}-${j}`, locked)).join("")}</fieldset>`).join("")}
     ${locked ? "" : `<div class="foot"><span role="status"${invalid() ? ' class="bad"' : ""}>${note}</span>${edits.size ? `<button type="button" class="btn" data-do="options-discard">Discard</button>` : `<button type="button" class="btn" data-do="options-reset">Reset to defaults</button>`}<button type="submit" class="btn pri"${!edits.size || invalid() ? " disabled" : ""}>Save options</button></div>`}</form>`;
 }
@@ -118,7 +118,7 @@ export async function save() {
 export async function toDefaults() {
   const b = of && byId(of.id);
   if (!b) return;
-  if (await ask("Reset to defaults?", `Every Script Option of ${esc(fileName(options?.script))} on ${who(nameOf(b))} goes back to its default, and is saved.`, "Reset", true)) {
-    await store(b.id, "/script/options?reset=1", undefined, "Script Options are back to their defaults.");
+  if (await ask("Reset to defaults?", `Reset all Script Options for ${esc(fileName(options?.script))} on ${who(nameOf(b))} back to defaults and save?`, "Reset", true)) {
+    await store(b.id, "/script/options?reset=1", undefined, "Script Options reset to defaults.");
   }
 }

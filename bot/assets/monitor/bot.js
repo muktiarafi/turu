@@ -29,7 +29,7 @@ const dot = (kind, text) => `<span class="state ${kind}"><i class="dot"></i><spa
 // The frame ------------------------------------------------------------------------------------
 
 export function headHtml(b) {
-  if (!b) return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to the bots">${icon("back")}</button><div class="who"><h2 id="botName">This bot is gone</h2></div><button type="button" class="btn sq close" data-do="close-bot" aria-label="Close">${icon("x")}</button>`;
+  if (!b) return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to bots">${icon("back")}</button><div class="who"><h2 id="botName">Bot not found</h2></div><button type="button" class="btn sq close" data-do="close-bot" aria-label="Close">${icon("x")}</button>`;
   const s = b.snapshot, [label, kind] = status(b);
   const is = [`${placeOf(b)} on ${esc(machineOf(b))}`, s?.class && `${esc(s.class)}${s.level ? ` ${s.level}` : ""}`].filter(Boolean).join(" · ");
   return `<button type="button" class="btn sq back" data-do="close-bot" aria-label="Back to the bots">${icon("back")}</button>
@@ -89,7 +89,7 @@ export function switcherHtml(id) {
 }
 
 export function bodyHtml(b, section) {
-  if (!b) return `<div class="empty"><p>It was forgotten, its tab closed, or its Turu started again.</p></div>`;
+  if (!b) return `<div class="empty"><p>This bot is no longer available. It may have been removed, closed, or restarted.</p></div>`;
   const answer = answerOf(b.id);
   const said = answer ? `<p class="answer${answer.bad ? " bad" : ""}" role="status">${esc(answer.text)}</p>` : "";
   const html = { overview, control: controlHtml, vault: vaultHtml, scripts, chat: chatHtml, log }[section](b);
@@ -134,31 +134,31 @@ const eventRow = e => `<li data-key="${e.seq} ${e.at}"><time>${exact(e.at)}</tim
 const facts = rows => `<dl>${rows.filter(Boolean).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
 
 function quietNote(b) {
-  if (isMuted(b)) return scriptRuns(b) ? `<p class="aside">You aren't told when this bot gains nothing. <button type="button" class="link" data-mute="off">Tell me again</button></p>` : "";
+  if (isMuted(b)) return scriptRuns(b) ? `<p class="aside">No-gains alerts are muted for this bot. <button type="button" class="link" data-mute="off">Unmute</button></p>` : "";
   const quiet = stalledFor(b);
-  return quiet != null && scriptRuns(b) ? `<p class="aside warn"><span>No kills, gold, XP, drops or quests since ${short(b.stalledSince)}. Some scripts wait on purpose.</span> <button type="button" class="link" data-mute="on">Don't tell me for this bot</button></p>` : "";
+  return quiet != null && scriptRuns(b) ? `<p class="aside warn"><span>No kills, gold, XP, drops, or quests since ${short(b.stalledSince)}. Some scripts wait intentionally.</span> <button type="button" class="link" data-mute="on">Mute for this bot</button></p>` : "";
 }
 function overview(b) {
   const s = b.snapshot, live = inGame(b);
   const six = look.hours === "6", read = detailOf(b);
-  const chart = !six ? hourChart(b) : read ? `${seg("measure", MEASURES, look.measure)}${sixHourChart(read.history, look.measure)}` : `<div class="waiting" role="status" aria-label="Reading the last six hours"><i></i></div>`;
+  const chart = !six ? hourChart(b) : read ? `${seg("measure", MEASURES, look.measure)}${sixHourChart(read.history, look.measure)}` : `<div class="waiting" role="status" aria-label="Loading 6-hour history"><i></i></div>`;
   const run = s?.session, stats = s?.stats;
   const xp = run && perHour(run.xp, run.seconds);
   const sums = [
-    run && b.online && `<span><b class="priv">+${fmt(run.gold)}</b> gold</span><span><b>+${fmt(run.xp)}</b> XP${xp != null ? ` (${fmt(xp)} an hour)` : ""}</span>`,
+    run && b.online && `<span><b class="priv">+${fmt(run.gold)}</b> gold</span><span><b>+${fmt(run.xp)}</b> XP${xp != null ? ` (${fmt(xp)}/h)` : ""}</span>`,
     stats && [["kills", "kill"], ["drops", "drop"], ["questsCompleted", "quest"], ["deaths", "death"], ["relogins", "relogin"]].map(([k, one]) => `<span><b>${fmt(stats[k])}</b> ${stats[k] === 1 ? one : `${one}s`}</span>`).join(""),
   ].filter(Boolean).join("");
   const items = (title, list) => list?.length ? `<section><h3>${title}</h3><ul class="plain">${list.map(i => `<li>${esc(i)}</li>`).join("")}</ul></section>` : "";
   return `${quietNote(b)}
     ${live ? `<div class="meters">${meter("HP", s.hp.cur, s.hp.max, "ok")}${meter("MP", s.mp.cur, s.mp.max, "act")}${s.target ? meter(s.target.name, s.target.hp, s.target.maxHp, "bad") : ""}</div>` : ""}
-    <section><div class="title"><h3>${six ? "Last six hours" : "Last hour"}</h3>${seg("hours", [["1", "1 hour"], ["6", "6 hours"]], look.hours)}</div>${chart}</section>
-    ${sums ? `<section><h3>${b.online ? "This run" : "Its last run"}</h3><p class="sums">${sums}</p></section>` : ""}
-    <div class="two"><section><h3>Latest events</h3>${b.recent?.length ? `<ol class="events">${b.recent.slice(0, 6).map(eventRow).join("")}</ol>` : `<p class="quiet">Drops, deaths, relogins and script errors show up here.</p>`}</section>
-    <section><h3>${b.online ? "Where it is" : "Where it was"}</h3>${s ? facts([
+    <section><div class="title"><h3>${six ? "Last 6 hours" : "Last hour"}</h3>${seg("hours", [["1", "1 hour"], ["6", "6 hours"]], look.hours)}</div>${chart}</section>
+    ${sums ? `<section><h3>${b.online ? "This run" : "Last run"}</h3><p class="sums">${sums}</p></section>` : ""}
+    <div class="two"><section><h3>Latest events</h3>${b.recent?.length ? `<ol class="events">${b.recent.slice(0, 6).map(eventRow).join("")}</ol>` : `<p class="quiet">Drops, deaths, relogins, and script errors will appear here.</p>`}</section>
+    <section><h3>${b.online ? "Location &amp; info" : "Last known info"}</h3>${s ? facts([
       s.map && ["Map", mapHtml(s.map)], s.cell && ["Cell", `${esc(s.cell)}, ${esc(s.pad)}`], s.server && ["Server", esc(s.server)],
       s.level && ["Level", fmt(s.level)], s.gold && ["Gold", `<span class="priv">${fmt(s.gold)}</span>`], s.coins && ["AdventureCoins", fmt(s.coins)],
       s.inventory.slots && ["Bag", `${fmt(s.inventory.used)} / ${fmt(s.inventory.slots)}`], b.process && ["Process", processLine(b.process)],
-    ]) : `<p class="quiet">Not in the game yet.</p>`}</section>
+    ]) : `<p class="quiet">Not in game yet.</p>`}</section>
     ${items("Equipped", s?.equipment)}${items("Active quests", s?.quests)}</div>`;
 }
 
@@ -175,13 +175,13 @@ function scripts(b) {
   if (tab === "playlist") {
     return `${tabs}<div role="tabpanel" aria-labelledby="scripts-tab-playlist">${playlistHtml(b)}</div>`;
   }
-  const status = !name ? (mayLoad(b) ? "Choose one to load it, or to start it at once." : "Load a script in Turu and it shows up here.")
+  const status = !name ? (mayLoad(b) ? "Choose a script to load or start." : "Load a script in Turu to see it here.")
     : scriptRuns(b) ? `${paused(b) ? "Paused" : "Running"} for ${clock(s.stats.runSeconds)}.`
-    : b.online ? (s.script.status === "[Error]" ? "It stopped with an error: the Log says why." : "Not running.") : "Loaded when it was last seen.";
+    : b.online ? (s.script.status === "[Error]" ? "Stopped with an error. Check the Log tab for details." : "Not running.") : "Loaded when last seen.";
   const why = readOnly(b);
   const acts = [!why && applies[START.route](b) && button(b, START, { filled: false }), mayLoad(b) && chooser(name ? "Change script" : "Choose a script", !name)].filter(Boolean).join("");
   const inner = `<section><h3>${name ? esc(name) : "No script"}</h3><p class="quiet">${status}</p>${acts ? `<div class="acts">${acts}</div>` : ""}${why && b.online ? `<p class="aside">${esc(why)}</p>` : ""}</section>
-    <section><h3>Script Options</h3>${b.online ? optionsHtml(b) : `<p class="quiet">They're read from the bot while it runs.</p>`}</section>`;
+    <section><h3>Script Options</h3>${b.online ? optionsHtml(b) : `<p class="quiet">Script Options are only available while the bot is online.</p>`}</section>`;
   return hasScheduler ? `${tabs}<div role="tabpanel" aria-labelledby="scripts-tab-script">${inner}</div>` : inner;
 }
 
@@ -193,9 +193,9 @@ function log(b) {
   let body;
   if (look.log === "events") {
     const list = read?.events ? [...read.events].reverse() : b.recent ?? [];
-    body = list.length ? `<ol class="events long">${list.map(eventRow).join("")}</ol>` : `<p class="quiet">Drops, deaths, relogins, and scripts starting and stopping show up here.</p>`;
+    body = list.length ? `<ol class="events long">${list.map(eventRow).join("")}</ol>` : `<p class="quiet">Drops, deaths, relogins, and script activity will appear here.</p>`;
   } else if (!b.online) {
-    body = `<p class="quiet">The log is there only while the bot runs.</p>`;
+    body = `<p class="quiet">Logs are only available while the bot is online.</p>`;
   } else {
     body = `<div class="log" id="log" data-live data-key="${look.log}" tabindex="0" role="log" aria-label="${look.log === "script" ? "Script log" : "Debug log"}"></div>`;
   }

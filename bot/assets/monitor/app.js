@@ -51,7 +51,7 @@ const address = p => p.page === "bot" ? `#/bot/${encodeURIComponent(p.id)}/${p.s
 async function go(to) {
   const leaves = place.page === "bot" && place.section === "scripts" && (to.page !== "bot" || to.id !== place.id || to.section !== "scripts");
   if (leaves && options.unsaved()) {
-    if (!await ask("Leave without saving?", "The Script Options you changed aren't saved.", "Leave", true)) return;
+    if (!await ask("Leave without saving?", "Your Script Options changes haven't been saved yet.", "Leave", true)) return;
     options.discard();
   }
   const within = place.page === "bot" && to.page === "bot";
@@ -104,7 +104,7 @@ function render() {
   $("#placeName").textContent = PLACE_TITLE[here] ?? "Bots";
   patch($("#placeSum"), state ? summary() : "");
   // The age moves every second: not something to read out each time.
-  const age = state ? `<span aria-hidden="true">, figures ${clock((performance.now() - app.heard) / 1000)} old</span>` : "";
+  const age = state ? `<span aria-hidden="true">, updated ${clock((performance.now() - app.heard) / 1000)} ago</span>` : "";
   patch($("#live"), { live: "", connecting: "Connecting", lost: `Reconnecting${age}`, key: "Key needed" }[link]);
   const upd = state?.update;
   if (upd?.install?.state === "failed" && upd.install.message && upd.install.message !== lastUpdateFail) {
@@ -125,7 +125,7 @@ function render() {
   $("#about").textContent = state ? `Turu ${state.version}, up ${clock(state.uptimeSeconds)}` : "";
   document.body.classList.toggle("old", !!state && link !== "live");
 
-  patch($("#notice"), locked ? `<section class="sheet empty"><h2>${app.key ? "That key isn't right" : "This device needs the monitor key"}</h2><p>${app.key ? "It's wrong, or Turu made a new one." : "Turu gives its key to the devices you choose."} Copy it in Turu: Options › Application › Monitor &amp; Control, Copy Link or Copy Key.</p><form id="keyForm" class="fields"><label>Monitor key<input type="password" name="key" data-keep autocomplete="off" required></label><button class="btn pri">Use this key</button></form></section>` : "");
+  patch($("#notice"), locked ? `<section class="sheet empty"><h2>${app.key ? "Invalid monitor key" : "Monitor key required"}</h2><p>${app.key ? "This key didn't match, or Turu generated a new one." : "Enter the monitor key to connect from this device."} Copy it in Turu under Options › Application › Monitor &amp; Control (Copy Link or Copy Key).</p><form id="keyForm" class="fields"><label>Monitor key<input type="password" name="key" data-keep autocomplete="off" required></label><button class="btn pri">Connect</button></form></section>` : "");
 
   const bare = locked && !state;
   const onBot = place.page === "bot" && !bare;
@@ -239,7 +239,7 @@ function drawJournal() {
     const tail = space < 0 ? "" : esc(text.slice(space));
     return `${head}<span class="priv">${esc(query)}</span>${tail}`;
   };
-  patch($("#journal"), shown.length ? [...shown].reverse().map(([at, text, name, kind]) => `<p class="${kind === "err" ? "bad" : kind === "conn" ? "conn" : ""}"><time>${exact(at)}</time> ${name ? `${who(name)} ` : ""}${formatEntry(text)}</p>`).join("") : `<p class="quiet">${journal.length ? "Nothing matches this filter." : "Nothing sent yet."}</p>`);
+  patch($("#journal"), shown.length ? [...shown].reverse().map(([at, text, name, kind]) => `<p class="${kind === "err" ? "bad" : kind === "conn" ? "conn" : ""}"><time>${exact(at)}</time> ${name ? `${who(name)} ` : ""}${formatEntry(text)}</p>`).join("") : `<p class="quiet">${journal.length ? "No entries match this filter." : "No commands sent yet."}</p>`);
 }
 function showJournal() {
   drawJournal();
@@ -304,7 +304,7 @@ function pickOne(id, on) {
 /** Opens Search Scripts for the open bot, or for a selection. */
 async function pickScript(ids, many) {
   if (options.unsaved() && ids.includes(place.id)) {
-    if (!await ask("Change the script without saving?", "The Script Options you changed aren't saved.", "Discard them", true)) return;
+    if (!await ask("Discard unsaved Script Options?", "Your Script Options changes haven't been saved yet.", "Discard", true)) return;
     options.discard();
   }
   openPicker(ids, many);
@@ -315,11 +315,11 @@ const FILL = {
     const to = await fill(title, names, `<label class="wide">Map<input type="text" name="map" class="priv" placeholder="battleon-1234" required pattern=".*\\S.*" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label><label class="pick">Cell<input type="text" name="cell" placeholder="Enter" maxlength="64" autocomplete="off" spellcheck="false"></label>`, "Join");
     if (!to) return;
     const query = new URLSearchParams({ map: to.map, ...(to.cell ? { cell: to.cell } : {}) });
-    const missed = reply => reply.map != null && roomless(reply.map).toLowerCase() !== roomless(to.map).toLowerCase() ? `it ended up in ${roomless(reply.map)}` : "";
+    const missed = reply => reply.map != null && roomless(reply.map).toLowerCase() !== roomless(to.map).toLowerCase() ? `ended up in ${roomless(reply.map)}` : "";
     each({ ...command, label: `Join ${roomless(to.map)}` }, list.map(b => ({ id: b.id, route: `${command.route}?${query}`, missed })));
   },
   goto: async (command, list, title, names) => {
-    const to = await fill(title, `${names}. It works only while the player is on the same server.`, `<label class="wide">Player<input type="text" name="name" class="priv" required pattern=".*\\S.*" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`, "Go");
+    const to = await fill(title, `${names}. Only works if the player is on the same server.`, `<label class="wide">Player<input type="text" name="name" class="priv" required pattern=".*\\S.*" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`, "Go");
     if (to) each(command, list.map(b => ({ id: b.id, route: `${command.route}?name=${encodeURIComponent(to.name)}` })));
   },
   loadout: async (command, list) => {

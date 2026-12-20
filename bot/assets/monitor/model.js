@@ -68,12 +68,12 @@ export function status(b) {
 export function trouble(b) {
   if (!b.online || !b.snapshot) return null;
   const s = b.snapshot, script = s.script.name ?? "The script";
-  if (answersLate(b)) return { kind: "bad", why: `Hasn't answered for ${span(app.state.now - s.sampledAt)}. The game may be frozen.` };
+  if (answersLate(b)) return { kind: "bad", why: `No response for ${span(app.state.now - s.sampledAt)}. The game may be frozen.` };
   if (s.script.status === "[Error]") {
     return { kind: "bad", why: `${script} stopped with an error.`, open: "log", command: s.state === "playing" && s.script.name ? { ...START, label: "Restart" } : null };
   }
-  if (s.state === "loggedOut" && !s.relogging) return { kind: "bad", why: "Logged out, and Auto Relogin isn't bringing it back.", command: LOGIN };
-  if (status(b)[0].startsWith("No gains")) return { kind: "warn", why: `${script} runs, but nothing was gained for ${span(stalledFor(b))}.`, open: "log" };
+  if (s.state === "loggedOut" && !s.relogging) return { kind: "bad", why: "Logged out. Auto Relogin isn't reconnecting it.", command: LOGIN };
+  if (status(b)[0].startsWith("No gains")) return { kind: "warn", why: `${script} is running, but hasn't gained anything for ${span(stalledFor(b))}.`, open: "log" };
   return null;
 }
 
@@ -89,12 +89,12 @@ export const AUTO = { label: "Auto Attack", route: "/auto/attack", icon: "sword"
 export const HUNT = { label: "Auto Hunt", route: "/auto/hunt", icon: "sword", look: "" };
 export const AUTO_STOP = { label: "Stop auto", route: "/auto/stop", icon: "stop", look: "dan" };
 export const HOUSE = { label: "House", route: "/map/house", icon: "house", look: "" };
-export const RELOGIN = { label: "Relogin", route: "/relogin", icon: "relog", look: "", ask: b => `Log ${who(nameOf(b))} out and back in?` };
-export const LOGOUT = { label: "Log out", route: "/logout", icon: "logout", look: "dan", ask: b => `Log ${who(nameOf(b))} out? Auto Relogin won't bring it back.` };
+export const RELOGIN = { label: "Relogin", route: "/relogin", icon: "relog", look: "", ask: b => `Relog ${who(nameOf(b))}? This logs the account out and back in.` };
+export const LOGOUT = { label: "Log out", route: "/logout", icon: "logout", look: "dan", ask: b => `Log out ${who(nameOf(b))}? Auto Relogin won't reconnect it.` };
 export const LOGIN = { label: "Log in", route: "/login", icon: "login", look: "pri" };
-export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: "dan", ask: b => `Forget ${who(nameOf(b))}? Its saved events and history go too.` };
+export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: "dan", ask: b => `Remove ${who(nameOf(b))} from this list? Its saved events and history will also be cleared.` };
 export const FOCUS = { label: "Show on PC", route: "/focus", icon: "focus", look: "" };
-export const RESTART = { label: "Restart client", route: "/restart", icon: "relog", look: "", ask: b => `Restart ${who(nameOf(b))}? Its client will close and launch again.` };
+export const RESTART = { label: "Restart client", route: "/restart", icon: "relog", look: "", ask: b => `Restart ${who(nameOf(b))}? The client will close and relaunch.` };
 export const CLOSE = { label: "Close", route: "/close", icon: "x", look: "dan", ask: b => `Close ${who(nameOf(b))}?` };
 
 /** Those a selection has besides. Two that share a route differ in `id`; `asks` names the dialog that fills them in. */
@@ -135,8 +135,8 @@ export const can = (b, feature) => (b.machine ? b.capabilities?.features ?? BEFO
 
 /** Why a bot takes no commands from this page, or null when it does. */
 export function readOnly(b) {
-  if (!app.state.allowControl) return "Control is off. Turn on Allow Control in Turu: Options › Application › Monitor & Control.";
-  if (b.online && b.capabilities && !b.capabilities.commands) return `${b.machine} takes no commands. Turn on Accept Commands in its Turu: Options › Application › Report to Another Monitor.`;
+  if (!app.state.allowControl) return "Read-only mode. Turn on Allow Control in Turu (Options › Application › Monitor & Control) to send commands.";
+  if (b.online && b.capabilities && !b.capabilities.commands) return `${b.machine} is read-only. Turn on Accept Commands on that machine (Options › Application › Report to Another Monitor) to send commands.`;
   return null;
 }
 

@@ -97,7 +97,7 @@ export function machineTrouble() {
 function processLabel(t) {
   if (t.id != null && !t.id.endsWith(":")) return `<b class="priv">${esc(t.label)}</b>`;
   const runs = bots().filter(b => b.online && (t.id == null ? b.kind === "tab" : b.id.startsWith(t.id) && !b.id.slice(t.id.length).startsWith("army:")));
-  const base = t.id == null ? "Turu, serving this page" : `Turu on ${esc(t.machine)}`;
+  const base = t.id == null ? "Turu (this monitor)" : `Turu on ${esc(t.machine)}`;
   return `<b>${base}</b>${runs.length ? `<small>${runs.map(b => `<span class="priv">${esc(nameOf(b))}</span>`).join(", ")}</small>` : ""}`;
 }
 
@@ -113,7 +113,7 @@ function machineCard(m, troubles) {
   const points = hours.get(m.host)?.points ?? [];
   const hour = points.length >= 2
     ? memoryChart(points, `${range(points[0][1], points.at(-1)[1])}; at least ${bytes(Math.min(...points.map(p => p[2])))} was free`)
-    : `<p class="quiet">It fills in a point a minute.</p>`;
+    : `<p class="quiet">History collects one data point per minute.</p>`;
   const rows = m.turu.map(t => {
     const mine = troubles.filter(x => x.host === m.host && x.id === t.id);
     const kind = about => mine.find(x => x.about === about)?.kind ?? "";
@@ -126,10 +126,10 @@ function machineCard(m, troubles) {
   return `<article class="sheet machine" data-key="${esc(m.host)}"><h2>${esc(machineName(m))}<small>${esc(m.osVersion ?? SYSTEMS.get(m.os) ?? m.os)}</small></h2>
     <div class="meters">${meters}</div>
     <h3>Turu's memory, last hour</h3>${hour}
-    <div class="scroll"><table><thead><tr><th scope="col">Process</th><th scope="col" class="num">CPU</th><th scope="col" class="num">Memory</th><th scope="col" class="num">Most</th></tr></thead><tbody>${rows}</tbody></table></div></article>`;
+    <div class="scroll"><table><thead><tr><th scope="col">Process</th><th scope="col" class="num">CPU</th><th scope="col" class="num">Memory</th><th scope="col" class="num">Peak</th></tr></thead><tbody>${rows}</tbody></table></div></article>`;
 }
 export function machinesPage(troubles) {
   const list = machines();
-  if (!list.length) return `<div class="sheet empty"><h2>No readings yet</h2><p>A machine's CPU and memory show up within a minute of Turu starting there.</p></div>`;
-  return `<h2 class="sr">Machines</h2>${list.map(m => machineCard(m, troubles)).join("")}<p class="quiet">Turu's CPU is a share of one core, so it can pass 100%. The machine's is of all its cores.</p>`;
+  if (!list.length) return `<div class="sheet empty"><h2>No readings yet</h2><p>CPU and memory stats appear within a minute after Turu starts.</p></div>`;
+  return `<h2 class="sr">Machines</h2>${list.map(m => machineCard(m, troubles)).join("")}<p class="quiet">Per-process CPU is shown relative to a single core (so it can exceed 100%). Machine CPU is across all cores.</p>`;
 }

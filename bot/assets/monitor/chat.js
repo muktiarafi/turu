@@ -7,7 +7,7 @@ import { SLOW_MS, send, sentAt } from "./commands.js";
 import { byId, inGame, machineOf, nameOf, readOnly } from "./model.js";
 import { $, esc, icon, patch, plural, short, toast } from "./ui.js";
 
-const CHANNELS = [["zone", "Zone", "Say it in the zone"], ["party", "Party", "Say it to the party"], ["guild", "Guild", "Say it to the guild"], ["whisper", "Whisper", "Whisper it"]];
+const CHANNELS = [["zone", "Zone", "Send to zone"], ["party", "Party", "Send to party"], ["guild", "Guild", "Send to guild"], ["whisper", "Whisper", "Send whisper"]];
 const LABEL = Object.fromEntries(CHANNELS);
 const isChannel = name => typeof name === "string" && Object.hasOwn(LABEL, name);
 /** Lines kept on the page: as many as a bot's Turu keeps (bot/src/chat.rs, `KEPT`). */
@@ -16,10 +16,10 @@ const LINES = 300;
 const ECHO_MS = 10000;
 /** Why a line the game took may never show. */
 const UNSEEN = {
-  zone: "The game hasn't shown it yet: it may have held it back.",
-  party: "The game hasn't shown it: the bot may not be in a party.",
-  guild: "The game hasn't shown it: the bot may not be in a guild.",
-  whisper: "The game hasn't shown it: the player may be offline.",
+  zone: "Message hasn't appeared in chat yet — the game may have filtered or rate-limited it.",
+  party: "Message didn't appear — this bot may not be in a party.",
+  guild: "Message didn't appear — this bot may not be in a guild.",
+  whisper: "Message didn't appear — that player may be offline.",
 };
 
 let changed = () => {};
@@ -111,9 +111,9 @@ function draw(b) {
   // The same box goes on to the next bot.
   if (box.of !== now) { box.of = now; box.ends = true; }
   box.drawn = key;
-  patch(box, now.lines == null ? `<div class="waiting" role="status" aria-label="Reading the chat"><i></i><i></i><i></i></div>`
+  patch(box, now.lines == null ? `<div class="waiting" role="status" aria-label="Loading chat"><i></i><i></i><i></i></div>`
     : now.lines.length ? `<ol>${now.lines.map((l, i) => dayHtml(l, now.lines[i - 1]) + lineHtml(l, may)).join("")}</ol>`
-    : `<p class="quiet">Nobody has said anything since this bot's Turu started.</p>`);
+    : `<p class="quiet">No chat messages since this bot started.</p>`);
   if (!box.ends) return;
   toEnd(box);
   now.unseen = 0;
@@ -144,7 +144,7 @@ export async function submit() {
   const b = byId(now.id), mine = now, { channel, to, text } = now.form;
   if (!b || busy(b) || !maySay(b)) return;
   const line = typed(text), whom = to.trim(), slash = line.startsWith("/");
-  if (!slash && channel === "whisper" && !whom) { tell("Who is it for?", true); $("#sayTo")?.focus(); return; }
+  if (!slash && channel === "whisper" && !whom) { tell("Enter a player name to whisper.", true); $("#sayTo")?.focus(); return; }
   if (!line) { $("#sayText")?.focus(); return; }
   tell("");
   // Send was pressed: the next line is typed where this one was, and a phone keeps its keyboard.
@@ -161,12 +161,12 @@ export async function submit() {
     }
     const region = isChannel(reply.channel) ? reply.channel : channel;
     if (mine === now && !now.lines?.some(l => l.mine && l.region === region && l.seq > after)) now.echo = { region, after, until: performance.now() + ECHO_MS };
-    if (mine === now && slash) tell({ zone: "Said in the zone.", party: "Said to the party.", guild: "Said to the guild.", whisper: "Whispered." }[region]);
+    if (mine === now && slash) tell({ zone: "Sent to zone.", party: "Sent to party.", guild: "Sent to guild.", whisper: "Whisper sent." }[region]);
     changed();
   } catch (e) {
     const why = `${e.message.charAt(0).toUpperCase()}${e.message.slice(1)}`.replace(/[^.!?]$/, "$&.");
     if (mine === now && $("#say")) tell(why, true);
-    else toast(`It wasn't said. ${why}`, { name: nameOf(b), bad: true });
+    else toast(`Message wasn't sent. ${why}`, { name: nameOf(b), bad: true });
   }
 }
 export function edit(field) {
@@ -195,12 +195,12 @@ function sayHtml(b) {
 }
 
 export function chatHtml(b) {
-  if (!b.online) return `<p class="quiet">Chat is there only while the bot runs.</p>`;
+  if (!b.online) return `<p class="quiet">Chat is only available while the bot is online.</p>`;
   if (now.id !== b.id) now = fresh(b.id);
-  if (!now.available) return `<p class="quiet">This bot's host can't read chat, so there's nothing to show or to answer.</p>`;
+  if (!now.available) return `<p class="quiet">This bot's host doesn't support reading or sending chat.</p>`;
   const why = readOnly(b);
-  const says = why ? `<p class="aside" data-key="why">${esc(why)}</p>` : inGame(b) ? sayHtml(b) : `<p class="aside" data-key="why">The bot isn't in the game, so it can't say anything.</p>`;
-  return `${now.lost ? `<p class="quiet" role="status" data-key="lost">The chat stopped coming. Trying again.</p>` : ""}
+  const says = why ? `<p class="aside" data-key="why">${esc(why)}</p>` : inGame(b) ? sayHtml(b) : `<p class="aside" data-key="why">Log in to send chat messages.</p>`;
+  return `${now.lost ? `<p class="quiet" role="status" data-key="lost">Chat stream disconnected. Reconnecting…</p>` : ""}
     <div class="feed" id="feed" data-live data-key="feed" tabindex="0" role="log" aria-label="Chat"></div>
     ${now.unseen ? `<button type="button" class="btn latest" data-key="latest" data-act="latest">${icon("down")}<span>${plural(now.unseen, "new line")}</span></button>` : ""}
     ${says}`;
