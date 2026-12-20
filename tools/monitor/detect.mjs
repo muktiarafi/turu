@@ -29,6 +29,7 @@ const bot = tab => `(await until('#list [data-open]')); [...document.querySelect
 const picker = `${bot("scripts")} await click('#botBody [data-do=picker]'); await click('#pickerList li:nth-child(2) button');`;
 const several = `for (const n of ['Questwalker', 'Miravane']) await click('[aria-label="Select ' + n + '"]');`;
 const control = `${bot("control")} await until('[data-skill="1"]:enabled'); await until('.more-options'); await until('#move option[value=m1]');`;
+const vault = `${bot("vault")} await until('.items li'); await until('.sets :is(.btn, .set)');`;
 const VIEWS = [
   { name: "bots", steps: "await until('#list [data-open]');" },
   { name: "machines", steps: "await click('a[href=\"#/machines\"]');" },
@@ -37,6 +38,14 @@ const VIEWS = [
   { name: "control-refused", steps: `${control} await click('[data-skill="2"]'); document.querySelector('.skills').scrollIntoView({ block: 'center' });` },
   { name: "control-join", steps: `${control} const map = document.querySelector('[data-form=map]'); map.focus(); map.value = 'battleon-1234'; map.dispatchEvent(new Event('input', { bubbles: true })); await sleep(300);` },
   { name: "control-account", steps: `${control} document.querySelector('#botBody').scrollTop = 1e6;` },
+  { name: "vault", steps: vault },
+  { name: "vault-question", steps: `${vault} await click('[data-act="equip 1001"]'); await until('.stops'); document.querySelector('.stops').scrollIntoView({ block: 'center' });` },
+  { name: "vault-bank", steps: `${vault} await click('[data-vault-tab=bank]'); await until('.items li');` },
+  { name: "vault-drops", steps: `${vault} await click('[data-vault-tab=drops]'); await click('[data-act="take-all"]');` },
+  { name: "vault-quests", steps: `${vault} await click('[data-vault-tab=quests]'); await click('[data-act="hand-in 869"]'); await until('.choose'); const id = document.querySelector('[data-vault=quest]'); id.value = '2857'; id.dispatchEvent(new Event('input', { bubbles: true })); await click('#quest .btn'); await until('[data-key=found]');` },
+  { name: "vault-offline", steps: "(await until('#list [data-open]')); [...document.querySelectorAll('#list [data-open]')].find(b => b.textContent === 'Wrenlow').click(); await click('[data-tab=vault]');" },
+  { name: "vault-save", steps: `${vault} await click('[data-act=save]');` },
+  { name: "loadout-dialog", steps: `${several} await click('#bulkMoreButton'); await click('[data-bulk="/loadout/equip"]'); await until('#fillLacks');` },
   { name: "more-menu", steps: `${several} await click('#bulkMoreButton');` },
   { name: "join-dialog", steps: `${several} await click('#bulkMoreButton'); await click('[data-bulk="/map/join"]');` },
   { name: "picker", steps: picker },

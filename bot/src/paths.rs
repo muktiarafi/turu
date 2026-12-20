@@ -119,6 +119,12 @@ impl Paths {
         self.root.join("loadouts")
     }
 
+    /// The loadouts every account shares (`loadouts::Source::Army`), beside [`Self::loadouts_dir`]
+    /// so no username can clash with it.
+    pub fn army_loadouts_file(&self) -> PathBuf {
+        self.root.join("loadouts-army.json")
+    }
+
     pub fn host_swf(&self) -> PathBuf {
         self.root.join("turu.swf")
     }

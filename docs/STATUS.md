@@ -777,7 +777,7 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   over a tab and a reporting machine (`bot/tests/script_picker.rs`), the page with the demo's
   made-up bots, and `turu-headless --monitor` (no `--api`, not logged in) loading Gold Farm from
   the real repository; not yet with a real phone or game. Turu doesn't ask on the host before the wider
-  control: that comes with launching, gear and chat (docs/MONITOR_CONTROL_DESIGN.md).
+  control: whether launching and chat will is open (docs/MONITOR_CONTROL_DESIGN.md).
   **Moving, fighting and game options** (`control.js`, `bot/src/by_hand.rs`; M2): a bot's Control
   section jumps to a cell or joins a map at a cell and pad, goes to a player, home, or rests;
   attacks once (any monster or a chosen one), cancels the target, leaves combat, starts Auto
@@ -792,10 +792,21 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   (`bot/tests/monitor_control.rs`), on the Flashless host's fake server
   (`protocol/tests/parity.rs`), and the page with the demo's made-up bots; **not tested against a
   live game account, nor on a real phone.**
+  **The Vault** (`vault.js`, `bot/src/vault.rs`, `loadouts.rs`; M3): a bot's bag and bank with search,
+  kinds and order, Equip (from the bank too) and moving items between them, banking AC misc items
+  (20 a press), its loadouts (the account's, the army's in `loadouts-army.json`, CoreBots' roles)
+  put on or saved from what's worn, the drops on the ground and the temporary items, and its quests:
+  turn in, abandon, accept or repeat one by ID, looked up in the quest data first. What a running
+  script would have to stop for asks in the row. Equip loadout works on a selection too. Allow
+  Control covers these commands. The page reads the open tab
+  when it opens and when the stream shows a change, at most every 5 s. Known limits: a bank not
+  loaded this session shows what can be worn, as last seen. Tested against a fake game
+  (`bot/tests/monitor_vault.rs`) and the page with the demo's made-up bots; **not tested against a
+  live game account, nor on a real phone.**
   **Control** (Allow Control, on by default): load and start a script, Start / Pause / Resume /
   Stop the loaded one, Log in, Relogin, Log out, and the moves, fighting and options above, on one
   bot; on the selected ones Start, Load script, Stop and, under More, Relogin, Join map, Go to player, Auto Attack and its
-  stop, Headless Mode and Lag Killer on or off (several bots ask first), and Forget for offline entries. The hub (`monitor/hub.rs`) keeps every
+  stop, Equip loadout, Headless Mode and Lag Killer on or off (several bots ask first), and Forget for offline entries. The hub (`monitor/hub.rs`) keeps every
   entry: tabs from their sampler, Army clients from the Army poll's `GET /snapshot`; it saves to
   `monitor.json` every minute, so after a restart the last characters show offline for a day.
   Army Control reads the clients from the hub. **Other machines** report to it (Options >

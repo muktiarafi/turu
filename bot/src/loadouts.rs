@@ -10,16 +10,20 @@
 //! * Equip never enhances. [`apply_enhancements`] is its own action: VibeSkua's
 //!   `LoadoutEnhancerTemp` (CoreAdvanced's `enhanceItem` for each slot whose enhancement
 //!   differs, then back to the map it started on), run as a TypeScript script.
+//! * Beside the account's sets there are the army's, one file for every account, and CoreBots
+//!   Options' gear for each role ([`sets`]). An account's set stands in for the army's of its name.
 
 use crate::Bot;
 use crate::api::{NameOrId, inventory, map};
-use crate::gear::{self, EquipReport, GearError, GearItem, Place, Slot};
+use crate::gear::{self, EquipReport, GearError, GearFile, GearItem, Place, Slot};
+use crate::paths::Paths;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+pub use turu_api_types::ItemPlace;
 
 /// VibeSkua's name for the live entry ("Show current gear"), which can't be saved under.
 pub const CURRENT: &str = "Currently Equipped";
@@ -365,21 +369,286 @@ pub fn save(path: &Path, loadouts: &[Loadout]) -> io::Result<()> {
     }
     let text = serde_json::to_vec_pretty(loadouts).map_err(io::Error::other)?;
     let temp = path.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&temp, &text)?;
-    if fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(&temp);
-        fs::write(path, text)?;
+    for _ in 0..3 {
+        fs::write(&temp, &text)?;
+        if fs::rename(&temp, path).is_ok() {
+            return Ok(());
+        }
+        // Windows refuses the rename while a reader has the file open.
+        std::thread::sleep(Duration::from_millis(30));
     }
-    Ok(())
+    let _ = fs::remove_file(&temp);
+    fs::write(path, text)
+}
+
+/// What to do about a file [`load`] couldn't read: it's read again with no [`edit`] going on, which
+/// may have been what was in the way, and renamed to `bad` if it still can't be.
+pub fn load_or_set_aside(paths: &Paths, path: &Path, bad: &Path) -> io::Result<Vec<Loadout>> {
+    let dir = crate::shared_job::dir(&paths.root);
+    let _held = crate::shared_job::hold_waiting(&dir, "loadouts", EDIT_WAIT)?
+        .ok_or_else(|| io::Error::other("another Turu is saving loadouts"))?;
+    load(path).inspect_err(|_| {
+        let _ = fs::rename(path, bad);
+    })
+}
+
+/// Changes the list at `path` and saves it, answering what `change` does: `None` saves nothing. The
+/// file is read again first and no other [`edit`] of this data folder runs meanwhile, so clients
+/// and the Loadouts Manager that save at once lose nothing of each other's. A file that can't be
+/// read is left as it is.
+pub fn edit<T>(
+    paths: &Paths,
+    path: &Path,
+    change: impl FnOnce(&mut Vec<Loadout>) -> Option<T>,
+) -> io::Result<Option<T>> {
+    let dir = crate::shared_job::dir(&paths.root);
+    let _held = crate::shared_job::hold_waiting(&dir, "loadouts", EDIT_WAIT)?
+        .ok_or_else(|| io::Error::other("another Turu is saving loadouts"))?;
+    let mut list = load(path)?;
+    let Some(answer) = change(&mut list) else {
+        return Ok(None);
+    };
+    save(path, &list)?;
+    Ok(Some(answer))
+}
+
+/// How long [`edit`] waits for another client's, which takes a moment.
+const EDIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Where a [`Set`] is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The account's own file.
+    Account,
+    /// The file every account shares.
+    Army,
+    /// CoreBots Options' class and gear for a role, changed there.
+    Cbo,
+}
+
+impl Source {
+    const ALL: [Self; 3] = [Self::Account, Self::Army, Self::Cbo];
+
+    /// Its name, and before a `:` the prefix that asks for one of its sets.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Army => "army",
+            Self::Cbo => "cbo",
+        }
+    }
+
+    /// `cbo:Solo` into its source and name; `None` without one.
+    fn split(text: &str) -> Option<(Self, &str)> {
+        let (prefix, name) = text.split_once(':')?;
+        let source = Self::ALL
+            .into_iter()
+            .find(|s| s.name().eq_ignore_ascii_case(prefix.trim()))?;
+        Some((source, name.trim()))
+    }
+}
+
+/// A gear set to put on, wherever it's kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Set {
+    pub name: String,
+    pub source: Source,
+    /// An account's set that hides the army's of its name.
+    pub overrides_army: bool,
+    /// What goes in each slot, the class first.
+    pub items: Vec<(Slot, String)>,
+}
+
+impl Set {
+    fn of(loadout: &Loadout, source: Source) -> Self {
+        Self {
+            name: loadout.name.clone(),
+            source,
+            overrides_army: false,
+            items: SLOTS
+                .iter()
+                .map(|&slot| (slot, loadout.item(slot).trim().to_owned()))
+                .filter(|(_, item)| !item.is_empty())
+                .collect(),
+        }
+    }
+
+    /// What [`find`] takes for just this one.
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.source.name(), self.name)
+    }
+}
+
+/// CoreBots Options' roles, in the order of the numbers its gear keys carry (`Helm1Select` is
+/// Solo's).
+const ROLES: [&str; 4] = ["Solo", "Farm", "Dodge", "Boss"];
+
+/// The roles CoreBots Options has a class or gear for, as CoreBots reads them: the gear only where
+/// the role's own gear is switched on.
+fn cbo_sets(lines: &[String]) -> Vec<Set> {
+    let entries = crate::cbo::parse(lines);
+    let get = |key: String| {
+        entries
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, value)| value.as_str())
+    };
+    let gear = [
+        (Slot::Helm, "Helm"),
+        (Slot::Armor, "Armor"),
+        (Slot::Cape, "Cape"),
+        (Slot::Weapon, "Weapon"),
+        (Slot::Pet, "Pet"),
+        (Slot::Ground, "GroundItem"),
+    ];
+    let role = |(i, name): (usize, &&str)| {
+        // "[Current]" is whatever class is on.
+        let class = get(format!("{name}ClassSelect")).filter(|class| *class != "[Current]");
+        let mut items: Vec<(Slot, String)> = class
+            .map(|class| (Slot::Class, class.to_owned()))
+            .into_iter()
+            .collect();
+        if get(format!("{name}EquipCheck")).is_some_and(|on| on.eq_ignore_ascii_case("true")) {
+            items.extend(gear.iter().filter_map(|(slot, key)| {
+                Some((*slot, get(format!("{key}{}Select", i + 1))?.to_owned()))
+            }));
+        }
+        (!items.is_empty()).then(|| Set {
+            name: (*name).to_owned(),
+            source: Source::Cbo,
+            overrides_army: false,
+            items,
+        })
+    };
+    ROLES.iter().enumerate().filter_map(role).collect()
+}
+
+/// Every set `username` can put on: its own, the army's it has none of its own for, and its
+/// CoreBots Options' roles. With them, the files that couldn't be read and why.
+pub fn sets(paths: &Paths, username: &str) -> (Vec<Set>, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut read = |path: &Path, source: Source| -> Vec<Set> {
+        match load(path) {
+            Ok(list) => list.iter().map(|l| Set::of(l, source)).collect(),
+            Err(e) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                problems.push(format!("{name} can't be read: {e}"));
+                Vec::new()
+            }
+        }
+    };
+    let mut sets = read(&path_for(&paths.loadouts_dir(), username), Source::Account);
+    for army in read(&paths.army_loadouts_file(), Source::Army) {
+        match sets
+            .iter_mut()
+            .find(|s| s.source == Source::Account && s.name.eq_ignore_ascii_case(&army.name))
+        {
+            Some(own) => own.overrides_army = true,
+            None => sets.push(army),
+        }
+    }
+    match crate::cbo::read_lines(&paths.cbo_file(username), |_, _| {}) {
+        Ok(lines) => sets.extend(cbo_sets(&lines.unwrap_or_default())),
+        Err(e) => problems.push(format!("CoreBots Options can't be read: {e}")),
+    }
+    (sets, problems)
+}
+
+/// The set `wanted` names: a plain name in the account's file, then the army's; `account:`,
+/// `army:` and `cbo:` before a name look only there (so an army set is found under an account's of
+/// its name).
+pub fn find(paths: &Paths, username: &str, wanted: &str) -> io::Result<Option<Set>> {
+    let in_file = |source: Source, name: &str| -> io::Result<Option<Set>> {
+        let path = match source {
+            Source::Army => paths.army_loadouts_file(),
+            _ => path_for(&paths.loadouts_dir(), username),
+        };
+        let list = load(&path)?;
+        Ok(list
+            .iter()
+            .find(|l| l.name.trim().eq_ignore_ascii_case(name))
+            .map(|l| Set::of(l, source)))
+    };
+    match Source::split(wanted) {
+        Some((Source::Cbo, name)) => {
+            let lines = crate::cbo::read_lines(&paths.cbo_file(username), |_, _| {})?;
+            Ok(cbo_sets(&lines.unwrap_or_default())
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case(name)))
+        }
+        Some((source, name)) => in_file(source, name),
+        None => match in_file(Source::Account, wanted.trim())? {
+            Some(own) => Ok(Some(own)),
+            None => in_file(Source::Army, wanted.trim()),
+        },
+    }
+}
+
+/// Why a loadout can't be saved under `name`.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        Some("a loadout needs a name")
+    } else if name.trim().chars().count() > 64 || name.chars().any(char::is_control) {
+        Some("a loadout's name is at most 64 characters, on one line")
+    } else if name.trim().eq_ignore_ascii_case(CURRENT) {
+        Some("\"Currently Equipped\" is the live entry's name")
+    } else if Source::split(name).is_some() {
+        Some("a loadout's name can't start with account:, army: or cbo:")
+    } else {
+        None
+    }
+}
+
+/// Where `item` is in `gear`.
+pub fn place_of(gear: &GearFile, item: &str) -> ItemPlace {
+    let clean = |name: &str| name.replace("&amp;", "&").trim().to_lowercase();
+    let name = clean(item);
+    let mut found = gear
+        .items
+        .iter()
+        .filter(|i| clean(&i.name) == name)
+        .peekable();
+    if found.peek().is_none() {
+        return if gear.bank_as_of.is_some() {
+            ItemPlace::Missing
+        } else {
+            ItemPlace::Unknown
+        };
+    }
+    let mut best = ItemPlace::Bank;
+    for item in found {
+        if item.equipped {
+            return ItemPlace::Worn;
+        }
+        if item.place == Place::Inventory {
+            best = ItemPlace::Bag;
+        }
+    }
+    best
+}
+
+/// [`equip`] for a set of any source.
+pub fn equip_set(bot: &Bot, set: &Set, stop: bool) -> Result<EquipReport, GearError> {
+    let items: Vec<&str> = set.items.iter().map(|(_, item)| item.as_str()).collect();
+    equip_items(bot, &set.name, &items, stop)
 }
 
 /// VibeSkua `EquipLoadoutAsync`'s equipping, through [`gear::equip`] (bank fetch included):
 /// refused while a script runs unless `stop`.
 pub fn equip(bot: &Bot, loadout: &Loadout, stop: bool) -> Result<EquipReport, GearError> {
-    bot.log(format!("[Loadouts] Equipping Loadout: {}", loadout.name));
-    let items: Vec<NameOrId> = loadout.items().into_iter().map(NameOrId::Name).collect();
+    equip_items(bot, &loadout.name, &loadout.items(), stop)
+}
+
+fn equip_items(
+    bot: &Bot,
+    name: &str,
+    items: &[&str],
+    stop: bool,
+) -> Result<EquipReport, GearError> {
+    bot.log(format!("[Loadouts] Equipping Loadout: {name}"));
+    let items: Vec<NameOrId> = items.iter().copied().map(NameOrId::Name).collect();
     let report = gear::equip(bot, &items, stop)?;
-    bot.log(format!("[Loadouts] {}: {}", loadout.name, report.summary()));
+    bot.log(format!("[Loadouts] {name}: {}", report.summary()));
     Ok(report)
 }
 

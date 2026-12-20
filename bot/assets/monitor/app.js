@@ -15,6 +15,7 @@ import { AUTO, AUTO_STOP, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RE
 import * as options from "./options.js";
 import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
 import { $, ask, clock, copy, esc, exact, fill, icon, patch, plural, store, who } from "./ui.js";
+import * as vault from "./vault.js";
 
 const VIEW = "turu-monitor-view", SECTION = "turu-monitor-section", STREAMER = "turu-monitor-streamer";
 
@@ -175,6 +176,12 @@ const FILL = {
     const to = await fill(title, `${names}. It works only while the player is on the same server.`, `<label class="wide">Player<input type="text" name="name" class="priv" required pattern=".*\\S.*" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`, "Go");
     if (to) each(command, list.map(b => ({ id: b.id, route: `${command.route}?name=${encodeURIComponent(to.name)}` })));
   },
+  loadout: async (command, list) => {
+    const to = await vault.chooseSet(list);
+    if (!to) return;
+    const query = new URLSearchParams({ name: to.name, ...(to.stop ? { stop: 1 } : {}) });
+    each({ ...command, label: `Equip ${to.label}` }, to.ids.map(id => ({ id, route: `${command.route}?${query}`, missed: vault.notAll })));
+  },
 };
 function bulk(id) {
   const command = bulkCommand(id), list = chosen(command);
@@ -186,6 +193,7 @@ function bulk(id) {
   else if (command.asks) FILL[command.asks](command, list, `${command.label}: ${plural(list.length, "bot")}`, list.map(b => who(nameOf(b))).join(", "));
   else runMany(list, command);
 }
+const onVault = () => $("#stage").dataset.section === "vault";
 const DO = {
   "more-options": control.toggleMore,
   "close-bot": closeBot,
@@ -229,9 +237,10 @@ document.addEventListener("click", e => {
   else if (d.bulk) bulk(d.bulk);
   else if (d.act || d.skill) {
     const b = byId(place.id);
-    if (b?.snapshot) d.act ? control.pressed(b, d.act) : control.skill(b, Number(d.skill));
+    if (b?.snapshot) d.skill ? control.skill(b, Number(d.skill)) : (onVault() ? vault : control).pressed(b, d.act);
   }
-  else if (d.again) control.again(d.again);
+  else if (d.vaultTab) vault.show(d.vaultTab);
+  else if (d.again) (onVault() ? vault : control).again(d.again);
   else if (d.pickGroup != null) { pickGroup(d.pickGroup); render(); }
   else if (d.sort != null) { sortBy(+d.sort); render(); }
   else if (d.view) { fleet.view = d.view; fleet.sort = null; store.set(VIEW, d.view); render(); }
@@ -258,6 +267,7 @@ $("#fillCancel").addEventListener("click", () => $("#fillDialog").close());
 document.addEventListener("change", e => {
   const d = e.target.dataset, b = place.page === "bot" ? byId(place.id) : null;
   if (d.form != null) control.edit(e.target);
+  else if (d.vault) vault.edit(e.target);
   else if (d.game && b) control.toggle(b, e.target);
   else if (d.number && b) control.number(b, e.target);
   if (e.target.dataset.pick != null) pickOne(e.target.dataset.pick, e.target.checked);
@@ -267,6 +277,7 @@ document.addEventListener("input", e => {
   const d = e.target.dataset;
   if (d.option != null) options.edit(e.target);
   else if (d.form != null) control.edit(e.target);
+  else if (d.vault) vault.edit(e.target);
   else if (d.number) control.typeNumber(e.target);
 });
 document.addEventListener("submit", async e => {
@@ -276,6 +287,7 @@ document.addEventListener("submit", async e => {
   if (form.id === "options") options.save();
   else if (form.id === "keyForm") setKey(form.elements.key.value);
   else if (form.id === "move" || form.id === "goto") control.submit(form);
+  else if (form.id === "quest") vault.submit();
   else if (form.id === "join") {
     const b = byId(place.id), value = name => form.elements[name].value.trim();
     if (!b || !value("map")) { form.elements.map.focus(); return; }
@@ -305,12 +317,12 @@ document.addEventListener("keydown", e => {
     return;
   }
   const tab = e.target.closest("[role=tab]"), row = e.target.closest("#list [data-open]");
-  const all = tab ? [...document.querySelectorAll("#botIndex [role=tab]")] : row ? [...document.querySelectorAll("#list [data-open]")] : null;
+  const all = tab ? [...tab.closest("[role=tablist]").querySelectorAll("[role=tab]")] : row ? [...document.querySelectorAll("#list [data-open]")] : null;
   if (!all || (row && !e.key.match(/Up|Down/))) return;
   e.preventDefault();
   const next = all[(all.indexOf(tab ?? row) + move + all.length) % all.length];
   next.focus();
-  if (tab) open(place.id, next.dataset.tab);
+  if (tab) next.dataset.vaultTab ? vault.show(next.dataset.vaultTab) : open(place.id, next.dataset.tab);
 });
 
 // Going ----------------------------------------------------------------------------------------
@@ -324,6 +336,7 @@ wireCommands(render, () => place.page === "bot" ? place.id : null);
 wireMachines(render);
 options.wire(render);
 control.wire(render);
+vault.wire(render);
 bot.wire(render);
 wirePicker();
 readPlace();

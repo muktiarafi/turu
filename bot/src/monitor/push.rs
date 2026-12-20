@@ -9,6 +9,7 @@
 
 use super::hub::{
     Capabilities, CommandResult, Hub, RemoteCommand, Report, ReportReply, allowed_route,
+    needs_control,
 };
 use super::touch;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -195,7 +196,7 @@ fn execute(hub: &Arc<Hub>, accept: bool, command: RemoteCommand, done: Sender<Co
         body: json!({ "error": message }),
     };
     // Logs are reading, not a command: they come through with Accept Commands off.
-    if !accept && command.post {
+    if !accept && needs_control(command.post, &command.route) {
         let _ = done.send(refuse(403, "this machine doesn't accept commands"));
         return;
     }

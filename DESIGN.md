@@ -80,8 +80,9 @@ bot is.
 | Overview | `#141b34` (dark `#2a3252`) | `#141b34` / `#eceffa` |
 | Control | `#b3238a` | `#b3238a` / `#f08fd0` |
 | Scripts | `#5b3cc4` | `#5b3cc4` / `#b7a3ff` |
+| Vault | `#0b7f8c` | `#08717d` / `#5cc7d2` |
 | Log | `#666e86` | `#555d7a` / `#c3c8da` |
-| Vault, Chat (later) | `#0b7f8c`, `#3d4a73` | `#0b7f8c` / `#5cc7d2`, `#3d4a73` / `#b3bfe6` |
+| Chat (later) | `#3d4a73` | `#3d4a73` / `#b3bfe6` |
 
 | State | Light | Dark | Means |
 |---|---|---|---|
@@ -133,7 +134,17 @@ cast a shadow, because only they float.
   disclosure in the sixth place, those with a line on what they do. A switch shows the bot's
   answer, with a spinner beside it until then. Numbers are short fields, held to their limits.
 * **More menu and its dialogs:** opens over the selection bar, each item counting the bots it applies to. Join
-  map and Go to player ask in a dialog that is also the question, so there's no second one.
+  map and Go to player ask in a dialog that is also the question, so there's no second one. Equip
+  loadout's says per bot what's missing and whether its script keeps it from changing.
+* **Vault tabs** (`.tabs`): underlined text tabs, each with its count in smaller type (beside the
+  name; under it on a phone). The open one has the section's colour under it.
+* **Item rows** (`.items`): name, kind, amount and what can be done, in columns that line up down the
+  list; two lines on a phone. 45 px (76 on a phone), a hairline between them, `content-visibility:
+  auto` for banks of over a thousand. The kinds are `.chips`, as in Search Scripts.
+* **Question in a row** (`.stops`): tinted, under the row it's about: the question, what it stops,
+  Cancel and the filled answer. Used where only one row is meant; a dialog asks for several.
+* **Loadouts:** a button each, in a row per source; one that's worn is tinted with a check and is no
+  button, one with items missing says how many.
 * **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a
   phone; the open one is larger.
 * **Search Scripts** (choosing a script): a panel on the right half, the whole page on a phone, in

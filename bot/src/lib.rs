@@ -62,6 +62,7 @@ pub mod target_auras;
 #[doc(hidden)]
 pub mod testing;
 pub mod updates;
+pub mod vault;
 pub mod vitals;
 pub mod webhooks;
 pub mod wiki;

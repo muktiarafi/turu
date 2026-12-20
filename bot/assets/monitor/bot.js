@@ -12,9 +12,10 @@ import {
 } from "./model.js";
 import { optionsHtml, sync } from "./options.js";
 import { bar, brief, clock, copy, esc, exact, fmt, icon, patch, short, span } from "./ui.js";
+import { sync as syncVault, vaultHtml } from "./vault.js";
 
 /** The index, in order: section, label, icon, and the feature its machine needs. */
-const SECTIONS = [["overview", "Overview"], ["control", "Control", "script"], ["scripts", "Scripts", "scriptOptions"], ["log", "Log"]];
+const SECTIONS = [["overview", "Overview"], ["control", "Control", "script"], ["vault", "Vault", "vault"], ["scripts", "Scripts", "scriptOptions"], ["log", "Log"]];
 export const isSection = name => SECTIONS.some(s => s[0] === name);
 
 /** What's open in the sections, kept from bot to bot. */
@@ -47,7 +48,8 @@ export function runHtml(b) {
 const mayLoad = b => !readOnly(b) && applies[LOAD.route](b);
 /** Opens Search Scripts for the open bot. */
 const chooser = (label, filled = true) => `<button type="button" class="btn${filled ? " pri" : ""}" data-key="picker" data-do="picker">${icon("scripts")}<span>${label}</span></button>`;
-export const sectionsOf = b => SECTIONS.filter(([, , feature]) => !b || !feature || can(b, feature));
+/** An offline bot has them all: what it can't show says when it was last seen. */
+export const sectionsOf = b => SECTIONS.filter(([, , feature]) => !b?.online || !feature || can(b, feature));
 export const indexHtml = (b, section) => sectionsOf(b).map(([id, label]) =>
   `<button type="button" role="tab" id="tab-${id}" class="${id}" data-key="${id}" data-tab="${id}" aria-selected="${id === section}" aria-controls="botBody" tabindex="${id === section ? 0 : -1}">${icon(id)}<span>${label}</span></button>`).join("");
 /** The other bots, those that need someone first. */
@@ -61,7 +63,7 @@ export function bodyHtml(b, section) {
   if (!b) return `<div class="empty"><p>It was forgotten, its tab closed, or its Turu started again.</p></div>`;
   const answer = answerOf(b.id);
   const said = answer ? `<p class="answer${answer.bad ? " bad" : ""}" role="status">${esc(answer.text)}</p>` : "";
-  const html = { overview, control: controlHtml, scripts, log }[section](b);
+  const html = { overview, control: controlHtml, vault: vaultHtml, scripts, log }[section](b);
   // Another bot or section starts at the top, with nothing left of the last one.
   return `<div class="section ${section}" data-key="${esc(`${b.id} ${section}`)}">${said}${html}</div>`;
 }
@@ -89,6 +91,7 @@ export function follow(b, section) {
   if (b && (section === "overview" ? look.hours === "6" : section === "log" && look.log === "events")) keepDetail(b);
   if (b?.online && section === "scripts") sync(b);
   syncControl(section === "control" ? b : null);
+  syncVault(section === "vault" ? b : null);
   followLog(section === "log" && look.log !== "events" && b?.online ? b : null);
 }
 

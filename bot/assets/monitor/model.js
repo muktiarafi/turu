@@ -97,6 +97,8 @@ export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: 
 /** Those a selection has besides. Two that share a route differ in `id`; `asks` names the dialog that fills them in. */
 export const JOIN = { label: "Join map", route: "/map/join", icon: "pin", look: "", asks: "join" };
 export const GOTO = { label: "Go to player", route: "/player/goto", icon: "person", look: "", asks: "goto" };
+/** Puts one loadout on several bots: the dialog asks which. */
+export const EQUIP_SET = { label: "Equip loadout", route: "/loadout/equip", icon: "vault", look: "", asks: "loadout" };
 const option = (label, name, value, icon) => ({ id: `${name} ${value}`, label, route: "/game/options", payload: { [name]: value }, icon, look: "" });
 export const HEADLESS = [option("Headless Mode on", "headlessMode", true, "eyeoff"), option("Headless Mode off", "headlessMode", false, "eye")];
 export const LAG_KILLER = [option("Lag Killer on", "lagKiller", true, "eyeoff"), option("Lag Killer off", "lagKiller", false, "eye")];
@@ -111,6 +113,7 @@ export const applies = {
   [RELOGIN.route]: inGame,
   [JOIN.route]: b => inGame(b) && can(b, "move"),
   [GOTO.route]: b => inGame(b) && can(b, "goto"),
+  [EQUIP_SET.route]: b => inGame(b) && can(b, "vault"),
   "/game/options": b => b.online && !!b.snapshot && can(b, "gameOptions"),
   [FORGET.route]: b => !b.online && b.kind !== "tab",
 };

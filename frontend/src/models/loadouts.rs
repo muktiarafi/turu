@@ -11,9 +11,9 @@ use super::scheduler::{Note, Tint};
 use super::tab_state::{PerTab, lock};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use turu_bot::Bot;
-use turu_bot::gear::{self, GearError, GearFile, Place};
+use turu_bot::gear::{self, GearError, GearFile};
 use turu_bot::loadouts::{self, Enhanced, Loadout, SLOTS};
 
 /// How often the gear cache is taken again.
@@ -61,6 +61,9 @@ pub struct State {
     /// Whose list is loaded (the logged-in username).
     pub username: Option<String>,
     pub list: Vec<Loadout>,
+    /// When the list's file was last written, as of reading it: the web monitor and other clients
+    /// save there too.
+    file_at: Option<SystemTime>,
     pub busy: Option<LoadoutWork>,
     pub note: Option<Note>,
     /// The worn gear a bot thread read, and what for.
@@ -92,27 +95,13 @@ fn note(text: impl Into<String>, tint: Tint) -> Option<Note> {
 
 /// Where `item` is in `gear`.
 pub fn have(gear: &GearFile, item: &str) -> ItemPlace {
-    let name = item.replace("&amp;", "&");
-    let name = name.trim();
-    let matching = |i: &&gear::GearItem| i.name.replace("&amp;", "&").trim().eq_ignore_ascii_case(name);
-    let mut found = gear.items.iter().filter(matching).peekable();
-    if found.peek().is_none() {
-        return if gear.bank_as_of.is_some() {
-            ItemPlace::Missing
-        } else {
-            ItemPlace::Unknown
-        };
+    match loadouts::place_of(gear, item) {
+        loadouts::ItemPlace::Worn => ItemPlace::Worn,
+        loadouts::ItemPlace::Bag => ItemPlace::Bag,
+        loadouts::ItemPlace::Bank => ItemPlace::Bank,
+        loadouts::ItemPlace::Missing => ItemPlace::Missing,
+        loadouts::ItemPlace::Unknown => ItemPlace::Unknown,
     }
-    let mut best = ItemPlace::Bank;
-    for item in found {
-        if item.equipped {
-            return ItemPlace::Worn;
-        }
-        if item.place == Place::Inventory {
-            best = ItemPlace::Bag;
-        }
-    }
-    best
 }
 
 /// Every item of the loadout is worn.
@@ -166,6 +155,18 @@ pub fn equip_outcome(name: &str, report: &gear::EquipReport) -> Note {
     }
 }
 
+/// [`State::unique_name`], in `list`.
+fn unique_name(list: &[Loadout], base: &str) -> String {
+    let taken = |n: &str| list.iter().any(|l| l.name.eq_ignore_ascii_case(n)) || n == loadouts::CURRENT;
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|n| !taken(n))
+        .expect("a free name")
+}
+
 impl State {
     /// Follows the logged-in character: its file when it changed, the gear cache every second,
     /// and what a bot thread read.
@@ -189,6 +190,9 @@ impl State {
             }
             self.gear = gear;
             self.gear_at = Some(Instant::now());
+            if self.written(bot) != self.file_at {
+                self.load(bot);
+            }
         }
         self.take_worn(bot);
     }
@@ -208,12 +212,13 @@ impl State {
     fn load(&mut self, bot: &Bot) {
         self.list.clear();
         self.rows = None;
+        self.file_at = self.written(bot);
         let Some(path) = self.path(bot) else { return };
-        match loadouts::load(&path) {
+        let bad = path.with_extension("json.bad");
+        match loadouts::load(&path).or_else(|_| loadouts::load_or_set_aside(&bot.paths, &path, &bad)) {
             Ok(list) => self.list = list,
             Err(e) => {
-                let bad = path.with_extension("json.bad");
-                let _ = std::fs::rename(&path, &bad);
+                self.file_at = None;
                 self.note = note(
                     format!("Couldn't read {} ({e}): kept as {}", path.display(), bad.display()),
                     Tint::Danger,
@@ -222,25 +227,37 @@ impl State {
         }
     }
 
-    /// VibeSkua `SaveToFile`, after every change.
-    fn save(&mut self, bot: &Bot) {
+    fn written(&self, bot: &Bot) -> Option<SystemTime> {
+        std::fs::metadata(self.path(bot)?).ok()?.modified().ok()
+    }
+
+    /// Changes the list and saves it (VibeSkua `SaveToFile`, after every change), as the file has
+    /// it now: what another client saved meanwhile stays ([`loadouts::edit`]).
+    fn change<T>(&mut self, bot: &Bot, change: impl FnOnce(&mut Vec<Loadout>) -> Option<T>) -> Option<T> {
+        let path = self.path(bot)?;
+        let mut now = None;
+        let changed = loadouts::edit(&bot.paths, &path, |list| {
+            let answer = change(list);
+            now = Some(list.clone());
+            answer
+        });
         self.rows = None;
-        let Some(path) = self.path(bot) else { return };
-        if let Err(e) = loadouts::save(&path, &self.list) {
-            self.note = note(format!("Couldn't save {}: {e}", path.display()), Tint::Danger);
+        match changed {
+            Ok(answer) => {
+                self.list = now.unwrap_or_default();
+                self.file_at = self.written(bot);
+                answer
+            }
+            Err(e) => {
+                self.note = note(format!("Couldn't save {}: {e}", path.display()), Tint::Danger);
+                None
+            }
         }
     }
 
     /// `base`, or `base 2`, `base 3`, ... when a loadout has that name.
     pub fn unique_name(&self, base: &str) -> String {
-        let taken = |n: &str| self.list.iter().any(|l| l.name.eq_ignore_ascii_case(n)) || n == loadouts::CURRENT;
-        if !taken(base) {
-            return base.to_owned();
-        }
-        (2..)
-            .map(|n| format!("{base} {n}"))
-            .find(|n| !taken(n))
-            .expect("a free name")
+        unique_name(&self.list, base)
     }
 
     pub fn index_of(&self, name: &str) -> Option<usize> {
@@ -259,9 +276,12 @@ impl State {
                 } else {
                     worn.class.clone()
                 };
-                let name = self.unique_name(&base);
-                self.list.push(worn.renamed(&name));
-                self.save(bot);
+                let saved = self.change(bot, |list| {
+                    let name = unique_name(list, &base);
+                    list.push(worn.renamed(&name));
+                    Some(name)
+                });
+                let Some(name) = saved else { return };
                 self.note = note(
                     format!("Saved as \u{201C}{name}\u{201D}: rename it if you like"),
                     Tint::Success,
@@ -270,9 +290,12 @@ impl State {
                 self.created_count = self.created_count.wrapping_add(1);
             }
             WornFor::Replace(name) => {
-                if let Some(i) = self.index_of(&name) {
-                    self.list[i] = worn.renamed(&name);
-                    self.save(bot);
+                let replaced = self.change(bot, |list| {
+                    let old = list.iter_mut().find(|l| l.name == name)?;
+                    *old = worn.renamed(&name);
+                    Some(())
+                });
+                if replaced.is_some() {
                     self.note = note(format!("{name} now holds what you wear"), Tint::Success);
                 }
             }
@@ -293,8 +316,16 @@ impl State {
             self.note = note(format!("{problem}: kept \u{201C}{old}\u{201D}"), Tint::Warning);
             return old.to_owned();
         }
-        self.list[index].name = new.clone();
-        self.save(bot);
+        let renamed = self.change(bot, |list| {
+            if list.iter().any(|l| l.name != old && l.name.eq_ignore_ascii_case(&new)) {
+                return None;
+            }
+            list.iter_mut().find(|l| l.name == old)?.name.clone_from(&new);
+            Some(())
+        });
+        if renamed.is_none() {
+            return old.to_owned();
+        }
         self.note = note(format!("Renamed to \u{201C}{new}\u{201D}"), Tint::Muted);
         new
     }
@@ -321,9 +352,12 @@ impl State {
     }
 
     pub fn delete(&mut self, bot: &Bot, name: &str) {
-        if let Some(i) = self.index_of(name) {
-            self.list.remove(i);
-            self.save(bot);
+        let deleted = self.change(bot, |list| {
+            let i = list.iter().position(|l| l.name == name)?;
+            list.remove(i);
+            Some(())
+        });
+        if deleted.is_some() {
             self.note = note(format!("Deleted \u{201C}{name}\u{201D}"), Tint::Muted);
         }
     }
@@ -684,7 +718,7 @@ pub fn act(bot: &Arc<Bot>, act: LoadoutsAct) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turu_bot::gear::{GearItem, Slot};
+    use turu_bot::gear::{GearItem, Place, Slot};
 
     fn item(name: &str, slot: Slot, equipped: bool, place: Place) -> GearItem {
         GearItem {
@@ -773,6 +807,34 @@ mod tests {
                 .contains("live entry")
         );
         assert_eq!(state.rename_problem(1, "Questwalker's farm"), None);
+    }
+
+    /// Another client (the web monitor's Save current) adds a loadout while this list is open.
+    #[test]
+    fn keeps_what_another_client_saved() {
+        let dir = std::env::temp_dir().join(format!("turu-loadouts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bot = Bot::with_paths(turu_bot::paths::Paths { root: dir.clone() });
+        let mut state = State {
+            username: Some("Questwalker".into()),
+            ..Default::default()
+        };
+        let named = |name: &str| Loadout {
+            name: name.into(),
+            class: "Legion Revenant".into(),
+            ..Default::default()
+        };
+        let path = state.path(&bot).unwrap();
+        loadouts::save(&path, &[named("Farm")]).unwrap();
+        state.load(&bot);
+        loadouts::save(&path, &[named("Farm"), named("Boss")]).unwrap();
+        state.delete(&bot, "Farm");
+        let left = loadouts::load(&path).unwrap();
+        assert_eq!(left.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Boss"]);
+        assert_eq!(state.list, left);
+        assert_eq!(state.rename(&bot, "Boss", "Solo"), "Solo");
+        assert_eq!(loadouts::load(&path).unwrap()[0].name, "Solo");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Streamer Mode: the page names no character.

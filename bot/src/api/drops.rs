@@ -308,7 +308,8 @@ fn pickup_ac_inner(bot: &Bot, automatic: bool) -> BotResult<()> {
     pickup_each(bot, drops, automatic)
 }
 
-fn reject_except_names(bot: &Bot, names: Vec<String>) -> BotResult<()> {
+/// The second half of [`reject_except`]: what isn't among `names` is rejected.
+pub(crate) fn reject_except_names(bot: &Bot, names: Vec<String>) -> BotResult<()> {
     let mut keep: HashSet<String> = names
         .iter()
         .map(|n| game_name(n.trim()).to_lowercase())

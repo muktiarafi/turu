@@ -146,6 +146,9 @@ pub fn item_row(item: &ItemBase) -> ItemRow {
         ac: item.coins,
         temp: item.temp,
         enhancement_level: item.enhancement_level,
+        slot: crate::gear::Slot::of(&item.equip_slot)
+            .map(|slot| slot.label().to_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -313,10 +316,19 @@ fn item_matches(item: &ItemBase, q: &str) -> bool {
 }
 
 /// `GET /inventory`: the containers asked for, their slots and their items (`q` filters them).
-/// The bank is read only when it was loaded this session; this never loads it.
-pub fn inventory(bot: &Bot, which: &[Which], q: Option<&str>) -> Result<Inventory, ReadError> {
+/// The bank is read only when it was loaded this session; this never loads it. At most
+/// [`Container::MAX_ITEMS`] of each container, or every one with `full`.
+pub fn inventory(
+    bot: &Bot,
+    which: &[Which],
+    q: Option<&str>,
+    full: bool,
+) -> Result<Inventory, ReadError> {
     in_world(bot)?;
-    let bank_loaded = bot.state.lock().bank_loaded;
+    let (bank_loaded, bank_loaded_at) = {
+        let state = bot.state.lock();
+        (state.bank_loaded, state.bank_loaded_at)
+    };
     let mut paths = vec![
         ("bagSlots", "world.myAvatar.objData.iBagSlots"),
         ("bankSlots", "world.myAvatar.objData.iBankSlots"),
@@ -356,8 +368,18 @@ pub fn inventory(bot: &Bot, which: &[Which], q: Option<&str>) -> Result<Inventor
             },
             used,
             loaded: (w == Which::Bank).then_some(bank_loaded),
+            as_of: (w == Which::Bank && bank_loaded)
+                .then_some(bank_loaded_at)
+                .flatten(),
             matched: matching.len(),
-            items: matching.into_iter().take(Container::MAX_ITEMS).collect(),
+            items: {
+                let most = if full {
+                    usize::MAX
+                } else {
+                    Container::MAX_ITEMS
+                };
+                matching.into_iter().take(most).collect()
+            },
         };
         match w {
             Which::Inventory => out.inventory = Some(container),
@@ -596,6 +618,7 @@ pub fn quests(bot: &Bot, ids: &[i64]) -> Result<Quests, ReadError> {
             quests: Vec::new(),
             missing,
             note,
+            registered: bot.quests.registered(),
         });
     }
     // One read for everything the answers need besides the chain values: both bags (the bank
@@ -671,6 +694,7 @@ pub fn quests(bot: &Bot, ids: &[i64]) -> Result<Quests, ReadError> {
         quests: states,
         missing,
         note,
+        registered: bot.quests.registered(),
     })
 }
 

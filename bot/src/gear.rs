@@ -411,7 +411,7 @@ impl From<crate::BotError> for GearError {
 }
 
 /// The running script's file name.
-fn script_name(bot: &Bot) -> String {
+pub(crate) fn script_name(bot: &Bot) -> String {
     bot.scripts
         .loaded()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -426,6 +426,10 @@ pub fn prepare(bot: &Bot, stop: bool) -> Result<Option<String>, GearError> {
         let name = script_name(bot);
         if !stop {
             return Err(GearError::ScriptRunning(name));
+        }
+        // Not stopped for what can't be done: the script may be waiting for a relogin.
+        if !bot.flash.has_host() || !player::logged_in(bot)? {
+            return Err(GearError::NotLoggedIn);
         }
         bot.log(format!("Stopping {name} to change gear"));
         crate::script::stop(bot);
@@ -446,7 +450,7 @@ pub fn prepare(bot: &Bot, stop: bool) -> Result<Option<String>, GearError> {
 
 /// Opens and loads the bank as CoreBots does (opening it loads it too, in which case
 /// `bank_load` sends nothing), and waits for the answer. True when it's loaded.
-fn open_and_load_bank(bot: &Bot) -> BotResult<bool> {
+pub(crate) fn open_and_load_bank(bot: &Bot) -> BotResult<bool> {
     inventory::bank_open(bot)?;
     inventory::bank_load(bot, true)?;
     wait::for_true(bot, || Ok(bot.state.lock().bank_loaded), None, 20, 100)?;

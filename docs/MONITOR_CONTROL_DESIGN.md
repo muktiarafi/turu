@@ -1,6 +1,6 @@
 # Design brief: Turu Monitor & Control
 
-Status: **approved by the owner (2026-12-20); M0, M1 and M2 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
+Status: **approved by the owner (2026-12-20); M0 to M3 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
 `docs/MONITOR_CONTROL_PROPOSAL.md`. Where the two differ, "Changes to the proposal" below lists it.
 
 Sketches (static, made-up data), in `.impeccable/mocks/monitor-control/`:
@@ -134,7 +134,7 @@ today's page shows it as a healthy "Running". The hub works it out from the same
 it, and 20 minutes is a starting value to tune.
 
 **Selecting several** shows a bar over the list's foot: Start, Stop, Load script, and More (Relogin,
-Join map, Go to player, Auto Attack, Equip loadout (M3), Headless, Lag Killer). Each button counts the
+Join map, Go to player, Auto Attack, Equip loadout, Headless, Lag Killer). Each button counts the
 bots it applies to. Quick picks: all, this machine, this group. The bar then becomes the command's
 progress: bots listed, each ticked off as it answers, failures kept with their reason and a Retry.
 There is no "broadcast everything" switch.
@@ -172,6 +172,12 @@ a few seconds: "Radiant Guard isn't ready yet", "No target", "Not enough mana".
 phone, Jump or Join comes after the cell and the pad it goes with, not beside the map; Leave combat,
 Auto Attack and Auto Hunt are buttons of their own; and the cell is a list only for the map the bot
 is in, since another map's cells aren't known until it's there.
+
+**Vault as built** (M3) differs from the sketch in these: the loadouts are in a row per source
+(the account's, the army's, CoreBots' roles), and the one that's worn is a label with a check; on a
+quest, Turn in appears once it's ready, and a quest that gives one of several things asks which in
+its row; a bank that wasn't loaded this session shows what Turu wrote down of it (what can be worn,
+no amounts) with its age and Load bank.
 
 Details a builder should not have to guess:
 
@@ -312,4 +318,6 @@ Stated as assumptions when the owner approved, with no objection; say so before 
 * **The name:** Turu Monitor & Control.
 * **The order:** M0 (with the new page and phone layout), M1, M2, then M3 to M6.
 * **Allow Control after an update.** Someone who left it on agreed to start and stop. So
-  Turu asks once, on the host, before the new powers (launching, gear, chat) apply.
+  Turu asks once, on the host, before the new powers (launching, gear, chat) apply. Changed by the
+  owner on 2026-12-20: no question for gear, the bank, drops and quests. A loaded script could do
+  all of that already, and without a window nobody would see it. The release notes say it instead.

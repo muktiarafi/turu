@@ -5,7 +5,7 @@ import { trace } from "./charts.js";
 import { button, job } from "./commands.js";
 import { machineLine, machineNamed } from "./machines.js";
 import {
-  AUTO, AUTO_STOP, FORGET, GOTO, HEADLESS, JOIN, LAG_KILLER, LOAD, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
+  AUTO, AUTO_STOP, EQUIP_SET, FORGET, GOTO, HEADLESS, JOIN, LAG_KILLER, LOAD, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
   readOnly, scriptRuns, status, trouble,
 } from "./model.js";
 import { bar, brief, clock, esc, fmt, icon, plural, span, who } from "./ui.js";
@@ -144,7 +144,7 @@ export function pickGroup(key) {
 
 /** What a selection can do, each counting the bots it applies to: in the bar, then under More. */
 const BULK = [START, LOAD, STOP];
-const BULK_MORE = [RELOGIN, JOIN, GOTO, AUTO, { ...AUTO_STOP, label: "Stop auto" }, ...HEADLESS, ...LAG_KILLER, FORGET];
+const BULK_MORE = [RELOGIN, EQUIP_SET, JOIN, GOTO, AUTO, { ...AUTO_STOP, label: "Stop auto" }, ...HEADLESS, ...LAG_KILLER, FORGET];
 const idOf = command => command.id ?? command.route;
 export const bulkCommand = id => [...BULK, ...BULK_MORE].find(c => idOf(c) === id);
 export const chosen = command => [...fleet.picked].map(byId).filter(b => b && applies[command.route](b) && !readOnly(b));

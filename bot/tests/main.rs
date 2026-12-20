@@ -44,6 +44,7 @@ mod junk;
 mod loader_grabber;
 mod monitor;
 mod monitor_control;
+mod monitor_vault;
 mod monster_hud;
 mod notifications;
 mod player_packets;

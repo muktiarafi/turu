@@ -1,6 +1,6 @@
 # Proposal: Turu Monitor & Control (VibeSkua Android Control Parity)
 
-Status: **approved; M0, M1 and M2 built** (2026-12-20). M3 to M6 aren't.
+Status: **approved; M0 to M3 built** (2026-12-20). M4 to M6 aren't.
 Builds on `docs/WEB_MONITOR_PROPOSAL.md` (phases 1–4 built), `docs/MONITOR_RESOURCES_PROPOSAL.md`
 (phases 1–3 built), and `docs/ARMY_EQUIPMENT_PROPOSAL.md` (phase 3 web monitor gear).
 Reference inspected: `../VibeSkua` (`Skua.App.Android/app/src/main/java/com/vibeskua/controller/*`,
@@ -242,7 +242,7 @@ roster, details, SSE, Script Options, and machine strips unchanged; PWA installs
 > were added: `stop=1` on `/script/load` and `/script/start` (stop what runs first, the playlist
 > too, as the page's "Stop and load"), and `confined=1`, which the hub puts on every load, start
 > and search it passes on, so each machine checks its own scripts folder. Not built: Turu asking once on the host
-> before wider control, which comes with launching, gear and chat (M3 and later). The Scheduler
+> before wider control, which is open for launching and chat (gear needs none: M3). The Scheduler
 > and Army Queue pickers come with M5.
 
 **Goal:** Eliminate the biggest daily pain point — having to walk back to the PC/SSH to switch
@@ -323,7 +323,31 @@ rejection, invalid skill index `0`/`6`, offline/not-logged-in 409s), remote rela
 
 ---
 
-### M3 — Vault: Inventory, Bank, Loadouts, Pending Drops, Temp Items & Quests
+### M3 — Vault: Inventory, Bank, Loadouts, Pending Drops, Temp Items & Quests (built 2026-12-20)
+
+> Built for one bot (`bot/assets/monitor/vault.js`, `bot/src/vault.rs`) and, for Equip loadout, for a
+> selection. What differs from the text below, or wasn't settled in it:
+>
+> * **No question before it applies.** The one-time ask settled with the design was built and taken out
+>   again (owner, 2026-12-20): a loaded script could change all of this already, and without a window
+>   nobody saw the question. Allow Control and Accept Commands cover it, and their descriptions say
+>   so; the release notes must too. `capabilities.features` gained `vault`.
+> * **Quests by ID are looked up first** in the game's quest data, on the page and again in the bot
+>   (`known=1` for Repeat): the server disconnects a character that asks for one that doesn't exist.
+> * **Stopping a script is asked in the row**, and stops a running playlist too.
+> * **Reject All names what was shown** (`ids`), so what fell since stays.
+> * **Save current asks before it replaces** a loadout of that name. Loadouts for every account are
+>   in `<data>/loadouts-army.json`; an account's of the same name wins. The Loadouts window and the
+>   page change the files one at a time, each from what's on disk.
+> * **Deposit AC Misc** banks at most 20 items a press, and says how many are left.
+> * Also `POST /quest/unregister`, for what the page says repeats by itself.
+> * The bulk summary of missing items is in the dialog, before it's sent, and per bot in the bar's list.
+>
+> Not done of `docs/ARMY_EQUIPMENT_PROPOSAL.md`'s phase 3: enhancements, and editing a loadout's items
+> on the page.
+>
+> Known limits: not tried on a live account, so the timings of loading a bank and equipping are those
+> of the gear code it shares; a bank that wasn't loaded this session shows wearable items only.
 
 **Goal:** Full item, gear, drop, and quest management from the browser — also completing Phase 3 of
 `docs/ARMY_EQUIPMENT_PROPOSAL.md`.
@@ -455,7 +479,7 @@ controls, and Butler routes; manual multi-tab + Army check on desktop.
 ## Open Decisions
 
 Settled with the design (2026-12-20): 1, the name is Turu Monitor & Control; 2, one Allow Control
-switch, with a one-time ask on the host before the new powers apply; 3, raw packets behind their own
+switch, with a one-time ask on the host before the new powers apply (not for gear and quests: M3); 3, raw packets behind their own
 switch, off by default; 4, M0, M1, M2, then M3 to M6.
 
 1. **Final name:** Confirm **Turu Monitor & Control** (short: **Monitor & Control** in Options), or

@@ -74,6 +74,8 @@ pub struct GameState {
     pub loaded_shops: Vec<crate::models::ShopInfo>,
     /// Bank was loaded (`loadBank` packet) since login.
     pub bank_loaded: bool,
+    /// When the game last sent the bank, in ms since 1970.
+    pub bank_loaded_at: Option<u64>,
     /// The user clicked Logout / Change server (don't auto-relogin).
     pub intentional_logout: bool,
     /// Turu: the user picked a server on the login screen and that login hasn't reached the
@@ -172,6 +174,7 @@ impl GameState {
         self.refused_drops.clear();
         self.pickups_sent.clear();
         self.bank_loaded = false;
+        self.bank_loaded_at = None;
         self.afk = false;
         self.catching_packets = false;
         self.options_applied = Default::default();

@@ -182,7 +182,19 @@ impl FlashHost for Game {
             Some(FlashArg::Number(n)) => n.to_string(),
             _ => String::new(),
         };
-        self.0.lock().calls.push(format!("{name} {first}"));
+        // What the bot's own threads ask meanwhile isn't what a test asked for.
+        const ITS_OWN: [&str; 6] = [
+            "ScriptInterface",
+            "Turu Gear",
+            "Turu Startup",
+            "Turu Monitor",
+            "Butler Broadcast",
+            "Butler Orders",
+        ];
+        let asks = std::thread::current();
+        if !asks.name().is_some_and(|name| ITS_OWN.contains(&name)) {
+            self.0.lock().calls.push(format!("{name} {first}"));
+        }
         let single = |n: &str, a: Vec<FlashArg>| self.0.lock().answer(n, &a);
         if let Some(answer) = turu_bot::testing::batched(name, &args, single) {
             return Ok(answer);
@@ -276,6 +288,10 @@ impl Api {
 fn the_routes_need_a_login() {
     let api = Api::start();
     api.game.edit(|w| w.logged_in = false);
+    // What was read a moment ago is kept that long.
+    eventually("logout", || {
+        !turu_bot::api::player::logged_in(&api.bot).unwrap()
+    });
     for route in [
         "/map/jump?cell=r2",
         "/player/goto?name=Duskwarden",
@@ -499,7 +515,7 @@ fn lists_the_skill_bar() {
     let mut bar = Value::Null;
     let calls = api.game.calls_of(|| bar = api.ask(false, "/skills/bar").1);
     // The login check and the bar.
-    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.len() <= 2, "{calls:?}");
     let empty = |slot: i64| json!({ "slot": slot, "empty": true, "name": "", "mana": 0, "cooldown": 0, "usable": false });
     assert_eq!(
         bar,
@@ -680,7 +696,7 @@ fn a_snapshot_costs_no_more_calls_than_before() {
     let mut snapshot = Snapshot::default();
     let calls = game.calls_of(|| snapshot = Snapshot::read(&bot));
     assert!(!snapshot.in_combat && snapshot.pending_drops == 0);
-    assert_eq!(calls.len(), before, "{calls:#?}");
+    assert!(calls.len() <= before, "{calls:#?}");
 
     game.edit(|w| w.world["myAvatar"]["dataLeaf"]["intState"] = json!(2));
     for id in [100, 101] {
@@ -761,7 +777,7 @@ fn reads(base: &str, bot: &str) {
     );
     let (status, options) = ask(base, bot, false, "/game/options", "");
     assert_eq!((status, &options["walkSpeed"]), (200, &json!(8)));
-    for refused in ["/map?items=1", "/map?%69tems=1", "/skills", "/inventory"] {
+    for refused in ["/map?items=1", "/map?%69tems=1", "/skills", "/character"] {
         assert_eq!(ask(base, bot, false, refused, "").0, 404, "{refused}");
     }
 }

@@ -37,12 +37,13 @@
 //! | `POST /map/jump?cell=[&pad=]` | Jump to `cell` of the map you're in, at `pad` (Spawn for the cell Enter, else Left) or the nearest one the cell has; refused as `/map/join`'s text is, and when blank or over 64 characters. |
 //! | `POST /player/rest` | Rest (once the last rest's cooldown is over, at most 4 s); it doesn't wait until HP and mana are full. |
 //! | `POST /map/house` | Go to your house. |
-//! | `POST /quest/register?id=[&reward=]` | Accept and turn in a quest in the background (`bot.quests.registerQuests`). |
+//! | `POST /quest/register?id=[&reward=][&known=1]`, `/quest/unregister?id=` | Accept and turn in a quest in the background (`bot.quests.registerQuests`), and stop doing so. `known=1` (the web monitor sends it) refuses an ID the game's quest data doesn't have, and while logged out. |
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
 //! | `GET /character` | The character in two game calls (`crate::reads`): `username`, `level`, `xp`, `xpToLevel`, `gold`, `health`, `maxHealth`, `mana`, `maxMana`, `member`, `map`, `cell`, `class` (`name`, `rank`, `points`, `pointsToRank`), `equipped` (items), `factions` (`id`, `name`, `rank`, `rep`, `remainingRep`), `boosts` on (`gold`, `xp`, `rep`, `class`) and `runs`. Items here and below are `id`, `name`, `quantity`, `maxStack`, `category`, `equipped`, `member`, `ac`, `temp`, `enhancementLevel`. |
-//! | `GET /inventory[?container=][&q=]` | `inventory`, `temp`, `house` and `bank` (or the one `container` names), each with `slots` (none for temp), `used`, `items` (those whose name contains `q`, or with ID `q`; at most 300) and `matched`. The bank's `loaded` says whether it was loaded this session: its items are empty until then, and this never loads it. |
+//! | `GET /inventory[?container=][&q=][&full=1]` | `inventory`, `temp`, `house` and `bank` (or the one `container` names), each with `slots` (none for temp), `used`, `items` (those whose name contains `q`, or with ID `q`; at most 300, or every one with `full=1`) and `matched`. The bank's `loaded` says whether it was loaded this session: its items are empty until then, and this never loads it; its `asOf` says when (ms). An item that can be worn has its `slot`. |
 //! | `GET /map[?players=1][&items=1]` | `map`, `room`, `cell`, `pad`, `cells`, `monsters` by cell (`id`, `mapId`, `name`, `level`, `hp`, `maxHp`, `alive`), `playerCount`; the players' names with `players=1`; with `items=1` the map's items (`id`, `questId`) read from its SWF, which may be downloaded once, or `mapItemsError`. |
-//! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) and `note` (why some weren't loaded: something runs). |
+//! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) `registered` (those turned in in the background) and `note` (why some weren't loaded: something runs). |
+//! | `POST /quests/accept?id=`, `/quests/complete?id=[&reward=]`, `/quests/abandon?id=` | Accept a quest (one the game's quest data has: the server disconnects a client that asks for another), turn in or give up one in progress. Answers `id`, `name`, `done`, and when it isn't a `reason` (`no_quest`, `in_progress`, `not_in_progress`, `not_loaded`, `done_today`, `locked`, `not_allowed`, `not_ready`, `refused`) and a `message`. |
 //! | `GET /quests/data?id=\|q=` | Quests of the game's quest data (`QuestData.json`, downloaded the first time it's missing, one bot at a time) by ID or by name: `quests` (at most 25: `id`, `name`, `level`, `member`, `once`, `gold`, `xp`, the class and faction needed, `requirements`, `acceptRequirements`, `rewards` with their `rate`), `matched`, `total`, `downloaded`. |
 //! | `GET /scripts/search[?q=][&tag=][&map=][&category=][&status=][&sort=][&offset=][&limit=][&details=1][&confined=1]` | Search Scripts' scripts (not the libraries) passing every filter, best first (`confined=1`, always on for the agent token, leaves out links that lead outside the scripts folder): `scripts` (`path`, `name`, `description` cut short, `tags`, `status`: `not_downloaded`, `up_to_date`, `outdated`, `modified`, `local`, `removed`), `matched`, the index's `commit` and `fetched`. `status`: `downloaded` (whatever its version), `outdated` or `local`. `sort`: `name`, `updated` (last changed first) or `size` (largest first), after how well a script matches `q`. `limit` 20, at most 100, from `offset`. `details=1` adds each one's `size` (bytes) and `updated`, and `categories`, the folders there are. Fetches the index when it's over a day old. |
 //! | `POST /scripts/refresh` | Fetch the index now (an ETag request). Answers `message` ("1861 scripts, 4 to update"), `commit` and `fetched`. 502 when it can't be fetched, or Search Scripts or another tab stays busy with the scripts. |
@@ -65,6 +66,13 @@
 //! | `POST /combat/exit` | Leave combat as scripts do: drop the target, jump in place twice (each with the Action Delay), and wait up to 1 s more for it to end; `inCombat` says whether it did. |
 //! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed, out of combat first: the `EquipReport`. |
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
+//! | `POST /inventory/to-bank?item=[&stop=1]`, `/bank/to-inventory?item=[&stop=1]` | Move one item (name or ID) between the bag and the bank, loaded first when it isn't yet: `moved`, `item`, and when it wasn't a `reason` (`no_item`, `equipped`, `not_bankable`, `bank_full`, `bag_full`, `refused`) and a `message`. |
+//! | `POST /bank/deposit-ac-misc[?stop=1]` | Bank the bag's AC notes, items, resources and quest items, as CoreBots' `bankACMisc`: `banked`, and how many are `left` (at most 20 at once). |
+//! | `GET /loadouts` | The gear sets this character can put on (`crate::loadouts`): `loadouts` (`id`, `name`, `source`: `account`, `army` or `cbo`, CoreBots Options' gear for a role; `overridesArmy`, `worn`, `items` with each one's `slot`, `name` and `place`: `worn`, `bag`, `bank`, `missing`, `unknown`) and `problems` (files that couldn't be read). |
+//! | `POST /loadout/equip?name=[&stop=1]` | Put a loadout on: the `EquipReport` with its `name` and `source`. A name is looked up in the account's, then the army's; `account:`, `army:` or `cbo:` before it picks one (`cbo:Solo`). |
+//! | `POST /loadout/save?name=[&to=account\|army][&replace=1]` | Save what's worn, for this account or every one: `saved`, or a `reason` (`exists`: not replaced without `replace=1`; `nothing_worn`) and a `message`. |
+//! | `GET /drops` | What lies on the ground (`items`, and the IDs of those the server `refused`) and what picks it up: the loop (`running`, `names`, `ids`, `rejectElse`) and the options it follows (`acceptAll`, `acceptAc`, `rejectAll`). |
+//! | `POST /drops/pickup?id=`, `/drops/pickup-all`, `/drops/reject-all[?ids=1,2]` | Pick up one drop or all, or reject them (with `ids`, only those: what fell since stays). Answers `picked`, `rejected` and `left` (`item`, `reason`). |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
 //! | `GET /chat[?since=][&limit=]` | What the game's chat says to this client (`crate::chat`): zone, party and guild lines and whispers, from the server's socket only, the last 300 kept in memory. `lines` (`seq`, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`) from number `since` (from the oldest kept), at most `limit` (50, up to 300); `cursor` (the number to ask from next); `available` (false on a host without the player's packets, which hears nothing); `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. The agent needs `allowChat` in `agent.json`. |
@@ -94,7 +102,7 @@
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
-//! The yes/no parameters (`stop`, `confined`, `details`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`,
+//! The yes/no parameters (`stop`, `confined`, `details`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`, `full`, `known`, `replace`,
 //! `fight`, and `/events`' `chat`) take `1` or `true`, `0` or `false`; anything else, like a number
 //! parameter that isn't one, answers 400.
 //!
@@ -113,6 +121,7 @@
 //! | `no_script` | 404 | No script at that path. |
 //! | `no_entry` | 404 | No playlist entry with that id. |
 //! | `no_page` | 404 | `/wiki/page`: the wiki has no page by that name (found by exact name only). |
+//! | `no_loadout` | 404 | There's no loadout of that name. |
 //! | `no_result` | 404 | `/runs/result`: no result is kept for that run (a script still running, an old one, or for the agent token not one of the agent's runs). |
 //! | `wrong_method` | 405 | The route takes another method; `Allow` says which. |
 //! | `not_logged_in` | 409 | The route needs a character in game. |
@@ -142,8 +151,8 @@
 //! | `no_tabs` | 503 | There's no tab. |
 //! | `game_timeout` | 504 | The game didn't answer in time. |
 //!
-//! `/equip` and `/bank/load` answer 409 while a script runs, unless `stop=1`: then the script
-//! is stopped first and stays stopped. `/auto/attack` and `/auto/hunt` answer 409 while a
+//! `/equip`, `/bank/*`, `/inventory/to-bank` and `/loadout/equip` answer 409 while a script runs,
+//! unless `stop=1`: then the script (and the playlist that started it) is stopped first and stays stopped. `/auto/attack` and `/auto/hunt` answer 409 while a
 //! script, a Console snippet or Auto Attack/Hunt runs, or when not logged in.
 //!
 //! The playlist can't be changed while it runs (409; renaming can). `/script/stop` is Stop
@@ -164,7 +173,8 @@ use crate::log::LogKind;
 use crate::monitor::hub::{PeerSource, Peers, Source, Sources};
 use crate::script::options::ScriptOptions;
 use crate::script::{OptionsSource, ScriptOptionsState};
-use crate::{Bot, BotError, butler, gear, reads};
+use crate::vault::{self, MoveTo};
+use crate::{Bot, BotError, butler, gear, loadouts, reads};
 use http_body_util::channel::Channel;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
@@ -566,6 +576,7 @@ enum Code {
     NoEntry,
     NoResult,
     NoPage,
+    NoLoadout,
     WrongMethod,
     NotLoggedIn,
     ScriptRunning,
@@ -599,7 +610,7 @@ enum Code {
 impl Code {
     /// Every code, for the test that the table above lists each.
     #[cfg(test)]
-    const ALL: [Code; 39] = [
+    const ALL: [Code; 40] = [
         Code::MissingParameter,
         Code::InvalidParameter,
         Code::InvalidBody,
@@ -611,6 +622,7 @@ impl Code {
         Code::NoEntry,
         Code::NoResult,
         Code::NoPage,
+        Code::NoLoadout,
         Code::WrongMethod,
         Code::NotLoggedIn,
         Code::ScriptRunning,
@@ -651,7 +663,8 @@ impl Code {
             | Code::NoScript
             | Code::NoEntry
             | Code::NoResult
-            | Code::NoPage => 404,
+            | Code::NoPage
+            | Code::NoLoadout => 404,
             Code::WrongMethod => 405,
             Code::NotLoggedIn
             | Code::ScriptRunning
@@ -692,6 +705,7 @@ impl Code {
             Code::NoEntry => "no_entry",
             Code::NoResult => "no_result",
             Code::NoPage => "no_page",
+            Code::NoLoadout => "no_loadout",
             Code::WrongMethod => "wrong_method",
             Code::NotLoggedIn => "not_logged_in",
             Code::ScriptRunning => "script_running",
@@ -1363,7 +1377,7 @@ impl Req<'_> {
 type Handler = fn(&Req) -> Reply;
 
 /// The yes/no parameters: `1` or `true`, `0` or `false` (the module's doc lists them).
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 14] = [
     "stop",
     "confined",
     "details",
@@ -1375,6 +1389,9 @@ const FLAGS: [&str; 11] = [
     "download",
     "temp",
     "fight",
+    "full",
+    "known",
+    "replace",
 ];
 
 /// A yes/no parameter ([`FLAGS`]) whose value is neither: 400. Checked by [`route`], and by
@@ -1530,6 +1547,21 @@ static ROUTES: &[Route] = &[
             (Ok(None), _) => return error(Code::MissingParameter, "id is missing"),
             (Err(e), _) | (_, Err(e)) => return e,
         };
+        if r.flag("known") {
+            match player::logged_in(r.bot) {
+                Ok(true) => {}
+                Ok(false) => return error(Code::NotLoggedIn, "not logged in"),
+                Err(e) => return bot_error(e),
+            }
+            match vault::known_quest(r.bot, id) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    let message = vault::no_such_quest(id).message.unwrap_or_default();
+                    return error(Code::InvalidParameter, message);
+                }
+                Err(e) => return read::<()>(Err(e)),
+            }
+        }
         let register = || {
             r.bot.quests.register(r.bot, &[(id, reward)]);
             Ok::<(), ()>(())
@@ -1552,16 +1584,83 @@ static ROUTES: &[Route] = &[
         let Some(item) = r.query("item") else {
             return error(Code::MissingParameter, "item is missing");
         };
-        match gear::equip(r.bot, &[gear::name_or_id(&item)], r.flag("stop")) {
-            Ok(report) => ok(serde_json::to_value(report).unwrap_or(Value::Null)),
-            Err(e) => gear_error(e),
-        }
+        changes_gear(r, |stop| {
+            gear::equip(r.bot, &[gear::name_or_id(&item)], stop)
+        })
     }),
     Route::post("/bank/load", |r| {
-        match gear::load_bank(r.bot, r.flag("stop")) {
-            Ok((file, stopped)) => ok(json!({ "gear": file, "stoppedScript": stopped })),
-            Err(e) => gear_error(e),
+        changes_gear(r, |stop| {
+            let (file, stopped) = gear::load_bank(r.bot, stop)?;
+            Ok(json!({ "gear": file, "stoppedScript": stopped }))
+        })
+    }),
+    Route::post("/inventory/to-bank", |r| move_item(r, MoveTo::Bank)),
+    Route::post("/bank/to-inventory", |r| move_item(r, MoveTo::Bag)),
+    Route::post("/bank/deposit-ac-misc", |r| {
+        changes_gear(r, |stop| vault::deposit_ac_misc(r.bot, stop))
+    }),
+    Route::get("/loadouts", |r| read(vault::loadouts(r.bot))),
+    Route::post("/loadout/equip", equip_loadout),
+    Route::post("/loadout/save", |r| {
+        let Some(name) = r.query("name") else {
+            return error(Code::MissingParameter, "name is missing");
+        };
+        let to = |text: &str| match text {
+            "account" => Some(loadouts::Source::Account),
+            "army" => Some(loadouts::Source::Army),
+            _ => None,
+        };
+        match r.choice("to", to) {
+            Ok(to) => read(vault::save_loadout(
+                r.bot,
+                &name,
+                to.unwrap_or(loadouts::Source::Account),
+                r.flag("replace"),
+            )),
+            Err(e) => e,
         }
+    }),
+    Route::get("/drops", |r| read(vault::drops(r.bot))),
+    Route::post("/drops/pickup", |r| match r.number::<i64>("id") {
+        Ok(Some(id)) => read(vault::pickup(r.bot, id)),
+        Ok(None) => error(Code::MissingParameter, "id is missing"),
+        Err(e) => e,
+    }),
+    Route::post("/drops/pickup-all", |r| read(vault::pickup_all(r.bot))),
+    Route::post("/drops/reject-all", |r| {
+        let ids = r.query("ids").map(|text| {
+            text.split(',')
+                .map(|id| id.trim().parse().ok())
+                .collect::<Option<Vec<i64>>>()
+        });
+        match ids {
+            Some(None) => error(
+                Code::InvalidParameter,
+                "ids is item IDs separated by commas",
+            ),
+            ids => read(vault::reject_all(r.bot, ids.flatten().as_deref())),
+        }
+    }),
+    Route::post("/quests/accept", |r| {
+        quest_act(r, |id| vault::accept_quest(r.bot, id))
+    }),
+    Route::post("/quests/complete", |r| {
+        let reward = match r.number("reward") {
+            Ok(reward) => reward,
+            Err(e) => return e,
+        };
+        quest_act(r, |id| vault::complete_quest(r.bot, id, reward))
+    }),
+    Route::post("/quests/abandon", |r| {
+        quest_act(r, |id| vault::abandon_quest(r.bot, id))
+    }),
+    Route::post("/quest/unregister", |r| match r.number::<i64>("id") {
+        Ok(Some(id)) => {
+            r.bot.quests.unregister(&[id]);
+            ok(json!({ "registered": r.bot.quests.registered() }))
+        }
+        Ok(None) => error(Code::MissingParameter, "id is missing"),
+        Err(e) => e,
     }),
     Route::get("/character", |r| read(reads::character(r.bot))),
     Route::get("/inventory", |r| {
@@ -1572,7 +1671,12 @@ static ROUTES: &[Route] = &[
                 format!("container is inventory, temp, house, bank or all, not {which}"),
             );
         };
-        read(reads::inventory(r.bot, &which, r.query("q").as_deref()))
+        read(reads::inventory(
+            r.bot,
+            &which,
+            r.query("q").as_deref(),
+            r.flag("full"),
+        ))
     }),
     Route::get("/map", |r| {
         read(reads::map(r.bot, r.flag("players"), r.flag("items")))
@@ -2490,6 +2594,93 @@ fn read<T: serde::Serialize>(result: Result<T, reads::ReadError>) -> Reply {
         Err(reads::ReadError::Io(e)) => error(Code::Internal, e),
         Err(reads::ReadError::NotSupported(e)) => error(Code::NotSupported, e),
         Err(reads::ReadError::Game(e)) => bot_error(e),
+    }
+}
+
+/// What changes what's worn or banked: refused while a script runs, or a playlist that's about to
+/// start one, unless `stop=1`. That stops the playlist too: the script it ended stays stopped.
+fn changes_gear<T: serde::Serialize>(
+    r: &Req,
+    change: impl FnOnce(bool) -> Result<T, gear::GearError>,
+) -> Reply {
+    let stop = r.flag("stop");
+    let mut stopped = None;
+    if r.bot.scheduler.is_running() {
+        if stop {
+            match player::logged_in(r.bot) {
+                Ok(true) => {}
+                Ok(false) => return gear_error(gear::GearError::NotLoggedIn),
+                Err(e) => return bot_error(e),
+            }
+            stopped = Some(if r.bot.scripts.is_running() {
+                gear::script_name(r.bot)
+            } else {
+                "The playlist".into()
+            });
+            r.bot.scheduler.stop(r.bot);
+        } else if !r.bot.scripts.is_running() {
+            return gear_error(gear::GearError::ScriptRunning("the playlist".into()));
+        }
+    }
+    match change(stop) {
+        Ok(report) => {
+            let mut report = serde_json::to_value(report).unwrap_or(Value::Null);
+            // The playlist's script may have ended before `change` looked for one.
+            if let (Some(name), Some(report)) = (stopped, report.as_object_mut())
+                && report.get("stoppedScript").is_none_or(Value::is_null)
+            {
+                report.insert("stoppedScript".into(), json!(name));
+            }
+            ok(report)
+        }
+        Err(e) => gear_error(e),
+    }
+}
+
+fn move_item(r: &Req, to: MoveTo) -> Reply {
+    let Some(item) = r.query("item") else {
+        return error(Code::MissingParameter, "item is missing");
+    };
+    changes_gear(r, |stop| {
+        vault::move_item(r.bot, gear::name_or_id(&item), to, stop)
+    })
+}
+
+/// `POST /loadout/equip?name=`: the set is looked up before anything is stopped for it.
+fn equip_loadout(r: &Req) -> Reply {
+    let Some(name) = r.query("name") else {
+        return error(Code::MissingParameter, "name is missing");
+    };
+    let username = match player::logged_in(r.bot) {
+        Ok(true) => player::username(r.bot),
+        Ok(false) => return error(Code::NotLoggedIn, "not logged in"),
+        Err(e) => Err(e),
+    };
+    let set = match username {
+        Ok(username) => loadouts::find(&r.bot.paths, &username, &name),
+        Err(e) => return bot_error(e),
+    };
+    match set {
+        Ok(Some(set)) => changes_gear(r, |stop| {
+            let report = loadouts::equip_set(r.bot, &set, stop)?;
+            let mut body = serde_json::to_value(report).unwrap_or(Value::Null);
+            body["name"] = json!(set.name);
+            body["source"] = json!(set.source.name());
+            Ok(body)
+        }),
+        Ok(None) => error(Code::NoLoadout, format!("there's no loadout {name}")),
+        Err(e) => error(Code::Internal, format!("couldn't read the loadouts: {e}")),
+    }
+}
+
+fn quest_act(
+    r: &Req,
+    act: impl FnOnce(i64) -> Result<turu_api_types::QuestAct, reads::ReadError>,
+) -> Reply {
+    match r.number::<i64>("id") {
+        Ok(Some(id)) => read(act(id)),
+        Ok(None) => error(Code::MissingParameter, "id is missing"),
+        Err(e) => e,
     }
 }
 

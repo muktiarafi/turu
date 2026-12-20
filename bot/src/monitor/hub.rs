@@ -63,7 +63,7 @@ const GAP_MS: u64 = 10 * 60_000;
 pub const STALLED_AFTER_MS: u64 = 20 * 60_000;
 
 /// The control API's reads the page may ask for.
-pub const READS: [&str; 7] = [
+pub const READS: [&str; 13] = [
     "/map",
     "/game/options",
     "/skills/bar",
@@ -71,11 +71,18 @@ pub const READS: [&str; 7] = [
     "/script/options",
     "/scripts/search",
     "/scripts/info",
+    "/inventory",
+    "/gear",
+    "/loadouts",
+    "/drops",
+    "/quests",
+    "/quests/data",
 ];
 
 /// The control API routes a command may name: the page's buttons, its Script Options form, its
-/// Search Scripts and its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]).
-pub const COMMANDS: [&str; 23] = [
+/// Search Scripts, its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]) and its Vault
+/// ([`vault_query`]).
+pub const COMMANDS: [&str; 38] = [
     "/script/load",
     "/scripts/refresh",
     "/script/start",
@@ -99,7 +106,28 @@ pub const COMMANDS: [&str; 23] = [
     "/combat/exit",
     "/skills/use",
     "/game/options",
+    "/equip",
+    "/bank/load",
+    "/bank/to-inventory",
+    "/bank/deposit-ac-misc",
+    "/inventory/to-bank",
+    "/loadout/equip",
+    "/loadout/save",
+    "/drops/pickup",
+    "/drops/pickup-all",
+    "/drops/reject-all",
+    "/quests/accept",
+    "/quests/complete",
+    "/quests/abandon",
+    "/quest/register",
+    "/quest/unregister",
 ];
+
+/// Whether `route` waits for Allow Control, or Accept Commands on a machine that reports: every
+/// command, and looking a quest up, a read that may download the quest data.
+pub fn needs_control(post: bool, route: &str) -> bool {
+    post || route.split('?').next() == Some("/quests/data")
+}
 
 /// The bot options the page shows as switches: the only ones `POST /game/options` takes from a
 /// monitor, with [`OPTION_NUMBERS`]. The rest (the Relogin Server, the custom name, drops...) are
@@ -132,8 +160,8 @@ pub const OPTION_NUMBERS: [(&str, std::ops::RangeInclusive<i64>); 2] =
 ///
 /// `move` is joining a map and the house, `goto` a jump to a cell, going to a player and resting;
 /// `auto` is Auto Attack, `fight` the rest of fighting: attack once, Auto Hunt, cancel the target,
-/// leave combat and the skill bar.
-pub const FEATURES: [&str; 9] = [
+/// leave combat and the skill bar. `vault` is the bag, the bank, loadouts, drops and quests.
+pub const FEATURES: [&str; 10] = [
     "script",
     "scriptOptions",
     "scriptLoad",
@@ -143,6 +171,7 @@ pub const FEATURES: [&str; 9] = [
     "fight",
     "gameOptions",
     "log",
+    "vault",
 ];
 /// What a Turu that says nothing of its features can do: the routes v0.4.0-beta.10, the last
 /// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page has the
@@ -191,7 +220,8 @@ impl Capabilities {
 /// spelled exactly so (no `..`, no escapes). A script it names is one of Search Scripts' paths
 /// ([`script_path`]), once: in the query, or for `/script/start` in the body's JSON form. The
 /// options it sets are the page's ([`page_options`]). A read downloads nothing: reads pass where
-/// commands don't.
+/// commands don't (`/quests/data` may, so it waits with them: [`needs_control`]). The
+/// Vault's routes take only the parameters the page sends, each once ([`vault_query`]).
 pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     let path = route.split('?').next().unwrap_or_default();
     if !(if post { &COMMANDS[..] } else { &READS[..] }).contains(&path) {
@@ -202,8 +232,8 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
         return false;
     };
     let given = |name: &str| url.query_pairs().filter(|(n, _)| n == name).count();
-    // The hub's own word to the control API ([`confined`]).
-    if given("confined") > 0 {
+    // The hub's own words to the control API ([`confined`]).
+    if given("confined") > 0 || given("known") > 0 {
         return false;
     }
     let names_a_script = || {
@@ -225,8 +255,50 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
                 && crate::control_api::start_path(body)
                     .is_ok_and(|path| path.is_none_or(|path| script_path(&path)))
         }
-        _ => true,
+        _ => vault_query(post, path, &url).unwrap_or(true),
     }
+}
+
+/// Whether a Vault route's query is one the page sends; `None` for another route. The game's
+/// server disconnects a client that asks for a quest that doesn't exist, so `/quests` takes no IDs
+/// here, and the routes that take one look it up first.
+fn vault_query(post: bool, path: &str, url: &reqwest::Url) -> Option<bool> {
+    // What it must have, then what it may.
+    let (needs, may): (&[&str], &[&str]) = match (post, path) {
+        (false, "/inventory") => (&["container"], &["full"]),
+        (false, "/gear" | "/loadouts" | "/drops" | "/quests") => (&[], &[]),
+        (false, "/quests/data") => (&["id"], &[]),
+        (true, "/equip" | "/inventory/to-bank" | "/bank/to-inventory") => (&["item"], &["stop"]),
+        (true, "/bank/load" | "/bank/deposit-ac-misc") => (&[], &["stop"]),
+        (true, "/loadout/equip") => (&["name"], &["stop"]),
+        (true, "/loadout/save") => (&["name"], &["to", "replace"]),
+        (true, "/drops/pickup") => (&["id"], &[]),
+        (true, "/drops/pickup-all") => (&[], &[]),
+        // Only what the person saw on the ground.
+        (true, "/drops/reject-all") => (&["ids"], &[]),
+        (true, "/quests/complete" | "/quest/register") => (&["id"], &["reward"]),
+        (true, "/quests/accept" | "/quests/abandon" | "/quest/unregister") => (&["id"], &[]),
+        _ => return None,
+    };
+    let pairs: Vec<_> = url.query_pairs().collect();
+    let count = |name: &str| pairs.iter().filter(|(n, _)| n == name).count();
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    Some(
+        needs.iter().all(|name| count(name) == 1)
+            && may.iter().all(|name| count(name) <= 1)
+            && pairs.iter().all(|(name, value)| {
+                let name = name.as_ref();
+                (needs.contains(&name) || may.contains(&name))
+                    && match name {
+                        "id" | "reward" => number(value),
+                        "ids" => value.split(',').all(number),
+                        "stop" | "full" | "replace" => value == "1",
+                        "container" => value == "inventory" || value == "bank" || value == "temp",
+                        "to" => value == "account" || value == "army",
+                        _ => !value.trim().is_empty(),
+                    }
+            }),
+    )
 }
 
 /// `body` sets one or more of the options the page shows, each to a value it takes, and nothing
@@ -255,7 +327,8 @@ fn script_path(path: &str) -> bool {
 
 /// `route` as the control API gets it: a script the page picked has to be in the scripts folder,
 /// which only the bot's own machine can tell (a link there may lead elsewhere, and a name that
-/// isn't there would be looked for in the working folder). A search leaves such links out.
+/// isn't there would be looked for in the working folder). A search leaves such links out. A quest
+/// to register has to be in the game's quest data.
 fn confined(route: &str) -> String {
     let (path, query) = route.split_once('?').unwrap_or((route, ""));
     match path {
@@ -265,6 +338,7 @@ fn confined(route: &str) -> String {
         "/script/load" | "/script/start" | "/scripts/search" => {
             format!("{path}?confined=1&{query}")
         }
+        "/quest/register" => format!("{path}?known=1&{query}"),
         _ => route.to_owned(),
     }
 }
@@ -2211,9 +2285,82 @@ mod tests {
         assert_eq!((part.commands, part.features), (false, before.features));
         let now = Capabilities::new(true).features;
         assert!(FEATURES_BEFORE.iter().all(|f| now.iter().any(|n| n == f)));
-        for new in ["scriptLoad", "goto", "fight", "gameOptions"] {
+        for new in ["scriptLoad", "goto", "fight", "gameOptions", "vault"] {
             assert!(now.iter().any(|f| f == new), "{new}");
         }
+    }
+
+    /// The Vault's routes: what the page sends, and nothing that would reach the server unchecked.
+    #[test]
+    fn checks_the_vaults_queries() {
+        for (post, route) in [
+            (false, "/inventory?container=bank"),
+            (false, "/inventory?container=inventory&full=1"),
+            (false, "/gear"),
+            (false, "/loadouts"),
+            (false, "/drops"),
+            (false, "/quests"),
+            (false, "/quests/data?id=2857"),
+            (true, "/equip?item=6789&stop=1"),
+            (true, "/bank/load"),
+            (true, "/bank/deposit-ac-misc?stop=1"),
+            (true, "/inventory/to-bank?item=12"),
+            (true, "/bank/to-inventory?item=12&stop=1"),
+            (true, "/loadout/equip?name=cbo%3ASolo"),
+            (true, "/loadout/save?name=Farm&to=army&replace=1"),
+            (true, "/drops/pickup?id=12"),
+            (true, "/drops/pickup-all"),
+            (true, "/drops/reject-all?ids=12,13"),
+            (true, "/quests/accept?id=2857"),
+            (true, "/quests/complete?id=2857&reward=12"),
+            (true, "/quests/abandon?id=2857"),
+            (true, "/quest/register?id=2857"),
+            (true, "/quest/unregister?id=2857"),
+        ] {
+            assert!(allowed_route(post, route, b""), "{route}");
+            assert!(
+                !allowed_route(
+                    post,
+                    &format!("{route}{}x=1", if route.contains('?') { '&' } else { '?' }),
+                    b""
+                ),
+                "{route}"
+            );
+            assert!(!allowed_route(!post, route, b""), "{route}");
+            let waits = post || route.starts_with("/quests/data");
+            assert_eq!(needs_control(post, route), waits, "{route}");
+        }
+        for (post, route) in [
+            // Asking the game for a quest by ID, or for many.
+            (false, "/quests?id=1"),
+            (false, "/quests/data"),
+            (false, "/quests/data?id=1,2"),
+            (false, "/quests/data?q=void"),
+            (false, "/quests/data?id=1&id=2"),
+            (true, "/quests/accept?id=-1"),
+            (true, "/quests/accept?id="),
+            (true, "/quest/register?id=1&known=0"),
+            (true, "/quest/register?id=1&%6Bnown=1"),
+            (true, "/drops/reject-all"),
+            (true, "/drops/reject-all?ids="),
+            (true, "/drops/reject-all?ids=1,x"),
+            (true, "/equip"),
+            (true, "/equip?item=1&item=2"),
+            (true, "/equip?item=1&stop=yes"),
+            (true, "/loadout/save?name=Farm&to=/tmp"),
+            // All of them, the house too.
+            (false, "/inventory"),
+            (false, "/inventory?full=1"),
+            (false, "/inventory?container=house"),
+            (true, "/inventory/discard?item=12"),
+            (true, "/inventory/discard?item=12&stop=1"),
+        ] {
+            assert!(!allowed_route(post, route, b""), "{route}");
+        }
+        assert_eq!(
+            confined("/quest/register?id=2857"),
+            "/quest/register?known=1&id=2857"
+        );
     }
 
     #[test]

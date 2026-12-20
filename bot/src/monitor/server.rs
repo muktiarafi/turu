@@ -27,7 +27,9 @@
 //! either an `Origin` that is the page's own (no other site can send one) or the key. The push
 //! key only lets a machine report its bots and pick up their commands.
 
-use super::hub::{Capabilities, Hub, Report, ReportReply, allowed_route, machine_name};
+use super::hub::{
+    Capabilities, Hub, Report, ReportReply, allowed_route, machine_name, needs_control,
+};
 use super::{Serving, Watching, touch};
 use crate::control_api::{authorized, saved_token};
 use crate::paths::Paths;
@@ -66,7 +68,7 @@ macro_rules! asset {
 
 /// What the page loads besides itself. Its modules import each other from here (a test follows
 /// the imports).
-const ASSETS: [(&str, &str, &[u8]); 20] = [
+const ASSETS: [(&str, &str, &[u8]); 21] = [
     asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
     asset!("/assets/app.js", SCRIPT, "app.js"),
     asset!("/assets/api.js", SCRIPT, "api.js"),
@@ -80,6 +82,7 @@ const ASSETS: [(&str, &str, &[u8]); 20] = [
     asset!("/assets/options.js", SCRIPT, "options.js"),
     asset!("/assets/picker.js", SCRIPT, "picker.js"),
     asset!("/assets/ui.js", SCRIPT, "ui.js"),
+    asset!("/assets/vault.js", SCRIPT, "vault.js"),
     asset!("/assets/archivo.woff2", "font/woff2", "archivo.woff2"),
     asset!(
         "/assets/archivo-OFL.txt",
@@ -439,6 +442,15 @@ async fn handle(
             );
         }
     }
+    // Looking a quest up may download the quest data, so another site's page can't have it done. A
+    // browser sends no Origin with a GET, but says where it comes from.
+    let elsewhere = |site: &HeaderValue| site != "same-origin" && site != "none";
+    if path.ends_with("/quests/data") && headers.get("sec-fetch-site").is_some_and(elsewhere) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "that comes from the monitor's own page",
+        );
+    }
     let query = request.uri().query().unwrap_or_default().to_owned();
     match (post, path.as_str()) {
         (false, "/api/state") => reply(StatusCode::OK, "application/json", full(shared.state())),
@@ -579,6 +591,12 @@ async fn bot_route(
             };
             if !allowed_route(post, &route, &body) {
                 return error(StatusCode::NOT_FOUND, "no such route");
+            }
+            if needs_control(post, &route) && !shared.allow_control.load(Ordering::Relaxed) {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "Allow Control is off in Options > Application",
+                );
             }
             forward(hub, &id, post, route, body).await
         }

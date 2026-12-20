@@ -218,6 +218,10 @@ pub struct ItemRow {
     pub ac: bool,
     pub temp: bool,
     pub enhancement_level: i64,
+    /// Where it's worn: `Class`, `Weapon`, `Armor`, `Helm`, `Cape`, `Pet`, `Necklace` or `Ground`;
+    /// nothing for an item that can't be worn.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub slot: String,
 }
 
 /// The equipped class and its rank.
@@ -278,7 +282,11 @@ pub struct Container {
     /// The bank only: whether it was loaded this session (its items are empty until then).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loaded: Option<bool>,
-    /// The items `q` matched (all of them without `q`), at most [`Container::MAX_ITEMS`].
+    /// The bank only: when the game sent it this session, in ms since 1970. Moves since then are in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<u64>,
+    /// The items `q` matched (all of them without `q`), at most [`Container::MAX_ITEMS`] unless
+    /// `full=1` asked for every one.
     pub items: Vec<ItemRow>,
     /// How many matched: more than `items` holds when cut.
     pub matched: usize,
@@ -288,7 +296,7 @@ impl Container {
     pub const MAX_ITEMS: usize = 300;
 }
 
-/// `GET /inventory[?container=][&q=]`: the containers asked for.
+/// `GET /inventory[?container=][&q=][&full=1]`: the containers asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Inventory {
@@ -417,6 +425,9 @@ pub struct Quests {
     pub missing: Vec<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The quests accepted and turned in in the background (`POST /quest/register`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub registered: Vec<i64>,
 }
 
 /// An item of the quest index.
@@ -790,6 +801,148 @@ pub struct Attack {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `reason` in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `GET /drops`: what lies on the ground, and what picks it up by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Drops {
+    /// By name.
+    pub items: Vec<ItemRow>,
+    /// The IDs of `items` the server refused to hand over last time (the bag was full).
+    pub refused: Vec<i64>,
+    /// The pickup loop (`bot.drops.start`) runs.
+    pub running: bool,
+    /// What the loop picks up, by name and by ID.
+    pub names: Vec<String>,
+    pub ids: Vec<i64>,
+    /// The loop rejects what it doesn't pick up.
+    pub reject_else: bool,
+    /// Options > Game's Accept All Drops, Accept AC Drops and Reject All Drops, which the loop
+    /// follows.
+    pub accept_all: bool,
+    pub accept_ac: bool,
+    pub reject_all: bool,
+}
+
+/// `POST /drops/pickup`, `/drops/pickup-all` and `/drops/reject-all`: what became of each drop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DropReport {
+    pub picked: Vec<String>,
+    pub rejected: Vec<String>,
+    /// Those still on the ground, or gone before they were asked for, and why.
+    pub left: Vec<EquipFailure>,
+}
+
+/// `POST /inventory/to-bank` and `/bank/to-inventory`: one item moved, or why it wasn't.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ItemMove {
+    pub moved: bool,
+    /// As asked when there's no such item.
+    pub item: String,
+    /// `no_item`, `equipped`, `not_bankable`, `bank_full`, `bag_full` or `refused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `reason` in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The script stopped to do it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_script: Option<String>,
+}
+
+/// `POST /bank/deposit-ac-misc`: the AC notes, items, resources and quest items banked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AcMisc {
+    pub banked: Vec<String>,
+    /// How many are still in the bag: one request banks only so many, so it ends in time.
+    pub left: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_script: Option<String>,
+}
+
+/// Where a loadout's item is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ItemPlace {
+    Worn,
+    Bag,
+    Bank,
+    /// Neither in the bag nor in the bank as last read.
+    Missing,
+    /// Not in the bag, and the bank was never read.
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LoadoutItem {
+    pub slot: String,
+    pub name: String,
+    pub place: ItemPlace,
+}
+
+/// A gear set this character can put on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LoadoutRow {
+    /// What `/loadout/equip` takes for just this one: `account:Farm`, `army:Boss`, `cbo:Solo`.
+    pub id: String,
+    pub name: String,
+    /// `account`, `army` or `cbo` (CoreBots Options' gear for a role).
+    pub source: String,
+    /// An account's set that stands in for the army's of the same name.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overrides_army: bool,
+    /// Every item of it is worn.
+    pub worn: bool,
+    pub items: Vec<LoadoutItem>,
+}
+
+/// `GET /loadouts`: the account's, the army's, then CoreBots Options' roles.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Loadouts {
+    pub loadouts: Vec<LoadoutRow>,
+    /// A file that couldn't be read, in words: its sets aren't listed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+}
+
+/// `POST /loadout/save`: what's worn saved as a loadout, or why not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LoadoutSave {
+    pub saved: bool,
+    pub name: String,
+    /// `account` or `army`.
+    pub source: String,
+    /// `exists` (ask again with `replace=1`) or `nothing_worn`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `POST /quests/accept`, `/quests/complete` and `/quests/abandon`: whether it happened, or why
+/// not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuestAct {
+    pub id: i64,
+    /// Empty when no quest has that ID.
+    pub name: String,
+    pub done: bool,
+    /// `no_quest`, `in_progress`, `not_in_progress`, `not_loaded`, `done_today`, `locked`,
+    /// `not_allowed`, `not_ready` or `refused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }

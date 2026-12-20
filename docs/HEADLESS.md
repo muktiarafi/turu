@@ -271,7 +271,7 @@ loaded without a window, and nobody sees the text); a `RUST_LOG` of your own bri
 
 **Web monitor** (`--monitor=127.0.0.1:9021`), Turu Monitor & Control: each bot's state, last hour,
 logs, history, Script Options and commands (moving it, attacking, its skills, and fifteen of
-Options > Game, until that Turu closes), Search Scripts to load or start another script on one
+Options > Game, until that Turu closes; its bag, bank, loadouts, drops and quests), Search Scripts to load or start another script on one
 bot or several (downloaded first, from the scripts folder only), and the machines: CPU, free memory, and each Turu
 process's CPU (a share of one core, as `top` shows it) and memory, with the last hour of it.
 Keep it on loopback and use a tunnel, which needs no key:
@@ -329,10 +329,11 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /map/jump` | `cell`, `pad` (Spawn for the cell Enter, else Left) | Jump to a cell of the map you're in, at that pad or the nearest one the cell has. Refused as `/map/join` is, and when blank or over 64 characters. |
 | `POST /map/house` | | Join your house. |
 | `POST /player/rest` | | Rest, once the last rest's cooldown is over (at most 4 s); doesn't wait until HP and mana are full. |
-| `POST /quest/register` | `id`, `reward` | Register a quest to accept and turn in. |
+| `POST /quest/register`, `/quest/unregister` | `id`, `reward`, `known` | Register a quest to accept and turn in, or stop that. `known=1` refuses an ID the quest data doesn't have, and while logged out. |
+| `POST /quests/accept`, `/quests/complete`, `/quests/abandon` | `id`; `reward` to complete | Accept a quest of the quest data (the server disconnects a client that asks for another), turn in or give up one in progress: `done`, or a `reason` and a `message`. |
 | `GET /gear`, `POST /bank/load` | `stop` for the bank | Inventory and bank. |
 | `GET /character` | | The character in two game calls: level, XP, gold, HP and MP, member, class and rank, equipped items, factions, boosts on, `runs`. |
-| `GET /inventory` | `container` (`inventory`, `temp`, `house`, `bank`, `all`), `q` (name or ID) | Each container's slots, used, items (at most 300) and how many matched. The bank's items only once it was loaded this session: this never loads it. |
+| `GET /inventory` | `container` (`inventory`, `temp`, `house`, `bank`, `all`), `q` (name or ID) | Each container's slots, used, items (at most 300, or all with `full=1`) and how many matched. The bank's items only once it was loaded this session: this never loads it; its `asOf` says when. |
 | `GET /map` | `players`, `items` | The map and room, your cell and pad, the cells, the monsters by cell, the player count; the names with `players=1`; with `items=1` the map's items, read from its file (downloaded once if the game hasn't it). |
 | `GET /quests` | `id` (up to 10, comma-separated) | Those quests, loaded into the game first when nothing runs (up to 10 s; else `note` says why some are `missing`), else the quests in progress: in progress, completable, unlocked, done before, done today, available, and what you have of each requirement. |
 | `GET /quests/data` | `id` or `q` | The game's quest data (`QuestData.json`) by ID or name: up to 25, with rewards and rates, gold, XP, what's needed to accept. Downloads the file the first time it's missing (about 20 MB, one bot at a time). |
@@ -344,6 +345,13 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /scripts/info` | `path`, `download` | One script: header, maps, imports, its Script Options (read by running only its top level, in a runtime of its own where bot calls fail); `download=1` downloads it with what it imports first (for the agent token, a change: under its lease and budget). |
 | `GET`/`POST /cbo` | body: `{"Key": value}` (`null` removes it) | The logged-in character's CoreBots Options (`options/CBO_Storage(<user>).txt`). Values are one line without `:`. |
 | `POST /equip` | `item` (name or ID), `stop` | Equip an item, out of combat first. |
+| `POST /inventory/to-bank`, `/bank/to-inventory` | `item` (name or ID), `stop` | Move one item between the bag and the bank: `moved`, or a `reason` (`no_item`, `equipped`, `not_bankable`, `bank_full`, `bag_full`, `refused`) and a `message`. |
+| `POST /bank/deposit-ac-misc` | `stop` | Bank the bag's AC notes, items, resources and quest items, at most 20 at once: `banked`, `left`. |
+| `GET /loadouts` | | The loadouts this character can put on, of the account, the army and CoreBots' roles, with where each item is. |
+| `POST /loadout/equip` | `name`, `stop` | Put one on: the account's, else the army's; `account:`, `army:` or `cbo:` before the name picks one. 404 `no_loadout`. |
+| `POST /loadout/save` | `name`, `to` (`account`, `army`), `replace` | Save what's worn. One that exists is replaced only with `replace=1`. |
+| `GET /drops` | | What lies on the ground, and what picks it up or rejects it. |
+| `POST /drops/pickup`, `/drops/pickup-all`, `/drops/reject-all` | `id`; `ids` to reject only those | Pick up one drop or all, or reject them: `picked`, `rejected`, `left` with each reason. |
 | `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. The gated methods (`GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.get`, `flash.getMany`, `flash.set`, `flash.call`, `flash.callGameFunction`, `send.chat`, `send.whisper`) run as changes, for the agent token only once `agent.json` turns them on. `send.chat` (`["zone"\|"party"\|"guild", text]`) and `send.whisper` (`[name, text]`) say something in the game as this character: `%`, `<`, `>` and `&` escaped as the game client does, control characters dropped, a long line split into packets of 150 characters 1 s apart (at most 4; longer text, or a name that can't be a player's, is refused). Answers `method`, `value`, and `failed` when a change answered `false`. |
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |

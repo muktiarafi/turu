@@ -319,6 +319,7 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             {
                 let mut state = bot.state.lock();
                 state.bank_loaded = true;
+                state.bank_loaded_at = Some(crate::gear::now_ms());
                 state.signals.bank_loaded = true;
             }
             bot.events.emit(BotEvent::BankLoaded);

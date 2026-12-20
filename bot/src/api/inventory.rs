@@ -537,24 +537,7 @@ fn cbo_kept_names(bot: &Bot) -> BotResult<Vec<String>> {
 /// `limit` of them (0: all), stopping after three refused in a row. Classes are never among them,
 /// so it banks nothing Game4000 can't. The names of the items banked.
 pub fn deposit_ac_misc(bot: &Bot, limit: usize) -> BotResult<Vec<String>> {
-    let kept = cbo_kept_names(bot)?;
-    let category = |item: &ItemBase| {
-        item.category
-            .replace(char::is_whitespace, "")
-            .to_lowercase()
-    };
-    let mut chosen: Vec<ItemBase> = items(bot, Container::Inventory)?
-        .into_iter()
-        .filter(|item| {
-            item.coins
-                && !item.equipped
-                && item.meta.trim().is_empty()
-                && (item.enhancement_pattern_id == 1 || item.enhancement_level == 0)
-                && AC_MISC_CATEGORIES.contains(&category(item).as_str())
-                && !AC_MISC_EXEMPT.contains(&item.id)
-                && !kept.iter().any(|name| item.name_is(name))
-        })
-        .collect();
+    let mut chosen = ac_misc(bot)?;
     if limit > 0 {
         chosen.truncate(limit);
     }
@@ -585,6 +568,28 @@ pub fn deposit_ac_misc(bot: &Bot, limit: usize) -> BotResult<Vec<String>> {
         ));
     }
     Ok(banked)
+}
+
+/// The inventory items [`deposit_ac_misc`] banks.
+pub(crate) fn ac_misc(bot: &Bot) -> BotResult<Vec<ItemBase>> {
+    let kept = cbo_kept_names(bot)?;
+    let category = |item: &ItemBase| {
+        item.category
+            .replace(char::is_whitespace, "")
+            .to_lowercase()
+    };
+    Ok(items(bot, Container::Inventory)?
+        .into_iter()
+        .filter(|item| {
+            item.coins
+                && !item.equipped
+                && item.meta.trim().is_empty()
+                && (item.enhancement_pattern_id == 1 || item.enhancement_level == 0)
+                && AC_MISC_CATEGORIES.contains(&category(item).as_str())
+                && !AC_MISC_EXEMPT.contains(&item.id)
+                && !kept.iter().any(|name| item.name_is(name))
+        })
+        .collect())
 }
 
 /// VibeSkua `FavoritedItems` / `UnfavoritedItems`: the inventory items that are (or aren't)

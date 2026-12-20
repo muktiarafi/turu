@@ -5,6 +5,10 @@
 //! are answered but change nothing beyond the demo. With `--read-only`, Allow Control is off; with
 //! `--locked`, vps-1 takes no commands; with `--older`, it doesn't say what it can do, as before M1.
 //!
+//! In the Vault, Questwalker's bank was loaded and the others' wasn't (Duskwarden's never, the rest
+//! two hours ago). The game doesn't let go of "Guardian of Virtue's Seal" or take "The Assistant"
+//! without a reward chosen, and picks up everything but the treasure potion. Quest 2857 exists.
+//!
 //! Every command takes Duskwarden five seconds. On the skill bar, 1 and 4 work (1 only with a
 //! target), 2 isn't ready, 3 costs too much mana and 5 is empty. Leaving combat doesn't end it
 //! while a script runs. Joining "nowhere" leaves the bot in battleon, and going to "Nobody" is refused.
@@ -581,6 +585,7 @@ struct Now {
     target: Option<i64>,
     /// Options > Game's options.
     game: Value,
+    vault: Vault,
 }
 
 impl Now {
@@ -614,7 +619,15 @@ impl Now {
             Value::Null
         };
         snapshot["inCombat"] = json!(fights);
-        snapshot["pendingDrops"] = json!(if self.how.fights() { 3 } else { 0 });
+        snapshot["pendingDrops"] = json!(self.vault.drops.len());
+        snapshot["inventory"]["used"] = json!(self.vault.bag.len());
+        snapshot["quests"] = json!(
+            self.vault
+                .quests
+                .iter()
+                .map(|q| &q["name"])
+                .collect::<Vec<_>>()
+        );
         snapshot
     }
 }
@@ -744,6 +757,432 @@ fn game_options() -> Value {
         "skipCutscenes": true, "disableFx": true, "hidePlayers": false, "magnetise": false, "attackWithoutTarget": false,
         "disableCollisions": false, "restPackets": true, "aggroMonsters": false, "walkSpeed": 8, "setFps": 0,
     })
+}
+
+/// What a made-up bot has: rows as the control API gives them.
+struct Vault {
+    bag: Vec<Value>,
+    bank: Vec<Value>,
+    /// When the bank was last seen (0: never), and whether that was this session.
+    bank_as_of: u64,
+    bank_loaded: bool,
+    sets: Vec<(String, &'static str, Vec<&'static str>)>,
+    drops: Vec<Value>,
+    quests: Vec<Value>,
+    registered: Vec<i64>,
+}
+
+/// Name, category, slot, AC, how many, the most of a stack, worn.
+type DemoItem = (
+    &'static str,
+    &'static str,
+    &'static str,
+    bool,
+    u64,
+    u64,
+    bool,
+);
+const GEAR: [DemoItem; 18] = [
+    ("LightCaster", "Class", "Class", true, 1, 1, true),
+    ("Void Highlord", "Class", "Class", true, 1, 1, false),
+    ("Legion Revenant", "Class", "Class", true, 1, 1, false),
+    ("ArchPaladin", "Class", "Class", false, 1, 1, false),
+    (
+        "Necrotic Sword of Doom",
+        "Sword",
+        "Weapon",
+        false,
+        1,
+        1,
+        true,
+    ),
+    (
+        "Burning Blade of Abezeth",
+        "Sword",
+        "Weapon",
+        true,
+        1,
+        1,
+        false,
+    ),
+    (
+        "Hollowborn Reaper's Scythe",
+        "Polearm",
+        "Weapon",
+        true,
+        1,
+        1,
+        false,
+    ),
+    ("Polly Roger", "Pet", "Pet", true, 1, 1, false),
+    ("Ascended Paragon Armor", "Armor", "Armor", true, 1, 1, true),
+    ("Void Highlord Armor", "Armor", "Armor", true, 1, 1, false),
+    ("Ascended Paragon Helm", "Helm", "Helm", true, 1, 1, true),
+    ("Dragonheart Cape", "Cape", "Cape", false, 1, 1, true),
+    ("Tainted Gem", "Resource", "", true, 412, 1000, false),
+    ("Dark Crystal Shard", "Resource", "", true, 96, 1000, false),
+    ("Unidentified 13", "Item", "", true, 8, 13, false),
+    ("Gold Voucher 500k", "Resource", "", true, 22, 300, false),
+    ("Diamond of Nulgath", "Resource", "", true, 188, 1000, false),
+    (
+        "Guardian of Virtue's Seal",
+        "Quest Item",
+        "",
+        false,
+        1,
+        1,
+        false,
+    ),
+];
+
+fn item(id: usize, of: DemoItem) -> Value {
+    let (name, category, slot, ac, quantity, max, equipped) = of;
+    let mut row = json!({
+        "id": id, "name": name, "category": category, "quantity": quantity, "maxStack": max,
+        "ac": ac, "equipped": equipped, "enhancementLevel": if slot.is_empty() || slot == "Pet" { 0 } else { 100 },
+    });
+    if !slot.is_empty() {
+        row["slot"] = json!(slot);
+    }
+    row
+}
+
+fn quest(id: i64, name: &str, needs: &[(&str, i64, i64, bool)], rewards: &[&str]) -> Value {
+    json!({
+        "id": id, "name": name, "level": 80, "inProgress": true,
+        "completable": needs.iter().all(|n| n.1 >= n.2),
+        "requirements": needs.iter().zip(1..).map(|((name, have, quantity, temp), i)| json!({ "id": id * 10 + i, "name": name, "have": have, "quantity": quantity, "temp": temp })).collect::<Vec<_>>(),
+        "rewards": rewards.iter().zip(1..).map(|(name, i)| json!({ "id": id * 100 + i, "name": name, "quantity": 1 })).collect::<Vec<_>>(),
+    })
+}
+
+impl Vault {
+    fn new(seed: usize) -> Self {
+        let filler = |from: usize, count: usize, what: &'static str| {
+            let kinds = ["Sword", "Helm", "Cape", "Armor", "Resource"];
+            (0..count).map(move |n| {
+                let kind = kinds[n % 5];
+                let slot = if kind == "Sword" { "Weapon" } else { kind };
+                let plain = kind == "Resource";
+                let mut row = item(
+                    from + n,
+                    (
+                        "",
+                        kind,
+                        if plain { "" } else { slot },
+                        n % 3 == 0,
+                        if plain { 40 + n as u64 } else { 1 },
+                        if plain { 500 } else { 1 },
+                        false,
+                    ),
+                );
+                row["name"] = json!(format!("{what} {kind} {}", n + 1));
+                row
+            })
+        };
+        Self {
+            bag: GEAR
+                .iter()
+                .enumerate()
+                .map(|(i, g)| item(1000 + i, *g))
+                .chain(filler(2000, 214 - GEAR.len(), "Skyguard"))
+                .collect(),
+            bank: filler(5000, 1180, "Darkovian").collect(),
+            bank_as_of: if seed == 1 { 0 } else { now() - 124 * MINUTE },
+            bank_loaded: seed == 0,
+            sets: vec![
+                (
+                    "Farm".into(),
+                    "account",
+                    vec!["LightCaster", "Necrotic Sword of Doom"],
+                ),
+                (
+                    "Solo".into(),
+                    "account",
+                    vec!["Void Highlord", "Void Highlord Armor"],
+                ),
+                (
+                    "Boss set".into(),
+                    "army",
+                    if seed == 4 {
+                        vec!["Legion Revenant", "Cape of Awe", "Helm of Awe"]
+                    } else {
+                        vec!["Legion Revenant", "Cape of Awe"]
+                    },
+                ),
+                ("Solo".into(), "cbo", vec!["Void Highlord"]),
+                (
+                    "Farm".into(),
+                    "cbo",
+                    vec!["Legion Revenant", "Burning Blade of Abezeth"],
+                ),
+            ],
+            drops: vec![
+                item(
+                    9001,
+                    ("Nulgath's Chest Key", "Item", "", true, 2, 99, false),
+                ),
+                item(9002, ("Treasure Potion", "Item", "", true, 1, 500, false)),
+                item(
+                    9003,
+                    ("Larva Claw Cape", "Cape", "Cape", false, 1, 1, false),
+                ),
+            ],
+            quests: vec![
+                quest(
+                    2857,
+                    "Supplies to Spin The Wheel of Chance",
+                    &[
+                        ("Nulgath Larva Husk", 7, 10, true),
+                        ("Tainted Gem", 412, 25, false),
+                    ],
+                    &["Tainted Gem"],
+                ),
+                quest(
+                    869,
+                    "The Assistant",
+                    &[("War-Torn Memorabilia", 25, 25, false)],
+                    &["Tainted Gem", "Dark Crystal Shard", "Diamond of Nulgath"],
+                ),
+            ],
+            registered: vec![2857],
+        }
+    }
+}
+
+fn the_name(row: &Value) -> &str {
+    row["name"].as_str().unwrap_or_default()
+}
+
+/// The answers of the Vault section's routes; `None` for any other.
+fn kept(path: &str, query: &dyn Fn(&str) -> String, now: &mut Now) -> Option<(u16, Value)> {
+    let changes_gear = matches!(
+        path,
+        "/equip"
+            | "/inventory/to-bank"
+            | "/bank/to-inventory"
+            | "/bank/load"
+            | "/bank/deposit-ac-misc"
+            | "/loadout/equip"
+    );
+    let mut stopped = Value::Null;
+    if changes_gear && matches!(now.how, How::Running | How::Stalled(_) | How::Paused) {
+        if query("stop") != "1" {
+            return Some((
+                409,
+                json!({ "error": "a script is running; stop it first" }),
+            ));
+        }
+        now.how = How::Idle;
+        stopped = json!("SuppliesToSpinTheWheel.ts");
+    }
+    let v = &mut now.vault;
+    let id = |name: &str| query(name).parse::<i64>().unwrap_or_default();
+    let mut body = match path {
+        "/inventory" => match query("container").as_str() {
+            "bank" => {
+                json!({ "bank": { "loaded": v.bank_loaded, "asOf": v.bank_loaded.then_some(v.bank_as_of), "used": if v.bank_loaded { v.bank.len() } else { 0 }, "slots": 1400, "items": if v.bank_loaded { v.bank.clone() } else { vec![] } } })
+            }
+            "temp" => {
+                json!({ "temp": { "items": [item(7001, ("Nulgath Larva Husk", "Item", "", false, 7, 10, false))] } })
+            }
+            _ => json!({ "inventory": { "used": v.bag.len(), "slots": 300, "items": v.bag } }),
+        },
+        "/gear" => {
+            let saved = v
+                .bank
+                .iter()
+                .filter(|i| v.bank_as_of > 0 && i["slot"].is_string())
+                .map(|i| {
+                    let mut row = i.clone();
+                    row["where"] = json!("bank");
+                    row
+                });
+            json!({ "bankAsOf": v.bank_as_of, "items": saved.collect::<Vec<_>>() })
+        }
+        "/loadouts" => {
+            let place = |name: &str| match v.bag.iter().find(|i| the_name(i) == name) {
+                Some(i) if i["equipped"] == true => "worn",
+                Some(_) => "bag",
+                None if v.bank_as_of == 0 => "unknown",
+                None => "missing",
+            };
+            let rows = v.sets.iter().map(|(name, source, items)| {
+                let items: Vec<Value> = items.iter().map(|i| json!({ "name": i, "place": place(i) })).collect();
+                json!({ "id": if *source == "cbo" { format!("cbo:{name}") } else { name.clone() }, "name": name, "source": source, "worn": items.iter().all(|i| i["place"] == "worn"), "items": items })
+            });
+            json!({ "loadouts": rows.collect::<Vec<_>>(), "problems": [] })
+        }
+        "/drops" => {
+            json!({ "items": v.drops, "refused": [], "running": now.how == How::Running, "names": ["Tainted Gem", "Unidentified 13"], "rejectElse": false })
+        }
+        "/quests" => json!({ "quests": v.quests, "registered": v.registered }),
+        "/quests/data" => {
+            let found: Vec<Value> = (id("id") == 2857)
+                .then(|| json!({ "id": 2857, "name": "Supplies to Spin The Wheel of Chance", "level": 80, "requirements": [{ "name": "Nulgath Larva Husk", "quantity": 10 }] }))
+                .into_iter()
+                .collect();
+            json!({ "quests": found, "matched": found.len() })
+        }
+        "/equip" => {
+            let from_bank = v.bank.iter().position(|i| i["id"] == id("item"));
+            if let Some(at) = from_bank {
+                let row = v.bank.remove(at);
+                v.bag.push(row);
+            }
+            let Some(at) = v.bag.iter().position(|i| i["id"] == id("item")) else {
+                return Some((200, json!({ "missing": [query("item")] })));
+            };
+            let slot = v.bag[at]["slot"].clone();
+            for i in v.bag.iter_mut().filter(|i| i["slot"] == slot) {
+                i["equipped"] = json!(false);
+            }
+            v.bag[at]["equipped"] = json!(true);
+            let name = the_name(&v.bag[at]);
+            json!({ "equipped": [name], "fromBank": if from_bank.is_some() { vec![name] } else { vec![] } })
+        }
+        "/loadout/equip" => {
+            let wanted = query("name");
+            let role = wanted.strip_prefix("cbo:");
+            let name = role.unwrap_or(&wanted);
+            let Some((_, _, items)) = v
+                .sets
+                .iter()
+                .find(|s| s.0 == name && (s.1 == "cbo") == role.is_some())
+            else {
+                return Some((404, json!({ "error": format!("no loadout called {name}") })));
+            };
+            let (mut on, mut missing) = (Vec::new(), Vec::new());
+            for item in items {
+                let Some(at) = v.bag.iter().position(|i| the_name(i) == *item) else {
+                    missing.push(*item);
+                    continue;
+                };
+                let slot = v.bag[at]["slot"].clone();
+                for i in v.bag.iter_mut().filter(|i| i["slot"] == slot) {
+                    i["equipped"] = json!(false);
+                }
+                v.bag[at]["equipped"] = json!(true);
+                on.push(*item);
+            }
+            json!({ "name": name, "equipped": on, "missing": missing })
+        }
+        "/loadout/save" => {
+            let name = query("name");
+            if v.sets.iter().any(|s| s.0 == name && s.1 != "cbo") && query("replace") != "1" {
+                json!({ "saved": false, "name": name, "reason": "exists", "message": "there's one of that name" })
+            } else {
+                v.sets.retain(|s| s.0 != name || s.1 == "cbo");
+                let to = if query("to") == "army" {
+                    "army"
+                } else {
+                    "account"
+                };
+                v.sets.push((
+                    name.clone(),
+                    to,
+                    vec!["LightCaster", "Necrotic Sword of Doom"],
+                ));
+                json!({ "saved": true, "name": name, "source": to })
+            }
+        }
+        "/inventory/to-bank" | "/bank/to-inventory" => {
+            let (from, to) = if path == "/bank/to-inventory" {
+                (&mut v.bank, &mut v.bag)
+            } else {
+                (&mut v.bag, &mut v.bank)
+            };
+            let Some(at) = from.iter().position(|i| i["id"] == id("item")) else {
+                return Some((
+                    200,
+                    json!({ "moved": false, "item": query("item"), "message": "it isn't there any more" }),
+                ));
+            };
+            if the_name(&from[at]).starts_with("Guardian") {
+                json!({ "moved": false, "item": from[at]["name"], "reason": "refused", "message": "the game kept it in the bag: this item can't be banked" })
+            } else {
+                let row = from.remove(at);
+                let reply = json!({ "moved": true, "item": row["name"] });
+                to.push(row);
+                reply
+            }
+        }
+        "/bank/load" => {
+            (v.bank_loaded, v.bank_as_of) = (true, self::now());
+            json!({})
+        }
+        "/bank/deposit-ac-misc" => {
+            let misc = |i: &Value| i["ac"] == true && i["category"] == "Resource";
+            let (gone, kept): (Vec<Value>, Vec<Value>) = v.bag.drain(..).partition(misc);
+            v.bag = kept;
+            let banked: Vec<Value> = gone.iter().take(20).map(|i| i["name"].clone()).collect();
+            let left = gone.len() - banked.len();
+            v.bag.extend(gone[banked.len()..].iter().cloned());
+            v.bank.extend(gone.into_iter().take(20));
+            json!({ "banked": banked, "left": left })
+        }
+        "/drops/pickup" | "/drops/pickup-all" => {
+            let all = path == "/drops/pickup-all";
+            let wanted =
+                |i: &Value| (all || i["id"] == id("id")) && the_name(i) != "Treasure Potion";
+            let refused = v
+                .drops
+                .iter()
+                .any(|i| (all || i["id"] == id("id")) && the_name(i) == "Treasure Potion");
+            let (picked, left): (Vec<Value>, Vec<Value>) = v.drops.drain(..).partition(wanted);
+            v.drops = left;
+            let names: Vec<Value> = picked.iter().map(|i| i["name"].clone()).collect();
+            v.bag.extend(picked);
+            json!({ "picked": names, "rejected": [], "left": if refused { json!([{ "item": "Treasure Potion", "reason": "the game refused it" }]) } else { json!([]) } })
+        }
+        "/drops/reject-all" => {
+            let names: Vec<Value> = v.drops.drain(..).map(|i| i["name"].clone()).collect();
+            json!({ "picked": [], "rejected": names, "left": [] })
+        }
+        "/quests/accept" => {
+            v.quests.retain(|q| q["id"] != id("id"));
+            v.quests.push(quest(
+                id("id"),
+                "Supplies to Spin The Wheel of Chance",
+                &[("Nulgath Larva Husk", 0, 10, true)],
+                &["Tainted Gem"],
+            ));
+            json!({ "id": id("id"), "name": "Supplies to Spin The Wheel of Chance", "done": true })
+        }
+        "/quests/complete" | "/quests/abandon" => {
+            let Some(at) = v.quests.iter().position(|q| q["id"] == id("id")) else {
+                return Some((
+                    200,
+                    json!({ "id": id("id"), "done": false, "message": "it isn't in progress" }),
+                ));
+            };
+            let name = v.quests[at]["name"].clone();
+            if path == "/quests/complete"
+                && query("reward").is_empty()
+                && v.quests[at]["rewards"]
+                    .as_array()
+                    .is_some_and(|r| r.len() > 1)
+            {
+                json!({ "id": id("id"), "name": name, "done": false, "reason": "refused", "message": "the game didn't take it: choose a reward" })
+            } else {
+                v.quests.remove(at);
+                json!({ "id": id("id"), "name": name, "done": true })
+            }
+        }
+        "/quest/register" => {
+            v.registered.push(id("id"));
+            json!({ "registered": v.registered })
+        }
+        "/quest/unregister" => {
+            v.registered.retain(|q| *q != id("id"));
+            json!({ "registered": v.registered })
+        }
+        _ => return None,
+    };
+    if !stopped.is_null() {
+        body["stoppedScript"] = stopped;
+    }
+    Some((200, body))
 }
 
 fn snapshot(bot: &Demo, seed: u64, how: How, script: Option<&str>, started: u64) -> Value {
@@ -970,6 +1409,9 @@ fn answer(route: &str, body: &str, now: &mut Now, library: &mut Library) -> (u16
     if let Some(answered) = controlled(path, &query, &sent, now) {
         return answered;
     }
+    if let Some(answered) = kept(path, &query, now) {
+        return answered;
+    }
     if path == "/auto/stop" || path == "/script/stop" {
         now.target = None;
     }
@@ -1060,6 +1502,7 @@ fn main() {
             pad: "Left".into(),
             target: None,
             game: game_options(),
+            vault: Vault::new(i),
             how: b.8,
             script: script_of(b),
             options: script_options(),

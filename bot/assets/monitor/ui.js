@@ -105,7 +105,7 @@ export function ask(title, html, ok, danger = false) {
   return new Promise(done => dialog.addEventListener("close", () => done(dialog.returnValue === "ok"), { once: true }));
 }
 
-/** Asks for what a command needs: `fields` are the markup of its inputs. Answers them by name, trimmed, or null when it was cancelled. */
+/** Asks for what a command needs: `fields` are the markup of its inputs. Answers them by name, trimmed (a checkbox: whether it's ticked), or null when it was cancelled. */
 export function fill(title, html, fields, ok) {
   const dialog = $("#fillDialog"), form = dialog.querySelector("form");
   if (dialog.open) return Promise.resolve(null);
@@ -117,7 +117,7 @@ export function fill(title, html, fields, ok) {
   dialog.showModal();
   $("#fillFields input")?.focus();
   return new Promise(done => dialog.addEventListener("close", () => done(dialog.returnValue === "ok"
-    ? Object.fromEntries([...form.querySelectorAll("input")].map(i => [i.name, i.value.trim()])) : null), { once: true }));
+    ? Object.fromEntries([...form.querySelectorAll("input, select")].map(i => [i.name, i.type === "checkbox" ? i.checked : i.value.trim()])) : null), { once: true }));
 }
 
 /** `text` is shown as text, after the `name` it's about. */
