@@ -641,30 +641,60 @@ fn memory_tick(player: &mut ruffle_core::Player) {
 /// With `TURU_PERF_LOG`: every period, `--headless`'s memory lines (the process's memory, the
 /// heap, the SWFs loaded, uncaught AS3 errors) and the game's pictures drawn a second.
 fn perf_tick(player: &mut ruffle_core::Player) {
+    use ruffle_core::interpolation_replay as replay;
+    use ruffle_render_wgpu::perf_counters::timers;
     thread_local! {
         static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+        static TIMERS_AT: std::cell::Cell<[u64; timers::LEN]> = const { std::cell::Cell::new([0; timers::LEN]) };
+        static WALK_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static REPLAY_AT: std::cell::Cell<Option<[u64; replay::STAT_NAMES.len()]>> =
+            const { std::cell::Cell::new(None) };
     }
     let Some(every) = turu::perf_log_every() else {
         return;
     };
     let now = std::time::Instant::now();
     match LAST.get() {
-        None => LAST.set(Some(now)),
+        None => {
+            LAST.set(Some(now));
+            TIMERS_AT.set(timers::snapshot());
+            WALK_AT.set(ruffle_core::render_walk_micros());
+            REPLAY_AT.set(Some(replay::stats()));
+            let _ = ruffle_render_wgpu::perf_counters::take();
+            let _ = ruffle_render_wgpu::gpu_timing::take();
+            SCREEN.with_borrow_mut(|screen| {
+                if let Some(screen) = screen.as_mut() {
+                    let _ = screen.take_skipped();
+                    let _ = screen.take_perf_pictures();
+                }
+            });
+        }
         Some(last) if now.duration_since(last) >= every => {
             LAST.set(Some(now));
             crate::headless::log_memory(player);
+            static CACHE_CENSUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *CACHE_CENSUS.get_or_init(|| std::env::var_os("TURU_CACHE_CENSUS").is_some()) {
+                let (cabs, cab_bytes) = ruffle_render_wgpu::perf_counters::live_cab();
+                tracing::info!(
+                    target: "turu_perf",
+                    "cache census: {cabs} live cacheAsBitmap textures ({} MB); {}",
+                    cab_bytes >> 20,
+                    player.aqw_cache_census()
+                );
+            }
             let shown = SCREEN.with_borrow_mut(|screen| {
                 screen.as_mut().map(|screen| {
                     (
                         screen.shown(),
                         screen.fps(),
                         screen.take_skipped(),
+                        screen.take_perf_pictures(),
                         screen.pacing_report(),
                     )
                 })
             });
-            let fps_now = shown.as_ref().map_or(0.0, |(_, fps, ..)| *fps);
-            if let Some((shown, fps, skipped, pacing)) = shown {
+            let drawn = shown.as_ref().map_or(0, |(_, _, _, drawn, _)| *drawn);
+            if let Some((shown, fps, skipped, _, pacing)) = shown {
                 // With frame interpolation: new pictures due on the shell's refreshes but skipped,
                 // and what the pacer reckons with: a picture's way from its draw to finished, the
                 // GPU's time on a frame's picture and on an in-between, and the rate aimed for.
@@ -679,11 +709,6 @@ fn perf_tick(player: &mut ruffle_core::Player) {
             // As the window logs them: in-between pictures drawn from the last recorded one (see
             // `ruffle_core::interpolation_replay`), and the renderer's counts per picture drawn.
             {
-                use ruffle_core::interpolation_replay as replay;
-                thread_local! {
-                    static REPLAY_AT: std::cell::Cell<Option<[u64; replay::STAT_NAMES.len()]>> =
-                        const { std::cell::Cell::new(None) };
-                }
                 let now = replay::stats();
                 let at = REPLAY_AT.replace(Some(now)).unwrap_or_default();
                 if now != at {
@@ -699,7 +724,7 @@ fn perf_tick(player: &mut ruffle_core::Player) {
                         .unwrap_or_default();
                     tracing::info!(target: "turu_perf", "interpolation replay: {counts}{reason}");
                 }
-                let pictures = (f64::from(fps_now) * every.as_secs_f64()).max(1.0);
+                let pictures = f64::from(drawn.max(1));
                 let counts = ruffle_render_wgpu::perf_counters::take();
                 let per_picture = ruffle_render_wgpu::perf_counters::NAMES
                     .iter()
@@ -709,6 +734,39 @@ fn perf_tick(player: &mut ruffle_core::Player) {
                     .collect::<Vec<_>>()
                     .join(", ");
                 tracing::info!(target: "turu_perf", "per picture drawn: {per_picture}");
+                let timers_now = timers::snapshot();
+                let timers_prev = TIMERS_AT.replace(timers_now);
+                let walk_now = ruffle_core::render_walk_micros();
+                let walk_prev = WALK_AT.replace(walk_now);
+                let parts = timers::NAMES
+                    .iter()
+                    .zip(timers_now.iter().zip(timers_prev))
+                    .filter(|(_, (a, b))| *a > b)
+                    .map(|(name, (a, b))| format!("{name} {:.2}", (*a - b) as f64 / 1000.0 / pictures))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tracing::info!(
+                    target: "turu_perf",
+                    "render time per drawn frame (ms): build_commands {:.2}{}",
+                    walk_now.saturating_sub(walk_prev) as f64 / 1000.0 / pictures,
+                    if parts.is_empty() { String::new() } else { format!(", {parts}") },
+                );
+                if let Some(gpu) = ruffle_render_wgpu::gpu_timing::take() {
+                    tracing::info!(
+                        target: "turu_perf",
+                        "gpu time per frame (ms): total {:.2} (cacheAsBitmap and filters {:.2}, stage {:.2}), max {:.2}; {} frames measured, {} skipped, {} invalid; target {}x{}, {} samples",
+                        gpu.total_ms(),
+                        gpu.cache_ms,
+                        gpu.stage_ms,
+                        gpu.max_ms,
+                        gpu.frames,
+                        gpu.skipped,
+                        gpu.invalid,
+                        gpu.width,
+                        gpu.height,
+                        gpu.samples,
+                    );
+                }
             }
             // With the render thread: its last picture's time, and what waited for a picture it
             // was making (a wait on every picture would mean the two threads take turns).

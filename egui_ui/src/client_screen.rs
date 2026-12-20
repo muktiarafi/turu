@@ -179,6 +179,8 @@ pub struct ClientScreen {
     fps_frames: u32,
     fps_since: Instant,
     fps: f32,
+    /// Pictures of the game drawn since the last perf-log window (`take_perf_pictures`).
+    perf_pictures: u32,
     /// Frame interpolation's pacing, with the display's refresh rate from the shell.
     pacing: Pacing,
     /// How the shell presents this tab's pictures, as last asked (`ToShell::Pace`), and where
@@ -297,6 +299,7 @@ impl ClientScreen {
             fps_frames: 0,
             fps_since: Instant::now(),
             fps: 0.0,
+            perf_pictures: 0,
             pacing: {
                 let mut pacing = Pacing::new();
                 pacing.set_in_flight(SHARED_IN_FLIGHT as u32);
@@ -644,6 +647,11 @@ impl ClientScreen {
     /// New pictures skipped since the last call (see `skipped`).
     pub fn take_skipped(&mut self) -> u32 {
         std::mem::take(&mut self.skipped)
+    }
+
+    /// Game pictures drawn since the last call, for `TURU_PERF_LOG`'s per-picture averages.
+    pub fn take_perf_pictures(&mut self) -> u32 {
+        std::mem::take(&mut self.perf_pictures)
     }
 
     /// Whether the shell shows this tab.
@@ -1666,6 +1674,7 @@ impl ClientScreen {
                 self.pictures.drawn();
                 // Pictures of the game a second, for Show FPS (the window counts its frames shown).
                 self.fps_frames += 1;
+                self.perf_pictures = self.perf_pictures.saturating_add(1);
                 let elapsed = self.fps_since.elapsed().as_secs_f32();
                 if elapsed >= 1.0 {
                     self.fps = self.fps_frames as f32 / elapsed;
