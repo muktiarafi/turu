@@ -80,11 +80,11 @@ async function read(name, id, route, key, tidy) {
   changed();
 }
 
-/** Reads what the open section needs of `b`; with null, the section isn't open. */
+/** Reads what the open section needs of `b`; with null, the section isn't open. A bot that's offline or logged out has nothing to show and counts as closed, so it's read again once it's back. */
 export function sync(b) {
-  const opened = !!b && !shown;
-  shown = !!b;
-  if (!b) return;
+  const drawn = !!b && inGame(b), opened = drawn && !shown;
+  shown = drawn;
+  if (!drawn) return;
   if (now.id !== b.id) now = fresh(b.id);
   // Opened again: what was read may be old, and stays until the new answer is there.
   else if (opened) for (const at of [now.map, now.bar, now.options]) Object.assign(at, { key: null, asking: null, turn: at.turn + 1 });
