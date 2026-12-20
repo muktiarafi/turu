@@ -52,7 +52,7 @@ Turu builds on **ruffle-aqw** (`ruffle/`, submodule `muktiarafi/ruffle-aqw`, bra
 | `frontend/src/turu.rs`, `frontend/src/turu/ruffle_host.rs` | Tabs and `spawn_action`; `ruffle_host.rs` holds the Flash host (`TuruFlashHost`, bot -> player via the event loop) and the ExternalInterface provider (player -> bot). |
 | `egui_ui/src/gui/turu/` | egui UI: nav bar, Script Loader, Options, Skills, logs (VibeSkua layout, Mugetsu palette). |
 | `docker/` | Container support files (`entrypoint.sh`, `turu.env.example`, `mcp-smoke-test.sh`) for `Dockerfile` (default Ruffle and slim `--target protocol` images) and `compose.yaml`. |
-| `tools/` | Helper tools and benchmarks: crate `turu_charpic` (`tools/charpic/`, renders AQW character profile pics on Ruffle), plus `drafts/`, `farmrun/`, `memrun/`, `pgo/`, `shell/`, and `slots/` scripts (`docs/DIAGNOSTICS.md`). |
+| `tools/` | Helper tools and benchmarks: crate `turu_charpic` (`tools/charpic/`, renders AQW character profile pics on Ruffle), plus `drafts/`, `farmrun/`, `memrun/`, `pgo/`, `shell/`, and `slots/` scripts (`docs/DIAGNOSTICS.md`), and `monitor/` (the web monitor's design check). |
 | `scripts/` | Submodule `muktiarafi/turu-scripts`: TypeScript scripts (`core/` CoreBots/CoreFarms ports, `nation/`, `farm/`, ...), `tsconfig.json`, `types/turu.ts` (copy of `bot/js/turu.ts`), `tools/build-index.mjs` (the index Search Scripts reads). Commit there first. |
 | `ruffle/` | Submodule ruffle-aqw: Ruffle's crates (`core`, `render`, `frontend-utils`, `video`) and Mugetsu's patched crates (`ruffle/patches/`, wired up by `[patch.crates-io]` in the root `Cargo.toml`). Change it when the fix belongs in the player: a missing or wrong Flash API, the player's performance, or AQW-specific behaviour Turu can't reach from outside. Turu's own logic stays in this repo, not in Ruffle. Commit in ruffle-aqw (marked `AQW build:` / `Turu:`), then bump the submodule. |
 
@@ -165,7 +165,9 @@ Data lives in `dirs::data_dir()/Turu` (override with `TURU_DATA_DIR`).
   Impeccable's entries. Act on its findings; waive a deliberate one on its line
   (`// impeccable-disable-line <rule>: <why>`). Run it by hand with `--check <files>`. Don't
   edit `.impeccable/config.json` to force Impeccable's. Android's shell looks like
-  `ShellTheme.kt` and docs/UI.md's pass, not DESIGN.md (the web monitor's).
+  `ShellTheme.kt` and docs/UI.md's pass, not DESIGN.md (the web monitor's). **The web monitor**
+  (`bot/assets/monitor/`) is scanned as drawn, with `node tools/monitor/detect.mjs`, not by file or
+  URL (docs/MONITOR_CONTROL_DESIGN.md, "Checking a change").
 * **Always format, and clear the warnings** (owner, 2026-11-22): every change ends with its code
   formatted (STATUS.md, "Formatting": the bot crate, the UI windows at 120 columns, and in
   `ruffle/` its workspace and `patches/` crates) and with the clippy command above, and the

@@ -155,7 +155,8 @@ neon-green card grid.
   Scheduler) · `Chat` · `Log` (with its events). A section appears with the milestone that fills it.
 - **Phones (`< 760 px`):** the fleet's places along the bottom, and inside a bot its sections there
   instead, with 44 px targets. Built in M0 with the page, not last.
-- Every UI milestone should run the Impeccable check (`impeccable context` / `impeccable detect`)
+- Every UI milestone should run the Impeccable check (`impeccable context`, then
+  `node tools/monitor/detect.mjs`: `docs/MONITOR_CONTROL_DESIGN.md`, "Checking a change")
   and be visually verified at desktop width and phone width (dark + light themes).
 
 ### 2. Zero Idle Cost & Remote Transparency

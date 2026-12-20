@@ -251,6 +251,38 @@ in the header. Long lists draw only what is on screen.
   both just appear.
 * Relogin offers the bot's own Relogin Server or a quiet one, never a crowded one.
 
+## Checking a change
+
+After any change to `bot/assets/monitor/`, run Impeccable's detector on the page as it's drawn:
+
+```bash
+node tools/monitor/detect.mjs
+```
+
+It builds and starts the demo (made-up bots, no game, no account), opens it in a headless Chrome of
+its own with an empty profile, and scans every view at 1440 and 390 px, light and dark; it stops
+both at the end. `node tools/monitor/detect.mjs picker question` does only the views with those
+names. Needs Node 22, Chrome (`CHROME=<binary>` for another) and the Impeccable skill.
+
+* **Read the list, not only the exit code.** Contrast is an *advisory* in Impeccable, whose own
+  exit code stays 0 with it. The tool exits 2 for any finding its `ACCEPTED` list doesn't name.
+  Fix what it finds; add to `ACCEPTED`, with the reason, only what is the design.
+* **Look at the pictures** in `tools/monitor/out/`, one per view beside its JSON (each run clears
+  the folder first). The detector doesn't judge whether a view looks right, and a finding can go
+  without being fixed: `text-wrap: pretty` ended one about a word alone on its line, and the word
+  was still alone (`balance` moved it).
+* **A new section, panel or question is a new view**: add it to `VIEWS` with the clicks that open
+  it. What isn't opened isn't scanned: the green on a selected row was too pale (4.3:1) until a
+  selected row was looked at.
+* **Not `impeccable detect <url>`**: it gives up after 30 s ("Navigation timeout"), probably since
+  the page's live updates keep a request open. The tool uses `--cdp`, which scans a page that is
+  already open, so the picker and its question can be opened first.
+* **Not `impeccable detect <files>` alone**: the page's `/assets/style.css` isn't found from the
+  file, so contrast and sizes go unchecked and the headings are reported wrongly.
+
+It looks at the demo's data only: long names, a locked-down machine and the keyboard are still
+checked by hand.
+
 ## Changes to the proposal
 
 1. **Nila goes.** "Keep the Nila Design System" no longer holds; `DESIGN.md` is rewritten from the
