@@ -67,7 +67,7 @@ main:focus, .bd:focus { outline: none; }
 .i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .off { color: var(--ink2); }
 .streamer .priv { filter: blur(6px); user-select: none; }
-.quiet { color: var(--ink2); max-width: 70ch; }
+.quiet { color: var(--ink2); max-width: 70ch; text-wrap: balance; }
 .link { color: var(--sec); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-align: left; }
 #fleet .link { color: var(--act); }
 .scroll { overflow-x: auto; }
