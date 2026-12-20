@@ -1,6 +1,6 @@
 # Design brief: Turu Monitor & Control
 
-Status: **approved by the owner (2026-12-20); M0 and M1 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
+Status: **approved by the owner (2026-12-20); M0, M1 and M2 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
 `docs/MONITOR_CONTROL_PROPOSAL.md`. Where the two differ, "Changes to the proposal" below lists it.
 
 Sketches (static, made-up data), in `.impeccable/mocks/monitor-control/`:
@@ -134,7 +134,7 @@ today's page shows it as a healthy "Running". The hub works it out from the same
 it, and 20 minutes is a starting value to tune.
 
 **Selecting several** shows a bar over the list's foot: Start, Stop, Load script, and More (Relogin,
-Join map, Go to player, Auto Attack, Equip loadout, Headless, Lag Killer). Each button counts the
+Join map, Go to player, Auto Attack, Equip loadout (M3), Headless, Lag Killer). Each button counts the
 bots it applies to. Quick picks: all, this machine, this group. The bar then becomes the command's
 progress: bots listed, each ticked off as it answers, failures kept with their reason and a Retry.
 There is no "broadcast everything" switch.
@@ -167,6 +167,11 @@ a few seconds: "Radiant Guard isn't ready yet", "No target", "Not enough mana".
   lists the saved skill sets, not this. It is read when Control opens and again when the class changes.
 * The skill command answers whether the skill was used (`useSkill` returns it) and, if not, the
   reason. VibeSkua's answers "Used skill" either way.
+
+**Control as built** (M2) differs from the sketches in these: the fields have labels above them; on a
+phone, Jump or Join comes after the cell and the pad it goes with, not beside the map; Leave combat,
+Auto Attack and Auto Hunt are buttons of their own; and the cell is a list only for the map the bot
+is in, since another map's cells aren't known until it's there.
 
 Details a builder should not have to guess:
 
@@ -262,7 +267,8 @@ node tools/monitor/detect.mjs
 It builds and starts the demo (made-up bots, no game, no account), opens it in a headless Chrome of
 its own with an empty profile, and scans every view at 1440 and 390 px, light and dark; it stops
 both at the end. `node tools/monitor/detect.mjs picker question` does only the views with those
-names. Needs Node 22, Chrome (`CHROME=<binary>` for another) and the Impeccable skill.
+names; `--sizes=360x800,1000x800`, `--bot=Kestrelle` and `--demo=--locked` (or `--older`,
+`--read-only`) look at other widths, bots and machines. Needs Node 22, Chrome (`CHROME=<binary>` for another) and the Impeccable skill.
 
 * **Read the list, not only the exit code.** Contrast is an *advisory* in Impeccable, whose own
   exit code stays 0 with it. The tool exits 2 for any finding its `ACCEPTED` list doesn't name.

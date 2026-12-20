@@ -3754,3 +3754,124 @@ fn load_inventory_big_seeds_initial_class_points_including_core_story_tape() {
         "34300"
     );
 }
+
+/// The web monitor's Control section (`turu_bot::by_hand` and the control API's routes) works
+/// without Flash: each command sends what AQW's client would, and a refusal says why.
+#[test]
+fn the_monitors_controls_work_without_flash() {
+    let dir = tempfile::tempdir().unwrap();
+    let bot = turu_bot::Bot::with_paths(turu_bot::paths::Paths {
+        root: dir.path().to_owned(),
+    });
+    bot.options.write().action_delay = 0;
+    let clock = Arc::new(ManualClock::new(100_000));
+    let sink = Arc::new(RecordingSink::default());
+    let host = Arc::new(ProtocolHost::with_clock(sink.clone(), clock.clone()));
+    bot.set_host(Some(host.clone()));
+    let ask = |post: bool, route: &str| turu_bot::control_api::local(&bot, post, route, b"");
+    let post = |route: &str| {
+        let (status, reply) = ask(true, route);
+        assert_eq!(status, 200, "{route}: {reply}");
+        reply
+    };
+    let sent = || std::mem::take(&mut *sink.sent.lock());
+    assert_eq!(ask(false, "/skills/bar").0, 409);
+
+    host.apply_packet(&wire::parse("%xt%loginResponse%-1%true%42%Questwalker%"));
+    for packet in [
+        json!({
+            "cmd": "moveToArea",
+            "areaId": 7,
+            "areaName": "battleon-1001",
+            "strMapName": "battleon",
+            "strMapFileName": "battleon.swf",
+            "monmap": [
+                {"MonMapID": 1, "MonID": 99, "strFrame": "r2"},
+                {"MonMapID": 2, "MonID": 1, "strFrame": "Enter"}
+            ],
+            "mondef": [
+                {"MonID": 99, "strMonName": "Frogzard", "intLevel": 5, "intHP": 500, "intHPMax": 500},
+                {"MonID": 1, "strMonName": "Slime", "intLevel": 1, "intHP": 90, "intHPMax": 100}
+            ],
+            "uoBranch": [{"entID": 42, "strUsername": "Questwalker", "intHP": 4000, "intHPMax": 4000, "intMP": 50, "intMPMax": 100, "intState": 1, "strFrame": "Enter", "strPad": "Spawn"}]
+        }),
+        json!({
+            "cmd": "initUserData",
+            "uid": 42,
+            "data": {"strUsername": "Questwalker", "strClassName": "Dawn Warden", "iCP": 302_500, "strGender": "M", "strQuests": "005"}
+        }),
+        json!({
+            "cmd": "sAct",
+            "actions": { "active": [
+                {"ref": "aa", "nam": "Auto Attack", "tgt": "h", "mp": -15, "cd": 2000, "isOK": true},
+                {"ref": "a1", "nam": "Dawn Strike", "tgt": "h", "mp": 10, "cd": 6000, "isOK": true},
+                {"ref": "a2", "nam": "Radiant Guard", "tgt": "s", "mp": 5, "cd": 6000, "isOK": true},
+                {"ref": "a3", "nam": "Sunfall", "tgt": "h", "mp": 90, "cd": 6000, "isOK": true},
+                {"ref": "a4", "nam": "Last Light", "tgt": "h", "mp": 90, "cd": 6000, "isOK": true},
+                {"ref": "i1", "nam": "Potions", "tgt": "f", "mp": 0, "cd": 60_000, "isOK": true}
+            ], "passive": [] }
+        }),
+    ] {
+        host.apply_packet(&wire::parse(
+            &json!({ "t": "xt", "b": { "r": 7, "o": packet } }).to_string(),
+        ));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    sent();
+
+    let bar = ask(false, "/skills/bar").1;
+    assert_eq!(bar["slots"][1]["name"], "Radiant Guard");
+    assert_eq!(bar["slots"][4]["empty"], true);
+
+    // A skill for a monster needs one, also with Attack Without Target on.
+    assert_eq!(post("/skills/use?index=1")["reason"], "no_target");
+    bot.options.write().attack_without_target = true;
+    assert_eq!(post("/skills/use?index=1")["reason"], "no_target");
+    bot.options.write().attack_without_target = false;
+    assert!(sent().is_empty());
+    assert_eq!(post("/skills/use?index=2")["used"], true);
+    assert_eq!(sent(), ["%xt%zm%gar%1%1%a2>p:42%wvz%"]);
+
+    // Map ID 1 is in another cell, though this cell's Slime has monster ID 1.
+    assert_eq!(post("/combat/attack?monster=1")["reason"], "no_monster");
+    for monster in ["*", "slime", "2"] {
+        let reply = post(&format!("/combat/attack?monster={monster}"));
+        assert_eq!(reply["target"]["name"], "Slime", "{reply}");
+    }
+    assert_eq!(host.world().read().target_mon_map_id, Some(2));
+    // The global cooldown, then the mana.
+    assert_eq!(post("/skills/use?index=1")["reason"], "not_ready");
+    clock.advance(2_000);
+    assert_eq!(post("/skills/use?index=1")["used"], true);
+    assert_eq!(sent(), ["%xt%zm%gar%1%2%a1>m:2%wvz%"]);
+    clock.advance(2_000);
+    assert_eq!(post("/skills/use?index=3")["reason"], "no_mana");
+    // The class halves its costs: 45 of the 50 there are.
+    let halved =
+        json!({ "t": "xt", "b": { "r": 7, "o": { "cmd": "stu", "sta": { "$cmc": 0.5 } } } });
+    host.apply_packet(&wire::parse(&halved.to_string()));
+    assert_eq!(post("/skills/use?index=3")["used"], true);
+
+    assert_eq!(post("/combat/cancel-target")["target"], Value::Null);
+    assert_eq!(host.world().read().target_mon_map_id, None);
+    assert!(!host.world().read().auto_attacking);
+    sent();
+
+    assert_eq!(post("/player/rest")["cell"], "Enter");
+    assert_eq!(sent(), ["%xt%zm%restRequest%7%%"]);
+    let there = json!({ "map": "battleon", "cell": "r2", "pad": "Left" });
+    assert_eq!(post("/map/jump?cell=r2"), there);
+    assert_eq!(sent(), ["%xt%zm%moveToCell%7%r2%Left%"]);
+    post("/player/goto?name=Duskwarden");
+    assert_eq!(sent(), ["%xt%zm%cmd%7%goto%Duskwarden%"]);
+
+    // Leaving a fight jumps in place.
+    host.world().write().uo_tree.get_mut("questwalker").unwrap()["intState"] = json!(2);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_eq!(post("/combat/attack")["target"]["name"], "Frogzard");
+    assert_eq!(post("/combat/exit")["cell"], "r2");
+    assert_eq!(sent(), ["%xt%zm%moveToCell%7%r2%Left%"; 2]);
+    assert_eq!(host.world().read().target_mon_map_id, None);
+    let map = ask(false, "/map").1;
+    assert_eq!(map["monsters"][0]["monsters"][0]["name"], "Frogzard");
+}

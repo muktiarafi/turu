@@ -270,7 +270,8 @@ shows more. Text layout's "Fallback font not found" errors are left out (no devi
 loaded without a window, and nobody sees the text); a `RUST_LOG` of your own brings them back.
 
 **Web monitor** (`--monitor=127.0.0.1:9021`), Turu Monitor & Control: each bot's state, last hour,
-logs, history, Script Options and commands, Search Scripts to load or start another script on one
+logs, history, Script Options and commands (moving it, attacking, its skills, and fifteen of
+Options > Game, until that Turu closes), Search Scripts to load or start another script on one
 bot or several (downloaded first, from the scripts folder only), and the machines: CPU, free memory, and each Turu
 process's CPU (a share of one core, as `top` shows it) and memory, with the last hour of it.
 Keep it on loopback and use a tunnel, which needs no key:
@@ -325,7 +326,9 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /login`, `/relogin`, `/logout` | `server` | Log in if not logged in / log in again / log out. For the agent token, `/relogin` is gated (below) and goes to `server` or else the Relogin Server, never a crowded one. |
 | `POST /map/join` | `map`, `cell` (Enter), `pad` (Spawn) | Join a map, or jump in the one you're in. A `map`, `cell` or `pad` holding `%` or a control character is refused (it would go into the game's packet as more than one field). |
 | `POST /player/goto` | `name` | Go to a player. A name holding `%` or a control character, blank or over 64 characters, is refused (it would go into the game's packet as more than a name), and so is your own. |
+| `POST /map/jump` | `cell`, `pad` (Spawn for the cell Enter, else Left) | Jump to a cell of the map you're in, at that pad or the nearest one the cell has. Refused as `/map/join` is, and when blank or over 64 characters. |
 | `POST /map/house` | | Join your house. |
+| `POST /player/rest` | | Rest, once the last rest's cooldown is over (at most 4 s); doesn't wait until HP and mana are full. |
 | `POST /quest/register` | `id`, `reward` | Register a quest to accept and turn in. |
 | `GET /gear`, `POST /bank/load` | `stop` for the bank | Inventory and bank. |
 | `GET /character` | | The character in two game calls: level, XP, gold, HP and MP, member, class and rank, equipped items, factions, boosts on, `runs`. |
@@ -344,6 +347,11 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. The gated methods (`GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.get`, `flash.getMany`, `flash.set`, `flash.call`, `flash.callGameFunction`, `send.chat`, `send.whisper`) run as changes, for the agent token only once `agent.json` turns them on. `send.chat` (`["zone"\|"party"\|"guild", text]`) and `send.whisper` (`[name, text]`) say something in the game as this character: `%`, `<`, `>` and `&` escaped as the game client does, control characters dropped, a long line split into packets of 150 characters 1 s apart (at most 4; longer text, or a name that can't be a player's, is refused). Answers `method`, `value`, and `failed` when a change answered `false`. |
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
+| `GET /skills/bar` | | The action bar, slots 1 to 5 (5 is the potion): `slot`, `empty`, `name`, `mana`, `cooldown` (ms), `usable`, `target` (`self`, `friendly`, `hostile`). |
+| `POST /skills/use` | `index` (1 to 5) | Use that slot's skill once: `slot`, `name`, `used`; when it wasn't, a `reason` (`empty_slot`, `loading`, `dead`, `unavailable`, `no_target`, `no_mana`, `not_ready`) and a `message`. `used: true` means the game took the press, not that it hit; `no_mana` counts the class's cost multiplier. |
+| `POST /combat/attack` | `monster` (name or a part of it, map ID, `*`), or `maps` (map IDs `1,2`: the first alive) | Attack one monster in your cell: `attacked`, the `target`; when nothing was, a `reason` (`loading`, `dead`, `held`, `no_monster`, `monster_dead`) and a `message`. The game takes a map ID and a monster ID alike, so look at `target` for the one it picked. |
+| `POST /combat/cancel-target` | | Stop the auto attack and drop the target; `target` is `null`, or what a script targeted again since. |
+| `POST /combat/exit` | | Leave combat by jumping in place, then wait up to 1 s more; `inCombat` says whether it's still going. |
 | `POST /snippet` | body: `{"source": "...", "timeout": seconds}` | TypeScript as the Console takes it (`bot` in scope, 16 KiB at most), run as a snippet run with a deadline (60 s; 5 to 1800: outcome `timedOut`) that cleans up as a script does. Not started when it doesn't parse (400). Answers `run`, `cursor` and `deadline`; its end and last value at `/runs/result`. Gated for the agent token (`allowSnippets`). |
 | `POST /script/run-source` | body: `{"name": "...", "source": "..."}` | A script (16 KiB at most) written to `scripts/.agent/<account>/<name>-<pid>-<n>.ts`, run once as a script and deleted when it ends; a bad name (letters, digits, `-`, `_`) or a source that doesn't parse writes nothing (400). An auto-relogin doesn't start it again. Answers `run` and `cursor`. Gated for the agent token (`allowRunGoal`). |
 | `POST /inventory/discard` | `item`, `quantity` (all) | Throw an inventory item away as CoreBots' `TrashCan` does (out of combat, then the game's `removeItem` packet); not an AC item (bank it), an equipped one or a favourite (400). Answers `id`, `name`, `discarded`, `quantityNow`, `done`. Gated for the agent token (`allowDiscard`). |

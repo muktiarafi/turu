@@ -63,16 +63,19 @@ const GAP_MS: u64 = 10 * 60_000;
 pub const STALLED_AFTER_MS: u64 = 20 * 60_000;
 
 /// The control API's reads the page may ask for.
-pub const READS: [&str; 4] = [
+pub const READS: [&str; 7] = [
+    "/map",
+    "/game/options",
+    "/skills/bar",
     "/log",
     "/script/options",
     "/scripts/search",
     "/scripts/info",
 ];
 
-/// The control API routes a command may name: the page's buttons, its Script Options form and
-/// its Search Scripts.
-pub const COMMANDS: [&str; 14] = [
+/// The control API routes a command may name: the page's buttons, its Script Options form, its
+/// Search Scripts and its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]).
+pub const COMMANDS: [&str; 23] = [
     "/script/load",
     "/scripts/refresh",
     "/script/start",
@@ -84,21 +87,67 @@ pub const COMMANDS: [&str; 14] = [
     "/logout",
     "/relogin",
     "/map/join",
+    "/map/jump",
     "/map/house",
+    "/player/goto",
+    "/player/rest",
     "/auto/attack",
+    "/auto/hunt",
     "/auto/stop",
+    "/combat/attack",
+    "/combat/cancel-target",
+    "/combat/exit",
+    "/skills/use",
+    "/game/options",
 ];
+
+/// The bot options the page shows as switches: the only ones `POST /game/options` takes from a
+/// monitor, with [`OPTION_NUMBERS`]. The rest (the Relogin Server, the custom name, drops...) are
+/// set in Turu itself.
+pub const OPTION_SWITCHES: [&str; 13] = [
+    "lagKiller",
+    "autoRelogin",
+    "infiniteRange",
+    "headlessMode",
+    "streamerMode",
+    "skipCutscenes",
+    "disableFx",
+    "hidePlayers",
+    "magnetise",
+    "attackWithoutTarget",
+    "disableCollisions",
+    "restPackets",
+    "aggroMonsters",
+];
+
+/// The options the page shows as whole numbers, each with its least and most. Set FPS is as
+/// Options > Game takes it (0 leaves the game's own rate). That window has no top for Walk Speed;
+/// it's pixels a frame, so at 100 a walk across the whole 960 pixel stage takes ten frames, and
+/// more would only skip the walk.
+pub const OPTION_NUMBERS: [(&str, std::ops::RangeInclusive<i64>); 2] =
+    [("walkSpeed", 1..=100), ("setFps", 0..=240)];
 
 /// What this Turu lets a monitor do with its bots, by the name the page asks for. A milestone
 /// that adds routes adds its name, so a page shows only what a bot's machine can do.
-pub const FEATURES: [&str; 6] = [
+///
+/// `move` is joining a map and the house, `goto` a jump to a cell, going to a player and resting;
+/// `auto` is Auto Attack, `fight` the rest of fighting: attack once, Auto Hunt, cancel the target,
+/// leave combat and the skill bar.
+pub const FEATURES: [&str; 9] = [
     "script",
     "scriptOptions",
     "scriptLoad",
     "move",
+    "goto",
     "auto",
+    "fight",
+    "gameOptions",
     "log",
 ];
+/// What a Turu that says nothing of its features can do: the routes v0.4.0-beta.10, the last
+/// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page has the
+/// same list (`BEFORE` in `assets/monitor/model.js`).
+const FEATURES_BEFORE: [&str; 5] = ["script", "scriptOptions", "move", "auto", "log"];
 /// A reporting machine's feature names past this, or longer than this, are dropped.
 const MAX_FEATURES: usize = 64;
 
@@ -113,9 +162,12 @@ pub struct Capabilities {
 }
 
 impl Default for Capabilities {
-    /// What every Turu that reports could do before it said so.
+    /// What a Turu that reports could do before it said so ([`FEATURES_BEFORE`]).
     fn default() -> Self {
-        Self::new(true)
+        Self {
+            commands: true,
+            features: FEATURES_BEFORE.iter().map(|f| (*f).to_owned()).collect(),
+        }
     }
 }
 
@@ -137,8 +189,9 @@ impl Capabilities {
 
 /// A command or a read the monitor may pass on: a POST in [`COMMANDS`] or a GET in [`READS`],
 /// spelled exactly so (no `..`, no escapes). A script it names is one of Search Scripts' paths
-/// ([`script_path`]), once: in the query, or for `/script/start` in the body's JSON form. A read
-/// downloads nothing: reads pass where commands don't.
+/// ([`script_path`]), once: in the query, or for `/script/start` in the body's JSON form. The
+/// options it sets are the page's ([`page_options`]). A read downloads nothing: reads pass where
+/// commands don't.
 pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     let path = route.split('?').next().unwrap_or_default();
     if !(if post { &COMMANDS[..] } else { &READS[..] }).contains(&path) {
@@ -162,6 +215,11 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
     match path {
         "/script/load" => names_a_script(),
         "/scripts/info" => names_a_script() && given("download") == 0,
+        // A map's items are read from its SWF, which may be downloaded for it.
+        "/map" => !url
+            .query_pairs()
+            .any(|(name, _)| name.trim().eq_ignore_ascii_case("items")),
+        "/game/options" if post => page_options(body),
         "/script/start" => {
             given("path") == 0
                 && crate::control_api::start_path(body)
@@ -169,6 +227,24 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
         }
         _ => true,
     }
+}
+
+/// `body` sets one or more of the options the page shows, each to a value it takes, and nothing
+/// else: no other option, no number in quotes or with a fraction.
+fn page_options(body: &[u8]) -> bool {
+    let Ok(Value::Object(options)) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    !options.is_empty()
+        && options.iter().all(|(name, value)| {
+            if OPTION_SWITCHES.contains(&name.as_str()) {
+                return value.is_boolean();
+            }
+            OPTION_NUMBERS
+                .iter()
+                .find(|(number, _)| number == name)
+                .is_some_and(|(_, range)| value.as_i64().is_some_and(|n| range.contains(&n)))
+        })
 }
 
 /// `path` is written as Search Scripts writes one: a script in the scripts folder, in no hidden
@@ -1524,6 +1600,41 @@ mod tests {
     use crate::monitor::EventKind;
     use crate::monitor::snapshot::BotState;
 
+    /// The JSON a constant of the page is written as: `const <name> = <JSON>;`.
+    fn page_list(script: &str, name: &str) -> Vec<Value> {
+        let start = format!("const {name} = ");
+        let (_, rest) = script.split_once(&start).expect(name);
+        let (json, _) = rest.split_once(";\n").expect(name);
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("{name} isn't written as JSON: {e}"))
+    }
+
+    /// The page offers just what a monitor may set, with the same limits, and takes a Turu that
+    /// doesn't say what it can do for what the hub does.
+    #[test]
+    fn the_page_agrees_with_the_hub() {
+        let control = include_str!("../../assets/monitor/control.js");
+        let switches: Vec<String> = ["DAILY", "MORE"]
+            .iter()
+            .flat_map(|list| page_list(control, list))
+            .map(|option| option[0].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(switches, OPTION_SWITCHES);
+        let numbers: Vec<_> = page_list(control, "NUMBERS")
+            .iter()
+            .map(|option| {
+                let limit = |i: usize| option[i].as_i64().unwrap();
+                (option[0].as_str().unwrap().to_owned(), limit(3)..=limit(4))
+            })
+            .collect();
+        let hubs: Vec<_> = OPTION_NUMBERS
+            .iter()
+            .map(|(name, range)| ((*name).to_owned(), range.clone()))
+            .collect();
+        assert_eq!(numbers, hubs);
+        let model = include_str!("../../assets/monitor/model.js");
+        assert_eq!(page_list(model, "BEFORE"), FEATURES_BEFORE);
+    }
+
     fn playing(name: &str, gold: i64) -> Snapshot {
         Snapshot {
             name: name.into(),
@@ -1957,6 +2068,37 @@ mod tests {
             br#"{"a":1}"#
         ));
         assert!(!allowed_route(false, "/scheduler/options?id=1", b""));
+        // The map, but not its items: they may download its SWF.
+        assert!(allowed_route(false, "/map", b""));
+        assert!(allowed_route(false, "/map?players=1", b""));
+        for items in [
+            "items=1",
+            "items=0",
+            "items",
+            "%69tems=1",
+            "ITEMS=1",
+            "+items=1",
+        ] {
+            for route in [format!("/map?{items}"), format!("/map?players=1&{items}")] {
+                assert!(!allowed_route(false, &route, b""), "{route}");
+            }
+        }
+        for command in [
+            "/map/jump?cell=r2&pad=Left",
+            "/player/goto?name=Questwalker",
+            "/player/rest",
+            "/auto/hunt?maps=1,2",
+            "/combat/attack?monster=Frogzard",
+            "/combat/cancel-target",
+            "/combat/exit",
+            "/skills/use?index=1",
+        ] {
+            assert!(allowed_route(true, command, b""), "{command}");
+            assert!(!allowed_route(false, command, b""), "{command}");
+        }
+        assert!(allowed_route(false, "/skills/bar", b""));
+        assert!(!allowed_route(true, "/skills/bar", b""));
+        assert!(!allowed_route(false, "/skills", b""));
         // Only a listed route, spelled as it's listed.
         for route in [
             "/script/stop/../../snippet",
@@ -1964,6 +2106,18 @@ mod tests {
             "/script/%73top",
             "/script/stop/",
             "//script/stop",
+            "/map/",
+            "/map/jump/",
+            "/map/../call",
+            "/combat",
+            "/combat/%61ttack",
+            "/skills/use/../../call",
+            "/skills/bar/",
+            "/game/options/",
+            "/player/Rest",
+            "/inventory/discard",
+            "/hunt",
+            "/follow",
             "/log/../snippet",
             "/snippet",
             "/script/run-source",
@@ -1977,6 +2131,88 @@ mod tests {
         assert!(!allowed_route(true, "/log", b""));
         for command in COMMANDS.iter().filter(|c| !READS.contains(c)) {
             assert!(!allowed_route(false, command, b""), "GET {command}");
+        }
+    }
+
+    /// What a monitor may set on a machine: the options the page shows, and nothing else.
+    #[test]
+    fn only_the_pages_options_are_set() {
+        let sets = |body: &str| allowed_route(true, "/game/options", body.as_bytes());
+        // Each is an option of the engine's, of the type checked here.
+        let mut options = crate::options::BotOptions::default();
+        for name in OPTION_SWITCHES {
+            assert!(options.get(name).unwrap().is_boolean(), "{name}");
+            for on in [true, false] {
+                let body = json!({ name: on });
+                assert!(sets(&body.to_string()), "{body}");
+                options.set(name, json!(on)).unwrap();
+            }
+            for bad in [json!(1), json!("true"), json!(null), json!([true])] {
+                assert!(!sets(&json!({ name: bad }).to_string()), "{name}: {bad}");
+            }
+        }
+        for (name, range) in OPTION_NUMBERS {
+            let (least, most) = range.into_inner();
+            let usual = options.get(name).unwrap().as_i64().unwrap();
+            assert!((least..=most).contains(&usual), "{name}");
+            for n in [least, most] {
+                assert!(sets(&json!({ name: n }).to_string()), "{name}: {n}");
+                options.set(name, json!(n)).unwrap();
+            }
+            for bad in [
+                json!(least - 1),
+                json!(most + 1),
+                json!(i64::MAX),
+                json!(u64::MAX),
+                json!(8.0),
+                json!(8.5),
+                json!("8"),
+                json!(true),
+                json!(null),
+            ] {
+                assert!(!sets(&json!({ name: bad }).to_string()), "{name}: {bad}");
+            }
+        }
+        assert!(sets(r#"{"lagKiller":true,"walkSpeed":12,"setFps":0}"#));
+        for bad in [
+            "",
+            "{}",
+            "null",
+            "[]",
+            "true",
+            r#"["lagKiller"]"#,
+            r#"{"lagKiller":true"#,
+            r#"{"lagKiller":true} {}"#,
+            r#"{"LagKiller":true}"#,
+            r#"{"reloginServer":"Yorumi"}"#,
+            r#"{"lagKiller":true,"reloginServer":"Yorumi"}"#,
+            r#"{"lagKiller":true,"customName":"Questwalker"}"#,
+            r#"{"relogin\u0053erver":"Yorumi"}"#,
+            r#"{"privateRooms":false}"#,
+            r#"{"noSuchOption":true}"#,
+        ] {
+            assert!(!sets(bad), "{bad}");
+        }
+        // Reading them takes no body.
+        assert!(allowed_route(false, "/game/options", b""));
+    }
+
+    /// An older Turu doesn't gain a feature when this one does.
+    #[test]
+    fn a_machine_that_says_nothing_has_the_old_features() {
+        let before = Capabilities::default();
+        assert!(before.commands);
+        assert_eq!(
+            before.features,
+            ["script", "scriptOptions", "move", "auto", "log"]
+        );
+        // Said in part: the rest is as before too.
+        let part: Capabilities = serde_json::from_value(json!({ "commands": false })).unwrap();
+        assert_eq!((part.commands, part.features), (false, before.features));
+        let now = Capabilities::new(true).features;
+        assert!(FEATURES_BEFORE.iter().all(|f| now.iter().any(|n| n == f)));
+        for new in ["scriptLoad", "goto", "fight", "gameOptions"] {
+            assert!(now.iter().any(|f| f == new), "{new}");
         }
     }
 

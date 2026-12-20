@@ -50,6 +50,10 @@ pub struct Snapshot {
     pub hp: Pair,
     pub mp: Pair,
     pub target: Option<Target>,
+    /// Fighting (the avatar's `intState` is 2).
+    pub in_combat: bool,
+    /// Drops on the ground, not picked up yet (`bot.drops`).
+    pub pending_drops: usize,
     pub stats: Stats,
     /// What the running script has earned, once the monitor saw it start.
     pub session: Option<Session>,
@@ -133,6 +137,7 @@ impl Snapshot {
             relogins: s.relogins,
             run_seconds: s.started.map(|t| t.elapsed().as_secs()),
         };
+        let pending_drops = state_lock.drops.len();
         let loaded = state_lock.game_loaded && bot.flash.has_host();
         drop(state_lock);
         let path = bot.scripts.loaded();
@@ -150,6 +155,7 @@ impl Snapshot {
                 running: bot.scripts.is_running(),
             },
             auto: bot.auto.mode().map(|m| m.label().to_owned()),
+            pending_drops,
             stats,
             sampled_at: now_ms(),
             ..Self::default()
@@ -157,8 +163,8 @@ impl Snapshot {
         if !loaded {
             return snapshot;
         }
-        snapshot.state = match play_state(bot) {
-            Ok(state) => state,
+        (snapshot.state, snapshot.in_combat) = match play_state(bot) {
+            Ok(read) => read,
             Err(_) => return snapshot,
         };
         if snapshot.state == BotState::LoggedOut {
@@ -241,20 +247,21 @@ impl Snapshot {
     }
 }
 
-/// `player::playing`, telling the reasons apart.
-fn play_state(bot: &Bot) -> crate::BotResult<BotState> {
+/// `player::playing`, telling the reasons apart, and whether it's in combat.
+fn play_state(bot: &Bot) -> crate::BotResult<(BotState, bool)> {
     if !player::logged_in(bot)? {
-        return Ok(BotState::LoggedOut);
+        return Ok((BotState::LoggedOut, false));
     }
     if bot.flash.is_null("world.myAvatar")? {
-        return Ok(BotState::Loading);
+        return Ok((BotState::Loading, false));
     }
     let state: i64 = bot.flash.get_or("world.myAvatar.dataLeaf.intState", 0)?;
-    Ok(if state > 0 {
+    let playing = if state > 0 {
         BotState::Playing
     } else {
         BotState::Dead
-    })
+    };
+    Ok((playing, state == 2))
 }
 
 /// VibeSkua `GetBotName`.

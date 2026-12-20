@@ -121,6 +121,19 @@ cast a shadow, because only they float.
   when a bot is open beside it, or under 904px of list.
 * **Last hour:** kills per two minutes against the bot's own best, broken where nothing is known,
   with a dot for trouble. Large in Overview, with drops too and a switch to six hours.
+* **Move form:** one form that jumps or joins. With the map left empty the cell is a list of the
+  map's cells and the button says Jump; another map typed makes the cell a text field and the
+  button Join.
+* **What came of a press** (`.said`) is one quiet line under its row, gone after a few seconds: a
+  refusal ("Radiant Guard isn't ready yet."), where the bot ended up, a limit. Only a failure is
+  red. No toast for a bot on screen.
+* **Skill bar:** five equal buttons, the slot's number over the skill's name; an empty slot is
+  disabled. No countdown.
+* **Option switches:** two columns of name and switch (one on a phone), five shown and ten under a
+  disclosure in the sixth place, those with a line on what they do. A switch shows the bot's
+  answer, with a spinner beside it until then. Numbers are short fields, held to their limits.
+* **More menu and its dialogs:** opens over the selection bar, each item counting the bots it applies to. Join
+  map and Go to player ask in a dialog that is also the question, so there's no second one.
 * **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a
   phone; the open one is larger.
 * **Search Scripts** (choosing a script): a panel on the right half, the whole page on a phone, in

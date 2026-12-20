@@ -5,7 +5,7 @@ import { trace } from "./charts.js";
 import { button, job } from "./commands.js";
 import { machineLine, machineNamed } from "./machines.js";
 import {
-  AUTO, AUTO_STOP, FORGET, LOAD, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
+  AUTO, AUTO_STOP, FORGET, GOTO, HEADLESS, JOIN, LAG_KILLER, LOAD, RELOGIN, START, STOP, applies, bots, byId, goldPerHour, inGame, machineOf, nameOf, paused, placeOf,
   readOnly, scriptRuns, status, trouble,
 } from "./model.js";
 import { bar, brief, clock, esc, fmt, icon, plural, span, who } from "./ui.js";
@@ -142,8 +142,11 @@ export function pickGroup(key) {
 
 // The selection --------------------------------------------------------------------------------
 
-/** What a selection can do, each counting the bots it applies to. */
-export const BULK = [START, LOAD, STOP, RELOGIN, AUTO, AUTO_STOP, FORGET];
+/** What a selection can do, each counting the bots it applies to: in the bar, then under More. */
+const BULK = [START, LOAD, STOP];
+const BULK_MORE = [RELOGIN, JOIN, GOTO, AUTO, { ...AUTO_STOP, label: "Stop auto" }, ...HEADLESS, ...LAG_KILLER, FORGET];
+const idOf = command => command.id ?? command.route;
+export const bulkCommand = id => [...BULK, ...BULK_MORE].find(c => idOf(c) === id);
 export const chosen = command => [...fleet.picked].map(byId).filter(b => b && applies[command.route](b) && !readOnly(b));
 
 export function bulkHtml() {
@@ -152,10 +155,13 @@ export function bulkHtml() {
     const waits = count("wait"), failed = count("bad"), done = count("ok");
     const items = job.items.map(i => `<li class="${i.state}" data-key="${esc(i.id)}">${i.state === "wait" ? '<i class="spin"></i>' : icon(i.state === "ok" ? "check" : "x")}<b class="priv">${esc(i.name)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}</li>`).join("");
     return `<p><b>${esc(job.command.label)}</b> ${done} of ${job.items.length} done${failed ? `, ${failed} failed` : ""}</p><ul>${items}</ul>
-      <div class="acts">${failed && !waits ? `<button type="button" class="btn" data-do="retry">Retry ${failed}</button>` : ""}<button type="button" class="btn pri" data-do="clear-job">${waits ? "Hide" : "Close"}</button></div>`;
+      <div class="acts">${failed && !waits ? `<button type="button" class="btn" data-key="retry" data-do="retry">Retry ${failed}</button>` : ""}<button type="button" class="btn pri" data-key="clear-job" data-do="clear-job">${waits ? "Hide" : "Close"}</button></div>`;
   }
-  const acts = BULK.map(c => [c, chosen(c).length]).filter(([, n]) => n)
-    .map(([c, n]) => `<button type="button" class="btn ${c.look}" data-key="${c.route}" data-bulk="${c.route}">${icon(c.icon)}<span>${c.label}</span> ${n}</button>`).join("");
+  const acts = counted(BULK).map(([c, n]) => `<button type="button" class="btn ${c.look}" data-key="${idOf(c)}" data-bulk="${idOf(c)}">${icon(c.icon)}<span>${c.label}</span> ${n}</button>`).join("")
+    + (counted(BULK_MORE).length ? `<button type="button" class="btn" data-key="more" id="bulkMoreButton" popovertarget="bulkMore">${icon("more")}<span>More</span></button>` : "");
   const why = app.state.allowControl ? "Nothing to do with these now." : "Control is off in Turu's Options.";
   return `<p><b>${fleet.picked.size}</b> selected</p><div class="acts">${acts || `<span>${why}</span>`}</div><button type="button" class="btn quietly" data-do="clear-picked">Clear</button>`;
 }
+const counted = commands => commands.map(c => [c, chosen(c).length]).filter(([, n]) => n);
+/** What the bar's More opens. */
+export const bulkMoreHtml = () => counted(BULK_MORE).map(([c, n]) => `<button type="button" class="item ${c.look}" data-key="${idOf(c)}" data-bulk="${idOf(c)}">${icon(c.icon)}<span>${c.label}</span><em>${n}</em></button>`).join("");

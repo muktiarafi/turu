@@ -45,7 +45,10 @@ export function patch(el, html) {
   el.patched = html;
   const next = document.createElement("template");
   next.innerHTML = html;
+  const focused = document.activeElement;
   children(el, next.content);
+  // One that only moved, since what stood before it is gone, lost its focus on the way.
+  if (focused !== document.activeElement && focused !== document.body && el.contains(focused)) focused.focus({ preventScroll: true });
 }
 const keyOf = n => n.nodeType === 1 ? n.getAttribute("data-key") : null;
 const same = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && keyOf(a) === keyOf(b);
@@ -100,6 +103,21 @@ export function ask(title, html, ok, danger = false) {
   dialog.returnValue = "";
   dialog.showModal();
   return new Promise(done => dialog.addEventListener("close", () => done(dialog.returnValue === "ok"), { once: true }));
+}
+
+/** Asks for what a command needs: `fields` are the markup of its inputs. Answers them by name, trimmed, or null when it was cancelled. */
+export function fill(title, html, fields, ok) {
+  const dialog = $("#fillDialog"), form = dialog.querySelector("form");
+  if (dialog.open) return Promise.resolve(null);
+  $("#fillTitle").textContent = title;
+  $("#fillText").innerHTML = html;
+  $("#fillFields").innerHTML = fields;
+  $("#fillOk").textContent = ok;
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("#fillFields input")?.focus();
+  return new Promise(done => dialog.addEventListener("close", () => done(dialog.returnValue === "ok"
+    ? Object.fromEntries([...form.querySelectorAll("input")].map(i => [i.name, i.value.trim()])) : null), { once: true }));
 }
 
 /** `text` is shown as text, after the `name` it's about. */

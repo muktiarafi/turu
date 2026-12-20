@@ -5,12 +5,14 @@ import { esc, span, store, who } from "./ui.js";
 
 /** A tab whose game hasn't answered for this long isn't responding. */
 const STALE_MS = 15000;
-/** What a Turu that doesn't say what it can do (before 2026-12) lets a monitor do. */
+/** What a Turu that doesn't say what it can do (before 2026-12) lets a monitor do: hub.rs's `FEATURES_BEFORE`, which a test there compares. */
 const BEFORE = ["script", "scriptOptions", "move", "auto", "log"];
 
 export const bots = () => app.state?.bots ?? [];
 export const byId = id => bots().find(b => b.id === id);
 export const nameOf = b => b.snapshot?.name || b.label;
+/** A map's name without its room: "battleon-1234" is battleon. */
+export const roomless = map => String(map ?? "").replace(/-.*$/, "");
 export const machineOf = b => b.machine ?? "This PC";
 export const perHour = (n, seconds) => seconds >= 60 ? Math.round(n * 3600 / seconds) : null;
 export const goldPerHour = b => { const s = b.online && b.snapshot?.session; return s ? perHour(s.gold, s.seconds) : null; };
@@ -84,12 +86,20 @@ export const RESUME = { label: "Resume", route: "/script/resume", icon: "play", 
 export const PAUSE = { label: "Pause", route: "/script/pause", icon: "pause", look: "" };
 export const STOP = { label: "Stop", route: "/script/stop", icon: "stop", look: "dan", ask: b => `Stop ${esc(b.snapshot?.script.name ?? "the script")} on ${who(nameOf(b))}?` };
 export const AUTO = { label: "Auto Attack", route: "/auto/attack", icon: "sword", look: "" };
+export const HUNT = { label: "Auto Hunt", route: "/auto/hunt", icon: "sword", look: "" };
 export const AUTO_STOP = { label: "Stop auto", route: "/auto/stop", icon: "stop", look: "dan" };
 export const HOUSE = { label: "House", route: "/map/house", icon: "house", look: "" };
 export const RELOGIN = { label: "Relogin", route: "/relogin", icon: "relog", look: "", ask: b => `Log ${who(nameOf(b))} out and back in?` };
 export const LOGOUT = { label: "Log out", route: "/logout", icon: "logout", look: "dan", ask: b => `Log ${who(nameOf(b))} out? Auto Relogin won't bring it back.` };
 export const LOGIN = { label: "Log in", route: "/login", icon: "login", look: "pri" };
 export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: "dan", ask: b => `Forget ${who(nameOf(b))}? Its saved events and history go too.` };
+
+/** Those a selection has besides. Two that share a route differ in `id`; `asks` names the dialog that fills them in. */
+export const JOIN = { label: "Join map", route: "/map/join", icon: "pin", look: "", asks: "join" };
+export const GOTO = { label: "Go to player", route: "/player/goto", icon: "person", look: "", asks: "goto" };
+const option = (label, name, value, icon) => ({ id: `${name} ${value}`, label, route: "/game/options", payload: { [name]: value }, icon, look: "" });
+export const HEADLESS = [option("Headless Mode on", "headlessMode", true, "eyeoff"), option("Headless Mode off", "headlessMode", false, "eye")];
+export const LAG_KILLER = [option("Lag Killer on", "lagKiller", true, "eyeoff"), option("Lag Killer off", "lagKiller", false, "eye")];
 
 /** Which bots a command applies to now. */
 export const applies = {
@@ -99,6 +109,9 @@ export const applies = {
   [AUTO.route]: b => b.online && b.snapshot?.state === "playing" && !b.snapshot.script.running && !b.snapshot.auto,
   [AUTO_STOP.route]: b => b.online && !!b.snapshot?.auto,
   [RELOGIN.route]: inGame,
+  [JOIN.route]: b => inGame(b) && can(b, "move"),
+  [GOTO.route]: b => inGame(b) && can(b, "goto"),
+  "/game/options": b => b.online && !!b.snapshot && can(b, "gameOptions"),
   [FORGET.route]: b => !b.online && b.kind !== "tab",
 };
 

@@ -1,7 +1,10 @@
 // Runs Impeccable's detector on Turu Monitor & Control as it's drawn: the demo's made-up bots, in
 // a Chrome of its own with an empty profile, every view at desktop and phone size, light and dark.
 //
-//   node tools/monitor/detect.mjs [view...]     # all of them, or those whose name has one of these
+//   node tools/monitor/detect.mjs [view...]     # all of them, those named, or those whose name has one of these
+//   ... --sizes=360x800,1000x800                # at these sizes instead
+//   ... --bot=Kestrelle                         # with another bot of the demo's open
+//   ... --demo=--locked                         # with a flag of the demo's (bot/examples/monitor_demo.rs)
 //
 // Prints each finding once with the views it's in, and leaves a picture and the detector's JSON
 // per view in tools/monitor/out/. Exits 0 when nothing but ACCEPTED was found, 2 when something
@@ -19,20 +22,29 @@ import { fileURLToPath } from "node:url";
 /** Findings that are the design, and why. */
 const ACCEPTED = new Map([["flat-type-hierarchy", "the compact scale of a control screen: weight separates the headings"]]);
 
-const SIZES = [[1440, 900], [390, 844]];
+const flag = name => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const SIZES = flag("sizes")?.split(",").map(s => s.split("x").map(Number)) ?? [[1440, 900], [390, 844]];
 // What's done on the page to get to each view, in the page: `until(selector)`, `click(selector)`.
-const bot = tab => `(await until('#list [data-open]')); [...document.querySelectorAll('#list [data-open]')].find(b => b.textContent === 'Questwalker').click(); await click('[data-tab=${tab}]');`;
+const bot = tab => `(await until('#list [data-open]')); [...document.querySelectorAll('#list [data-open]')].find(b => b.textContent === '${flag("bot") ?? "Questwalker"}').click(); await click('[data-tab=${tab}]');`;
 const picker = `${bot("scripts")} await click('#botBody [data-do=picker]'); await click('#pickerList li:nth-child(2) button');`;
+const several = `for (const n of ['Questwalker', 'Miravane']) await click('[aria-label="Select ' + n + '"]');`;
+const control = `${bot("control")} await until('[data-skill="1"]:enabled'); await until('.more-options'); await until('#move option[value=m1]');`;
 const VIEWS = [
   { name: "bots", steps: "await until('#list [data-open]');" },
   { name: "machines", steps: "await click('a[href=\"#/machines\"]');" },
   ...["overview", "control", "scripts", "log"].map(tab => ({ name: tab, steps: bot(tab) })),
+  { name: "control-options", steps: `${control} await click('.more-options'); document.querySelector('.more-options').scrollIntoView();` },
+  { name: "control-refused", steps: `${control} await click('[data-skill="2"]'); document.querySelector('.skills').scrollIntoView({ block: 'center' });` },
+  { name: "control-join", steps: `${control} const map = document.querySelector('[data-form=map]'); map.focus(); map.value = 'battleon-1234'; map.dispatchEvent(new Event('input', { bubbles: true })); await sleep(300);` },
+  { name: "control-account", steps: `${control} document.querySelector('#botBody').scrollTop = 1e6;` },
+  { name: "more-menu", steps: `${several} await click('#bulkMoreButton');` },
+  { name: "join-dialog", steps: `${several} await click('#bulkMoreButton'); await click('[data-bulk="/map/join"]');` },
   { name: "picker", steps: picker },
   { name: "question", steps: `${picker} await click('[data-do=picker-start]');` },
   {
     name: "several",
     desktop: true,
-    steps: `for (const n of ['Questwalker', 'Miravane']) await click('[aria-label="Select ' + n + '"]');
+    steps: `${several}
       await click('[data-bulk="/script/load"]'); await click('#pickerList li:nth-child(2) button'); await click('[data-do=picker-start]');`,
   },
 ];
@@ -91,7 +103,8 @@ const detect = (launcher, port) => new Promise((done, fail) => {
 
 const started = [], profile = fs.mkdtempSync(path.join(os.tmpdir(), "turu-monitor-detect-"));
 async function main() {
-  const asked = process.argv.slice(2), views = VIEWS.filter(v => !asked.length || asked.some(a => v.name.includes(a)));
+  const asked = process.argv.slice(2).filter(a => !a.startsWith("--")), names = VIEWS.map(v => v.name);
+  const views = VIEWS.filter(v => !asked.length || asked.some(a => names.includes(a) ? v.name === a : v.name.includes(a)));
   if (!views.length) throw new Error(`no such view: they are ${VIEWS.map(v => v.name).join(", ")}`);
   const skill = ".claude/skills/impeccable/scripts/impeccable";
   const launcher = firstOf("Impeccable skill", [process.env.IMPECCABLE, path.join(root, skill), path.join(os.homedir(), skill)]);
@@ -105,7 +118,7 @@ async function main() {
     .once("error", fail).once("exit", code => code ? fail(new Error("the demo doesn't build")) : done()));
   const target = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
   const port = await freePort(), page = `http://127.0.0.1:${port}/`;
-  const demo = spawn(path.join(target, "debug/examples/monitor_demo"), [String(port)], { cwd: root, stdio: "ignore" });
+  const demo = spawn(path.join(target, "debug/examples/monitor_demo"), [String(port), ...(flag("demo")?.split(",") ?? [])], { cwd: root, stdio: "ignore" });
   started.push(demo);
   await eventually("the demo", 20, demo, async () => (await fetch(page)).ok);
 

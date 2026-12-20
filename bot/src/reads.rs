@@ -23,7 +23,7 @@ use crate::api::inventory::{self, Container as Bag};
 use crate::api::{monsters, player, quests};
 use crate::error::BotError;
 use crate::map_items::{self, Scanner};
-use crate::models::{Faction, ItemBase, Quest, QuestItem};
+use crate::models::{Faction, ItemBase, Monster, Quest, QuestItem};
 use crate::paths::Paths;
 use crate::quest_cache::{self, QuestData, QuestDataItem, QuestSource};
 use crate::repo::{self, ScriptRepo, Status as RepoStatus};
@@ -385,6 +385,18 @@ const MAP: [(&str, &str); 5] = [
 static EMPTY_MAPS: Mutex<std::collections::BTreeSet<String>> =
     Mutex::new(std::collections::BTreeSet::new());
 
+pub(crate) fn monster_row(m: &Monster) -> MonsterRow {
+    MonsterRow {
+        id: m.id,
+        map_id: m.map_id,
+        name: m.name.trim().to_owned(),
+        level: m.level,
+        hp: m.hp,
+        max_hp: m.max_hp,
+        alive: m.alive(),
+    }
+}
+
 /// `GET /map`: the map, its cells and monsters, how many players are in it (their names with
 /// `players`), and its items with `items` (read from its SWF).
 pub fn map(bot: &Bot, players: bool, items: bool) -> Result<MapInfo, ReadError> {
@@ -402,15 +414,7 @@ pub fn map(bot: &Bot, players: bool, items: bool) -> Result<MapInfo, ReadError> 
     let cells = crate::api::map::cells(bot)?;
     let mut by_cell: Vec<CellMonsters> = Vec::new();
     for m in monsters::map_monsters(bot)? {
-        let row = MonsterRow {
-            id: m.id,
-            map_id: m.map_id,
-            name: m.name.trim().to_owned(),
-            level: m.level,
-            hp: m.hp,
-            max_hp: m.max_hp,
-            alive: m.alive(),
-        };
+        let row = monster_row(&m);
         match by_cell.iter_mut().find(|c| c.cell == m.cell) {
             Some(cell) => cell.monsters.push(row),
             None => by_cell.push(CellMonsters {

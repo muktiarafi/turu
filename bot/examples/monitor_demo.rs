@@ -2,7 +2,12 @@
 //! that stalled, one that failed, one logged out, and one from its last run.
 //!
 //! `cargo run -p turu_bot --example monitor_demo [port]`, then <http://127.0.0.1:9121>. Commands
-//! are answered but change nothing beyond the demo. With `--read-only`, Allow Control is off.
+//! are answered but change nothing beyond the demo. With `--read-only`, Allow Control is off; with
+//! `--locked`, vps-1 takes no commands; with `--older`, it doesn't say what it can do, as before M1.
+//!
+//! Every command takes Duskwarden five seconds. On the skill bar, 1 and 4 work (1 only with a
+//! target), 2 isn't ready, 3 costs too much mana and 5 is empty. Leaving combat doesn't end it
+//! while a script runs. Joining "nowhere" leaves the bot in battleon, and going to "Nobody" is refused.
 //!
 //! Search Scripts lists made-up statuses of scripts by their real names. Loading one takes
 //! Duskwarden five seconds, and fails the first time on Ashenfold.
@@ -42,7 +47,18 @@ enum How {
     Relogging,
     LoggedOut,
     AutoAttack,
+    AutoHunt,
     Idle,
+}
+
+impl How {
+    /// A script or Auto does the fighting.
+    fn fights(self) -> bool {
+        matches!(
+            self,
+            How::Running | How::Stalled(_) | How::AutoAttack | How::AutoHunt
+        )
+    }
 }
 
 const HOME: &str = "Study PC";
@@ -167,6 +183,41 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+
+/// The monsters of a map: cell, map ID, name.
+fn monsters(map: &str) -> &'static [(&'static str, i64, &'static str)] {
+    match map.split('-').next() {
+        Some("tercessuinotlim") => &[
+            ("m1", 1, "Dark Makai"),
+            ("m1", 2, "Dark Makai"),
+            ("m2", 3, "Nulgath Larva"),
+            ("m2", 4, "Nulgath Larva"),
+            ("m2", 5, "Dark Makai"),
+            ("Taro", 6, "Taro Blademaster"),
+            ("Boss2", 7, "Nulgath the Archfiend of the Seventh Circle"),
+        ],
+        Some("icestormarena") => &[("r3", 1, "Icy Wind"), ("m2", 2, "Frost Spirit")],
+        Some("battleon") => &[],
+        _ => &[("r2", 1, "Frogzard"), ("r3", 2, "Slime")],
+    }
+}
+
+fn cells(map: &str) -> &'static [&'static str] {
+    match map.split('-').next() {
+        Some("tercessuinotlim") => &["Enter", "m1", "m2", "Swindle", "Taro", "Boss2"],
+        Some("battleon") => &["Enter", "Shops", "House", "m2"],
+        _ => &["Enter", "r2", "r3", "m2"],
+    }
+}
+
+/// Slots 1 to 5: name, mana, whom it's for.
+const SKILLS: [(&str, u64, &str); 5] = [
+    ("Light Burst", 10, "hostile"),
+    ("Radiant Guard", 20, "self"),
+    ("Dawn Strike", 90, "hostile"),
+    ("Everlasting Luminous Ward", 15, "friendly"),
+    ("", 0, ""),
+];
 
 /// Kills (or gold, with its own rate) after `minute` minutes: uneven, the same each time.
 fn gained(rate: u64, minutes: u64, seed: u64) -> u64 {
@@ -522,6 +573,177 @@ struct Now {
     options: Value,
     /// Its next load fails.
     unlucky: bool,
+    /// Where it is, with the room.
+    map: String,
+    cell: String,
+    pad: String,
+    /// What it's fighting, by map ID.
+    target: Option<i64>,
+    /// Options > Game's options.
+    game: Value,
+}
+
+impl Now {
+    /// Its monster again, when something fights for it.
+    fn fight(&mut self) {
+        let here = |m: &&(&str, i64, &str)| m.0 == self.cell;
+        if self.how.fights() && self.target.is_none() {
+            self.target = monsters(&self.map).iter().find(here).map(|m| m.1);
+        }
+    }
+
+    fn target_row(&self) -> Value {
+        let found = monsters(&self.map)
+            .iter()
+            .find(|m| Some(m.1) == self.target);
+        found.map_or(Value::Null, monster_row)
+    }
+
+    /// `snapshot` with where it is now and what it fights.
+    fn live(&self, mut snapshot: Value) -> Value {
+        snapshot["map"] = json!(self.map);
+        snapshot["cell"] = json!(self.cell);
+        snapshot["pad"] = json!(self.pad);
+        let playing = snapshot["state"] == "playing";
+        let target = self.target_row();
+        let fights = playing && !target.is_null();
+        let hp = 62_000 - now() / 2000 * 3100 % 62_000;
+        snapshot["target"] = if fights {
+            json!({ "name": target["name"], "hp": hp, "maxHp": 62_000 })
+        } else {
+            Value::Null
+        };
+        snapshot["inCombat"] = json!(fights);
+        snapshot["pendingDrops"] = json!(if self.how.fights() { 3 } else { 0 });
+        snapshot
+    }
+}
+
+fn monster_row(&(_, id, name): &(&str, i64, &str)) -> Value {
+    json!({ "id": 100 + id, "mapId": id, "name": name, "level": 80, "hp": 62_000, "maxHp": 62_000, "alive": true })
+}
+
+/// The answers of the Control section's routes; `None` for any other.
+fn controlled(
+    path: &str,
+    query: &dyn Fn(&str) -> String,
+    sent: &Value,
+    now: &mut Now,
+) -> Option<(u16, Value)> {
+    let not_there =
+        |message: String| json!({ "attacked": false, "reason": "no_monster", "message": message });
+    let body = match path {
+        "/map" => {
+            let mut by_cell: Vec<Value> = Vec::new();
+            for m in monsters(&now.map) {
+                match by_cell.iter_mut().find(|c| c["cell"] == m.0) {
+                    Some(cell) => cell["monsters"]
+                        .as_array_mut()
+                        .expect("a list")
+                        .push(monster_row(m)),
+                    None => by_cell.push(json!({ "cell": m.0, "monsters": [monster_row(m)] })),
+                }
+            }
+            json!({
+                "map": now.map.split('-').next(), "room": 7731, "cell": now.cell, "pad": now.pad,
+                "cells": cells(&now.map), "monsters": by_cell, "playerCount": 1,
+            })
+        }
+        "/map/join" | "/map/jump" | "/map/house" | "/player/goto" | "/player/rest" => {
+            if query("name") == "Nobody" {
+                return Some((
+                    400,
+                    json!({ "error": "that's you: goto another player", "code": "invalid_parameter" }),
+                ));
+            }
+            let (before, cell) = (now.cell.clone(), query("cell"));
+            if path == "/map/house" {
+                now.map = "house-1".into();
+            } else if path == "/map/join" {
+                let map = query("map");
+                now.map = match map.as_str() {
+                    "nowhere" => "battleon-1".into(),
+                    map if map.contains('-') => map.into(),
+                    map => format!("{map}-100000"),
+                };
+            }
+            if path.starts_with("/map/") {
+                now.cell = if cell.is_empty() {
+                    "Enter".into()
+                } else {
+                    cell
+                };
+                now.pad = if now.cell == "Enter" { "Spawn" } else { "Left" }.into();
+            }
+            if now.cell != before {
+                now.target = None;
+            }
+            json!({ "map": now.map.split('-').next(), "cell": now.cell, "pad": now.pad })
+        }
+        "/skills/bar" => {
+            let slots = SKILLS.iter().zip(1..).map(|((name, mana, target), slot)| {
+                json!({ "slot": slot, "empty": name.is_empty(), "name": name, "mana": mana, "cooldown": 6000, "usable": !name.is_empty(), "target": target })
+            });
+            json!({ "slots": slots.collect::<Vec<_>>() })
+        }
+        "/skills/use" => {
+            let slot = query("index").parse().unwrap_or(1usize).clamp(1, 5);
+            let name = SKILLS[slot - 1].0;
+            let refused = match slot {
+                1 if now.target.is_none() => Some(("no_target", "No target".to_owned())),
+                2 => Some(("not_ready", format!("{name} isn't ready yet"))),
+                3 => Some(("no_mana", "Not enough mana".to_owned())),
+                5 => Some(("empty_slot", "There's no skill in slot 5".to_owned())),
+                _ => None,
+            };
+            let mut reply = json!({ "slot": slot, "name": name, "used": refused.is_none() });
+            if let Some((reason, message)) = refused {
+                reply["reason"] = json!(reason);
+                reply["message"] = json!(message);
+            }
+            reply
+        }
+        "/combat/attack" => {
+            let maps = query("maps");
+            let ids: Vec<i64> = maps.split(',').filter_map(|id| id.parse().ok()).collect();
+            let found = monsters(&now.map)
+                .iter()
+                .find(|m| m.0 == now.cell && (ids.is_empty() || ids.contains(&m.1)));
+            match found {
+                Some(m) => {
+                    now.target = Some(m.1);
+                    json!({ "attacked": true, "target": monster_row(m) })
+                }
+                None => not_there("There's no monster in this cell".into()),
+            }
+        }
+        "/combat/cancel-target" => {
+            now.target = None;
+            now.fight();
+            json!({ "target": now.target_row() })
+        }
+        "/combat/exit" => {
+            now.target = None;
+            now.fight();
+            json!({ "map": now.map.split('-').next(), "cell": now.cell, "pad": now.pad, "inCombat": now.target.is_some() })
+        }
+        "/game/options" => {
+            for (name, value) in sent.as_object().into_iter().flatten() {
+                now.game[name] = value.clone();
+            }
+            now.game.clone()
+        }
+        _ => return None,
+    };
+    Some((200, body))
+}
+
+fn game_options() -> Value {
+    json!({
+        "lagKiller": true, "autoRelogin": true, "infiniteRange": true, "headlessMode": false, "streamerMode": false,
+        "skipCutscenes": true, "disableFx": true, "hidePlayers": false, "magnetise": false, "attackWithoutTarget": false,
+        "disableCollisions": false, "restPackets": true, "aggroMonsters": false, "walkSpeed": 8, "setFps": 0,
+    })
 }
 
 fn snapshot(bot: &Demo, seed: u64, how: How, script: Option<&str>, started: u64) -> Value {
@@ -530,7 +752,7 @@ fn snapshot(bot: &Demo, seed: u64, how: How, script: Option<&str>, started: u64)
     let earning = match how {
         How::Stalled(since) => ran - since,
         How::Failed => ran - 14,
-        How::Running | How::AutoAttack => minutes,
+        How::Running | How::AutoAttack | How::AutoHunt => minutes,
         _ => ran,
     };
     let (gold, kills) = (gained(gold, earning, seed), gained(kills, earning, seed));
@@ -555,7 +777,11 @@ fn snapshot(bot: &Demo, seed: u64, how: How, script: Option<&str>, started: u64)
         "state": state,
         "relogging": how == How::Relogging,
         "script": { "name": script.map(|s| s.rsplit('/').next().unwrap_or(s).trim_end_matches(".ts")), "path": script.map(|s| format!("/home/questwalker/Turu/scripts/{s}")), "status": status, "running": running },
-        "auto": (how == How::AutoAttack).then_some("Auto Attack"),
+        "auto": match how {
+            How::AutoAttack => Some("Auto Attack"),
+            How::AutoHunt => Some("Auto Hunt"),
+            _ => None,
+        },
         "server": "Galanoth",
         "map": MAPS[seed as usize % 3],
         "roomId": 7731,
@@ -741,6 +967,12 @@ fn answer(route: &str, body: &str, now: &mut Now, library: &mut Library) -> (u16
             now.how = How::Idle;
         }
     }
+    if let Some(answered) = controlled(path, &query, &sent, now) {
+        return answered;
+    }
+    if path == "/auto/stop" || path == "/script/stop" {
+        now.target = None;
+    }
     let how = &mut now.how;
     let options = &mut now.options;
     *how = match path {
@@ -748,6 +980,7 @@ fn answer(route: &str, body: &str, now: &mut Now, library: &mut Library) -> (u16
         "/script/pause" => How::Paused,
         "/script/stop" | "/auto/stop" | "/login" => How::Idle,
         "/auto/attack" => How::AutoAttack,
+        "/auto/hunt" => How::AutoHunt,
         "/logout" => How::LoggedOut,
         _ => *how,
     };
@@ -820,7 +1053,13 @@ fn main() {
     };
     let mut bots: Vec<Now> = BOTS
         .iter()
-        .map(|b| Now {
+        .enumerate()
+        .map(|(i, b)| Now {
+            map: MAPS[i % 3].into(),
+            cell: "m2".into(),
+            pad: "Left".into(),
+            target: None,
+            game: game_options(),
             how: b.8,
             script: script_of(b),
             options: script_options(),
@@ -854,7 +1093,9 @@ fn main() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let key = || Key::new("demo-demo-demo-demo-demo-demo-demo".into());
-    let allow_control = !std::env::args().any(|a| a == "--read-only");
+    let asked = |flag: &str| std::env::args().any(|a| a == flag);
+    let allow_control = !asked("--read-only");
+    let (locked, older) = (asked("--locked"), asked("--older"));
     let server = Server::start(
         ([127, 0, 0, 1], port).into(),
         key(),
@@ -870,6 +1111,7 @@ fn main() {
     let mut results: HashMap<&str, Vec<(u64, CommandResult)>> = HashMap::new();
     let mut first = true;
     loop {
+        bots.iter_mut().for_each(Now::fight);
         for machine in [HOME, VPS] {
             let shown: Vec<Value> = BOTS
                 .iter()
@@ -881,7 +1123,7 @@ fn main() {
                         json!({ "cpuPercent": 12.5 + seed as f64, "rss": (310 + seed * 9) * MB, "peakRss": (380 + seed * 9) * MB })
                     });
                     json!({
-                        "id": b.1, "label": b.2, "snapshot": snapshot(b, seed, bots[i].how, bots[i].script.as_deref(), started),
+                        "id": b.1, "label": b.2, "snapshot": bots[i].live(snapshot(b, seed, bots[i].how, bots[i].script.as_deref(), started)),
                         "events": if first { events(seed, bots[i].how) } else { json!([]) },
                         "next": 8, "process": process,
                     })
@@ -894,13 +1136,19 @@ fn main() {
                 .partition::<Vec<_>, _>(|(at, _)| *at <= now());
             results.insert(machine, waiting);
             let ready: Vec<CommandResult> = due.into_iter().map(|(_, result)| result).collect();
-            let report: Report = serde_json::from_value(json!({
+            let mut report = json!({
                 "machine": machine, "instance": "demo", "version": "demo", "host": machine,
                 "resources": resources(machine), "bots": shown,
-                "capabilities": Capabilities::new(true),
+                "capabilities": Capabilities::new(!(locked && machine == VPS)),
                 "results": ready,
-            }))
-            .expect("a report");
+            });
+            if older && machine == VPS {
+                report
+                    .as_object_mut()
+                    .expect("a report")
+                    .remove("capabilities");
+            }
+            let report: Report = serde_json::from_value(report).expect("a report");
             hub.record_report(report);
             for command in hub.take_commands(machine, "demo") {
                 let Some(i) = BOTS
@@ -912,9 +1160,7 @@ fn main() {
                 println!("{} {} {}", BOTS[i].3, command.route, command.body);
                 let library = libraries.get_mut(machine).expect("its library");
                 let (status, body) = answer(&command.route, &command.body, &mut bots[i], library);
-                let slow = BOTS[i].3 == "Duskwarden"
-                    && command.post
-                    && command.route.starts_with("/script/");
+                let slow = BOTS[i].3 == "Duskwarden" && command.post;
                 let at = now() + if slow { 5000 } else { 0 };
                 let result = CommandResult {
                     seq: command.seq,

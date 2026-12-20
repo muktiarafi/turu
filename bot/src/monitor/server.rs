@@ -11,10 +11,12 @@
 //! | `GET /api/bots/<id>/log/stream?type=script\|debug[&since=]` | Server-Sent Events: the same lines as `event: lines` (`lines`, `next`) as they're logged, read every half second, until the bot goes. |
 //! | `GET /api/bots/<id>/script/options` | Its loaded script's Script Options (the control API's `/script/options`). |
 //! | `GET /api/bots/<id>/scripts/search[?q=][&category=][&status=][&sort=][&offset=][&limit=][&details=1]`, `/scripts/info?path=` | Its machine's Search Scripts and one script of it (the control API's; `path` in the scripts folder, and `info` downloads nothing). |
+//! | `GET /api/bots/<id>/map[?players=1]`, `/skills/bar`, `/game/options` | Its map's cells and monsters (never the map's items, whose read may download its SWF), its action bar and its bot options (the control API's). |
 //! | `POST /api/bots/<id>/scripts/refresh` | Control: fetch its script list now. |
 //! | `POST /api/bots/<id>/script/load?path=[&download=1][&stop=1]` | Control: load a script of its scripts folder, downloaded first. `/script/start` takes the same in its JSON form (`{path, download, options, resetOptions}`). |
 //! | `POST /api/bots/<id>/script/options[?reset=1]` | Control: set and save them (body as the control API's). |
-//! | `POST /api/bots/<id>/script/start\|stop\|pause\|resume`, `/login`, `/logout`, `/relogin[?server=]`, `/map/join?map=[&cell=][&pad=]`, `/map/house`, `/auto/attack`, `/auto/stop` | Control: the control API's route of that name, for a tab or an Army client. |
+//! | `POST /api/bots/<id>/script/start\|stop\|pause\|resume`, `/login`, `/logout`, `/relogin[?server=]`, `/map/join?map=[&cell=][&pad=]`, `/map/jump?cell=[&pad=]`, `/map/house`, `/player/goto?name=`, `/player/rest`, `/auto/attack`, `/auto/hunt`, `/auto/stop`, `/combat/attack[?monster=][&maps=]`, `/combat/cancel-target`, `/combat/exit`, `/skills/use?index=` | Control: the control API's route of that name, for a tab or an Army client. |
+//! | `POST /api/bots/<id>/game/options` | Control: set bot options, only those the page shows (`hub::OPTION_SWITCHES`, `hub::OPTION_NUMBERS`). |
 //! | `POST /api/bots/<id>/forget` | Control: drops an offline entry. |
 //! | `POST /api/ingest` | Another machine's [`Report`] (needs the push key, nothing else does). The reply carries the commands waiting for it, held up to 4 s for one to come. |
 //!
@@ -64,13 +66,14 @@ macro_rules! asset {
 
 /// What the page loads besides itself. Its modules import each other from here (a test follows
 /// the imports).
-const ASSETS: [(&str, &str, &[u8]); 19] = [
+const ASSETS: [(&str, &str, &[u8]); 20] = [
     asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
     asset!("/assets/app.js", SCRIPT, "app.js"),
     asset!("/assets/api.js", SCRIPT, "api.js"),
     asset!("/assets/bot.js", SCRIPT, "bot.js"),
     asset!("/assets/charts.js", SCRIPT, "charts.js"),
     asset!("/assets/commands.js", SCRIPT, "commands.js"),
+    asset!("/assets/control.js", SCRIPT, "control.js"),
     asset!("/assets/fleet.js", SCRIPT, "fleet.js"),
     asset!("/assets/machines.js", SCRIPT, "machines.js"),
     asset!("/assets/model.js", SCRIPT, "model.js"),

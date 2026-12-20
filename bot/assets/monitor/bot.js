@@ -3,10 +3,11 @@
 import { app, botPath, get, headers, readEvents } from "./api.js";
 import { MEASURES, hourChart, sixHourChart } from "./charts.js";
 import { answerOf, button } from "./commands.js";
+import { controlHtml, sync as syncControl } from "./control.js";
 import { mapHtml, needs } from "./fleet.js";
 import { processLine } from "./machines.js";
 import {
-  AUTO, AUTO_STOP, EVENT_KIND, HOUSE, LOAD, LOGIN, LOGOUT, RELOGIN, START, applies, bots, can, goldPerHour, inGame, isMuted,
+  EVENT_KIND, LOAD, START, applies, bots, can, goldPerHour, inGame, isMuted,
   machineOf, nameOf, paused, perHour, placeOf, readOnly, runCommands, scriptRuns, stalledFor, status,
 } from "./model.js";
 import { optionsHtml, sync } from "./options.js";
@@ -60,7 +61,7 @@ export function bodyHtml(b, section) {
   if (!b) return `<div class="empty"><p>It was forgotten, its tab closed, or its Turu started again.</p></div>`;
   const answer = answerOf(b.id);
   const said = answer ? `<p class="answer${answer.bad ? " bad" : ""}" role="status">${esc(answer.text)}</p>` : "";
-  const html = { overview, control, scripts, log }[section](b);
+  const html = { overview, control: controlHtml, scripts, log }[section](b);
   // Another bot or section starts at the top, with nothing left of the last one.
   return `<div class="section ${section}" data-key="${esc(`${b.id} ${section}`)}">${said}${html}</div>`;
 }
@@ -87,6 +88,7 @@ const detailOf = b => detail?.id === b.id ? detail : null;
 export function follow(b, section) {
   if (b && (section === "overview" ? look.hours === "6" : section === "log" && look.log === "events")) keepDetail(b);
   if (b?.online && section === "scripts") sync(b);
+  syncControl(section === "control" ? b : null);
   followLog(section === "log" && look.log !== "events" && b?.online ? b : null);
 }
 
@@ -124,22 +126,6 @@ function overview(b) {
       s.inventory.slots && ["Bag", `${fmt(s.inventory.used)} / ${fmt(s.inventory.slots)}`], b.process && ["Process", processLine(b.process)],
     ]) : `<p class="quiet">Not in the game yet.</p>`}</section>
     ${items("Equipped", s?.equipment)}${items("Active quests", s?.quests)}</div>`;
-}
-
-// Control --------------------------------------------------------------------------------------
-
-function control(b) {
-  const why = readOnly(b), s = b.snapshot;
-  if (why) return `<p class="aside">${esc(why)}</p>`;
-  if (!b.online) return `<p class="quiet">It's offline. It can be controlled again once it runs.</p>`;
-  if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Log in to move it, fight or start its script.</p>${button(b, LOGIN)}</section>`;
-  if (!inGame(b)) return `<p class="quiet">The game isn't loaded yet.</p>`;
-  const move = can(b, "move") ? `<section><h3>Move</h3>
-    <form id="join" class="fields"><label>Map<input type="text" name="map" data-keep placeholder="${esc(s.map.replace(/-\d+$/, "") || "battleon")}" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><label class="small">Cell<input type="text" name="cell" data-keep placeholder="Enter" autocomplete="off" spellcheck="false"></label><label class="small">Pad<input type="text" name="pad" data-keep placeholder="Spawn" autocomplete="off" spellcheck="false"></label>${button(b, { label: "Join", route: "/map/join", icon: "pin", look: "" }, { submit: true })}</form>
-    <p class="quiet">It's in <b>${mapHtml(s.map)}</b>, ${esc(s.cell)}. Add a room number to a map to pick the room: battleon-1234.</p>${button(b, HOUSE)}</section>` : "";
-  const fight = can(b, "auto") ? `<section><h3>Fight</h3>${s.target ? meter(s.target.name, s.target.hp, s.target.maxHp, "bad") : `<p class="quiet">No target.</p>`}
-    ${s.auto ? button(b, { ...AUTO_STOP, label: `Stop ${s.auto}` }) : applies[AUTO.route](b) ? button(b, AUTO) : `<p class="quiet">${scriptRuns(b) ? "The script does the fighting. Stop it to use Auto Attack." : ""}</p>`}</section>` : "";
-  return `${move}${fight}<section><h3>Account</h3><div class="acts">${button(b, RELOGIN)}${button(b, LOGOUT)}</div></section>`;
 }
 
 // Scripts --------------------------------------------------------------------------------------

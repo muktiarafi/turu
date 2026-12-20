@@ -7,13 +7,14 @@
 
 import { app, journal, onChange, setKey, stream } from "./api.js";
 import * as bot from "./bot.js";
-import { clearJob, job, retry, run, runMany, say, wire as wireCommands } from "./commands.js";
-import { BULK, VIEWS, bulkHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, sortBy, summary } from "./fleet.js";
+import { clearJob, each, job, retry, run, runMany, say, wire as wireCommands } from "./commands.js";
+import * as control from "./control.js";
+import { VIEWS, bulkCommand, bulkHtml, bulkMoreHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, sortBy, summary } from "./fleet.js";
 import { keepHours, machineTrouble, machinesPage, wire as wireMachines } from "./machines.js";
-import { AUTO, AUTO_STOP, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESUME, START, STOP, bots, byId, mute } from "./model.js";
+import { AUTO, AUTO_STOP, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESUME, START, STOP, bots, byId, mute, nameOf, roomless } from "./model.js";
 import * as options from "./options.js";
 import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
-import { $, ask, clock, copy, esc, exact, icon, patch, store, who } from "./ui.js";
+import { $, ask, clock, copy, esc, exact, fill, icon, patch, plural, store, who } from "./ui.js";
 
 const VIEW = "turu-monitor-view", SECTION = "turu-monitor-section", STREAMER = "turu-monitor-streamer";
 
@@ -129,6 +130,8 @@ function render() {
   $("#select").setAttribute("aria-pressed", fleet.selecting);
   $("#select").textContent = fleet.selecting ? "Done" : "Select";
   if (bulk) patch($("#bulk"), bulkHtml());
+  const menu = $("#bulkMore");
+  if (menu.matches(":popover-open")) { if (bulk && $("#bulkMoreButton")) patch(menu, bulkMoreHtml()); else menu.hidePopover(); }
   if (state) keepHours();
   drawPicker();
 }
@@ -159,7 +162,32 @@ async function pickScript(ids, many) {
   }
   openPicker(ids, many);
 }
+/** Several bots' Join map and Go to player: the dialog asks where, and is the question whether to. */
+const FILL = {
+  join: async (command, list, title, names) => {
+    const to = await fill(title, names, `<label class="wide">Map<input type="text" name="map" class="priv" placeholder="battleon-1234" required pattern=".*\\S.*" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label><label class="pick">Cell<input type="text" name="cell" placeholder="Enter" maxlength="64" autocomplete="off" spellcheck="false"></label>`, "Join");
+    if (!to) return;
+    const query = new URLSearchParams({ map: to.map, ...(to.cell ? { cell: to.cell } : {}) });
+    const missed = reply => reply.map != null && roomless(reply.map).toLowerCase() !== roomless(to.map).toLowerCase() ? `it ended up in ${roomless(reply.map)}` : "";
+    each({ ...command, label: `Join ${roomless(to.map)}` }, list.map(b => ({ id: b.id, route: `${command.route}?${query}`, missed })));
+  },
+  goto: async (command, list, title, names) => {
+    const to = await fill(title, `${names}. It works only while the player is on the same server.`, `<label class="wide">Player<input type="text" name="name" class="priv" required pattern=".*\\S.*" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`, "Go");
+    if (to) each(command, list.map(b => ({ id: b.id, route: `${command.route}?name=${encodeURIComponent(to.name)}` })));
+  },
+};
+function bulk(id) {
+  const command = bulkCommand(id), list = chosen(command);
+  const menu = $("#bulkMore");
+  // Closed first: the dialog gives focus back to the button that opened the menu.
+  if (menu.matches(":popover-open")) { menu.hidePopover(); $("#bulkMoreButton")?.focus(); }
+  if (!list.length) return;
+  if (command === LOAD) pickScript(list.map(b => b.id), true);
+  else if (command.asks) FILL[command.asks](command, list, `${command.label}: ${plural(list.length, "bot")}`, list.map(b => who(nameOf(b))).join(", "));
+  else runMany(list, command);
+}
 const DO = {
+  "more-options": control.toggleMore,
   "close-bot": closeBot,
   picker: () => pickScript([place.id], false),
   "clear-filter": () => { $("#filter").value = fleet.filter = ""; render(); $("#filter").focus(); },
@@ -198,8 +226,12 @@ document.addEventListener("click", e => {
     const b = byId(d.id);
     if (b && COMMANDS[d.command]) run(b, COMMANDS[d.command]);
   }
-  else if (d.bulk === LOAD.route) pickScript(chosen(LOAD).map(b => b.id), true);
-  else if (d.bulk) { const command = BULK.find(c => c.route === d.bulk); runMany(chosen(command), command); }
+  else if (d.bulk) bulk(d.bulk);
+  else if (d.act || d.skill) {
+    const b = byId(place.id);
+    if (b?.snapshot) d.act ? control.pressed(b, d.act) : control.skill(b, Number(d.skill));
+  }
+  else if (d.again) control.again(d.again);
   else if (d.pickGroup != null) { pickGroup(d.pickGroup); render(); }
   else if (d.sort != null) { sortBy(+d.sort); render(); }
   else if (d.view) { fleet.view = d.view; fleet.sort = null; store.set(VIEW, d.view); render(); }
@@ -213,17 +245,37 @@ $("#select").addEventListener("click", () => { fleet.selecting = !fleet.selectin
 $("#streamer").addEventListener("click", () => setStreamer(!document.body.classList.contains("streamer")));
 $("#filter").addEventListener("input", e => { fleet.filter = e.target.value; render(); });
 $("#switcher").addEventListener("beforetoggle", e => { if (e.newState === "open") patch($("#switcher"), bot.switcherHtml(place.id)); });
+// Over the bar, at its button: a popover is placed in the window, not beside what opens it.
+$("#bulkMore").addEventListener("beforetoggle", e => {
+  if (e.newState !== "open") return;
+  patch(e.target, bulkMoreHtml());
+  const at = $("#bulkMoreButton").getBoundingClientRect();
+  e.target.style.maxHeight = `${at.top - 16}px`;
+  e.target.style.bottom = `${innerHeight - at.top + 8}px`;
+  e.target.style.left = `${Math.max(8, Math.min(at.left, innerWidth - 268))}px`;
+});
+$("#fillCancel").addEventListener("click", () => $("#fillDialog").close());
 document.addEventListener("change", e => {
+  const d = e.target.dataset, b = place.page === "bot" ? byId(place.id) : null;
+  if (d.form != null) control.edit(e.target);
+  else if (d.game && b) control.toggle(b, e.target);
+  else if (d.number && b) control.number(b, e.target);
   if (e.target.dataset.pick != null) pickOne(e.target.dataset.pick, e.target.checked);
   else if (e.target.dataset.option != null) options.edit(e.target);
 });
-document.addEventListener("input", e => { if (e.target.dataset.option != null) options.edit(e.target); });
+document.addEventListener("input", e => {
+  const d = e.target.dataset;
+  if (d.option != null) options.edit(e.target);
+  else if (d.form != null) control.edit(e.target);
+  else if (d.number) control.typeNumber(e.target);
+});
 document.addEventListener("submit", async e => {
   const form = e.target;
   if (form.method === "dialog") return;
   e.preventDefault();
   if (form.id === "options") options.save();
   else if (form.id === "keyForm") setKey(form.elements.key.value);
+  else if (form.id === "move" || form.id === "goto") control.submit(form);
   else if (form.id === "join") {
     const b = byId(place.id), value = name => form.elements[name].value.trim();
     if (!b || !value("map")) { form.elements.map.focus(); return; }
@@ -236,12 +288,22 @@ $("#keyDialog").addEventListener("close", () => { if ($("#keyDialog").returnValu
 document.addEventListener("keydown", e => {
   if (e.defaultPrevented || document.querySelector("dialog[open]") || e.altKey || e.ctrlKey || e.metaKey) return;
   const typing = e.target.closest("input:not([type=checkbox]), select, textarea");
+  // Esc leaves a number as it was; Enter sends it, as leaving it does.
+  if (e.target.dataset.number && e.key === "Escape") control.cancelNumber(e.target);
+  if (e.target.dataset.number && e.key === "Enter") { const b = byId(place.id); if (b) control.number(b, e.target); return; }
   if (e.key === "Escape" && typing) { e.target.blur(); return; }
   if (e.key === "Escape" && place.page === "bot" && !document.querySelector(":popover-open")) { closeBot(); return; }
   if (e.key === "/" && !typing && !$("#tools").hidden) { e.preventDefault(); $("#filter").focus(); return; }
   if (typing) return;
   const move = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
   if (!move) return;
+  const item = e.target.closest("#bulkMore .item"), opens = e.target.id === "bulkMoreButton" && $("#bulkMore").matches(":popover-open");
+  if (item || opens) {
+    const items = [...document.querySelectorAll("#bulkMore .item")];
+    e.preventDefault();
+    items[(item ? items.indexOf(item) + move + items.length : move > 0 ? 0 : items.length - 1) % items.length]?.focus();
+    return;
+  }
   const tab = e.target.closest("[role=tab]"), row = e.target.closest("#list [data-open]");
   const all = tab ? [...document.querySelectorAll("#botIndex [role=tab]")] : row ? [...document.querySelectorAll("#list [data-open]")] : null;
   if (!all || (row && !e.key.match(/Up|Down/))) return;
@@ -261,6 +323,7 @@ onChange(render);
 wireCommands(render, () => place.page === "bot" ? place.id : null);
 wireMachines(render);
 options.wire(render);
+control.wire(render);
 bot.wire(render);
 wirePicker();
 readPlace();

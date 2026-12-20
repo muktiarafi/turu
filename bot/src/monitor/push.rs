@@ -307,6 +307,42 @@ mod tests {
         assert!(!insecure("http://127.0.0.1:9021"));
     }
 
+    /// This machine checks a command itself, whatever the monitor that sent it let through.
+    #[test]
+    fn checks_what_it_is_told_to_run() {
+        let hub = Hub::new(None);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let run = |accept: bool, post: bool, route: &str, body: &str| {
+            let command = RemoteCommand {
+                seq: 1,
+                bot: "tab:0".into(),
+                post,
+                route: route.into(),
+                body: body.into(),
+            };
+            execute(&hub, accept, command, tx.clone());
+            rx.recv().unwrap().status
+        };
+        // Past the checks, there's no such bot here.
+        let options = "/game/options";
+        assert_eq!(run(true, true, options, r#"{"lagKiller":true}"#), 404);
+        assert_eq!(run(true, false, options, ""), 404);
+        assert_eq!(run(false, false, "/map", ""), 404);
+        for (post, route, body) in [
+            (true, options, r#"{"reloginServer":"Yorumi"}"#),
+            (true, options, r#"{"lagKiller":true,"customName":"x"}"#),
+            (true, options, "{}"),
+            (true, "/call", "{}"),
+            (false, "/map?items=1", ""),
+        ] {
+            assert_eq!(run(true, post, route, body), 403, "{route} {body}");
+        }
+        for route in ["/map/jump?cell=r2", "/skills/use?index=1", options] {
+            let body = r#"{"lagKiller":true}"#;
+            assert_eq!(run(false, true, route, body), 403, "{route}");
+        }
+    }
+
     #[test]
     fn names_machines() {
         assert!(!default_machine_name().is_empty());

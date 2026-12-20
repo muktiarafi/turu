@@ -42,6 +42,7 @@
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.500 7h15M10 11v6M14 11v6M6.500 7l.9 12.500h9.200L17.500 7M9.500 7V4.500h5V7"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.500" y="8.500" width="11" height="11" rx="1.500"/><path d="M15.500 8.500V6A1.500 1.500 0 0 0 14 4.500H6A1.500 1.500 0 0 0 4.500 6v8A1.500 1.500 0 0 0 6 15.500h2.500"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.500"/><path d="M5 19.500c0-3.600 3.100-6 7-6s7 2.400 7 6"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.500 12.500 4.500 4.500 8.500-10"/></symbol>
 </svg>
 
@@ -85,6 +86,7 @@
   <p id="about"></p>
 </div>
 <div class="menu switcher" id="switcher" popover></div>
+<div class="menu above" id="bulkMore" popover aria-label="More for the selected bots"></div>
 
 <dialog id="picker" class="picker" tabindex="-1" aria-labelledby="pickerTitle">
   <header class="hd">
@@ -114,6 +116,14 @@
     <h2 id="askTitle"></h2>
     <p id="askText"></p>
     <div class="ends"><button class="btn" value="cancel">Cancel</button><button class="btn" value="ok" id="askOk"></button></div>
+  </form>
+</dialog>
+<dialog id="fillDialog" aria-labelledby="fillTitle" aria-describedby="fillText">
+  <form method="dialog">
+    <h2 id="fillTitle"></h2>
+    <p id="fillText"></p>
+    <div class="fields" id="fillFields"></div>
+    <div class="ends"><button class="btn" type="button" id="fillCancel">Cancel</button><button class="btn pri" value="ok" id="fillOk"></button></div>
   </form>
 </dialog>
 <dialog id="journalDialog" class="wide" aria-labelledby="journalTitle">

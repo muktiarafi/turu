@@ -9,6 +9,7 @@ pub mod army;
 pub mod auto;
 mod background;
 pub mod butler;
+pub mod by_hand;
 pub mod capture;
 pub mod cbo;
 pub mod chat;

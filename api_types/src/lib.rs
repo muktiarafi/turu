@@ -735,6 +735,65 @@ pub struct Skills {
     pub matched: usize,
 }
 
+/// A slot of the action bar. 1 to 4 are the class's skills and 5 the potion; 0, the auto attack,
+/// isn't listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SkillSlot {
+    pub slot: i64,
+    /// Nothing is in it: no skill, or no potion equipped.
+    pub empty: bool,
+    pub name: String,
+    /// What it costs, before what lowers or raises the costs of this class (0 when it's free).
+    pub mana: i64,
+    /// The cooldown in ms, before haste.
+    pub cooldown: i64,
+    /// The game allows it (`isOK`).
+    pub usable: bool,
+    /// Whom it lands on: `self`, `friendly` or `hostile`. A hostile one needs a target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// `GET /skills/bar`: slots 1 to 5, always all five.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillBar {
+    pub slots: Vec<SkillSlot>,
+}
+
+/// `POST /skills/use?index=`: whether the skill was used and, when not, why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillUse {
+    pub slot: i64,
+    /// The skill's name (empty for an empty slot).
+    pub name: String,
+    pub used: bool,
+    /// `empty_slot`, `loading`, `dead`, `unavailable`, `no_target`, `no_mana` or `not_ready`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `reason` in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `POST /combat/attack`: the monster now targeted and, when there's none, why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attack {
+    pub attacked: bool,
+    /// The monster attacked, as the game picked it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<MonsterRow>,
+    /// `loading`, `dead`, `held`, `no_monster` or `monster_dead`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `reason` in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// The answer of a run the agent starts with typed fields (`POST /hunt`, `POST /enhance`): the
 /// run, and where `/events` resumes to follow it. Its end: `GET /runs/result`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

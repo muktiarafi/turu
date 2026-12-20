@@ -778,9 +778,24 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   made-up bots, and `turu-headless --monitor` (no `--api`, not logged in) loading Gold Farm from
   the real repository; not yet with a real phone or game. Turu doesn't ask on the host before the wider
   control: that comes with launching, gear and chat (docs/MONITOR_CONTROL_DESIGN.md).
+  **Moving, fighting and game options** (`control.js`, `bot/src/by_hand.rs`; M2): a bot's Control
+  section jumps to a cell or joins a map at a cell and pad, goes to a player, home, or rests;
+  attacks once (any monster or a chosen one), cancels the target, leaves combat, starts Auto
+  Attack or Auto Hunt on the chosen monster, presses the skills 1 to 5, and sets fifteen of
+  Options > Game (lasting until that Turu closes; Save there keeps them). It reads the map, the
+  skill bar and the options when the section opens and when the map, the class, or what runs
+  changes, never on a timer. A refused skill or attack says why. The hub lets only those options
+  and values through. Known limits: the game takes map IDs and monster IDs alike, so an attack by
+  map ID can pick another monster of the cell (the page names the one attacked); the mana check
+  uses the class's cost multiplier (`$cmc`), not compared with the game's sum; a skill "pressed"
+  means the game took the press. Tested against a fake game over a tab and a reporting machine
+  (`bot/tests/monitor_control.rs`), on the Flashless host's fake server
+  (`protocol/tests/parity.rs`), and the page with the demo's made-up bots; **not tested against a
+  live game account, nor on a real phone.**
   **Control** (Allow Control, on by default): load and start a script, Start / Pause / Resume /
-  Stop the loaded one, Log in, Relogin, Log out, House and Join map, on one bot or the selected ones (asking first for the
-  ones that interrupt), and Forget for offline entries. The hub (`monitor/hub.rs`) keeps every
+  Stop the loaded one, Log in, Relogin, Log out, and the moves, fighting and options above, on one
+  bot; on the selected ones Start, Load script, Stop and, under More, Relogin, Join map, Go to player, Auto Attack and its
+  stop, Headless Mode and Lag Killer on or off (several bots ask first), and Forget for offline entries. The hub (`monitor/hub.rs`) keeps every
   entry: tabs from their sampler, Army clients from the Army poll's `GET /snapshot`; it saves to
   `monitor.json` every minute, so after a restart the last characters show offline for a day.
   Army Control reads the clients from the hub. **Other machines** report to it (Options >

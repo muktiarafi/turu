@@ -476,7 +476,7 @@ fn vibeskua_entries() -> Vec<Entry> {
         entry!(
             Monitor,
             "Allow Control",
-            "The page can load, start, stop and pause scripts (any of Search Scripts and your scripts folder), relog bots, send them to a map and forget offline ones",
+            "The page can load, start, stop and pause scripts (any of Search Scripts and your scripts folder), relog bots, move them, fight with them, change some of their game options, and forget offline ones",
             Field::Bool(|s| &mut s.monitor_allow_control)
         ),
         entry!(

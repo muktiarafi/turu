@@ -12,14 +12,14 @@ let changed = () => {};
 let openBot = () => null;
 export function wire(onChange, open) { changed = onChange; openBot = open; }
 
-/** What's on its way: "<bot> <route>" -> performance.now(). */
+/** What's on its way: "<bot> <what>" -> performance.now(). What is the route, or a name for one of several that go to it (two skills). */
 const pending = new Map();
 /** The last answer of each bot: { text, bad, until }. */
 const said = new Map();
 
 const path = route => route.split("?")[0];
 /** When a bot's command was sent, while it's on its way (as performance.now()). */
-export const sentAt = (id, route) => pending.get(`${id} ${path(route)}`);
+export const sentAt = (id, route, as = path(route)) => pending.get(`${id} ${as}`);
 export function answerOf(id) {
   const a = said.get(id);
   if (a && performance.now() > a.until) { said.delete(id); return null; }
@@ -32,19 +32,19 @@ export function say(id, text, bad = false) {
   changed();
 }
 
-/** A command's button for a bot: it spins while the command is on its way. A form's `submit` one leaves the sending to its form. */
+/** A command's button for a bot: it spins while the command is on its way. A form's `submit` one leaves the sending to its form, one with an `act` to control.js. */
 export function button(b, command, { filled = true, submit = false } = {}) {
   const sent = sentAt(b.id, command.route);
   const slow = sent != null && performance.now() - sent > SLOW_MS;
   const look = command.look === "pri" && !filled ? "" : command.look;
   const label = slow ? `Waiting for ${machineOf(b)}` : command.label;
-  const does = submit ? 'type="submit"' : `type="button" data-command="${esc(command.route)}" data-id="${esc(b.id)}"`;
-  return `<button ${does} class="btn ${look}" data-key="${esc(command.route)}"${sent != null ? ' aria-busy="true"' : ""}>${icon(command.icon)}<span>${esc(label)}</span></button>`;
+  const does = submit ? 'type="submit"' : command.act ? `type="button" data-act="${esc(command.act)}"` : `type="button" data-command="${esc(command.route)}" data-id="${esc(b.id)}"`;
+  return `<button ${does} class="btn ${look}${slow ? " slow" : ""}" data-key="${esc(command.key ?? command.route)}"${sent != null ? ' aria-busy="true"' : ""}>${command.icon ? icon(command.icon) : ""}<span>${esc(label)}</span></button>`;
 }
 
-/** Posts a command and keeps the page's record of it; answers the reply, or null once it has said why not (with `throws`, its caller says it). */
-export async function send(id, route, payload, throws = false) {
-  const b = byId(id), name = b ? nameOf(b) : id, key = `${id} ${path(route)}`;
+/** Posts a command and keeps the page's record of it; answers the reply, or null once it has said why not (with `throws`, its caller says it). `as` is what it's known by on its way ([`sentAt`]). */
+export async function send(id, route, payload, throws = false, as = path(route)) {
+  const b = byId(id), name = b ? nameOf(b) : id, key = `${id} ${as}`;
   if (pending.has(key)) return null;
   pending.set(key, performance.now());
   said.delete(id);
@@ -79,7 +79,7 @@ export async function run(b, command, done = "") {
 
 // A selection -------------------------------------------------------------------------------
 
-/** The command a selection is running or ran: { command, items: [{ id, name, route, payload, state, why }] }. */
+/** The command a selection is running or ran: { command, items: [{ id, name, route, payload, missed, state, why }] }. */
 export let job = null;
 export const clearJob = () => { job = null; };
 
@@ -90,9 +90,11 @@ async function work(items) {
     const { route, payload } = item;
     try {
       const reply = await post(item.id, route, payload);
-      item.state = "ok";
-      item.why = usedDefaults(reply) ? "with the default Script Options (none saved)" : "";
-      note(`POST ${route} done`, item.name);
+      // A 200 may still say that it didn't work out.
+      const missed = item.missed?.(reply);
+      item.state = missed ? "bad" : "ok";
+      item.why = missed || (usedDefaults(reply) ? "with the default Script Options (none saved)" : "");
+      note(`POST ${route} ${missed ? `answered: ${missed}` : "done"}`, item.name);
     } catch (e) {
       item.state = "bad";
       item.why = e.message;
@@ -106,11 +108,15 @@ export async function runMany(list, command) {
   if (!able.length) return;
   const title = `${command.label}: ${plural(able.length, "bot")}?`;
   if (!await ask(title, able.map(b => who(nameOf(b))).join(", "), command.label, command.look === "dan")) return;
-  await each(command, able.map(b => ({ id: b.id, route: command.route })));
+  await each(command, able.map(b => ({ id: b.id, route: command.route, payload: command.payload })));
 }
-/** Sends each bot its own request ({ id, route, payload }), and shows how they do as `command`'s. */
+/** Sends each bot its own request ({ id, route, payload, missed }), and shows how they do as `command`'s; `missed` answers why a reply means it didn't work. */
 export async function each(command, items) {
   job = { command, items: items.map(item => ({ ...item, name: nameOf(byId(item.id) ?? { label: item.id }) })) };
-  await work(job.items);
+  // The bar's buttons give way to the list, so focus goes on to the list's own.
+  const focused = document.activeElement?.closest("#bulk");
+  const working = work(job.items);
+  if (focused) document.querySelector('#bulk [data-do="clear-job"]')?.focus();
+  await working;
 }
 export const retry = () => job && work(job.items.filter(i => i.state === "bad"));

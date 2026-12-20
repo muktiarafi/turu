@@ -368,7 +368,7 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   pings' snapshot is read on that thread. The drop alert has no screenshot (VibeSkua attaches
   one). Failures go to the Debug log. Monitor & Control (in place of VibeSkua's Skua Nexus webhook):
   Enable Monitor & Control, Allow Other Devices, Allow Control (on by default: the page can load,
-  start and stop scripts, and relog bots), Monitor Port (applied half a second after the last change), Monitor Link (Open, Copy Link with the key after `#`, the network address with Allow
+  start and stop scripts, relog bots, move them, fight with them and change some of their game options), Monitor Port (applied half a second after the last change), Monitor Link (Open, Copy Link with the key after `#`, the network address with Allow
   Other Devices; Copy Key), Phone QR Code (Show / Hide: that link as a QR code, needs Allow
   Other Devices), Regenerate Key (asks twice) and Push Key (Copy Report Settings: this monitor's
   address and push key for another machine; Regenerate, asking twice), with the server's state
@@ -496,8 +496,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   clients used their own popup's picks; Turu's popup belongs to the window, not to a tab).
   Rows running a script or a Console snippet, already in Auto Attack/Hunt or not logged in are
   skipped ("Alt1: Start Auto-Attack: skipped (a script is running)"). Stop Auto-Attack stops
-  Auto Hunt too, and leaves scripts alone. The web monitor has them too (the bulk bar and a
-  bot's detail view; Stop also on its card).
+  Auto Hunt too, and leaves scripts alone. The web monitor has them too (the bulk bar's
+  More and a bot's Control section, with Auto Hunt; Stop also in its run line).
 * **Gear** (`gear.rs`, 460x440, one per client, from a row's ⋯ menu): online or offline, the
   running script, "Bank as of …" (or "Bank not read yet") with Refresh; per
   slot (class, weapon, armor, helm, cape, pet, necklace, ground) what's worn and a drop-down of

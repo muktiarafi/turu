@@ -34,6 +34,8 @@
 //! | `POST /logout`, `POST /relogin[?server=]` | For the agent, `/relogin` is gated (`allowRelogin` in `agent.json`), on `server` or else the Relogin Server, never a crowded one. |
 //! | `POST /map/join?map=[&cell=][&pad=]` | Join `map` (or jump, when you're in it already), at `cell` (Enter) and `pad` (Spawn); text holding `%` or a control character is refused. |
 //! | `POST /player/goto?name=` | Go to a player (`/goto`); a name that can't be one packet field (`%`, a control character, blank, over 64 characters) is refused, and so is your own. |
+//! | `POST /map/jump?cell=[&pad=]` | Jump to `cell` of the map you're in, at `pad` (Spawn for the cell Enter, else Left) or the nearest one the cell has; refused as `/map/join`'s text is, and when blank or over 64 characters. |
+//! | `POST /player/rest` | Rest (once the last rest's cooldown is over, at most 4 s); it doesn't wait until HP and mana are full. |
 //! | `POST /map/house` | Go to your house. |
 //! | `POST /quest/register?id=[&reward=]` | Accept and turn in a quest in the background (`bot.quests.registerQuests`). |
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
@@ -56,6 +58,11 @@
 //! | `POST /inventory/discard?item=[&quantity=]` | Throw `quantity` (all) of an inventory item away, as CoreBots' `TrashCan` (out of combat, then `removeItem`); not an AC item (bank it), an equipped one or a favourite (`invalid_parameter`). Answers `id`, `name`, `discarded`, `quantityNow`, `done`. Gated for the agent (`allowDiscard`). |
 //! | `GET /shop` | The shop the client has loaded: `loaded`, `id`, `name`, `items` (`id`, `shopItemId`, `name`, `quantity`, `maxStack`, `category`, `cost`, `ac`, `member`, `requirements`, `owned`). |
 //! | `GET /skills[?class=]` | The skill sets file's classes (those whose name contains `class`, at most 100) with their `modes`, `matched`, and whether the skill timer is `running`. |
+//! | `GET /skills/bar` | The action bar: `slots` 1 to 5 (`slot`, `empty`, `name`, `mana`, `cooldown` in ms, `usable`, `target`: `self`, `friendly` or `hostile`), 1 to 4 the class's skills and 5 the potion. The auto attack (0) isn't listed. |
+//! | `POST /skills/use?index=1..5` | Use that slot's skill once: `slot`, `name`, `used`, and when it wasn't a `reason` (`empty_slot`, `loading`, `dead`, `unavailable`, `no_target`, `no_mana`, `not_ready`) and a `message` (`crate::by_hand`). |
+//! | `POST /combat/attack[?monster=][&maps=]` | Attack one monster in your cell: a name (or a part of it), a map ID, or `*` (the default) for any; the game picks a living one with the least HP. Or `maps`, map IDs "1,2": the first of them alive in the cell. Answers `attacked`, the `target`, and when nothing was attacked a `reason` (`loading`, `dead`, `held`, `no_monster`, `monster_dead`) and a `message`. |
+//! | `POST /combat/cancel-target` | Stop the auto attack and drop the target. Answers `target`: `null`, or what a script or Auto targeted again since. |
+//! | `POST /combat/exit` | Leave combat as scripts do: drop the target, jump in place twice (each with the Action Delay), and wait up to 1 s more for it to end; `inCombat` says whether it did. |
 //! | `POST /equip?item=[&stop=1]` | Put an item on (name or ID), from the bank if needed, out of combat first: the `EquipReport`. |
 //! | `POST /bank/load[?stop=1]` | Load the bank into the gear file. |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
@@ -82,7 +89,8 @@
 //! Answers are JSON. A command answers with the state it changed: the `/script/*` commands with
 //! the script (`path`, `status`, `running`, `scheduler`: as `/status`'s `script`), `/login`,
 //! `/relogin` and `/logout` with `/status` (the logins add `playing`), the moves (`/map/join`,
-//! `/map/house`, `/player/goto`) with where the player is now (`map`, `cell`, `pad`),
+//! `/map/jump`, `/map/house`, `/player/goto`, `/player/rest`, `/combat/exit`) with where the
+//! player is now (`map`, `cell`, `pad`),
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
@@ -147,8 +155,9 @@
 //! client through [`local`].
 
 use crate::agent::{self, Access, CallAccess, Scope};
-use crate::api::{map, player, send, servers};
+use crate::api::{combat, map, player, send, servers};
 use crate::auto::{self, AutoMode};
+use crate::by_hand::{self, Wanted};
 use crate::host::HostError;
 use crate::journal::RunKind;
 use crate::log::LogKind;
@@ -1499,6 +1508,21 @@ static ROUTES: &[Route] = &[
             player::goto(bot, name)
         })
     }),
+    Route::post("/map/jump", |r| {
+        if let Some(refused) = move_refusal("/map/jump", |name| r.query(name)) {
+            return refused;
+        }
+        let cell = r.query("cell").unwrap_or_default();
+        let cell = cell.trim();
+        let pad = r.query("pad").unwrap_or_else(|| {
+            let enter = cell.eq_ignore_ascii_case("Enter");
+            if enter { "Spawn" } else { "Left" }.into()
+        });
+        in_game(r.bot, |bot| map::jump(bot, cell, pad.trim(), true, false))
+    }),
+    Route::post("/player/rest", |r| {
+        in_game(r.bot, |bot| player::rest(bot, false))
+    }),
     Route::post("/map/house", |r| in_game(r.bot, join_house)),
     Route::post("/quest/register", |r| {
         let (id, reward) = match (r.number::<i64>("id"), r.number("reward")) {
@@ -1617,6 +1641,46 @@ static ROUTES: &[Route] = &[
             serde_json::to_value(reads::skills(r.bot, r.query("class").as_deref()))
                 .unwrap_or(Value::Null),
         )
+    }),
+    Route::get("/skills/bar", |r| read(by_hand::skill_bar(r.bot))),
+    Route::post("/skills/use", |r| match r.number::<i64>("index") {
+        Ok(Some(slot)) if by_hand::SLOTS.contains(&slot) => read(by_hand::use_skill(r.bot, slot)),
+        Ok(Some(slot)) => error(
+            Code::InvalidParameter,
+            format!("index is a skill slot, 1 to 5, not {slot}"),
+        ),
+        Ok(None) => error(Code::MissingParameter, "index is missing"),
+        Err(e) => e,
+    }),
+    Route::post("/combat/attack", |r| {
+        if let Some(maps) = r.query("maps") {
+            let ids = auto::parse_map_ids(&maps);
+            if ids.is_empty() {
+                return error(Code::InvalidParameter, "maps is monster map IDs: 1,2");
+            }
+            return read(by_hand::attack(r.bot, Wanted::MapIds(&ids)));
+        }
+        let monster = r.query("monster").unwrap_or_else(|| "*".into());
+        if let Some(refused) = short_text("monster", &monster) {
+            return refused;
+        }
+        read(by_hand::attack(r.bot, Wanted::Monster(monster.trim())))
+    }),
+    Route::post("/combat/cancel-target", |r| {
+        match by_hand::cancel_target(r.bot) {
+            Ok(target) => ok(json!({ "target": target })),
+            Err(e) => read::<()>(Err(e)),
+        }
+    }),
+    Route::post("/combat/exit", |r| {
+        let mut reply = in_game(r.bot, combat::exit);
+        if reply.status == 200 {
+            match player::in_combat(r.bot) {
+                Ok(fighting) => reply.body["inCombat"] = json!(fighting),
+                Err(e) => return bot_error(e),
+            }
+        }
+        reply
     }),
     Route::post("/auto/attack", |r| start_auto(r, AutoMode::Attack)),
     Route::post("/auto/hunt", |r| start_auto(r, AutoMode::Hunt)),
@@ -3023,9 +3087,24 @@ fn wiki_search(r: &Req) -> Reply {
     }
 }
 
-/// How `/player/goto`, `/map/join` and `/hunt` refuse their query before anything is sent (`query` as
-/// [`Req::query`] reads it: an empty value is missing); `None` for any other route, or a query
-/// they take. Their text goes into the game's packets, where `%` separates fields and a null byte
+/// Why `text` (the parameter `what`) can't be the name of a cell, a pad or a monster.
+fn short_text(what: &str, text: &str) -> Option<Reply> {
+    (!crate::api::is_packet_safe(text)
+        || text.trim().is_empty()
+        || text.trim().chars().count() > 64)
+        .then(|| {
+            error(
+                Code::InvalidParameter,
+                format!(
+                    "{what} can't hold % or a control character, or be blank or over 64 characters"
+                ),
+            )
+        })
+}
+
+/// How `/player/goto`, `/map/join`, `/map/jump` and `/hunt` refuse their query before anything is
+/// sent (`query` as [`Req::query`] reads it: an empty value is missing); `None` for any other
+/// route, or a query they take. Their text goes into the game's packets, where `%` separates fields and a null byte
 /// ends the packet (`api::is_packet_safe`). The agent's requests are checked with it before the
 /// budget, so a refused move costs no join.
 fn move_refusal(path: &str, query: impl Fn(&str) -> Option<String>) -> Option<Reply> {
@@ -3052,6 +3131,13 @@ fn move_refusal(path: &str, query: impl Fn(&str) -> Option<String>) -> Option<Re
                 })
                 .map(|why| error(Code::InvalidParameter, why)),
         },
+        "/map/jump" => {
+            let Some(cell) = query("cell") else {
+                return Some(error(Code::MissingParameter, "cell is missing"));
+            };
+            short_text("cell", &cell)
+                .or_else(|| query("pad").and_then(|pad| short_text("pad", &pad)))
+        }
         "/map/join" | "/hunt" => {
             if path == "/map/join" && query("map").is_none() {
                 return Some(error(Code::MissingParameter, "map is missing"));
@@ -3468,14 +3554,16 @@ fn set_options(bot: &Bot, body: &[u8]) -> Reply {
             "the body must be a JSON object of option names and values",
         );
     };
-    let mut options = bot.opts().clone();
+    // Held from the read to the write: another change made meanwhile isn't lost.
+    let mut current = bot.options.write();
+    let mut options = current.clone();
     for (name, value) in values {
         if let Err(e) = options.set(&name, value) {
             return error(Code::InvalidBody, e);
         }
     }
-    *bot.options.write() = options;
-    ok(serde_json::to_value(&*bot.opts()).unwrap_or(Value::Null))
+    *current = options;
+    ok(serde_json::to_value(&*current).unwrap_or(Value::Null))
 }
 
 #[cfg(test)]

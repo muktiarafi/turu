@@ -1,6 +1,6 @@
 # Proposal: Turu Monitor & Control (VibeSkua Android Control Parity)
 
-Status: **draft, waiting for approval; nothing built** (2026-12-20).
+Status: **approved; M0, M1 and M2 built** (2026-12-20). M3 to M6 aren't.
 Builds on `docs/WEB_MONITOR_PROPOSAL.md` (phases 1–4 built), `docs/MONITOR_RESOURCES_PROPOSAL.md`
 (phases 1–3 built), and `docs/ARMY_EQUIPMENT_PROPOSAL.md` (phase 3 web monitor gear).
 Reference inspected: `../VibeSkua` (`Skua.App.Android/app/src/main/java/com/vibeskua/controller/*`,
@@ -270,7 +270,28 @@ check loading/starting a script from a phone.
 
 ---
 
-### M2 — Direct Bot Controls: Navigation, Combat & Live Game Options
+### M2 — Direct Bot Controls: Navigation, Combat & Live Game Options (built 2026-12-20)
+
+> Built for one bot (`bot/assets/monitor/control.js`) and, for the moves and two options, for a
+> selection. `capabilities.features` gained `goto` (jump, go to a player, rest), `fight` and
+> `gameOptions`; a Turu without them keeps Join, House and Auto Attack. What differs from the text
+> below, or wasn't settled in it:
+>
+> * **Ten more options, not nine.** The design says ten; the tenth is Aggro Monsters, our choice.
+>   `POST /game/options` from a monitor takes these fifteen only, Walk Speed 1 to 100 and Set FPS 0
+>   to 240 (`OPTION_SWITCHES`, `OPTION_NUMBERS` in `hub.rs`, which a test keeps in step with the page).
+> * **Own routes, no `POST /call`**: `/map/jump`, `/player/rest`, `/combat/attack`,
+>   `/combat/cancel-target`, `/combat/exit`, `/skills/bar` and `/skills/use` (`bot/src/by_hand.rs`).
+>   `/call` never passes through a monitor. `GET /map` passes without `items`, which can download.
+> * **An attack or a skill that didn't happen says why**: 200 with `attacked` or `used` false, a
+>   `reason` and a `message`.
+> * **Options changed here aren't saved to disk**: they last until that Turu closes, and the page says so.
+> * The selection's More menu also has Relogin, Auto Attack, Stop auto and Forget.
+>
+> Known limits: the game takes a monster's map ID and its monster ID alike, so with two in a cell
+> whose numbers cross it may attack the other (the answer's `target` is what it did attack); the
+> mana check multiplies the cost by the class's `$cmc`, which wasn't compared with the game's own
+> sum on a live account; `used: true` means the game took the press, not that the skill hit.
 
 **Goal:** Give full hands-on control over a bot's location, combat, and runtime toggles.
 
