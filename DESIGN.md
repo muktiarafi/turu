@@ -13,7 +13,7 @@ colors:
   control: "#b3238a"
   scripts: "#5b3cc4"
   log: "#666e86"
-  ok: "#1b7a4b"
+  ok: "#1a7648"
   warn: "#8a5000"
   bad: "#c6281c"
 typography:
@@ -85,7 +85,7 @@ bot is.
 
 | State | Light | Dark | Means |
 |---|---|---|---|
-| ok | `#1b7a4b` | `#5ccb91` | running, idle in game |
+| ok | `#1a7648` | `#5ccb91` | running, idle in game |
 | warn | `#8a5000` | `#f2b54a` | paused, relogging, no gains |
 | bad | `#c6281c` | `#ff8177` | script error, dead, not responding |
 

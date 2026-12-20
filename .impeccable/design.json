@@ -72,7 +72,7 @@
       "ok": {
         "role": "tertiary",
         "displayName": "Running green",
-        "canonical": "#1b7a4b",
+        "canonical": "#1a7648",
         "dark": "#5ccb91",
         "cssVar": "--ok",
         "purpose": "A bot that's fine."
@@ -175,7 +175,7 @@
       "refersTo": "button-primary",
       "description": "The one fixing action of a row or question.",
       "html": "<button class=\"btn pri\">Restart</button>",
-      "css": ":host{--paper:#fff;--ink:#141b34;--ink2:#555d7a;--line:#e1e4ee;--line2:#c3c8da;--fleet:#2350d8;--ok:#1b7a4b;--warn:#8a5000;--bad:#c6281c;font:13px/1.4 Archivo,system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}.btn{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border:1px solid var(--line2);border-radius:4px;background:var(--paper);font:500 13px/1 Archivo,system-ui,sans-serif;color:var(--ink)}.pri{background:var(--fleet);border-color:var(--fleet);color:#fff}"
+      "css": ":host{--paper:#fff;--ink:#141b34;--ink2:#555d7a;--line:#e1e4ee;--line2:#c3c8da;--fleet:#2350d8;--ok:#1a7648;--warn:#8a5000;--bad:#c6281c;font:13px/1.4 Archivo,system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}.btn{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border:1px solid var(--line2);border-radius:4px;background:var(--paper);font:500 13px/1 Archivo,system-ui,sans-serif;color:var(--ink)}.pri{background:var(--fleet);border-color:var(--fleet);color:#fff}"
     },
     {
       "name": "Button",
@@ -183,14 +183,14 @@
       "refersTo": "button",
       "description": "Everything else.",
       "html": "<button class=\"btn\">Details</button>",
-      "css": ":host{--paper:#fff;--ink:#141b34;--ink2:#555d7a;--line:#e1e4ee;--line2:#c3c8da;--fleet:#2350d8;--ok:#1b7a4b;--warn:#8a5000;--bad:#c6281c;font:13px/1.4 Archivo,system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}.btn{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border:1px solid var(--line2);border-radius:4px;background:var(--paper);font:500 13px/1 Archivo,system-ui,sans-serif;color:var(--ink)}"
+      "css": ":host{--paper:#fff;--ink:#141b34;--ink2:#555d7a;--line:#e1e4ee;--line2:#c3c8da;--fleet:#2350d8;--ok:#1a7648;--warn:#8a5000;--bad:#c6281c;font:13px/1.4 Archivo,system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}.btn{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border:1px solid var(--line2);border-radius:4px;background:var(--paper);font:500 13px/1 Archivo,system-ui,sans-serif;color:var(--ink)}"
     },
     {
       "name": "State",
       "kind": "status",
       "description": "A dot and always a word.",
       "html": "<span class=\"state\"><i></i>Running</span>",
-      "css": ":host{--paper:#fff;--ink:#141b34;--ink2:#555d7a;--line:#e1e4ee;--line2:#c3c8da;--fleet:#2350d8;--ok:#1b7a4b;--warn:#8a5000;--bad:#c6281c;font:13px/1.4 Archivo,system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}.state{display:inline-flex;align-items:center;gap:7px;font-weight:600;color:var(--ok)}.state i{width:8px;height:8px;border-radius:50%;background:currentColor}"
+      "css": ":host{--paper:#fff;--ink:#141b34;--ink2:#555d7a;--line:#e1e4ee;--line2:#c3c8da;--fleet:#2350d8;--ok:#1a7648;--warn:#8a5000;--bad:#c6281c;font:13px/1.4 Archivo,system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}.state{display:inline-flex;align-items:center;gap:7px;font-weight:600;color:var(--ok)}.state i{width:8px;height:8px;border-radius:50%;background:currentColor}"
     }
   ],
   "narrative": {

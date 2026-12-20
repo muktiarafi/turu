@@ -57,7 +57,7 @@ Rules that keep this readable:
 1. **Section colour says where you are.** It fills the header band and the tab, and colours the
    section's headings, its filled button, its switches and the open bot's row. Nothing else.
 2. **State colour says how a bot is.** Green, amber and red are never section colours, and always
-   come with a word. Light: `#1b7a4b`, `#8a5000`, `#c6281c`. Dark: `#5ccb91`, `#f2b54a`, `#ff8177`.
+   come with a word. Light: `#1a7648`, `#8a5000`, `#c6281c`. Dark: `#5ccb91`, `#f2b54a`, `#ff8177`.
 3. **Fleet-level buttons stay cobalt**, whatever section is open beside them: Restart in "Needs
    you" doesn't turn magenta.
 4. **One filled button per row or question.** Stop is red and outlined, or red on white on a band.
