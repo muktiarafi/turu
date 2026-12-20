@@ -106,15 +106,7 @@ impl SlotRecord {
 
     /// How this slot runs, from its startup flags (`--headless`, `--backend=protocol`).
     pub fn mode(&self) -> SlotMode {
-        let headless = self.args.iter().any(|arg| arg.eq_ignore_ascii_case("--headless"));
-        if !headless {
-            return SlotMode::Normal;
-        }
-        if flag_value(&self.args, "--backend").is_some_and(|v| v.eq_ignore_ascii_case("protocol")) {
-            SlotMode::Protocol
-        } else {
-            SlotMode::Headless
-        }
+        SlotMode::from_args(&self.args)
     }
 }
 
@@ -129,6 +121,26 @@ pub enum SlotMode {
     Normal,
     Headless,
     Protocol,
+}
+
+impl SlotMode {
+    /// Parses the slot's mode from startup flags (`--headless`, `--backend=protocol`).
+    pub fn from_args(args: &[String]) -> Self {
+        let headless = args.iter().any(|arg| arg.eq_ignore_ascii_case("--headless"));
+        if !headless {
+            return Self::Normal;
+        }
+        if flag_value(args, "--backend").is_some_and(|v| v.eq_ignore_ascii_case("protocol")) {
+            Self::Protocol
+        } else {
+            Self::Headless
+        }
+    }
+
+    /// Whether this mode embeds Ruffle (and counts toward Options > Application > Tab Limit).
+    pub const fn uses_ruffle(self) -> bool {
+        !matches!(self, Self::Protocol)
+    }
 }
 
 /// Where a running slot's control API is (`slots/c<N>.api.json`), written when its engine starts:
@@ -307,11 +319,11 @@ pub struct NativeTabs {
     pub shown: u32,
     /// Whether the tab on screen hid its rail: the Tabs item hides with it.
     pub rail_hidden: bool,
-    /// Tab Limit's tabs are open (or every slot is taken): no New tab.
+    /// Every slot in [`POOL`] is taken: no new tab of any mode can open.
     pub full: bool,
-    /// Tab Limit: how many tabs may be open.
+    /// Tab Limit: how many Ruffle tabs may be open (Headless Lite tabs use up to [`POOL`]).
     pub limit: u32,
-    /// The most Tab Limit allows ([`POOL`]).
+    /// The most tabs Android supports ([`POOL`]).
     pub most: u32,
 }
 

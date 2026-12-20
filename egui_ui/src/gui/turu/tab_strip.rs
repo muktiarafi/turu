@@ -924,6 +924,7 @@ mod tests {
             token: String::new(),
             me: id == 1,
             user: None,
+            protocol: false,
         }
     }
 

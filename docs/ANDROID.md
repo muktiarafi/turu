@@ -36,11 +36,14 @@ How to build, run and check the Android app. The design and the plan are in
 > counts the shell's tabs.
 >
 > **Nine slots since 2026-11-22** (`Slot1Service` ... `Slot9Service`, `slots::POOL`): Tab Limit
-> goes up to 9, still 4 by default. The shell reads it from `settings.json` (again whenever the
-> file changes) and opens no tab past it, whichever way the tab is asked for (New tab, Accounts,
-> a slot's egui menus). Raising it above 4 asks first, with the phone's memory beside what the
-> tabs take (docs/UI.md, "Application Options and CoreBots"). Turu Mas stays at 4: its tabs share
-> one process (`Host::tab_max`). Checked on the emulator (`-gpu host`, 6 GB AVD, blank tabs at
+> goes up to 9, still 4 by default, and applies to **Ruffle tabs** (`Normal` and `Headless`
+> Standard, ~200-400 MB each). **Headless Lite** (`SlotMode::Protocol`, Flashless) tabs bypass
+> Tab Limit and can use all 9 slots. The shell reads Tab Limit from `settings.json` (again whenever
+> the file changes) and opens no Ruffle tab past it, whichever way the tab is asked for (New tab,
+> Accounts, a slot's egui menus). Raising it above 4 asks first, with the phone's memory beside
+> what the Ruffle tabs take (docs/UI.md, "Application Options and CoreBots"). Turu Mas stays at 4:
+> its tabs share one process (`Host::tab_max`). Checked on the emulator (`-gpu host`, 6 GB AVD,
+> blank tabs at
 > the login screen): at Tab Limit 4 a fifth tab was refused, with the Tabs footer's Raise Tab Limit
 > and Accounts' "No tab is free" landing on the setting; Keep 4 left it as it was; Allow 6 opened
 > slots 5 and 6 in `:c5` and `:c6`. Slots 7 to 9 weren't started (nine clients on that AVD).

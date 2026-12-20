@@ -70,9 +70,10 @@ impl QueueTabs for ShellTabs {
             headless_backend: accounts.headless_backend,
             ..Default::default()
         };
+        let protocol = startup.headless && startup.headless_backend == turu_bot::startup::HeadlessBackend::Protocol;
         if super::tab_limit::open_tab(startup) {
             Launched::Started
-        } else if super::tab_limit::reached() {
+        } else if super::tab_limit::reached_for(protocol) {
             Launched::Failed("the Tab Limit is reached".into())
         } else {
             Launched::Failed("couldn't open a tab".into())

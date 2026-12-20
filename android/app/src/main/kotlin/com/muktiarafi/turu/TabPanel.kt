@@ -532,10 +532,16 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
         tabs.tabs.filter { it.id != tabs.shown }.forEach { actions.close(it.id) }
         tabs.tabs.firstOrNull { it.id == tabs.shown }?.let { actions.close(it.id) }
     }
+    LaunchedEffect(tabs.ruffleFull, tabs.full) {
+        if (tabs.ruffleFull && !tabs.full && !actions.accounts.loaded) {
+            actions.accounts.reload()
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         PageBar("Tabs", onBack = null) {
+            val countCap = if (tabs.hasProtocol || tabs.tabs.size > tabs.limit) tabs.most else tabs.limit
             Text(
-                "${tabs.tabs.size} of ${tabs.limit}",
+                "${tabs.tabs.size} of $countCap",
                 style = MaterialTheme.typography.labelMedium,
                 color = Turu.Muted,
                 modifier = Modifier.padding(end = if (others.isEmpty()) 16.dp else 0.dp),
@@ -651,9 +657,11 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
         // What the tabs take of the phone: whether another fits; Usage has the detail.
         UsageLine(actions.usage) { state.push(Page.Usage) }
-        if (tabs.full && tabs.raisable) {
+        val launchMode = actions.accounts.list.mode
+        val blockedByRuffleLimit = !tabs.full && tabs.ruffleFull && actions.accounts.loaded && launchMode != SlotMode.PROTOCOL
+        if (blockedByRuffleLimit && tabs.raisable) {
             Text(
-                "You've reached your Tab Limit (${tabs.tabs.size}). Close a tab or raise the limit.",
+                "You've reached your Ruffle Tab Limit (${tabs.limit}). Close a Ruffle tab, raise the limit, or switch to Headless Lite.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Turu.Muted,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -663,8 +671,8 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
             Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (tabs.full && tabs.raisable) {
-                // Tab Limit's tabs: raising it is the way on (Options asks first above 4).
+            if (blockedByRuffleLimit && tabs.raisable) {
+                // Ruffle Tab Limit's tabs: raising it is the way on (Options asks first above 4).
                 OutlinedButton(
                     onClick = { state.raiseTabLimit() },
                     modifier = Modifier.weight(1f).height(48.dp),
@@ -794,6 +802,16 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
             TextButton(onClick = { state.push(Page.Accounts) }) { Text("Accounts") }
         }
         LazyColumn(Modifier.weight(1f)) {
+            if (state.tabs.full) {
+                item {
+                    Text(
+                        "All ${state.tabs.most} tabs are in use. Close a tab to open another.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Turu.Muted,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                }
+            }
             if (accounts.loaded && listed.isEmpty()) {
                 item {
                     Text(
@@ -805,12 +823,18 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                 }
             }
             items(listed, key = { it.username }) { account ->
+                val canStart = state.tabs.freeFor(accounts.list.mode) > 0
+                val canRaise = !canStart && accounts.list.mode != SlotMode.PROTOCOL && state.tabs.raisable
                 AccountRow(
                     account = account,
                     starting = account.username in accounts.starting,
                     onStart = {
-                        accounts.start(account)
-                        state.close()
+                        if (canStart) {
+                            accounts.start(account)
+                            state.close()
+                        } else if (canRaise) {
+                            state.raiseTabLimit()
+                        }
                     },
                     onShow = { tab ->
                         actions.select(tab)
@@ -818,17 +842,24 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                     },
                     shown = state.tabs.shown,
                     tabMode = account.tab?.let { id -> state.tabs.tabs.firstOrNull { it.id == id }?.mode },
+                    canStart = canStart || canRaise,
                 )
             }
         }
         HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
+        val blankBlocked = state.tabs.ruffleFull
+        val blankCanRaise = blankBlocked && state.tabs.raisable
         ListItem(
             modifier = Modifier
                 .padding(horizontal = 8.dp, vertical = 4.dp)
                 .clip(MaterialTheme.shapes.medium)
-                .clickable {
-                    actions.blank()
-                    state.close()
+                .clickable(enabled = !blankBlocked || blankCanRaise) {
+                    if (blankCanRaise) {
+                        state.raiseTabLimit()
+                    } else {
+                        actions.blank()
+                        state.close()
+                    }
                 },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = {
@@ -837,7 +868,16 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Rounded.Person, contentDescription = null, tint = Turu.Muted) }
             },
-            supportingContent = { Text("Log in manually", color = Turu.Muted) },
-        ) { Text("Blank tab") }
+            supportingContent = {
+                Text(
+                    when {
+                        blankCanRaise -> "Ruffle Tab Limit (${state.tabs.limit}) reached. Tap to raise."
+                        blankBlocked -> "Close a tab to open another"
+                        else -> "Log in manually"
+                    },
+                    color = Turu.Muted,
+                )
+            },
+        ) { Text("Blank tab", color = if (blankBlocked) Turu.Muted else Turu.Text) }
     }
 }

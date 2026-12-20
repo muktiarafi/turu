@@ -997,8 +997,10 @@ Back or a tap on the scrim closes it):
   covers the hand-over as now.
 * ✕ on each row closes it, asking first only while its script runs ("Hero's script is running.
   Close the tab?").
-* At the foot, **New tab**; with Tab Limit's tabs open, why ("4 tabs are open, as many as your Tab
-  Limit allows. Close one, or raise the limit.") over **Raise Tab Limit**, and at the most (9)
+* At the foot, **New tab**; when Ruffle Tab Limit's tabs are open in a Ruffle launch mode, why
+  ("You've reached your Ruffle Tab Limit (4). Close a Ruffle tab, raise the limit, or switch to
+  Headless Lite.") over **Raise Tab Limit** (Headless Lite keeps **New tab** open up to all 9
+  slots, with Blank tab disabled when Ruffle Tab Limit is full), and at the most (9)
   "Close a tab to open another".
 
 **New tab** (a page pushed in the same panel, with a back arrow): the accounts list, a tap starting
@@ -1219,10 +1221,11 @@ above, and why:
 * **Application Options and CoreBots** (L5b, 2026-11-20), pages of the panel from More > Options.
   Application Options: search and section chips, each setting with its control and saved as it
   changes ("Restart required" under those that need it), Test, Clear Flash Cache (asks first),
-  Tab Limit (asks first when raised above 4, the default: "Allow up to 6 tabs?", what that many
-  tabs take beside the phone's memory, Allow 6 or Keep 4; a dialog only there, not on each tab
-  past 4, which would interrupt a repeated action; while above 4 its description says what
-  Android does when memory runs short),
+  Tab Limit (applies to Ruffle tabs; Headless Lite tabs bypass it up to all 9 slots; asks first
+  when raised above 4, the default: "Allow up to 6 Ruffle tabs?", what that many Ruffle tabs take
+  beside the phone's memory, Allow 6 or Keep 4; a dialog only there, not on each tab past 4, which
+  would interrupt a repeated action; while above 4 its description says what Android does when
+  memory runs short),
   Check Now, Free and Open as buttons; the Web Monitor's links, QR code and keys say "In the full
   window" with Open. CoreBots (reworked 2026-11-22 after a critique, 26/40, whose first finding
   was the panel's height): the bar carries the character and what saving does ("dod · Saved",

@@ -6,9 +6,9 @@
 use crate::models::prompts;
 use turu_bot::startup::Startup;
 
-/// As many tabs are open as the Tab Limit allows.
-pub fn reached() -> bool {
-    prompts::tab_limit_reached()
+/// Whether opening a tab with `protocol` backend is blocked by the pool or (for Ruffle) Tab Limit.
+pub fn reached_for(protocol: bool) -> bool {
+    prompts::tab_limit_reached_for(protocol)
 }
 
 /// Asks for a new tab, unless the Tab Limit is reached: then the notice shows and it's false.

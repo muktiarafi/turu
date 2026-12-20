@@ -1060,6 +1060,8 @@ impl<S: SharedSurface> Shell<S> {
                 api: tab.api.map(|api| api.to_string()),
                 token: Some(tab.api_token.clone()),
                 user: turu_frontend::slots::flag_value(&tab.args, "--user").map(str::to_owned),
+                protocol: turu_frontend::slots::SlotMode::from_args(&tab.args)
+                    == turu_frontend::slots::SlotMode::Protocol,
             })
             .collect();
         *self.tab_infos.lock().unwrap_or_else(|e| e.into_inner()) = tabs.clone();

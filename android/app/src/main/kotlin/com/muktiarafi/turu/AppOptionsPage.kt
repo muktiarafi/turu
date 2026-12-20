@@ -212,7 +212,7 @@ fun AppOptionsPage(state: ShellState, options: AppOptionsPanel, fullWindow: () -
         }
         AlertDialog(
             onDismissRequest = refuse,
-            title = { Text("Allow up to $tabs tabs?") },
+            title = { Text("Allow up to $tabs Ruffle tabs?") },
             text = { Text(tabLimitWarning(tabs, phoneMemoryGb()), color = Turu.Muted) },
             confirmButton = { TextButton(onClick = { raising = null; options.set(o, tabs) }) { Text("Allow $tabs") } },
             dismissButton = { TextButton(onClick = refuse) { Text("Keep $keep") } },
@@ -229,13 +229,14 @@ private const val TAB_LIMIT = "Tab Limit"
 /** The Tab Limit most phones hold, its default (`application_options::TAB_LIMIT_SAFE`): above it, raising it asks first. */
 private const val TAB_LIMIT_SAFE = 4L
 
-/** What `tabs` tabs take beside the phone's memory (`gb`, 0 when unknown). */
+/** What `tabs` Ruffle tabs take beside the phone's memory (`gb`, 0 when unknown). */
 internal fun tabLimitWarning(tabs: Long, gb: Int): String {
     // In tenths of a GB: 200 MB a tab at least, 400 at most.
     val gbs = { tenths: Long -> if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}" }
     val need = "${gbs(tabs * 2)} to ${gbs(tabs * 4)} GB"
     val phone = if (gb > 0) " of your device's $gb GB RAM (shared with Android and other apps)" else ""
-    return "Each tab uses about 200 to 400 MB, so $tabs tabs need roughly $need$phone. " +
+    return "Each Ruffle tab uses about 200 to 400 MB, so $tabs Ruffle tabs need roughly $need$phone. " +
+        "Headless Lite tabs use much less and don't count toward this limit. " +
         "If your device runs low on memory, Android may close tabs. Turu will automatically reopen them, log back in, and restart their scripts."
 }
 

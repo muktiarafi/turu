@@ -13,7 +13,9 @@
 
 use std::collections::BTreeMap;
 use turu_frontend::shell::{ProcessUsage, TabActivity, TabGame, TabInfo, ToClient, ToShell, UsageMinute};
-use turu_frontend::slots::{NativeTab, NativeTabs, POOL, RAIL_TOP, SlotRecord, exit_args, open_args, playlist_args};
+use turu_frontend::slots::{
+    NativeTab, NativeTabs, POOL, RAIL_TOP, SlotMode, SlotRecord, exit_args, open_args, playlist_args,
+};
 
 /// What the shell does, in the activity.
 #[derive(Debug, Clone, PartialEq)]
@@ -329,18 +331,39 @@ impl SlotShell {
         before != self.limit()
     }
 
-    /// Opens a tab in a free slot and shows it; nothing when Tab Limit's tabs are open (or
-    /// every slot is taken).
+    /// Open tabs running Ruffle (`Normal` or `Headless`, not Flashless `Protocol`).
+    pub fn ruffle_count(&self) -> usize {
+        self.records
+            .values()
+            .filter(|record| record.mode().uses_ruffle())
+            .count()
+    }
+
+    /// Whether another tab with `mode` may open within [`POOL`] and (for Ruffle tabs) Tab Limit.
+    /// Headless Lite (`SlotMode::Protocol`) tabs use a fraction of Ruffle's RAM, so they bypass
+    /// the Ruffle Tab Limit and are bounded only by [`POOL`].
+    pub fn can_open(&self, mode: SlotMode) -> bool {
+        if self.records.len() >= POOL as usize {
+            return false;
+        }
+        if mode.uses_ruffle() && self.ruffle_count() >= self.limit() as usize {
+            return false;
+        }
+        true
+    }
+
+    /// Opens a tab in a free slot and shows it; nothing when every slot in [`POOL`] is taken, or
+    /// when a Ruffle tab would exceed Tab Limit.
     pub fn open(&mut self, args: Vec<String>, password: Option<String>) -> Vec<Action> {
-        if self.records.len() >= self.limit() as usize {
+        let record = SlotRecord {
+            args,
+            ..Default::default()
+        };
+        if !self.can_open(record.mode()) {
             return Vec::new();
         }
         let Some(slot) = (1..=POOL).find(|slot| !self.records.contains_key(slot)) else {
             return Vec::new();
-        };
-        let record = SlotRecord {
-            args,
-            ..Default::default()
         };
         self.records.insert(slot, record.clone());
         let mut actions = vec![
@@ -478,7 +501,7 @@ impl SlotShell {
                 .shown
                 .and_then(|s| self.live.get(&s))
                 .is_some_and(|l| l.rail_hidden),
-            full: self.records.len() >= self.limit() as usize,
+            full: self.records.len() >= POOL as usize,
             limit: self.limit(),
             most: POOL,
         }
@@ -528,6 +551,7 @@ impl SlotShell {
                     api: live.and_then(|l| l.api.clone()),
                     token: live.and_then(|l| l.token.clone()),
                     user: record.username().map(str::to_owned),
+                    protocol: record.mode() == SlotMode::Protocol,
                 }
             })
             .collect();
@@ -917,20 +941,83 @@ mod tests {
             assert!(!shell.open(Vec::new(), None).is_empty());
         }
         let tabs = shell.native_tabs();
-        assert!(tabs.full);
+        // Pool still has free slots (for Headless Lite), while Ruffle tabs hit Tab Limit.
+        assert!(!tabs.full);
+        assert!(!shell.can_open(SlotMode::Normal));
+        assert!(!shell.can_open(SlotMode::Headless));
+        assert!(shell.can_open(SlotMode::Protocol));
         assert_eq!((tabs.limit, tabs.most), (4, POOL));
         assert!(shell.open(Vec::new(), None).is_empty());
-        // Raised, a fifth opens; lowered, the open tabs stay.
+        // Raised, a fifth Ruffle tab opens; lowered, the open tabs stay.
         assert!(shell.set_limit(6));
         assert!(!shell.open(Vec::new(), None).is_empty());
         assert!(shell.set_limit(2));
         assert_eq!(shell.slots().len(), 5);
-        assert!(shell.native_tabs().full);
+        assert!(!shell.can_open(SlotMode::Normal));
+        assert!(shell.can_open(SlotMode::Protocol));
         // Out of range: within the slots.
         shell.set_limit(0);
         assert_eq!(shell.limit(), 1);
         shell.set_limit(99);
         assert_eq!(shell.limit(), POOL);
+    }
+
+    #[test]
+    fn protocol_tabs_bypass_ruffle_tab_limit_up_to_pool() {
+        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        shell.set_limit(4);
+        // Fill the 4-tab Ruffle limit (slot 1 is already Normal).
+        for _ in 1..4 {
+            assert!(!shell.open(Vec::new(), None).is_empty());
+        }
+        // Ruffle Normal and Ruffle Headless are both blocked at Tab Limit 4.
+        assert!(shell.open(Vec::new(), None).is_empty());
+        assert!(shell.open(vec!["--headless".into()], None).is_empty());
+
+        // Headless Lite (Protocol) tabs still open up to POOL (9).
+        let proto_args = || vec!["--headless".into(), "--backend=protocol".into()];
+        for expected in 5..=POOL as usize {
+            assert!(!shell.open(proto_args(), None).is_empty());
+            assert_eq!(shell.slots().len(), expected);
+        }
+        // All 9 slots taken: native_tabs().full is true and even Protocol is refused.
+        assert!(shell.native_tabs().full);
+        assert!(!shell.can_open(SlotMode::Protocol));
+        assert!(shell.open(proto_args(), None).is_empty());
+    }
+
+    #[test]
+    fn protocol_tabs_do_not_consume_ruffle_tab_limit() {
+        let mut shell = SlotShell::empty();
+        shell.set_limit(4);
+        let proto_args = || vec!["--headless".into(), "--backend=protocol".into()];
+        // Open 5 Protocol tabs first (already above Tab Limit 4).
+        for _ in 0..5 {
+            assert!(!shell.open(proto_args(), None).is_empty());
+        }
+        assert_eq!(shell.ruffle_count(), 0);
+        assert!(!shell.native_tabs().full);
+
+        // 4 Ruffle tabs still fit (slots 6..=9), filling POOL.
+        for _ in 0..4 {
+            assert!(!shell.open(Vec::new(), None).is_empty());
+        }
+        assert_eq!(shell.ruffle_count(), 4);
+        assert_eq!(shell.slots().len(), POOL as usize);
+        assert!(shell.native_tabs().full);
+        assert!(shell.open(proto_args(), None).is_empty());
+
+        // TabInfo::protocol distinguishes Protocol vs Ruffle tabs for in-slot checks.
+        let actions = shell.connected(1, &hello());
+        let tabs = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Send(1, ToClient::Tabs { tabs, .. }) => Some(tabs),
+                _ => None,
+            })
+            .expect("slot 1 receives ToClient::Tabs");
+        assert_eq!(tabs.iter().filter(|t| t.protocol).count(), 5);
+        assert_eq!(tabs.iter().filter(|t| !t.protocol).count(), 4);
     }
 
     #[test]

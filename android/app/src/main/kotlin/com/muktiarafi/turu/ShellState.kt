@@ -47,18 +47,37 @@ data class ShellTabs(
     val tabs: List<ShellTab> = emptyList(),
     val shown: Int = 0,
     val railHidden: Boolean = false,
-    /** Tab Limit's tabs are open (or every slot is taken): no New tab. */
+    /** Every slot in `POOL` is taken: no new tab of any mode can open. */
     val full: Boolean = false,
-    /** Options > Application > Tab Limit: how many tabs may be open. */
+    /** Options > Application > Tab Limit: how many Ruffle tabs may be open. */
     val limit: Int = SlotShell.SLOTS,
-    /** The most Tab Limit allows (the slots). */
+    /** The most tabs Android supports (the slots). */
     val most: Int = SlotShell.SLOTS,
 ) {
-    /** Tabs that can still open. */
-    val free: Int get() = (limit - tabs.size).coerceAtLeast(0)
+    /** Open tabs running Ruffle (Normal or Headless Standard; excludes Headless Lite). */
+    val ruffleCount: Int get() = tabs.count { it.mode != SlotMode.PROTOCOL }
 
-    /** Full because of Tab Limit, which can go higher: Raise Tab Limit is offered. */
-    val raisable: Boolean get() = limit < most
+    /** Whether any open tab runs Headless Lite (`SlotMode.PROTOCOL`). */
+    val hasProtocol: Boolean get() = tabs.any { it.mode == SlotMode.PROTOCOL }
+
+    /** No more Ruffle tabs can open (either every slot is taken, or Ruffle Tab Limit is reached). */
+    val ruffleFull: Boolean get() = full || ruffleCount >= limit
+
+    /** Free slots in `POOL` regardless of mode. */
+    val poolFree: Int get() = (most - tabs.size).coerceAtLeast(0)
+
+    /** Tabs of `mode` that can still open (Headless Lite bypasses the Ruffle Tab Limit). */
+    fun freeFor(mode: SlotMode): Int = if (mode == SlotMode.PROTOCOL) {
+        poolFree
+    } else {
+        minOf(poolFree, (limit - ruffleCount).coerceAtLeast(0))
+    }
+
+    /** Tabs that can still open in the default Ruffle mode. */
+    val free: Int get() = freeFor(SlotMode.NORMAL)
+
+    /** Tab Limit can be raised to allow more Ruffle tabs (pool isn't already full). */
+    val raisable: Boolean get() = !full && limit < most
 
     val active: ShellTab? get() = tabs.firstOrNull { it.id == shown }
 

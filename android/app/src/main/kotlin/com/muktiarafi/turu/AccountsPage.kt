@@ -121,6 +121,7 @@ fun AccountRow(
     tabMode: SlotMode? = null,
     failed: String? = null,
     onAddPassword: (() -> Unit)? = null,
+    canStart: Boolean = true,
 ) {
     val labels = account.groups + account.tags
     val tap = {
@@ -146,7 +147,7 @@ fun AccountRow(
                         onClick = tap,
                     )
                 } else {
-                    Modifier.clickable(enabled = !starting, onClick = tap)
+                    Modifier.clickable(enabled = !starting && (account.tab != null || canStart), onClick = tap)
                 },
             ),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -222,6 +223,7 @@ fun AccountRow(
                     // Narrower than the default (24 dp a side), so "No password" keeps its words at 1.3x text.
                     else -> FilledTonalButton(
                         onClick = onStart,
+                        enabled = canStart,
                         modifier = Modifier.heightIn(min = 40.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                     ) { Text("Start") }
@@ -360,8 +362,8 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                     ListHeader(
                         shown = shown,
                         selected = selected,
-                        tabs = state.tabs.tabs.size,
-                        limit = state.tabs.limit,
+                        tabs = state.tabs,
+                        mode = list.mode,
                         group = group.takeIf { !selecting },
                         onAll = { all -> selected = if (all) selected + shown.map { it.username } else selected - shown.map { it.username }.toSet() },
                         onStartGroup = { startingMany = shown.filter { it.tab == null } },
@@ -444,7 +446,9 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
     }
     startingMany?.let { wanted ->
         val tabs = state.tabs
-        val free = tabs.free
+        val mode = list.mode
+        val isProtocol = mode == SlotMode.PROTOCOL
+        val free = tabs.freeFor(mode)
         val go = { start: List<Account> ->
             startingMany = null
             selected = emptySet()
@@ -456,18 +460,33 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
         } else {
             val fits = wanted.take(free)
             val left = wanted.drop(free)
+            val ruffleFree = (tabs.limit - tabs.ruffleCount).coerceAtLeast(0)
+            val byPool = isProtocol || tabs.poolFree <= ruffleFree
+            val canRaise = !byPool && tabs.raisable
             AlertDialog(
                 onDismissRequest = { startingMany = null },
-                title = { Text(if (free == 0) "Tab limit reached" else "Only $free of ${tabs.limit} ${if (free == 1) "tab" else "tabs"} available") },
+                title = {
+                    Text(
+                        when {
+                            free == 0 && byPool -> "All ${tabs.most} tabs in use"
+                            free == 0 -> "Ruffle tab limit reached"
+                            byPool -> "Only $free of ${tabs.most} ${if (tabs.most == 1) "tab" else "tabs"} available"
+                            else -> "Only $free of ${tabs.limit} Ruffle ${if (tabs.limit == 1) "tab" else "tabs"} available"
+                        },
+                    )
+                },
                 text = {
                     Text(
                         when {
+                            free > 0 && byPool ->
+                                "Start ${fits.joinToString(", ") { it.label }}? " +
+                                    "${left.joinToString(", ") { it.label }} won't start because Turu supports up to ${tabs.most} tabs at once."
                             free > 0 ->
                                 "Start ${fits.joinToString(", ") { it.label }}? " +
-                                    "${left.joinToString(", ") { it.label }} won't start because your Tab Limit is ${tabs.limit}."
-                            tabs.raisable ->
-                                "You already have ${tabs.tabs.size} ${if (tabs.tabs.size == 1) "tab" else "tabs"} open, which is your current Tab Limit. " +
-                                    "Raise the limit or close a tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
+                                    "${left.joinToString(", ") { it.label }} won't start because your Ruffle Tab Limit is ${tabs.limit}."
+                            canRaise ->
+                                "You already have ${tabs.ruffleCount} Ruffle ${if (tabs.ruffleCount == 1) "tab" else "tabs"} open, which is your current Tab Limit. " +
+                                    "Raise the limit, switch to Headless Lite, or close a Ruffle tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                             else ->
                                 "You already have ${tabs.tabs.size} tabs open, the maximum Turu supports. Close a tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                         },
@@ -477,7 +496,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                 confirmButton = {
                     if (free > 0) {
                         TextButton(onClick = { go(fits) }) { Text("Start $free") }
-                    } else if (tabs.raisable) {
+                    } else if (canRaise) {
                         TextButton(onClick = {
                             startingMany = null
                             state.raiseTabLimit()
@@ -486,7 +505,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                 },
                 dismissButton = {
                     TextButton(onClick = { startingMany = null }) {
-                        Text(if (free > 0) "Cancel" else if (tabs.raisable) "Not now" else "OK")
+                        Text(if (free > 0) "Cancel" else if (canRaise) "Not now" else "OK")
                     }
                 },
                 containerColor = Turu.Card,
@@ -717,8 +736,8 @@ internal fun LaunchRow(list: AccountList, open: () -> Unit) {
 private fun ListHeader(
     shown: List<Account>,
     selected: Set<String>,
-    tabs: Int,
-    limit: Int,
+    tabs: ShellTabs,
+    mode: SlotMode,
     group: String?,
     onAll: (Boolean) -> Unit,
     onStartGroup: () -> Unit,
@@ -729,6 +748,11 @@ private fun ListHeader(
         checked == shown.size -> ToggleableState.On
         else -> ToggleableState.Indeterminate
     }
+    val countText = when {
+        mode == SlotMode.PROTOCOL -> "${tabs.tabs.size} of ${tabs.most} tabs open"
+        tabs.hasProtocol -> "${tabs.ruffleCount} of ${tabs.limit} Ruffle tabs"
+        else -> "${tabs.tabs.size} of ${tabs.limit} tabs open"
+    }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         TriStateCheckbox(
             state = box,
@@ -738,7 +762,7 @@ private fun ListHeader(
         Text(
             buildString {
                 append(if (checked > 0) "$checked of ${shown.size} selected" else if (shown.size == 1) "1 account" else "${shown.size} accounts")
-                append(" · $tabs of $limit tabs open")
+                append(" · $countText")
             },
             style = MaterialTheme.typography.labelLarge,
             color = if (checked > 0) Turu.Text else Turu.Muted,

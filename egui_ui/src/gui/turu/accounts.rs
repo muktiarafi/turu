@@ -1325,6 +1325,7 @@ fn open_tabs(launches: Vec<Launch>, status: &Mutex<Status>, states: &Mutex<Launc
                 launch.username
             ));
         }
+        let protocol = startup.headless && startup.headless_backend == turu_bot::startup::HeadlessBackend::Protocol;
         let (text, state) = if super::tab_limit::open_tab(startup) {
             let state = if logs_in {
                 Launched::Started
@@ -1333,7 +1334,7 @@ fn open_tabs(launches: Vec<Launch>, status: &Mutex<Status>, states: &Mutex<Launc
             };
             (format!("Opened a tab for {}.", shown_launch(&launch.username)), state)
         } else {
-            let failed = if super::tab_limit::reached() {
+            let failed = if super::tab_limit::reached_for(protocol) {
                 "the Tab Limit is reached".to_owned()
             } else {
                 "couldn't open a tab".to_owned()

@@ -290,6 +290,8 @@ pub struct ShellTab {
     pub me: bool,
     /// The login it was opened with (`--user`), if any.
     pub user: Option<String>,
+    /// Whether this tab runs the Flashless wire-protocol backend (exempt from Android's Ruffle Tab Limit).
+    pub protocol: bool,
 }
 
 impl ShellTab {

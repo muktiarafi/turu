@@ -134,6 +134,7 @@ pub fn set_tabs(tabs: Vec<TabInfo>, shown: u32, you: Option<u32>, rail_top: Opti
             api: tab.api.and_then(|api| api.parse().ok()),
             token: tab.token.unwrap_or_default(),
             user: tab.user,
+            protocol: tab.protocol,
         })
         .collect();
     turu::set_shell_tabs(tabs, shown);

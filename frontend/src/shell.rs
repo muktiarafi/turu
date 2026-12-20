@@ -1096,6 +1096,9 @@ pub struct TabInfo {
     /// The login it was opened with (`--user`), if any: Army Queue follows its squads' tabs by it.
     #[serde(default)]
     pub user: Option<String>,
+    /// Whether this tab runs the Flashless wire-protocol backend (exempt from Android's Ruffle Tab Limit).
+    #[serde(default)]
+    pub protocol: bool,
 }
 
 /// How a tab shows in Grid View: every tab's game at once, each in a tile of the window. The
@@ -1435,6 +1438,7 @@ mod tests {
                     api: Some("127.0.0.1:50123".into()),
                     token: Some("a-token".into()),
                     user: Some("questwalker".into()),
+                    protocol: false,
                 }],
                 shown: 1,
                 you: Some(1),
@@ -1646,6 +1650,7 @@ mod tests {
                     api: None,
                     token: None,
                     user: None,
+                    protocol: false,
                 }],
                 shown: 1,
                 you: None,
