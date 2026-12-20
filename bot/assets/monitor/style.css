@@ -498,6 +498,15 @@ dialog::backdrop { background: rgb(13 18 38 / 45%); }
 dialog h2 { font-size: 18px; margin-bottom: 8px; } dialog p { overflow-wrap: anywhere; max-height: 40dvh; overflow-y: auto; }
 dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { max-height: 46dvh; }
 .notify header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; } .notify h2 { margin: 0; } .notify header .btn { margin: -6px -8px -6px 0; border-color: transparent; }
+.start-opts header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.start-opts h2 { margin: 0; } .start-opts header p { margin-top: 2px; }
+.start-opts header .btn { margin: -6px -8px -6px 0; border-color: transparent; }
+.start-opts-body { max-height: 54dvh; overflow-y: auto; padding-right: 4px; }
+.start-opts .btn.pri { background: var(--fill); border-color: var(--fill); color: var(--on-fill); }
+.start-opts .btn.pri:hover { background: color-mix(in srgb, #000 12%, var(--fill)); }
+.start-opts .btn.pri:disabled, .start-opts .btn.pri:disabled:hover { color: var(--ink2); background: none; border-color: var(--line2); }
+.start-opts .ends { flex-wrap: wrap; }
+.start-opts .ends > button:first-child { margin-right: auto; }
 .notify > p { color: var(--ink2); } .notify h3 { margin: 22px 0 8px; font-size: 15px; } .notify p { max-height: none; overflow: visible; }
 #notifyBody { margin-top: 14px; } .notify .acts { margin-top: 10px; } .notify .said { flex: 1 1 200px; margin: 0; }
 .notify .opt select { flex: 0 1 136px; } .notify .opt label { overflow-wrap: anywhere; }

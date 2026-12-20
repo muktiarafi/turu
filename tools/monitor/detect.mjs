@@ -72,6 +72,7 @@ const VIEWS = [
   { name: "more-menu", steps: `${several} await click('#bulkMoreButton');` },
   { name: "join-dialog", steps: `${several} await click('#bulkMoreButton'); await click('[data-bulk="/map/join"]');` },
   { name: "picker", steps: picker },
+  { name: "start-options", steps: `await until('#needs [data-command="/script/start"]'); await click('#needs [data-command="/script/start"]'); await until('#startOptionsDialog[open] #startOptionsForm .option');` },
   { name: "question", steps: `${picker} await click('[data-do=picker-start]');` },
   {
     name: "several",

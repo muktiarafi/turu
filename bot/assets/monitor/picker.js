@@ -235,8 +235,47 @@ async function go(what, sure = false) {
     return;
   }
   const [id] = at.ids;
+  const targetBot = byId(id);
   Object.assign(at, { question: null, problem: "", sending: what });
   drawFoot();
+  // Match desktop/Android flow: on single-bot "Load and start", load first and check if the
+  // script needs its Script Options dialog before starting.
+  if (what === "start" && targetBot && can(targetBot, "scriptOptions")) {
+    const loaded = await send(id, route("load", path, stops.has(id)), undefined, true).catch(e => { at.problem = e.message; });
+    if (!loaded) {
+      at.sending = null;
+      if (pick === at) {
+        at.problem ||= "Another script is already loading on this bot. Wait for it to finish and try again.";
+        drawFoot();
+      } else if (at.problem) say(id, `Couldn't load ${name}: ${at.problem}`, true);
+      return;
+    }
+    options.replaced(id);
+    let opts = null, needsConfig = false;
+    try {
+      opts = await get(botPath(id, "/script/options"));
+      needsConfig = options.shouldConfigure(opts);
+    } catch { /* fall through to direct start */ }
+    if (needsConfig) {
+      at.sending = null;
+      const latest = byId(id);
+      if (pick === at && latest?.online) {
+        dialog().close();
+        options.openStartOptions(latest, { preloaded: opts, label: name, stop: stops.has(id) });
+      }
+      return;
+    }
+    const started = await send(id, stops.has(id) ? `${START.route}?stop=1` : START.route, undefined, true).catch(e => { at.problem = e.message; });
+    at.sending = null;
+    if (started) {
+      if (pick === at) dialog().close();
+      say(id, usedDefaults(started) ? `Started ${name} with default Script Options (none were saved).` : `Started ${name}.`);
+    } else if (pick === at) {
+      at.problem ||= "Couldn't start script.";
+      drawFoot();
+    } else if (at.problem) say(id, `Couldn't start ${name}: ${at.problem}`, true);
+    return;
+  }
   const reply = await send(id, route(what, path, stops.has(id)), payload, true).catch(e => { at.problem = e.message; });
   at.sending = null;
   if (reply) {
@@ -369,7 +408,7 @@ function drawFoot() {
   }
   const b = targets()[0];
   const act = (what, label, look) => {
-    const sent = pick.sending === what ? sentAt(b.id, route(what, s.path)) ?? performance.now() : null;
+    const sent = pick.sending === what ? (sentAt(b.id, route(what, s.path)) ?? (what === "start" ? sentAt(b.id, route("load", s.path)) : null) ?? performance.now()) : null;
     const slow = sent != null && performance.now() - sent > SLOW_MS;
     return `<button type="button" class="btn ${look}" data-do="picker-${what}"${sent != null ? ' aria-busy="true"' : pick.sending ? " disabled" : ""}>${icon(what === "start" ? "play" : "scripts")}<span>${slow ? `Waiting for ${esc(machineOf(b))}` : label}</span></button>`;
   };

@@ -20,6 +20,14 @@ const said = new Map();
 const path = route => route.split("?")[0];
 /** When a bot's command was sent, while it's on its way (as performance.now()). */
 export const sentAt = (id, route, as = path(route)) => pending.get(`${id} ${as}`);
+/** Marks a command route as busy while preparing (e.g. checking Script Options before Start); returns a release function. */
+export function hold(id, route, as = path(route)) {
+  const key = `${id} ${as}`;
+  if (pending.has(key)) return null;
+  pending.set(key, performance.now());
+  changed();
+  return () => { pending.delete(key); changed(); };
+}
 export function answerOf(id) {
   const a = said.get(id);
   if (a && performance.now() > a.until) { said.delete(id); return null; }

@@ -355,6 +355,8 @@ const DO = {
   "options-again": options.again,
   "options-discard": options.discard,
   "options-reset": options.toDefaults,
+  "start-opts-close": options.closeStartOptions,
+  "start-opts-reset": options.resetStartOptions,
   "copy-log": bot.copyLog,
   "copy-journal": () => copy(journalReportText()),
   "clear-journal": () => { clearJournal(); drawJournal(); },
@@ -389,7 +391,9 @@ document.addEventListener("click", e => {
   else if (d.command) {
     if ($("#botMenu").matches(":popover-open")) $("#botMenu").hidePopover();
     const b = byId(d.id);
-    if (b && COMMANDS[d.command]) {
+    if (b && d.command === START.route) {
+      options.startBot(b);
+    } else if (b && COMMANDS[d.command]) {
       const done = d.command === FOCUS.route ? "Shown on PC." : d.command === CLOSE.route ? "Closed." : d.command === RESTART.route ? "Restarting." : "";
       run(b, COMMANDS[d.command], done);
     }
@@ -478,10 +482,12 @@ document.addEventListener("change", e => {
   else if (d.butlerMaster != null) butler.selectMaster(e.target.value);
   if (e.target.dataset.pick != null) pickOne(e.target.dataset.pick, e.target.checked);
   else if (e.target.dataset.option != null) options.edit(e.target);
+  else if (e.target.dataset.startOpt != null) options.editStartOption(e.target);
 });
 document.addEventListener("input", e => {
   const d = e.target.dataset;
   if (d.option != null) options.edit(e.target);
+  else if (d.startOpt != null) options.editStartOption(e.target);
   else if (d.form != null) control.edit(e.target);
   else if (d.raw != null) control.editRaw(e.target);
   else if (d.vault) vault.edit(e.target);
@@ -496,6 +502,7 @@ document.addEventListener("submit", async e => {
   if (form.method === "dialog") return;
   e.preventDefault();
   if (form.id === "options") options.save();
+  else if (form.id === "startOptionsForm") options.submitStartOptions();
   else if (form.id === "keyForm") setKey(form.elements.key.value);
   else if (form.id === "move" || form.id === "goto" || form.id === "rawPacket") control.submit(form);
   else if (form.id === "quest") vault.submit();
@@ -509,6 +516,8 @@ document.addEventListener("submit", async e => {
   }
 });
 $("#keyDialog").addEventListener("close", () => { if ($("#keyDialog").returnValue === "save") setKey($("#keyInput").value); $("#keyInput").value = ""; });
+$("#startOptionsDialog").addEventListener("cancel", e => { if (options.isStartOptionsSending()) e.preventDefault(); });
+$("#startOptionsDialog").addEventListener("close", () => { if (!$("#startOptionsDialog").open) options.closeStartOptions(true); });
 
 document.addEventListener("keydown", e => {
   if (e.defaultPrevented || document.querySelector("dialog[open]") || e.altKey || e.ctrlKey || e.metaKey) return;

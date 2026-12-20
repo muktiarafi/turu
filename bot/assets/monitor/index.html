@@ -151,6 +151,13 @@
     <div class="ends"><button class="btn" type="button" id="fillCancel">Cancel</button><button class="btn pri" value="ok" id="fillOk"></button></div>
   </form>
 </dialog>
+<dialog id="startOptionsDialog" class="wide start-opts" data-section="scripts" aria-labelledby="startOptionsTitle">
+  <header>
+    <div><h2 id="startOptionsTitle">Script Options</h2><p id="startOptionsFor" class="quiet"></p></div>
+    <button type="button" class="btn sq" id="startOptionsClose" data-do="start-opts-close" aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </header>
+  <form id="startOptionsForm" novalidate></form>
+</dialog>
 <dialog id="journalDialog" class="wide" aria-labelledby="journalTitle">
   <form method="dialog">
     <h2 id="journalTitle">Recent commands</h2>
