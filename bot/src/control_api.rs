@@ -1804,6 +1804,7 @@ static ROUTES: &[Route] = &[
     Route::post("/follow", start_follow),
     Route::get("/chat", chat),
     Route::post("/chat/send", say),
+    Route::post("/packet/send", send_packet),
     Route::get("/guild", |r| {
         let roster = r.bot.guild.roster();
         ok(json!(roster.into_api(r.bot.flash.player_packets())))
@@ -3232,6 +3233,101 @@ fn say(r: &Req) -> Reply {
             json!({ "retryAfter": retry_after(send::CHUNK_GAP) }),
         ),
         Err(send::Unsaid::Failed(e)) => bot_error(e),
+    }
+}
+
+/// Maximum byte length of a raw packet sent via `POST /packet/send`.
+const MAX_RAW_PACKET_BYTES: usize = 16_384;
+
+fn default_packet_target() -> String {
+    "server".into()
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PacketSendBody {
+    packet: String,
+    #[serde(default = "default_packet_target")]
+    target: String,
+    kind: Option<String>,
+}
+
+/// Whether `body` has the JSON shape `/packet/send` takes, for the monitor's route allow-list.
+pub(crate) fn valid_packet_send(body: &[u8]) -> bool {
+    serde_json::from_slice::<PacketSendBody>(body).is_ok()
+}
+
+/// `POST /packet/send`: sends a raw server or client packet (`send.packet` / `send.clientPacket`).
+/// Never available to the agent token; on the web monitor, gated behind `Allow Raw Packets`.
+fn send_packet(r: &Req) -> Reply {
+    let body: PacketSendBody = match serde_json::from_slice(r.body) {
+        Ok(body) => body,
+        Err(e) => {
+            return error(
+                Code::InvalidBody,
+                format!("the body isn't {{packet, target?, kind?}}: {e}"),
+            );
+        }
+    };
+    if body.packet.trim().is_empty() {
+        return error(Code::InvalidParameter, "packet is empty");
+    }
+    if body.packet.len() > MAX_RAW_PACKET_BYTES {
+        return error(
+            Code::InvalidParameter,
+            format!("packet is longer than {MAX_RAW_PACKET_BYTES} bytes"),
+        );
+    }
+    if body.packet.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
+        return error(
+            Code::InvalidParameter,
+            "packet may not contain NUL or newline characters",
+        );
+    }
+    let target = body.target.trim().to_ascii_lowercase();
+    let kind_lower = body.kind.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let kind: &str = match target.as_str() {
+        "server" => match kind_lower.as_deref() {
+            None | Some("" | "string" | "str") => "String",
+            Some("xt") => "Xt",
+            Some(other) => {
+                return error(
+                    Code::InvalidParameter,
+                    format!("server packet kind must be String or Xt, not {other:?}"),
+                );
+            }
+        },
+        "client" => match kind_lower.as_deref() {
+            None | Some("" | "str" | "string") => "str",
+            Some("json") => "json",
+            Some("xml") => "xml",
+            Some(other) => {
+                return error(
+                    Code::InvalidParameter,
+                    format!("client packet kind must be str, json, or xml, not {other:?}"),
+                );
+            }
+        },
+        other => {
+            return error(
+                Code::InvalidParameter,
+                format!("target must be server or client, not {other:?}"),
+            );
+        }
+    };
+    match player::logged_in(r.bot) {
+        Ok(true) => {}
+        Ok(false) => return error(Code::NotLoggedIn, "not logged in"),
+        Err(e) => return bot_error(e),
+    }
+    let result = match target.as_str() {
+        "server" => send::packet(r.bot, &body.packet, kind),
+        "client" => send::client_packet(r.bot, &body.packet, kind),
+        _ => unreachable!(),
+    };
+    match result {
+        Ok(()) => ok(json!({ "sent": true, "target": target, "kind": kind })),
+        Err(e) => bot_error(e),
     }
 }
 

@@ -847,6 +847,7 @@ fn a_machine_that_reports_decides_for_itself() {
                 push_key: PUSH_KEY.into(),
                 machine: machine.into(),
                 accept_commands: accept,
+                allow_raw_packets: false,
                 version: "test".into(),
             },
         )

@@ -83,10 +83,10 @@ export async function queueAction(action, payload) {
     req++;
     data = reply;
     failed = "";
-    note(`Army Queue ${action}: done`);
+    note(`Army Queue ${action}: done`, "", "cmd");
     if (action === "preset" && payload?.name) say(`Loaded preset ${payload.name}.`);
   } catch (e) {
-    note(`Army Queue ${action}: ${e.message}`);
+    note(`Army Queue ${action}: ${e.message}`, "", "err");
     say(e.message, true);
   } finally {
     sending = "";

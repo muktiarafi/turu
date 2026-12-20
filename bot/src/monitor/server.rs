@@ -178,6 +178,7 @@ struct Shared {
     hub: Arc<Hub>,
     version: String,
     allow_control: AtomicBool,
+    allow_raw_packets: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -200,6 +201,7 @@ impl Shared {
             machines.iter_mut().for_each(|m| m.steady());
         }
         let allow_control = self.allow_control.load(Ordering::Relaxed);
+        let allow_raw_packets = self.allow_raw_packets.load(Ordering::Relaxed);
         let state = State {
             version: self.version.clone(),
             uptime_seconds: if clock {
@@ -209,8 +211,8 @@ impl Shared {
             },
             now: if clock { super::snapshot::now_ms() } else { 0 },
             allow_control,
-            capabilities: self.hub.capabilities(allow_control),
-            update: crate::updates::status_json(),
+            capabilities: self.hub.capabilities(allow_control, allow_raw_packets),
+            update: self.hub.update_status(),
             bots,
             machines,
         };
@@ -255,6 +257,7 @@ impl Server {
             hub,
             version,
             allow_control: AtomicBool::new(allow_control),
+            allow_raw_packets: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let serving = shared.clone();
@@ -281,6 +284,12 @@ impl Server {
 
     pub fn set_allow_control(&self, allow: bool) {
         self.shared.allow_control.store(allow, Ordering::Relaxed);
+    }
+
+    pub fn set_allow_raw_packets(&self, allow: bool) {
+        self.shared
+            .allow_raw_packets
+            .store(allow, Ordering::Relaxed);
     }
 }
 
@@ -646,6 +655,12 @@ async fn bot_route(
                     "Allow Control is off in Options > Application",
                 );
             }
+            if post && tail == "/packet/send" && !shared.allow_raw_packets.load(Ordering::Relaxed) {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "Allow Raw Packets is off in Options > Application",
+                );
+            }
             forward(hub, &id, post, route, body).await
         }
     }
@@ -781,6 +796,10 @@ async fn host_route(
 ) -> Response<Body> {
     let hub = &shared.hub;
     match (post, tail) {
+        (true, "/update") => {
+            let stop = query_value(query, "stop").is_some_and(|v| v == "1" || v == "true");
+            run_blocking_reply(hub.clone(), move |hub| hub.install_update(stop)).await
+        }
         (false, "/accounts") => {
             run_blocking_reply(hub.clone(), |hub| {
                 let online = hub.local_online_names();

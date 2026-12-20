@@ -623,6 +623,7 @@ fn loads_and_starts_on_another_machine() {
                 push_key: PUSH_KEY.into(),
                 machine: machine.into(),
                 accept_commands: accept,
+                allow_raw_packets: false,
                 version: "test".into(),
             },
         )

@@ -2,11 +2,11 @@
 // doesn't carry (the map's cells and monsters, the skill bar, the options) is read when the section
 // opens and when something it depends on changed: never on a timer, since each read asks the game.
 
-import { botPath, get } from "./api.js";
+import { app, botPath, get } from "./api.js";
 import { SLOW_MS, button, say, send, sentAt } from "./commands.js";
 import { mapHtml } from "./fleet.js";
 import { AUTO, AUTO_STOP, HOUSE, HUNT, LOGIN, LOGOUT, RELOGIN, applies, byId, can, inGame, machineOf, readOnly, roomless, scriptRuns } from "./model.js";
-import { bar, esc, fmt, icon } from "./ui.js";
+import { bar, esc, fmt, icon, store } from "./ui.js";
 
 // The options of Options > Game shown here, with its names and descriptions. As JSON: a test in
 // bot/src/monitor/hub.rs reads these and checks them against what a monitor may set.
@@ -36,11 +36,31 @@ export const wire = f => { changed = f; };
 
 // What's kept ------------------------------------------------------------------------------------
 
+const PACKET_HISTORY = "turu-monitor-packets";
+const MAX_PACKET_HISTORY = 10;
+const RAW_KINDS = {
+  server: [["String", "String (%xt%)"], ["Xt", "Xt"]],
+  client: [["str", "String (str)"], ["json", "JSON"], ["xml", "XML"]],
+};
+function loadPacketHistory() {
+  try {
+    const raw = JSON.parse(store.get(PACKET_HISTORY) || "[]");
+    return Array.isArray(raw) ? raw.filter(x => x && typeof x.packet === "string" && (x.target === "server" || x.target === "client") && RAW_KINDS[x.target].some(([v]) => v === x.kind)).slice(0, MAX_PACKET_HISTORY) : [];
+  } catch { return []; }
+}
+let rawHistory = loadPacketHistory();
+let rawOpen = false;
+function savePacketHistory() {
+  store.set(PACKET_HISTORY, rawHistory.length ? JSON.stringify(rawHistory) : null);
+}
+const canRawPackets = b => !!app.state?.capabilities?.allowRawPackets && (!b.machine || !!b.capabilities?.allowRawPackets);
+
 const unread = () => ({ key: null, of: null, asking: null, turn: 0, value: null, problem: "" });
 const fresh = id => ({
   id, map: unread(), bar: unread(), options: unread(),
   /** What's typed and chosen; `pad` null is the cell's usual one. */
   form: { map: "", cell: "", pad: null, player: "", monster: "" },
+  raw: { target: "server", kind: "String", packet: "" },
   /** Where something was pressed -> what came of it: { html, bad, until }. */
   said: new Map(),
   /** The options on their way: name -> the value asked for. */
@@ -372,6 +392,84 @@ function readable(b, why) {
     <section>${fightTitle(b)}${targetHtml(s)}</section>
     ${rows.length ? `<section><h3>Game options</h3><dl class="opts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl></section>` : ""}`;
 }
+// Raw packet sender (opt-in via Allow Raw Packets) ------------------------------------------------
+
+function rawPacketHtml(b) {
+  if (!canRawPackets(b)) return "";
+  const r = now.raw;
+  const kinds = RAW_KINDS[r.target] ?? RAW_KINDS.server;
+  const placeholder = r.target === "client" && r.kind === "json" ? '{"t":"xt","b":{"r":-1,"o":{}}}' : "%xt%zm%...%";
+  const hist = rawHistory.length ? `<div class="raw-hist"><div class="raw-hist-head"><span>Recent packets</span><button type="button" class="link" data-do="raw-clear">Clear</button></div>
+    <ul>${rawHistory.map((item, i) => `<li><button type="button" data-raw-pick="${i}"><span class="raw-tag">${esc(item.target)} · ${esc(item.kind)}</span><code class="priv">${esc(item.packet)}</code></button></li>`).join("")}</ul></div>` : "";
+  return `<section class="raw-packet" data-key="raw-packet">
+    <button type="button" class="opt raw-packet-toggle" data-do="raw-packet" aria-expanded="${rawOpen}" aria-controls="rawPacketBody"><span>Raw packet</span>${icon("down")}</button>
+    <div id="rawPacketBody" class="raw-body"${rawOpen ? "" : " hidden"}>
+      <p class="quiet">Sends a packet directly to the server or client. Malformed packets can disconnect the account.</p>
+      <form id="rawPacket" class="raw-form">
+        <div class="raw-row">
+          <div class="seg" role="group" aria-label="Packet destination">
+            <button type="button" data-raw-target="server" aria-pressed="${r.target === "server"}">To server</button>
+            <button type="button" data-raw-target="client" aria-pressed="${r.target === "client"}">To client</button>
+          </div>
+          <label class="raw-kind"><span>Format</span><select data-raw="kind">${kinds.map(([v, label]) => `<option value="${esc(v)}"${v === r.kind ? " selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
+        </div>
+        <div class="raw-send">
+          <label class="raw-input"><span class="sr">Packet</span><input type="text" class="mono priv" data-raw="packet" value="${esc(r.packet)}" placeholder="${esc(placeholder)}" maxlength="16384" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+          ${button(b, { label: "Send", route: "/packet/send", icon: "send", look: "pri" }, { submit: true })}
+        </div>
+      </form>
+      ${said("rawPacket")}
+      ${hist}
+    </div>
+  </section>`;
+}
+export function toggleRawPacket() { rawOpen = !rawOpen; changed(); }
+export function setRawTarget(target) {
+  if (target !== "server" && target !== "client") return;
+  if (now.raw.target === target) return;
+  now.raw.target = target;
+  now.raw.kind = RAW_KINDS[target][0][0];
+  changed();
+}
+export function editRaw(field) {
+  now.raw[field.dataset.raw] = field.value;
+  if (field.dataset.raw === "kind") changed();
+}
+export function pickRawHistory(index) {
+  const item = rawHistory[index];
+  if (!item) return;
+  now.raw = { target: item.target, kind: item.kind, packet: item.packet };
+  rawOpen = true;
+  changed();
+  const input = document.querySelector('#rawPacket [data-raw="packet"]');
+  if (input) { input.value = item.packet; input.focus(); }
+}
+export function clearRawHistory() {
+  rawHistory = [];
+  savePacketHistory();
+  changed();
+}
+async function sendRawPacket(b) {
+  const mine = now;
+  const { target, kind, packet } = mine.raw;
+  if (!packet.trim()) {
+    tell("rawPacket", "Enter a packet first.", true);
+    document.querySelector('#rawPacket [data-raw="packet"]')?.focus();
+    return;
+  }
+  const reply = await press(b.id, "rawPacket", "/packet/send", () => `Sent to ${target} (${esc(kind)}).`, { payload: { packet, target, kind } });
+  if (reply?.sent) {
+    rawHistory = [{ target, kind, packet }, ...rawHistory.filter(x => !(x.target === target && x.kind === kind && x.packet === packet))].slice(0, MAX_PACKET_HISTORY);
+    savePacketHistory();
+    if (mine === now && mine.raw.packet === packet) {
+      mine.raw.packet = "";
+      const input = document.querySelector('#rawPacket [data-raw="packet"]');
+      if (input) input.value = "";
+    }
+    changed();
+  }
+}
+
 export function controlHtml(b) {
   const why = readOnly(b), s = b.snapshot;
   if (now.id !== b.id) now = fresh(b.id);
@@ -380,7 +478,7 @@ export function controlHtml(b) {
   if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Log in to move it, fight or start its script.</p>${button(b, LOGIN)}</section>`;
   if (!inGame(b)) return `<p class="quiet">The game isn't loaded yet.</p>`;
   return `${can(b, "goto") ? moveHtml(b) : can(b, "move") ? olderMove(b) : ""}${can(b, "fight") ? fightHtml(b) : can(b, "auto") ? olderFight(b) : ""}${can(b, "gameOptions") ? gameHtml(b) : ""}
-    <section data-key="account"><h3>Account</h3><div class="acts">${button(b, RELOGIN)}${button(b, LOGOUT)}</div></section>`;
+    <section data-key="account"><h3>Account</h3><div class="acts">${button(b, RELOGIN)}${button(b, LOGOUT)}</div></section>${rawPacketHtml(b)}`;
 }
 
 /** A field of the forms was typed in or chosen from. */
@@ -395,5 +493,7 @@ export function edit(field) {
 }
 export function submit(form) {
   const b = byId(now.id);
-  if (b?.snapshot) (form.id === "move" ? move : goTo)(b);
+  if (!b?.snapshot) return;
+  if (form.id === "rawPacket") sendRawPacket(b);
+  else (form.id === "move" ? move : goTo)(b);
 }

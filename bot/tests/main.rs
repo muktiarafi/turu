@@ -46,6 +46,7 @@ mod monitor;
 mod monitor_chat;
 mod monitor_control;
 mod monitor_fleet;
+mod monitor_m6;
 mod monitor_vault;
 mod monster_hud;
 mod notifications;

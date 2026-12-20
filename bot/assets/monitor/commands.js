@@ -51,10 +51,10 @@ export async function send(id, route, payload, throws = false, as = path(route))
   changed();
   try {
     const reply = await post(id, route, payload);
-    note(`POST ${route} done`, name);
+    note(`POST ${route} done`, name, "cmd");
     return reply;
   } catch (e) {
-    note(`POST ${route} failed: ${e.message}`, name);
+    note(`POST ${route} failed: ${e.message}`, name, "err");
     if (throws) throw e;
     say(id, e.message, true);
     return null;
@@ -94,11 +94,11 @@ async function work(items) {
       const missed = item.missed?.(reply);
       item.state = missed ? "bad" : "ok";
       item.why = missed || (usedDefaults(reply) ? "with the default Script Options (none saved)" : "");
-      note(`POST ${route} ${missed ? `answered: ${missed}` : "done"}`, item.name);
+      note(`POST ${route} ${missed ? `answered: ${missed}` : "done"}`, item.name, missed ? "err" : "cmd");
     } catch (e) {
       item.state = "bad";
       item.why = e.message;
-      note(`POST ${route} failed: ${e.message}`, item.name);
+      note(`POST ${route} failed: ${e.message}`, item.name, "err");
     }
     changed();
   }));

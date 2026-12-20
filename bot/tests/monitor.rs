@@ -438,6 +438,7 @@ fn remote(base: &str, accept_commands: bool) -> (Arc<Bot>, Arc<Hub>, Reporter) {
             push_key: PUSH_KEY.into(),
             machine: "vps 1".into(),
             accept_commands,
+            allow_raw_packets: false,
             version: "test".into(),
         },
     )

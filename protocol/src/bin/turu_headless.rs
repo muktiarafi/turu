@@ -119,9 +119,9 @@ fn main() -> Result<()> {
     // Refuse in-place `POST /update` before `start_client_updates()` registers the default
     // installer: GitHub release tarballs ship the full Ruffle `turu` binary, which would overwrite
     // `turu-headless` and fail to start on slim hosts/containers lacking audio/font libraries.
-    turu_bot::updates::set_installer(Box::new(|| {
-        Err("turu-headless does not support in-place updates; rebuild or replace the binary".into())
-    }));
+    turu_bot::updates::disable_self_update(
+        "turu-headless does not support in-place updates; rebuild or replace the binary",
+    );
     turu::start_client_updates();
     turu::start_perf_log(None);
 

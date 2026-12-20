@@ -710,7 +710,7 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   format (`bot/src/junk.rs`; a VibeSkua file, or `auqw/Scripts`' community list, can be copied
   over). Tested against a fake game (`bot/tests/junk.rs`); not yet sold in game.
 - **Web monitor, Turu Monitor & Control** (`docs/WEB_MONITOR_PROPOSAL.md`, replacing the Skua
-  Nexus webhook; being extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, of which M0 to M5 are built, with
+  Nexus webhook; extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, M0 to M6 built, with
   the look and layouts of `docs/MONITOR_CONTROL_DESIGN.md`): Options > Application > Monitor &
   Control serves a page (`bot/assets/monitor/`: HTML, CSS and ES modules served as they are, no
   build step, nothing inline and nothing from elsewhere) on `127.0.0.1:9021`, or on every interface

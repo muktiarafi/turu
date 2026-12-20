@@ -118,6 +118,9 @@ pub struct AppSettings {
     /// The page can load, start and stop scripts, relog bots, move them, fight with them, change
     /// their gear, bank, drops and quests, and some of their game options.
     pub monitor_allow_control: bool,
+    /// The page (or a monitor this machine reports to) can send raw server or client packets
+    /// (`POST /packet/send`); off by default, requires Allow Control / Accept Commands.
+    pub monitor_allow_raw_packets: bool,
     /// Report this machine's bots to another machine's monitor (`monitor::push`): its address.
     pub monitor_report_to: String,
     /// That monitor's push key (its Copy Report Settings).
@@ -243,6 +246,7 @@ impl Default for AppSettings {
             monitor_allow_other_devices: false,
             monitor_port: crate::monitor::DEFAULT_PORT as i32,
             monitor_allow_control: true,
+            monitor_allow_raw_packets: false,
             monitor_report_to: String::new(),
             monitor_report_key: String::new(),
             monitor_machine_name: String::new(),

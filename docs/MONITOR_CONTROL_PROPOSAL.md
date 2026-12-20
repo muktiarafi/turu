@@ -1,6 +1,6 @@
 # Proposal: Turu Monitor & Control (VibeSkua Android Control Parity)
 
-Status: **approved; M0 to M5 built** (2026-12-20). M6 isn't.
+Status: **approved; M0 to M6 built** (2026-12-20).
 Builds on `docs/WEB_MONITOR_PROPOSAL.md` (phases 1–4 built), `docs/MONITOR_RESOURCES_PROPOSAL.md`
 (phases 1–3 built), and `docs/ARMY_EQUIPMENT_PROPOSAL.md` (phase 3 web monitor gear).
 Reference inspected: `../VibeSkua` (`Skua.App.Android/app/src/main/java/com/vibeskua/controller/*`,
@@ -496,7 +496,31 @@ controls, and Butler routes; manual multi-tab + Army check on desktop.
 
 ---
 
-### M6 — Mobile Navigation & Opt-In Power-User Tools
+### M6 — Mobile Navigation & Opt-In Power-User Tools (built 2026-12-20)
+
+> Built across `bot/src/control_api.rs`, `bot/src/settings.rs`, `bot/src/updates.rs`,
+> `bot/src/monitor/{host,hub,push,server}.rs`, `frontend/src/models/application_options.rs`,
+> `frontend/src/turu.rs`, `protocol/src/bin/turu_headless.rs`, and `bot/assets/monitor/`
+> (`api.js`, `app.js`, `control.js`, `index.html`, `style.css`, plus `"err"` classification in
+> `commands.js`, `launch.js`, `queue.js`, `butler.js`, `scheduler.js`, `notify.js`).
+> `capabilities` gained `allowRawPackets` (always `false` unless both `Allow Control` /
+> `Accept Commands` and `Allow Raw Packets` are enabled), and `update` gained `canInstall` and
+> `install` state. What differs from the text below, or wasn't settled in it:
+>
+> * **Single `Allow Raw Packets` setting** (`monitor_allow_raw_packets`, off by default) governs
+>   both the local monitor server and reporting machines (`push.rs`), requiring `Allow Control` on
+>   the hub and `Accept Commands` + `Allow Raw Packets` on the reporting machine. Never exposed to
+>   the agent MCP token.
+> * **Host-level self-update (`POST /api/host/update`)** updates the host serving Monitor & Control
+>   (refusing nightly, `turu-headless`, already-busy installs, and running local scripts/playlists
+>   unless `?stop=1` is confirmed). On viewports `<= 1300 px`, the update link and Install button
+>   move into the top-bar menu so the 5 fleet tabs never overflow.
+> * **Diagnostics drawer (`Recent commands`)** live-updates while open with SSE status, reconnect
+>   count, host version/uptime, `All` / `Errors` / `Connection` filters, `Clear`, Streamer Mode
+>   blurring of `?query` parameters, and one-tap structured `Copy report`.
+>
+> Known limits: not yet tried on a live game account, a real phone, or an actual self-update
+> restart on a release binary; verified with unit/integration tests and the demo.
 
 **Goal:** Polish phone ergonomics and optionally cover the remaining power-user features.
 

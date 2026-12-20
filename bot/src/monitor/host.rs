@@ -118,6 +118,16 @@ pub trait HostControl: Send + Sync {
     fn scripts_refresh(&self) -> Option<HostReply> {
         None
     }
+
+    /// Optional override for `GET /api/state`'s `update` field (used by tests and `monitor_demo`).
+    fn update_status(&self) -> Option<Value> {
+        None
+    }
+
+    /// Optional override for `POST /api/host/update` (used by tests and `monitor_demo`).
+    fn install_update(&self, _stop_running: bool) -> Option<HostReply> {
+        None
+    }
 }
 
 /// Serializes saved accounts and groups for `GET /api/host/accounts`. Passwords are never read

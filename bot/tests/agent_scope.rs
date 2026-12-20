@@ -129,6 +129,7 @@ fn the_agent_token_reaches_only_its_routes() {
         ("POST", "/scheduler/start"),
         ("GET", "/models/scripts"),
         ("POST", "/update"),
+        ("POST", "/packet/send"),
         ("GET", "/butler"),
         ("GET", "/snapshot"),
         ("POST", "/script/stop"),

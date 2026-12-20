@@ -86,8 +86,9 @@ pub const READS: [&str; 17] = [
 
 /// The control API routes a command may name: the page's buttons, its Script Options form, its
 /// Search Scripts, its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]), its Vault
-/// ([`vault_query`]), its Chat, its Scheduler ([`fleet_query`]) and its Butler.
-pub const COMMANDS: [&str; 55] = [
+/// ([`vault_query`]), its Chat, its Scheduler ([`fleet_query`]), its Butler, and (when explicitly
+/// enabled via `Allow Raw Packets`) `/packet/send`.
+pub const COMMANDS: [&str; 56] = [
     "/script/load",
     "/scripts/refresh",
     "/script/start",
@@ -127,6 +128,7 @@ pub const COMMANDS: [&str; 55] = [
     "/quest/register",
     "/quest/unregister",
     "/chat/send",
+    "/packet/send",
     "/scheduler/add",
     "/scheduler/remove",
     "/scheduler/move",
@@ -215,6 +217,9 @@ pub struct Capabilities {
     pub commands: bool,
     /// [`FEATURES`] there.
     pub features: Vec<String>,
+    /// Allows raw server/client packet injection (`POST /packet/send`); off by default and always
+    /// false when `commands` is false.
+    pub allow_raw_packets: bool,
     /// Can read saved accounts and launch accounts or groups from this host.
     pub can_launch_accounts: bool,
     /// Can bring a local desktop tab (and its window) to the front.
@@ -231,6 +236,7 @@ impl Default for Capabilities {
         Self {
             commands: true,
             features: FEATURES_BEFORE.iter().map(|f| (*f).to_owned()).collect(),
+            allow_raw_packets: false,
             can_launch_accounts: false,
             can_focus_tabs: false,
             can_close_tabs: false,
@@ -248,6 +254,7 @@ impl Capabilities {
         Self {
             commands,
             features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+            allow_raw_packets: false,
             can_launch_accounts: host.can_launch_accounts,
             can_focus_tabs: host.can_focus_tabs,
             can_close_tabs: host.can_close_tabs,
@@ -255,8 +262,15 @@ impl Capabilities {
         }
     }
 
+    /// Sets `allow_raw_packets` (always false when `commands` is false).
+    pub fn with_raw_packets(mut self, allow: bool) -> Self {
+        self.allow_raw_packets = self.commands && allow;
+        self
+    }
+
     /// As another machine sent it.
     fn trimmed(mut self) -> Self {
+        self.allow_raw_packets = self.commands && self.allow_raw_packets;
         self.features.retain(|f| f.len() <= MAX_FEATURES);
         self.features.truncate(MAX_FEATURES);
         self
@@ -303,6 +317,11 @@ pub fn allowed_route(post: bool, route: &str, body: &[u8]) -> bool {
             url.query().is_none()
                 && url.fragment().is_none()
                 && crate::control_api::says_something(body)
+        }
+        "/packet/send" => {
+            url.query().is_none()
+                && url.fragment().is_none()
+                && crate::control_api::valid_packet_send(body)
         }
         "/chat" => url.query_pairs().all(|(name, value)| {
             (name == "since" || name == "limit")
@@ -1122,8 +1141,101 @@ impl Hub {
     }
 
     /// Full [`Capabilities`] for this machine's monitor state.
-    pub fn capabilities(&self, commands: bool) -> Capabilities {
+    pub fn capabilities(&self, commands: bool, allow_raw_packets: bool) -> Capabilities {
         Capabilities::with_host(commands, self.host_capabilities())
+            .with_raw_packets(allow_raw_packets)
+    }
+
+    /// Counts live local bots (tabs and Army clients) currently running a script or playlist.
+    /// Reads in-process tabs directly from `Bot` so idle 30 s sampling windows cannot hide a
+    /// freshly started run.
+    pub fn running_local_scripts(&self) -> usize {
+        let now = now_ms();
+        self.entries
+            .lock()
+            .values()
+            .filter(|e| {
+                if !matches!(e.kind, Kind::Tab | Kind::Army) || !e.online(now) {
+                    return false;
+                }
+                if let Target::Tab(weak) = &e.target
+                    && let Some(bot) = weak.upgrade()
+                {
+                    return bot.scripts.is_running() || bot.scheduler.is_running();
+                }
+                e.snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.script.running || s.script.scheduler)
+            })
+            .count()
+    }
+
+    /// Update status for `GET /api/state`: host override if present, else `crate::updates::status_json()`.
+    pub fn update_status(&self) -> Value {
+        self.host()
+            .and_then(|host| host.update_status())
+            .unwrap_or_else(crate::updates::status_json)
+    }
+
+    /// Triggers an in-place self-update on this host (`POST /api/host/update`).
+    pub fn install_update(&self, stop_running: bool) -> HostReply {
+        if let Some(reply) = self
+            .host()
+            .and_then(|host| host.install_update(stop_running))
+        {
+            return reply;
+        }
+        if crate::updates::this_is_nightly() {
+            return (
+                409,
+                json!({ "error": crate::updates::NIGHTLY_NO_UPDATES, "code": "not_supported" }),
+            );
+        }
+        let Some(release) = crate::updates::available() else {
+            return (
+                409,
+                json!({ "error": "No update is available.", "code": "no_update" }),
+            );
+        };
+        if !crate::updates::can_self_update() || !release.installable() {
+            return (
+                409,
+                json!({ "error": "This client can't update itself.", "code": "not_supported" }),
+            );
+        }
+        if matches!(
+            crate::updates::state().install,
+            crate::updates::Install::Busy(_)
+        ) {
+            return (
+                409,
+                json!({
+                    "error": "An update is already being installed.",
+                    "code": "already_updating",
+                }),
+            );
+        }
+        let running = self.running_local_scripts();
+        if running > 0 && !stop_running {
+            return (
+                409,
+                json!({
+                    "error": "A script is running (pass stop=1 to update anyway).",
+                    "code": "script_running",
+                    "runningScripts": running,
+                }),
+            );
+        }
+        match crate::updates::installer() {
+            None => (
+                409,
+                json!({ "error": "This client can't update itself.", "code": "not_supported" }),
+            ),
+            Some(install) => match install() {
+                Ok(message) => (202, json!({ "updating": message })),
+                Err(e) => (500, json!({ "error": e, "code": "update_failed" })),
+            },
+        }
     }
 
     /// Lowercased character and label names of live local bots (tabs and Army clients), for

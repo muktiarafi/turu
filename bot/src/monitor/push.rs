@@ -38,6 +38,9 @@ pub struct ReportTo {
     pub machine: String,
     /// Run the commands it sends (Accept Commands).
     pub accept_commands: bool,
+    /// Allow raw server/client packet injection (`POST /packet/send`); off by default, requires
+    /// `accept_commands`.
+    pub allow_raw_packets: bool,
     pub version: String,
 }
 
@@ -124,7 +127,9 @@ fn run(
             version: to.version.clone(),
             host: super::resources::host_id(),
             resources: hub.resources(),
-            capabilities: Some(Capabilities::new(to.accept_commands)),
+            capabilities: Some(
+                Capabilities::new(to.accept_commands).with_raw_packets(to.allow_raw_packets),
+            ),
             bots,
             results: std::mem::take(&mut results),
         };
@@ -156,7 +161,13 @@ fn run(
                     error: None,
                 };
                 for command in reply.commands {
-                    execute(hub, to.accept_commands, command, results_tx.clone());
+                    execute(
+                        hub,
+                        to.accept_commands,
+                        to.allow_raw_packets,
+                        command,
+                        results_tx.clone(),
+                    );
                 }
                 wait(&results_rx, &mut results, BETWEEN, stop);
             }
@@ -189,7 +200,13 @@ fn wait(
 }
 
 /// Runs a command from the monitor on a thread of its own; its result goes to `done`.
-fn execute(hub: &Arc<Hub>, accept: bool, command: RemoteCommand, done: Sender<CommandResult>) {
+fn execute(
+    hub: &Arc<Hub>,
+    accept: bool,
+    allow_raw_packets: bool,
+    command: RemoteCommand,
+    done: Sender<CommandResult>,
+) {
     let refuse = |status: u16, message: &str| CommandResult {
         seq: command.seq,
         status,
@@ -198,6 +215,11 @@ fn execute(hub: &Arc<Hub>, accept: bool, command: RemoteCommand, done: Sender<Co
     // Logs are reading, not a command: they come through with Accept Commands off.
     if !accept && needs_control(command.post, &command.route) {
         let _ = done.send(refuse(403, "this machine doesn't accept commands"));
+        return;
+    }
+    if command.post && command.route.split('?').next() == Some("/packet/send") && !allow_raw_packets
+    {
+        let _ = done.send(refuse(403, "this machine doesn't allow raw packets"));
         return;
     }
     if !allowed_route(command.post, &command.route, command.body.as_bytes()) {
@@ -313,7 +335,7 @@ mod tests {
     fn checks_what_it_is_told_to_run() {
         let hub = Hub::new(None);
         let (tx, rx) = crossbeam_channel::unbounded();
-        let run = |accept: bool, post: bool, route: &str, body: &str| {
+        let run = |accept: bool, raw: bool, post: bool, route: &str, body: &str| {
             let command = RemoteCommand {
                 seq: 1,
                 bot: "tab:0".into(),
@@ -321,14 +343,48 @@ mod tests {
                 route: route.into(),
                 body: body.into(),
             };
-            execute(&hub, accept, command, tx.clone());
+            execute(&hub, accept, raw, command, tx.clone());
             rx.recv().unwrap().status
         };
         // Past the checks, there's no such bot here.
         let options = "/game/options";
-        assert_eq!(run(true, true, options, r#"{"lagKiller":true}"#), 404);
-        assert_eq!(run(true, false, options, ""), 404);
-        assert_eq!(run(false, false, "/map", ""), 404);
+        assert_eq!(
+            run(true, false, true, options, r#"{"lagKiller":true}"#),
+            404
+        );
+        assert_eq!(run(true, false, false, options, ""), 404);
+        assert_eq!(run(false, false, false, "/map", ""), 404);
+        // Raw packets require both accept_commands and allow_raw_packets.
+        assert_eq!(
+            run(
+                true,
+                false,
+                true,
+                "/packet/send",
+                r#"{"packet":"%xt%zm%hi%1%"}"#
+            ),
+            403
+        );
+        assert_eq!(
+            run(
+                false,
+                true,
+                true,
+                "/packet/send",
+                r#"{"packet":"%xt%zm%hi%1%"}"#
+            ),
+            403
+        );
+        assert_eq!(
+            run(
+                true,
+                true,
+                true,
+                "/packet/send",
+                r#"{"packet":"%xt%zm%hi%1%"}"#
+            ),
+            404
+        );
         for (post, route, body) in [
             (true, options, r#"{"reloginServer":"Yorumi"}"#),
             (true, options, r#"{"lagKiller":true,"customName":"x"}"#),
@@ -336,11 +392,11 @@ mod tests {
             (true, "/call", "{}"),
             (false, "/map?items=1", ""),
         ] {
-            assert_eq!(run(true, post, route, body), 403, "{route} {body}");
+            assert_eq!(run(true, false, post, route, body), 403, "{route} {body}");
         }
         for route in ["/map/jump?cell=r2", "/skills/use?index=1", options] {
             let body = r#"{"lagKiller":true}"#;
-            assert_eq!(run(false, true, route, body), 403, "{route}");
+            assert_eq!(run(false, false, true, route, body), 403, "{route}");
         }
     }
 
@@ -359,6 +415,7 @@ mod tests {
             push_key: key.into(),
             machine: "vps".into(),
             accept_commands: true,
+            allow_raw_packets: false,
             version: "test".into(),
         };
         let key = "0123456789abcdef0123456789abcdef";

@@ -1782,6 +1782,7 @@ fn apply_monitor_now(settings: &turu_bot::settings::AppSettings, generation: u64
             name => turu_bot::monitor::hub::machine_name(name),
         },
         accept_commands: settings.monitor_accept_commands,
+        allow_raw_packets: settings.monitor_allow_raw_packets,
         version: VERSION.into(),
     });
     if report != monitor.reporting {
@@ -1815,6 +1816,7 @@ fn apply_monitor_now(settings: &turu_bot::settings::AppSettings, generation: u64
     if wanted == monitor.running && (monitor.server.is_some() || wanted.is_none()) {
         if let Some(server) = &monitor.server {
             server.set_allow_control(settings.monitor_allow_control);
+            server.set_allow_raw_packets(settings.monitor_allow_raw_packets);
         }
         return;
     }
@@ -1842,8 +1844,10 @@ fn apply_monitor_now(settings: &turu_bot::settings::AppSettings, generation: u64
     };
     let hub = monitor_hub().clone();
     let control = settings.monitor_allow_control;
+    let raw_packets = settings.monitor_allow_raw_packets;
     match Server::start((ip, port).into(), key, push_key, hub, VERSION.into(), control) {
         Ok(server) => {
+            server.set_allow_raw_packets(raw_packets);
             tracing::info!("Web monitor on http://{}", server.addr());
             if headless() && MONITOR_LOCK.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                 write_monitor_address(server.addr().port());

@@ -72,7 +72,7 @@ export function tell() {
     const left = items.filter(i => wanted(prefs, name, i)
       && !(own && ["scriptStopped", "logout", "relogin", "connectionLost"].includes(i.event))
       && !(i.kind === "gains" && isMuted(bot)));
-    if (left.length) show(compose(name, left, hidden()), bot?.id ?? null).catch(e => note(`A notification couldn't be shown: ${e.message}`));
+    if (left.length) show(compose(name, left, hidden()), bot?.id ?? null).catch(e => note(`A notification couldn't be shown: ${e.message}`, "", "err"));
   }
 }
 /** In streamer mode the ones on the screen go: they have names. */
@@ -144,7 +144,7 @@ async function turnOn() {
   }
   prefs.on = true;
   save();
-  await worker().catch(e => note(`Notifications: the service worker didn't start: ${e.message}`));
+  await worker().catch(e => note(`Notifications: the service worker didn't start: ${e.message}`, "", "err"));
 }
 export async function test() {
   said = "";

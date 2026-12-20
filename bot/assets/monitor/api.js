@@ -13,13 +13,23 @@ export const app = {
   /** performance.now() of the last state, and of when this connection began. */
   heard: 0,
   since: 0,
+  /** SSE connection diagnostics for the Connection & Command Log drawer. */
+  connects: 0,
+  reconnects: 0,
+  drops: 0,
+  lastDrop: null,
+  lastError: "",
 };
 
-/** What happened on this page, for Recent commands: [ms since 1970, text, the bot's name or ""]. */
+/** What happened on this page, for Recent commands: [ms since 1970, text, the bot's name or "", kind ("cmd" | "err" | "conn")]. */
 export const journal = [];
-export function note(text, name = "") {
-  journal.push([Date.now(), text, name]);
+export function note(text, name = "", kind = "cmd") {
+  journal.push([Date.now(), text, name, kind]);
   if (journal.length > 300) journal.shift();
+}
+export function clearJournal() {
+  journal.length = 0;
+  changed();
 }
 
 let changed = () => {};
@@ -39,10 +49,35 @@ function again() {
   waiting.splice(0).forEach(go => go());
 }
 
-function link(to) {
+function link(to, detail = "") {
+  if (to === "lost") {
+    if (app.link !== "lost") {
+      if (app.link === "live") app.drops += 1;
+      app.lastDrop = Date.now();
+      app.lastError = detail;
+      const prefix = app.link === "live" ? "Connection lost" : "Connection failed";
+      note(detail ? `${prefix} (${detail})` : prefix, "", "conn");
+      app.link = to;
+      changed();
+    } else if (detail && detail !== app.lastError) {
+      app.lastError = detail;
+      note(`Reconnect failed (${detail})`, "", "conn");
+      changed();
+    }
+    return;
+  }
   if (app.link === to) return;
-  if (to === "lost" && app.link === "live") note("Connection lost");
-  if (to === "live") { app.since = performance.now(); note("Connected"); }
+  if (to === "live") {
+    app.since = performance.now();
+    if (app.connects > 0) app.reconnects += 1;
+    app.connects += 1;
+    app.lastError = "";
+    note(app.connects > 1 ? "Reconnected" : "Connected", "", "conn");
+  }
+  if (to === "key") {
+    app.lastError = "Monitor key rejected";
+    note("Monitor key needed", "", "conn");
+  }
   app.link = to;
   changed();
 }
@@ -90,6 +125,7 @@ export async function readEvents(response, event, each) {
 export async function stream() {
   for (let tries = 0; ;) {
     const mine = reading = new AbortController();
+    let errText = "";
     try {
       const r = await fetch("/api/events", { headers: headers(), cache: "no-store", signal: mine.signal });
       if (r.status === 401) {
@@ -101,9 +137,9 @@ export async function stream() {
       link("live");
       tries = 0;
       await readEvents(r, "state", receive);
-    } catch { /* tried again below */ }
+    } catch (e) { errText = e?.message || ""; }
     if (mine.signal.aborted) continue;
-    link("lost");
+    link("lost", errText);
     await new Promise(go => setTimeout(go, Math.min(10000, 1000 * 2 ** tries++)));
   }
 }
@@ -147,6 +183,9 @@ export async function postHost(path, payload) {
   const r = await fetch(path, init);
   const body = await r.json().catch(() => ({}));
   if (r.status === 401) unauthorized();
-  if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
+  if (!r.ok) {
+    const msg = body.error ?? `HTTP ${r.status}`;
+    throw Object.assign(new Error(msg), { status: r.status, body });
+  }
   return body;
 }

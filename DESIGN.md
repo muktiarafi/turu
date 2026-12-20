@@ -158,6 +158,16 @@ cast a shadow, because only they float.
   on PC, Restart client, Close, Mute notifications, and Forget.
 * **Quick-select menu:** popover beside the roster filter for Select all, per-machine, and saved
   account groups.
+* **Raw packet (opt-in):** closed disclosure at the end of Control when `Allow Raw Packets` is on
+  (on both hub and reporting machine), with `To server` / `To client`, format selector, monospace
+  input (`priv`), and a clickable 10-item recent history.
+* **Recent commands (diagnostics drawer):** opened from the top bar's menu; live-updates with SSE
+  state, connected time, reconnect count, host version/uptime, `All` / `Errors` / `Connection`
+  filters, `Clear`, query-parameter blurring in Streamer Mode, and one-tap `Copy report`.
+* **Self-update action:** when an installable update is available and `Allow Control` is on
+  (non-nightly, non-`turu-headless`), an `Install update` button sits beside the `Update to X.Y.Z`
+  chip in the top bar (and inside the top-bar menu at `<= 1300 px`), with confirmation for running
+  local scripts/playlists.
 * **Notifications panel:** a narrow dialog of switches. Where they can't work, the reason takes the
   switch's place. One bot's own choices open under its row, with a line down their left.
 * **Index:** the bot's sections as coloured tabs, down the right edge, or along the bottom on a

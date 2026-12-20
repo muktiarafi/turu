@@ -48,6 +48,8 @@ const VIEWS = [
   { name: "control-refused", steps: `${control} await click('[data-skill="2"]'); document.querySelector('.skills').scrollIntoView({ block: 'center' });` },
   { name: "control-join", steps: `${control} const map = document.querySelector('[data-form=map]'); map.focus(); map.value = 'battleon-1234'; map.dispatchEvent(new Event('input', { bubbles: true })); await sleep(300);` },
   { name: "control-account", steps: `${control} document.querySelector('#botBody').scrollTop = 1e6;` },
+  { name: "control-raw-packet", steps: `${control} await click('[data-do=raw-packet]'); const inp = await until('#rawPacket [data-raw=packet]'); inp.value = '%xt%zm%cmd%1%veryLongPacketArgumentNameForMobileEllipsisCheck%9999%'; inp.dispatchEvent(new Event('input', { bubbles: true })); await click('#rawPacket .pri'); await until('.raw-hist li'); document.querySelector('.raw-packet').scrollIntoView({ block: 'center' });` },
+  { name: "diagnostics", steps: `${control} await click('[data-skill="2"]'); await click('button[popovertarget=menu]'); await click('[data-do=journal]'); await until('#journalMeta .state');` },
   { name: "vault", steps: vault },
   { name: "vault-question", steps: `${vault} await click('[data-act="equip 1001"]'); await until('.stops'); document.querySelector('.stops').scrollIntoView({ block: 'center' });` },
   { name: "vault-bank", steps: `${vault} await click('[data-vault-tab=bank]'); await until('.items li');` },

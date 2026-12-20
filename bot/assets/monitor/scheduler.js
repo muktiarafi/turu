@@ -101,7 +101,7 @@ export async function action(b, key, route) {
     if (of === id) { data = reply; failed = ""; }
     note(`POST ${route} done`, nameOf(b));
   } catch (e) {
-    note(`POST ${route} failed: ${e.message}`, nameOf(b));
+    note(`POST ${route} failed: ${e.message}`, nameOf(b), "err");
     if (of === id) say(e.message, true);
   } finally {
     sending = "";

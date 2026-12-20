@@ -752,6 +752,19 @@ fn talked(
                 json!({ "lines": lines[since..], "cursor": lines.len(), "available": true, "gap": null }),
             ))
         }
+        "/packet/send" => {
+            let packet = sent["packet"].as_str().unwrap_or_default();
+            let target = sent["target"].as_str().unwrap_or("server");
+            let kind =
+                sent["kind"]
+                    .as_str()
+                    .unwrap_or(if target == "client" { "str" } else { "String" });
+            if packet.trim().is_empty() {
+                Some((400, json!({ "error": "packet is empty" })))
+            } else {
+                Some((200, json!({ "sent": true, "target": target, "kind": kind })))
+            }
+        }
         "/chat/send" => {
             let text = |name: &str| sent[name].as_str();
             let saying = match turu_bot::chat::saying(
@@ -1836,15 +1849,19 @@ fn demo_butler(who: &str, now: &Now, message: Option<String>) -> Value {
 
 struct DemoHost {
     available: bool,
+    with_update: bool,
+    updating: Mutex<bool>,
     launched: Mutex<Vec<String>>,
     queue_state: Mutex<Value>,
     library: Mutex<Library>,
 }
 
 impl DemoHost {
-    fn new(available: bool) -> Self {
+    fn new(available: bool, with_update: bool) -> Self {
         Self {
             available,
+            with_update,
+            updating: Mutex::new(false),
             launched: Mutex::new(Vec::new()),
             queue_state: Mutex::new(demo_queue_initial()),
             library: Mutex::new(Library::new()),
@@ -1903,6 +1920,37 @@ impl HostControl for DemoHost {
             can_close_tabs: self.available,
             has_army_queue: self.available,
         }
+    }
+
+    fn update_status(&self) -> Option<Value> {
+        if !self.with_update {
+            return None;
+        }
+        let busy = *self.updating.lock().unwrap();
+        Some(json!({
+            "version": "v0.5.0",
+            "current": env!("CARGO_PKG_VERSION"),
+            "url": "https://github.com/muktiarafi/turu/releases/tag/v0.5.0",
+            "download": "https://github.com/muktiarafi/turu/releases/download/v0.5.0/turu.tar.gz",
+            "prerelease": false,
+            "canInstall": self.available,
+            "install": if busy {
+                json!({ "state": "busy", "message": "Downloading Turu v0.5.0…" })
+            } else {
+                json!({ "state": "idle" })
+            },
+        }))
+    }
+
+    fn install_update(&self, _stop_running: bool) -> Option<HostReply> {
+        if !self.with_update {
+            return None;
+        }
+        if !self.available {
+            return Some((409, json!({ "error": "This client can't update itself." })));
+        }
+        *self.updating.lock().unwrap() = true;
+        Some((202, json!({ "updating": "Downloading Turu v0.5.0…" })))
     }
 
     fn accounts(&self, _online_names: &[String]) -> Value {
@@ -2183,8 +2231,14 @@ fn main() {
     let key = || Key::new("demo-demo-demo-demo-demo-demo-demo".into());
     let asked = |flag: &str| std::env::args().any(|a| a == flag);
     let allow_control = !asked("--read-only");
-    let (locked, older, headless) = (asked("--locked"), asked("--older"), asked("--headless"));
-    hub.set_host(Arc::new(DemoHost::new(!headless)));
+    let allow_raw = allow_control && !asked("--no-raw-packets");
+    let (locked, older, headless, with_update) = (
+        asked("--locked"),
+        asked("--older"),
+        asked("--headless"),
+        asked("--update"),
+    );
+    hub.set_host(Arc::new(DemoHost::new(!headless, with_update)));
     let server = Server::start(
         ([127, 0, 0, 1], port).into(),
         key(),
@@ -2194,6 +2248,7 @@ fn main() {
         allow_control,
     )
     .expect("the server");
+    server.set_allow_raw_packets(allow_raw);
     println!("http://{}", server.addr());
 
     // Each with when it's ready.
@@ -2246,7 +2301,7 @@ fn main() {
             let mut report = json!({
                 "machine": machine, "instance": "demo", "version": "demo", "host": machine,
                 "resources": resources(machine), "bots": shown,
-                "capabilities": Capabilities::new(!(locked && machine == VPS)),
+                "capabilities": Capabilities::new(!(locked && machine == VPS)).with_raw_packets(allow_raw),
                 "results": ready,
             });
             if older && machine == VPS {

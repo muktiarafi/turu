@@ -152,7 +152,7 @@ export async function butlerAction(key, route, label = "") {
     note(`Butler ${kind}: done`, nameOf(m));
     return true;
   } catch (e) {
-    note(`Butler ${kind}: failed`, nameOf(m));
+    note(`Butler ${kind}: failed`, nameOf(m), "err");
     if (masterId === id) say(esc(e.message), true);
     return false;
   } finally {

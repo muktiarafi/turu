@@ -476,8 +476,14 @@ fn vibeskua_entries() -> Vec<Entry> {
         entry!(
             Monitor,
             "Allow Control",
-            "The page can load, start, stop and pause scripts (any of Search Scripts and your scripts folder), edit and run playlists, relog bots, move them, fight with them, change their gear and bank, take drops, accept and turn in quests, talk in the game's chat as them, summon and follow with Butler, launch saved accounts and run Army Queue, focus or close tabs, change some of their game options, and forget offline ones",
+            "The page can load, start, stop and pause scripts (any of Search Scripts and your scripts folder), edit and run playlists, relog bots, move them, fight with them, change their gear and bank, take drops, accept and turn in quests, talk in the game's chat as them, summon and follow with Butler, launch saved accounts and run Army Queue, focus or close tabs, change some of their game options, install Turu updates, and forget offline ones",
             Field::Bool(|s| &mut s.monitor_allow_control)
+        ),
+        entry!(
+            Monitor,
+            "Allow Raw Packets",
+            "Let Monitor & Control (or a monitor this machine reports to) send raw server or client packets in Control. Requires Allow Control or Accept Commands; off by default",
+            Field::Bool(|s| &mut s.monitor_allow_raw_packets)
         ),
         entry!(
             Monitor,

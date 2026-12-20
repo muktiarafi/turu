@@ -8,7 +8,7 @@
 //   #/bot/<id>/<section> a bot, beside the bots on a wide screen
 //   #key=<key>           a link from Turu: the key is kept on this device and taken off the address
 
-import { app, journal, onChange, setKey, stream } from "./api.js";
+import { app, clearJournal, journal, note, onChange, postHost, setKey, stream } from "./api.js";
 import * as bot from "./bot.js";
 import * as butler from "./butler.js";
 import { clearJob, each, job, retry, run, runMany, say, wire as wireCommands } from "./commands.js";
@@ -17,13 +17,13 @@ import * as control from "./control.js";
 import { VIEWS, bulkCommand, bulkHtml, bulkMoreHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, pickMenuHtml, pickQuick, sortBy, summary } from "./fleet.js";
 import * as launch from "./launch.js";
 import { keepHours, machineTrouble, machinesPage, wire as wireMachines } from "./machines.js";
-import { AUTO, AUTO_STOP, CLOSE, FOCUS, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESTART, RESUME, START, STOP, bots, byId, mute, nameOf, roomless } from "./model.js";
+import { AUTO, AUTO_STOP, CLOSE, FOCUS, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESTART, RESUME, START, STOP, bots, byId, mute, nameOf, roomless, scriptRuns } from "./model.js";
 import * as notify from "./notify.js";
 import * as options from "./options.js";
 import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
 import * as queue from "./queue.js";
 import * as scheduler from "./scheduler.js";
-import { $, ask, clock, copy, esc, exact, fill, icon, patch, plural, store, who } from "./ui.js";
+import { $, ask, clock, copy, esc, exact, fill, icon, patch, plural, store, toast, who } from "./ui.js";
 import * as vault from "./vault.js";
 
 const VIEW = "turu-monitor-view", SECTION = "turu-monitor-section", STREAMER = "turu-monitor-streamer";
@@ -106,7 +106,22 @@ function render() {
   // The age moves every second: not something to read out each time.
   const age = state ? `<span aria-hidden="true">, figures ${clock((performance.now() - app.heard) / 1000)} old</span>` : "";
   patch($("#live"), { live: "", connecting: "Connecting", lost: `Reconnecting${age}`, key: "Key needed" }[link]);
-  patch($("#update"), state?.update ? `<a class="chip" href="${esc(/^https:/.test(state.update.url) ? state.update.url : "#/")}" target="_blank" rel="noopener">Update to ${esc(state.update.version)}</a>` : "");
+  const upd = state?.update;
+  if (upd?.install?.state === "failed" && upd.install.message && upd.install.message !== lastUpdateFail) {
+    lastUpdateFail = upd.install.message;
+    note(`Update failed: ${upd.install.message}`, "", "err");
+    toast(`Update failed: ${upd.install.message}`, { bad: true });
+  } else if (!upd || upd.install?.state !== "failed") {
+    lastUpdateFail = "";
+  }
+  const updUrl = upd && /^https:/.test(upd.url) ? upd.url : "#/";
+  const canInstall = !!(upd && state.allowControl && upd.canInstall);
+  const busyInstall = sendingUpdate || upd?.install?.state === "busy";
+  const busyLabel = upd?.install?.state === "busy" && upd.install.message ? upd.install.message : "Installing…";
+  const updBar = upd ? `<span class="update-wrap"><a class="chip" href="${esc(updUrl)}" target="_blank" rel="noopener">Update to ${esc(upd.version)}</a>${canInstall ? (busyInstall ? `<span class="chip chip-busy" role="status">${esc(busyLabel)}</span>` : `<button type="button" class="chip chip-act" data-do="install-update">${icon("download")}<span>Install update</span></button>`) : ""}</span>` : "";
+  patch($("#update"), updBar);
+  const updMenu = upd ? `<a class="item" href="${esc(updUrl)}" target="_blank" rel="noopener">${icon("download")}<span>Update to ${esc(upd.version)}</span></a>${canInstall ? `<button type="button" class="item" data-do="install-update"${busyInstall ? " disabled" : ""}>${icon("download")}<span>${esc(busyInstall ? busyLabel : "Install update")}</span></button>` : ""}` : "";
+  patch($("#menuUpdate"), updMenu);
   $("#about").textContent = state ? `Turu ${state.version}, up ${clock(state.uptimeSeconds)}` : "";
   document.body.classList.toggle("old", !!state && link !== "live");
 
@@ -182,11 +197,15 @@ function render() {
   notify.tell();
   notify.draw();
   drawPicker();
+  if ($("#journalDialog").open) drawJournal();
 }
 
 // Clicks ---------------------------------------------------------------------------------------
 
 const COMMANDS = Object.fromEntries([START, RESUME, PAUSE, STOP, AUTO, AUTO_STOP, HOUSE, RELOGIN, LOGOUT, LOGIN, FORGET, FOCUS, RESTART, CLOSE].map(c => [c.route, c]));
+let journalFilter = "all";
+let sendingUpdate = false;
+let lastUpdateFail = "";
 
 function setStreamer(on) {
   document.body.classList.toggle("streamer", on);
@@ -195,9 +214,88 @@ function setStreamer(on) {
   store.set(STREAMER, on ? "1" : null);
   if (on) notify.hide();
 }
+function drawJournal() {
+  const { state, link } = app;
+  const linkInfo = {
+    live: ["ok", "Live"],
+    connecting: ["warn", "Connecting"],
+    lost: ["bad", "Reconnecting"],
+    key: ["bad", "Key needed"],
+  }[link] ?? ["off", link];
+  const sinceText = link === "live" && app.since ? `Connected ${clock((performance.now() - app.since) / 1000)}` : app.heard ? `Last state ${clock((performance.now() - app.heard) / 1000)} ago` : "No state yet";
+  const hostText = state ? `Turu ${esc(state.version)} · up ${clock(state.uptimeSeconds)}` : "Host not reached";
+  patch($("#journalMeta"), `<span class="state ${linkInfo[0]}"><i class="dot"></i><span>${linkInfo[1]}</span></span><span>${esc(sinceText)}</span><span>${plural(app.reconnects, "reconnect")}</span><span>${hostText}</span>${app.lastError ? `<span class="bad">${esc(app.lastError)}</span>` : ""}`);
+  const errs = journal.filter(e => e[3] === "err").length;
+  const conns = journal.filter(e => e[3] === "conn").length;
+  const filters = [["all", `All (${journal.length})`], ["err", `Errors (${errs})`], ["conn", `Connection (${conns})`]];
+  patch($("#journalFilter"), filters.map(([id, label]) => `<button type="button" data-journal-filter="${id}" aria-pressed="${journalFilter === id}">${label}</button>`).join(""));
+  const shown = journalFilter === "all" ? journal : journal.filter(e => e[3] === journalFilter);
+  const formatEntry = text => {
+    const q = text.indexOf("?");
+    if (q < 0) return esc(text);
+    const space = text.indexOf(" ", q);
+    const head = esc(text.slice(0, q));
+    const query = space < 0 ? text.slice(q) : text.slice(q, space);
+    const tail = space < 0 ? "" : esc(text.slice(space));
+    return `${head}<span class="priv">${esc(query)}</span>${tail}`;
+  };
+  patch($("#journal"), shown.length ? [...shown].reverse().map(([at, text, name, kind]) => `<p class="${kind === "err" ? "bad" : kind === "conn" ? "conn" : ""}"><time>${exact(at)}</time> ${name ? `${who(name)} ` : ""}${formatEntry(text)}</p>`).join("") : `<p class="quiet">${journal.length ? "Nothing matches this filter." : "Nothing sent yet."}</p>`);
+}
 function showJournal() {
-  patch($("#journal"), journal.length ? [...journal].reverse().map(([at, text, name]) => `<p><time>${exact(at)}</time> ${name ? `${who(name)} ` : ""}${esc(text)}</p>`).join("") : `<p class="quiet">Nothing sent yet.</p>`);
+  drawJournal();
   $("#journalDialog").showModal();
+}
+function journalReportText() {
+  const { state, link } = app;
+  const header = [
+    "Turu Monitor & Control diagnostics",
+    `Version: ${state?.version ?? "unknown"}`,
+    `Uptime: ${state ? clock(state.uptimeSeconds) : "unknown"}`,
+    `Connection: ${link} (${app.reconnects} reconnects, ${app.drops} drops)`,
+    `Viewport: ${innerWidth}x${innerHeight}`,
+    "---",
+  ];
+  const lines = journal.map(([at, text, name, kind]) => `${new Date(at).toISOString()} [${kind || "cmd"}] ${name ? `${name}: ` : ""}${text}`);
+  return [...header, ...(lines.length ? lines : ["(no entries)"])].join("\n");
+}
+async function installUpdate() {
+  if ($("#menu").matches(":popover-open")) $("#menu").hidePopover();
+  const upd = app.state?.update;
+  if (!upd || !upd.canInstall || !app.state?.allowControl || sendingUpdate || upd.install?.state === "busy") return;
+  const running = bots().filter(b => !b.machine && b.online && (scriptRuns(b) || b.snapshot?.script.scheduler)).length;
+  const body = running
+    ? `Turu will download ${esc(upd.version)} and restart. ${plural(running, "running script or playlist")} on this machine will stop.`
+    : `Turu will download ${esc(upd.version)} and restart. Bots on this machine will disconnect briefly.`;
+  if (!await ask(`Install Turu ${upd.version}?`, body, "Install update", false)) return;
+  sendingUpdate = true;
+  render();
+  try {
+    let reply;
+    try {
+      reply = await postHost(running ? "/api/host/update?stop=1" : "/api/host/update");
+    } catch (e) {
+      if (e.status === 409 && e.body?.code === "script_running") {
+        sendingUpdate = false;
+        render();
+        const active = Number(e.body.runningScripts) || 1;
+        if (!await ask(`Stop running scripts and install ${upd.version}?`, `${plural(active, "running script or playlist")} started on this machine. Stop them and install the update?`, "Stop and install", true)) return;
+        sendingUpdate = true;
+        render();
+        reply = await postHost("/api/host/update?stop=1");
+      } else {
+        throw e;
+      }
+    }
+    const msg = reply?.updating ? `Update started: ${reply.updating}` : `Installing Turu ${upd.version}…`;
+    note(`Install update ${upd.version}: ${reply?.updating || "started"}`, "", "cmd");
+    toast(msg);
+  } catch (e) {
+    note(`Install update ${upd.version}: ${e.message}`, "", "err");
+    toast(e.message, { bad: true });
+  } finally {
+    sendingUpdate = false;
+    render();
+  }
 }
 function pickOne(id, on) {
   on ? fleet.picked.add(id) : fleet.picked.delete(id);
@@ -245,6 +343,9 @@ function bulk(id) {
 const section = () => ({ vault, chat })[$("#stage").dataset.section] ?? control;
 const DO = {
   "more-options": control.toggleMore,
+  "raw-packet": control.toggleRawPacket,
+  "raw-clear": control.clearRawHistory,
+  "install-update": installUpdate,
   "close-bot": closeBot,
   picker: () => pickScript([place.id], false),
   "clear-filter": () => { $("#filter").value = fleet.filter = ""; render(); $("#filter").focus(); },
@@ -255,7 +356,8 @@ const DO = {
   "options-discard": options.discard,
   "options-reset": options.toDefaults,
   "copy-log": bot.copyLog,
-  "copy-journal": () => copy(journal.map(([at, text, name]) => `${new Date(at).toISOString()} ${name ? `${name}: ` : ""}${text}`).join("\n")),
+  "copy-journal": () => copy(journalReportText()),
+  "clear-journal": () => { clearJournal(); drawJournal(); },
   key: () => { $("#menu").hidePopover(); $("#keyInput").value = app.key; $("#keyDialog").returnValue = ""; $("#keyDialog").showModal(); },
   journal: () => { $("#menu").hidePopover(); showJournal(); },
   notify: notify.openPanel,
@@ -323,6 +425,9 @@ document.addEventListener("click", e => {
   else if (d.measure) { bot.look.measure = d.measure; render(); }
   else if (d.log) { bot.look.log = d.log; render(); }
   else if (d.mute) { const b = byId(place.id); if (b) { mute(b, d.mute === "on"); render(); } }
+  else if (d.rawTarget) control.setRawTarget(d.rawTarget);
+  else if (d.rawPick != null) control.pickRawHistory(Number(d.rawPick));
+  else if (d.journalFilter) { journalFilter = d.journalFilter; drawJournal(); }
   else if (d.do) DO[d.do]?.();
 });
 $("#select").addEventListener("click", () => { fleet.selecting = !fleet.selecting; if (!fleet.selecting) fleet.picked.clear(); render(); });
@@ -364,6 +469,7 @@ $("#fillCancel").addEventListener("click", () => $("#fillDialog").close());
 document.addEventListener("change", e => {
   const d = e.target.dataset, b = place.page === "bot" ? byId(place.id) : null;
   if (d.form != null) control.edit(e.target);
+  else if (d.raw != null) control.editRaw(e.target);
   else if (d.vault) vault.edit(e.target);
   else if (d.notify) notify.edit(e.target);
   else if (d.game && b) control.toggle(b, e.target);
@@ -377,6 +483,7 @@ document.addEventListener("input", e => {
   const d = e.target.dataset;
   if (d.option != null) options.edit(e.target);
   else if (d.form != null) control.edit(e.target);
+  else if (d.raw != null) control.editRaw(e.target);
   else if (d.vault) vault.edit(e.target);
   else if (d.say) chat.edit(e.target);
   else if (d.notify === "items") notify.edit(e.target);
@@ -390,7 +497,7 @@ document.addEventListener("submit", async e => {
   e.preventDefault();
   if (form.id === "options") options.save();
   else if (form.id === "keyForm") setKey(form.elements.key.value);
-  else if (form.id === "move" || form.id === "goto") control.submit(form);
+  else if (form.id === "move" || form.id === "goto" || form.id === "rawPacket") control.submit(form);
   else if (form.id === "quest") vault.submit();
   else if (form.id === "say") chat.submit();
   else if (form.id === "butlerFollow") butler.submitFollow();

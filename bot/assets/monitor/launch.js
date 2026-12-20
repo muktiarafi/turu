@@ -65,13 +65,19 @@ export async function launchAccount(username, label) {
   changed();
   try {
     const reply = await postHost("/api/host/accounts/launch", { username });
-    note("Launch: done", label);
-    if (reply.failed?.length) sayRow(key, esc(reply.failed[0].error), true);
-    else if (reply.skipped?.length) sayRow(key, "Already running.");
-    else sayRow(key, "Launched.");
+    if (reply.failed?.length) {
+      note(`Launch: ${reply.failed[0].error}`, label, "err");
+      sayRow(key, esc(reply.failed[0].error), true);
+    } else if (reply.skipped?.length) {
+      note("Launch: already running", label, "cmd");
+      sayRow(key, "Already running.");
+    } else {
+      note("Launch: done", label, "cmd");
+      sayRow(key, "Launched.");
+    }
     keepAccounts(true);
   } catch (e) {
-    note(`Launch: ${e.message}`, label);
+    note(`Launch: ${e.message}`, label, "err");
     sayRow(key, esc(e.message), true);
   } finally {
     launching.delete(key);
@@ -102,11 +108,11 @@ export async function launchGroup(groupName) {
       htmlParts.push(`${reply.failed.length} failed: ${reply.failed.map(f => `<span class="priv">${esc(f.username)}</span> (${esc(f.error)})`).join(", ")}`);
     }
     const bad = !!reply.failed?.length && !reply.launched?.length;
-    note(`Launch group ${group.name}: ${parts.join(" · ") || "Done."}`);
+    note(`Launch group ${group.name}: ${parts.join(" · ") || "Done."}`, "", bad ? "err" : "cmd");
     sayRow(key, htmlParts.join(" · ") || "Done.", bad);
     keepAccounts(true);
   } catch (e) {
-    note(`Launch group ${group.name}: ${e.message}`);
+    note(`Launch group ${group.name}: ${e.message}`, "", "err");
     sayRow(key, esc(e.message), true);
   } finally {
     launching.delete(key);

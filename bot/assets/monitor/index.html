@@ -55,6 +55,7 @@
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.500" y="8.500" width="11" height="11" rx="1.5"/><path d="M15.500 8.500V6A1.500 1.500 0 0 0 14 4.500H6A1.500 1.500 0 0 0 4.500 6v8A1.500 1.500 0 0 0 6 15.500h2.500"/></symbol>
   <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.500"/><path d="M5 19.500c0-3.600 3.100-6 7-6s7 2.400 7 6"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.500 12.500 4.500 4.500 8.500-10"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4.500v11M7.500 11.500 12 16l4.500-4.500M5 19.500h14"/></symbol>
 </svg>
 
 <header class="top">
@@ -97,6 +98,7 @@
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <div class="menu" id="menu" popover>
+  <div id="menuUpdate"></div>
   <button type="button" class="item" data-do="key"><svg class="i" aria-hidden="true"><use href="#i-key"/></svg>Monitor key</button>
   <button type="button" class="item" data-do="journal"><svg class="i" aria-hidden="true"><use href="#i-log"/></svg>Recent commands</button>
   <p id="about"></p>
@@ -152,9 +154,14 @@
 <dialog id="journalDialog" class="wide" aria-labelledby="journalTitle">
   <form method="dialog">
     <h2 id="journalTitle">Recent commands</h2>
-    <p>What this page sent, what came back, and when the connection dropped. It's gone when the page closes.</p>
+    <p>Connection state, what this page sent, and what came back. Gone when the page closes.</p>
+    <div class="diag-bar" id="journalMeta"></div>
+    <div class="diag-tools">
+      <div class="seg" id="journalFilter" role="group" aria-label="Filter log"></div>
+      <button class="btn" type="button" data-do="clear-journal">Clear</button>
+    </div>
     <div class="log" id="journal" tabindex="0" aria-label="Recent commands"></div>
-    <div class="ends"><button class="btn" type="button" data-do="copy-journal"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy</button><button class="btn pri" value="close">Close</button></div>
+    <div class="ends"><button class="btn" type="button" data-do="copy-journal"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy report</button><button class="btn pri" value="close">Close</button></div>
   </form>
 </dialog>
 <noscript>This page needs JavaScript.</noscript>

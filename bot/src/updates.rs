@@ -529,13 +529,29 @@ pub fn record_check(result: Result<Option<Release>, String>) -> Option<Release> 
 pub fn status_json() -> serde_json::Value {
     match &available() {
         None => serde_json::Value::Null,
-        Some(release) => serde_json::json!({
-            "version": release.version,
-            "current": current_version(),
-            "url": release.html_url,
-            "download": release.asset.as_ref().map(|a| &a.url),
-            "prerelease": release.prerelease,
-        }),
+        Some(release) => {
+            let install = match state().install {
+                Install::Idle => serde_json::json!({ "state": "idle" }),
+                Install::Busy(message) => {
+                    serde_json::json!({ "state": "busy", "message": message })
+                }
+                Install::Failed(message) => {
+                    serde_json::json!({ "state": "failed", "message": message })
+                }
+                Install::OnQuit(version) => {
+                    serde_json::json!({ "state": "onQuit", "version": version })
+                }
+            };
+            serde_json::json!({
+                "version": release.version,
+                "current": current_version(),
+                "url": release.html_url,
+                "download": release.asset.as_ref().map(|a| &a.url),
+                "prerelease": release.prerelease,
+                "canInstall": can_self_update() && release.installable(),
+                "install": install,
+            })
+        }
     }
 }
 
@@ -543,13 +559,41 @@ pub fn status_json() -> serde_json::Value {
 /// frontend, which knows how this process quits. Answers what it started, or why it can't.
 pub type Installer = Box<dyn Fn() -> Result<String, String> + Send + Sync>;
 static INSTALLER: OnceLock<Installer> = OnceLock::new();
+static SELF_UPDATE_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_installer(installer: Installer) -> bool {
     INSTALLER.set(installer).is_ok()
 }
 
+/// Marks this binary as unable to replace itself in place (such as `turu-headless`) and registers
+/// a refusing installer before the default one can be set.
+pub fn disable_self_update(reason: &'static str) {
+    SELF_UPDATE_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = set_installer(Box::new(move || Err(reason.into())));
+}
+
 pub fn installer() -> Option<&'static Installer> {
     INSTALLER.get()
+}
+
+/// Whether this running Turu supports in-place self-updates (non-nightly, non-`turu-headless`,
+/// installer registered, and platform supports replacing the binary).
+pub fn can_self_update() -> bool {
+    if this_is_nightly()
+        || SELF_UPDATE_DISABLED.load(std::sync::atomic::Ordering::Relaxed)
+        || installer().is_none()
+    {
+        return false;
+    }
+    #[cfg(target_os = "android")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Target::current().is_some_and(Target::updates_in_place)
+    }
 }
 
 #[cfg(not(target_os = "android"))]
