@@ -1,25 +1,26 @@
 # AQW MCP: handover
 
-For the next agent continuing the MCP server that lets an AI agent play AQW through Turu. The
-design and the plan are in `docs/AQW_MCP_PROPOSAL.md`; this file says where the work stands,
-what to read, how it was done and what to watch for. Updated 2026-12-01 (M7 built; then `goto`, and M8, hearing and following, built).
+Status (updated 2026-12-21): **archived — M0 through M8 and `goto` are all merged on `main`**.
+User-facing docs live in `docs/MCP.md`; the design is in `docs/AQW_MCP_PROPOSAL.md`. The table and
+traps below preserve the milestone record from 2026-12-01 (live interactive checks on a real account
+were still unchecked at merge time).
 
-## Where it stands
+## Where it stands (at merge)
 
-| Milestone | State | Commit (on `main` unless said) |
+| Milestone | State | Notes |
 |---|---|---|
 | M0: spike and measurements | done; findings in the proposal's M0 section | (notes only) |
-| M1a: events and reads | done | `c2222ee29` |
-| M1b: the agent scope | done | `f58f737cf` |
-| M2: read-only MCP | done; live check to do (below) | `feat: Serve read-only MCP ...`, after `f91f8780a` |
-| M3a: acting, direct | done on branch `mcp-m3a`, not merged or pushed; live check to do (below) | `d265b16bc` on `mcp-m3a` |
-| M3b: hunts and enhancing as runs | done on branch `mcp-m3b` (cut from `mcp-m3a`), not merged or pushed; live check to do (below) | `e86935538` on `mcp-m3b` |
-| M4: routines and jobs | done on branch `mcp-m4` (cut from `mcp-m3b`), not merged or pushed; live check to do (below) | `feat: Run scripts as jobs ...` on `mcp-m4` |
-| M5: the wiki | done on branch `mcp-m5` (cut from `mcp-m4`), not merged or pushed; live check to do (below) | `feat: Read the AQW Wiki ...` on `mcp-m5` |
-| M6: gated tools | done on branch `mcp-m6` (cut from `mcp-m5`), not merged or pushed; live check to do (below) | `f377bbef4` on `mcp-m6` |
-| M7: several accounts and packaging | done on branch `mcp-m7` (cut from `mcp-m6`), not merged or pushed; live check to do (below) | `2efb6fe31` on `mcp-m7` |
-| `goto` (to another player; packet fields checked) | done on branch `mcp-goto` (from `main` after M7), not pushed; live check to do | `f1e6515ef` on `mcp-goto` |
-| M8: hearing and following | done on branch `mcp-chat` (cut from `mcp-goto`), not pushed; live check to do (below) | `feat: Hear the game's chat ...` on `mcp-chat` |
+| M1a: events and reads | done, merged on `main` | `c2222ee29` |
+| M1b: the agent scope | done, merged on `main` | `f58f737cf` |
+| M2: read-only MCP | done, merged on `main` | live check to do |
+| M3a: acting, direct | done, merged on `main` | live check to do |
+| M3b: hunts and enhancing as runs | done, merged on `main` | live check to do |
+| M4: routines and jobs | done, merged on `main` | live check to do |
+| M5: the wiki | done, merged on `main` | live check to do |
+| M6: gated tools | done, merged on `main` | live check to do |
+| M7: several accounts and packaging | done, merged on `main` | live check to do |
+| `goto` (to another player) | done, merged on `main` | live check to do |
+| M8: hearing and following | done, merged on `main` | `0c16f94b6`; live check to do |
 
 turu-scripts carries the type copies of `bot/js/turu.ts`: the `levelUp` event (`64b9267`) and
 M3a's `quests.abandon`, `bank.depositACMisc` and `shops.load` answering a boolean (`cb3f5cd`,
@@ -408,5 +409,3 @@ How the pieces fit:
 - **`tools/mcp-spike/`** (untracked): the M0 probe server (rmcp 3.12). Its findings are in the
   proposal, and its wiki fixtures are now `bot/tests/wiki/` (CC BY-SA 3.0, checked in M5), so it
   can go.
-- **`docs/AQW_MCP_REVIEW_GEMINI.md` and `docs/AQW_MCP_REVIEW_GEMINI_2.md`** (untracked): Gemini's
-  two design reviews. The proposal's review log summarizes them.

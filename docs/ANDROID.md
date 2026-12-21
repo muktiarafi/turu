@@ -3,37 +3,11 @@
 How to build, run and check the Android app. The design and the plan are in
 `docs/ANDROID_PROPOSAL.md`.
 
-> **Status (phase 4):** the game on screen (Vulkan) with Turu's nav bar and bot windows over it,
-> touch, keys, the soft keyboard and sound (muted while no window shows the game; Notify
-> Drop's beep still sounds), full screen, and kept running in the background: a
-> foreground service with the script's state and Start / Pause / Stop in its notification, a wake lock
-> while a script runs, a one-time prompt to leave Turu out of battery optimisation, and a
-> restart without a window after Android kills the process (it logs back in and runs
-> `turu-args.txt`'s script). On an Android 16 arm64 emulator (2026-11-03): scripts found,
-> loaded, configured, started and stopped by touch; farming went on with the screen off in deep
-> Doze; Pause and Resume from the notification worked; after the process was killed the engine
-> came back alone, logged in and farmed, and the app showed it when opened. On a phone: a Redmi
-> 10 (Mali-G52, 4 GB) ran out of GPU memory logging in, which led to the limits in "GPU memory"
-> below; a full farming run on a phone isn't recorded yet.
->
-> **Tabs, Army and Butler (phase 5, 2026-11-07; run on a MuMu Player 12 emulator, Android 15 x86_64):**
-> several game clients in tabs, as on the desktop: the tab strip's "+", Army > Accounts ("In a
-> tab" only; "Log in by hand" without a saved password) and Army Control's Show open and select
-> them; one engine thread runs them all (`turu_frontend::players`), the active tab drawn and
-> heard, the others muted and ticked at the hidden tab's rate. Options > Application > Tab Limit
-> (default 4, at most 4 then: 9 since 2026-11-22, below) refuses more, with a log line. The Army menu and Plugins > Butler show
-> (`Host::has_army`), Butler and Army Control as full-screen sheets with finger-sized
-> buttons. The wake lock is held while any tab's script runs and the notification has a line per
-> tab (Pause and Stop act on the active one). The tabs after the first are written to
-> `android-tabs.json` in the data folder (account, server, script, whether it ran; no password)
-> and reopened when the engine starts, after `turu-args.txt`'s.
->
-> **Each tab is a slot since M6 (2026-11-17)** (docs/TAB_PROCESSES_PROPOSAL.md, M3 and M6): a
-> foreground service in a process of its own, with its own notification (Pause or Resume and
-> Stop while its script runs, Start while one is loaded), and the activity is only the shell.
-> There is no Process Tabs switch any more, and the app's own process runs no engine. The first
-> start opens `android-tabs.json`'s tabs (from before process tabs) in slots. The Tab Limit
-> counts the shell's tabs.
+> **Status:** Android runs each tab as an isolated foreground service (`Slot1Service`–`Slot9Service`,
+> `:c1`–`:c9`) under `TuruActivity` as a Compose shell (rail, tabs, Accounts, and daily bot windows
+> in Jetpack Compose; remaining tools in egui over the game), with OpenGL ES by default and Vulkan
+> fallback (`gl_guard`), AAudio sound, native text fields above the soft keyboard, SAF file pickers,
+> Android Keystore passwords, thermal cooling, and ADPF performance hints.
 >
 > **Nine slots since 2026-11-22** (`Slot1Service` ... `Slot9Service`, `slots::POOL`): Tab Limit
 > goes up to 9, still 4 by default, and applies to **Ruffle tabs** (`Normal` and `Headless`
@@ -131,7 +105,7 @@ How to build, run and check the Android app. The design and the plan are in
 > AQW's own mobile joystick and buttons (`liteAssets.mobile`) do the same, in Turu and in Turu
 > Mas (docs/TURU_MAS.md). They show by default in both (the game's "Mobile Controls" setting
 on Auto; Off hides them): Turu's player reports a finger touch screen
-(docs/ANDROID_HANDOVER.md). A `touch-controls.json` left in the data folder is unused. The rail's Menu and the
+("Things that bit us" below). A `touch-controls.json` left in the data folder is unused. The rail's Menu and the
 > script chip's list now scroll: on MuMu both were taller than the screen, which hid Hide Side
 > Bar, and the chip list's top.
 >
@@ -166,7 +140,7 @@ on Auto; Off hides them): Turu's player reports a finger touch screen
 > passwords in the Android Keystore (`storage.rs`, `Storage.kt`) and logs in by itself (once
 > tabs bring back the Army menu). A Turu
 > text box is typed in through a native field above the keyboard, as the game's are (`ui_field.rs`,
-> docs/ANDROID_HANDOVER.md). After a kill the
+> `docs/ANDROID_NATIVE_UI.md`). After a kill the
 > script started by hand comes back too, with its options and the account (`restart.rs`).
 
 ## What's where
@@ -701,8 +675,7 @@ Checked on the emulator with `--test-gpu-loss`: in game, the device destroyed, T
 (its memory readings went on) and the notification said so. On a phone: a Redmi 10 2022 lost its
 device 5.5 minutes in on beta.8, in the foreground (Sentry TURU-ANDROID-B, "Unknown: Device is
 lost"), and Turu went on with a frozen screen, as meant; it was that phone's third loss. Getting
-the picture back without a restart is proposed in docs/GPU_RECOVERY_PROPOSAL.md (a new device
-and player, then auto-relogin).
+the picture back without a restart was proposed in `docs/archive/GPU_RECOVERY_PROPOSAL.md` (superseded by process tabs).
 
 ## Tabs closed for memory
 
@@ -745,3 +718,37 @@ the row wraps at font scale 1.3. Not seen yet: a real `REASON_LOW_MEMORY` kill, 
 tab with a saved login and a script (its flags are tested on the host: `held_args`); the hold
 lifting once a held tab gets in game by hand. Each test kill still made an exit report and the
 "Turu closed unexpectedly" prompt, as any `SIGKILL` does.
+
+## Things that bit us (pitfalls)
+
+Kept from the original Android handover (`docs/archive/ANDROID_HANDOVER.md`):
+
+* **Background network:** Android 16 cuts a background app's network ~17 s after Home unless a
+  foreground service runs.
+* **Start order:** anything that calls `turu::bot()` before `start_engine` sets the data folder
+  makes the bot with a relative `Turu/` path, which Android refuses. Start new threads after
+  `start_engine`.
+* **Vulkan allows one surface per window:** `Screen::attach` skips a window it already has a
+  surface on (`ERROR_NATIVE_WINDOW_IN_USE_KHR` otherwise).
+* **Touch routing (`GameTouches` + `TouchEvent`):** AQW's mobile joystick and skill buttons share
+  one mouse, while dash/keys listen for non-primary `TouchEvent.TOUCH_BEGIN` when
+  `Multitouch.supportsTouchEvents`. `turu_frontend::touch::GameTouches` routes each finger by
+  pointer ID and `Screen::touch` sends non-primary touches to `Player::handle_touch` first.
+  AQW shows Mobile Controls on Auto because `ruffle-aqw` reports `touchscreenType = "finger"`.
+* **egui must receive `egui::Event::Touch`:** without touch events, `ScrollArea` drag-to-scroll
+  never triggers. Always use `widgets::number` instead of bare `egui::DragValue` so drags scroll
+  instead of scrubbing values.
+* **Text fields & soft keyboard:** Ruffle edits text fields via `PlayerEvent::TextControl`, not
+  `KeyDown`. Keep `SOFT_INPUT_ADJUST_NOTHING` / `always_hidden` in `TuruActivity` so the keyboard
+  doesn't pop up on resume; on the emulator run
+  `adb shell settings put secure show_ime_with_hard_keyboard 1` when testing Gboard.
+* **Cutout & resize flicker:** `TuruActivity` sets short-edges cutout mode and
+  `setDecorFitsSystemWindows(false)`, and `Screen::resize` only reconfigures the surface on an
+  actual size change.
+* **JNI bindings (`android/src/java.rs`):** every Kotlin method Rust calls stays non-`internal`,
+  `native*` externals stay `@JvmStatic` in the companion object, and mismatches fail at startup
+  in `java::check` (always launch once after changing either side). Never change `applicationId`.
+* **Build quirks:** AGP 9's built-in Kotlin compiles only `kotlin` source folders (`verifier`
+  lists upstream sources as both `java` and `kotlin`); `rquickjs` uses `bindgen` with NDK sysroot
+  via `BINDGEN_EXTRA_CLANG_ARGS`; TLS uses `rustls-no-provider` + `ring` +
+  `rustls-platform-verifier` initialized over JNI; `tracing` requires `log` + `log-always`.

@@ -1,6 +1,9 @@
 # Proposal: Butler followers without a game client
 
-Status: proposed, not built (2026-11-11). Today every Butler account is a full game client: a
+Status: **superseded and archived (2026-12-21)** — never built. Originally proposed 2026-11-11;
+its goal (running Butler followers and unattended accounts without Flash/Ruffle) is now covered by
+the general-purpose Flashless wire-protocol host (`turu_protocol` / Headless Lite:
+`docs/PROTOCOL_HOST_PROPOSAL.md`, `docs/HEADLESS.md`). Today every Butler account is a full game client: a
 Ruffle player running AQW, plus its bot. This proposal adds a second kind of follower that
 talks to the game server over its own socket, with no Flash, as aqw-python does
 (`../aqw-python`), so a phone can hold a master and several followers.

@@ -15,7 +15,7 @@ rest of this document is the proposal as written, when every wait polled. Touche
 `bot/src/control.rs`, `api/wait.rs`, `api/packets.rs`, `events.rs`, `api/player.rs`,
 `background.rs`, `api/kill.rs`, `api/hunt.rs`, `perf.rs`, `butler/mod.rs` and `script/runtime.rs`.
 Reference: VibeSkua `Skua.Core/Scripts/ScriptWait.cs` and `ScriptInterface.cs` (packet cases),
-`Skua.AS3/skua/src/skua/Main.as` (`onExtensionResponse`), and `docs/HEADLESS_MONITORING_HANDOFF.md`
+`Skua.AS3/skua/src/skua/Main.as` (`onExtensionResponse`), and `docs/archive/HEADLESS_MONITORING_HANDOFF.md`
 (measurements, "too soon").
 
 ## Where things stand
@@ -54,7 +54,7 @@ costs:
    one long Rust-side wait (`forMapLoad`, the `kill.monster` death wait, ...).
 5. **Re-reads that could follow events.** Butler's broadcast reads the whole inventory every
    2 s for the class name: ~25 calls a second, 15% of all, with one account
-   (`HEADLESS_MONITORING_HANDOFF.md` §6).
+   (`docs/archive/HEADLESS_MONITORING_HANDOFF.md` §6).
 
 ### What it won't buy
 
@@ -266,7 +266,7 @@ fewer calls after phase 3:
 1. **Shadow mode** (Options > Application > Diagnostics, "Check packet state"): each read
    computes both values and logs mismatches (`packet state: hp cache=1200 flash=1180 (ct 3 ms
    ago)`), counted per value in `/debug/perf` and the monitor. It changes no behaviour.
-2. Run the farmrun setup (`HEADLESS_MONITORING_HANDOFF.md`) in shadow mode: kill farms, quest
+2. Run the farmrun setup (`docs/DIAGNOSTICS.md`) in shadow mode: kill farms, quest
    farms, a merge, a relogin. A value graduates once its mismatches are zero, or explained by
    a known lag that a short grace window covers.
 3. Graduated values answer from the cache, with Flash as the fallback while the cache is unset

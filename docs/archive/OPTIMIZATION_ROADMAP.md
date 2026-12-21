@@ -9,7 +9,7 @@ Cross-layer audit of remaining CPU, GPU, memory, startup, and frame-pacing optim
 - **`Game.swf` bytecode patching** (`air_patch/` / optional instruction-level client rewrites)
 
 Read `CLAUDE.md`, `docs/ARCHITECTURE.md`, `docs/STATUS.md`, `docs/DIAGNOSTICS.md`,
-`docs/RENDERER_OPTIMIZATION_PROPOSAL.md`, and `docs/HOST_SWF_PROPOSAL.md` first.
+`docs/archive/RENDERER_OPTIMIZATION_PROPOSAL.md`, and `docs/HOST_SWF_PROPOSAL.md` first.
 
 ---
 
@@ -20,7 +20,7 @@ Before implementing or proposing changes, keep in mind what is already landed or
 - **Landed in `ruffle/`:** Mugetsu 2.0.0 (`lean-scripts`, `lean-frames`, `lean-render`, shape/uniform
   arenas, blend-layer atlas `LayerCache`, `FilterBatch`, `CacheBatch`, parallel `segments.rs`,
   D3D12 `record.rs`), GL state shadowing (`gles/aqw.rs`), R1–R6
-  (`docs/RENDERER_OPTIMIZATION_PROPOSAL.md`), automatic complex-blend container caching
+  (`docs/archive/RENDERER_OPTIMIZATION_PROPOSAL.md`), automatic complex-blend container caching
   (`BitmapCache::auto_blend`, `05bf5e677` / `b9e80e360`), lazy shape/glyph parsing + 300 s shape
   eviction (`58f4877ad`), domain-group & in-map player-gear SWF GC (`4e2bea072`), settle preservation
   across no-op `gotoAndStop` (`d0e5bc01f`), and tree-free `JSON.stringify` (`core/src/avm2/globals/json.rs`).
@@ -28,7 +28,7 @@ Before implementing or proposing changes, keep in mind what is already landed or
   on Ruffle, `M4` batched reads `snapshot` / `getMany` / `selectArrayObjectsWhere` / `questStates`,
   `M5a` frame-change events, 100 ms `Options.as` modules, 10 s `clearSpellFX`, no-op option skip
   `54c245d4f`).
-- **Tried and rejected (`docs/RENDERER_OPTIMIZATION_PROPOSAL.md`, `docs/GL_RENDERER_PROPOSAL.md`, `docs/HOST_SWF_PROPOSAL.md` M7):**
+- **Tried and rejected (`docs/archive/RENDERER_OPTIMIZATION_PROPOSAL.md`, `docs/GL_RENDERER_PROPOSAL.md`, `docs/HOST_SWF_PROPOSAL.md` M7):**
   - `gles`: keeping EGL context current across frames (`G5b`), recycling `gles::CommandBuffer`s
     (`G5c`), CPU-mapped `glBufferSubData` (`G6`), `StoreOp::Discard` for stencil, 192 MB texture-pool
     idle budget, deferring GL texture creation/deletion, and CPU-batching solid-colour draws (~16 MB/pic upload).

@@ -15,7 +15,7 @@ recorder, scrubber), `bot/src/testing.rs` (the replay host and the world fake), 
 (`replay.rs`, `draft_smoke.rs`, `tapes/`), `docs/HEADLESS.md` (the switch) and a nightly
 workflow. Reference: `bot/tests/ensure_complete.rs` and `core_story.rs` (today's fake games),
 `docs/HOST_SWF_PROPOSAL.md` ("Parity"), `docs/EVENT_WAITS_PROPOSAL.md` (phases 0 and 4),
-`docs/HEADLESS_MONITORING_HANDOFF.md` (farmrun).
+`docs/archive/HEADLESS_MONITORING_HANDOFF.md` (farmrun; see also `docs/DIAGNOSTICS.md`).
 
 ## Summary
 

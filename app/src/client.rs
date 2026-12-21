@@ -556,7 +556,7 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
 /// The GPU dropped the device (a driver reset, the GPU out of memory): it can't come back, and
 /// the game's shapes and bitmaps lived on it. Said once (the log, the tab's debug log, Sentry),
 /// then this client ends: the shell starts it again, logged in from its record, while the other
-/// tabs play on (docs/GPU_RECOVERY_PROPOSAL.md: "restart that client"). `TURU_TEST_GPU_LOSS=1`
+/// tabs play on (docs/archive/GPU_RECOVERY_PROPOSAL.md: "restart that client"). `TURU_TEST_GPU_LOSS=1`
 /// destroys the device 20 s after the start, to test it.
 fn gpu_check() {
     thread_local! {

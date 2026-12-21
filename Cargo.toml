@@ -73,7 +73,7 @@ byte_char_slices = "allow"
 
 # Cargo only reads patches and profiles from the root workspace, so ruffle-aqw's are repeated here.
 
-# Mugetsu's patched crates (see ruffle/patches/ and docs/mugetsu-patch.md).
+# Mugetsu's patched crates (see ruffle/patches/ and docs/archive/mugetsu-patch.md).
 [patch.crates-io]
 wgpu-core = { path = "ruffle/patches/wgpu-core" }
 wgpu-hal = { path = "ruffle/patches/wgpu-hal" }

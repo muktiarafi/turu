@@ -1,12 +1,10 @@
 # An MCP server for Turu: letting an AI agent play AQW
 
-Status (2026-11-30): revision 3, two design reviews by Gemini 4 Neon (High), and an
-implementation plan ("Milestones"). M0, M1a, M1b and M2 are done and on `main` (M2's live check
-still to do); M3a is done on branch `mcp-m3a` (`d265b16bc`, not merged yet; its live check to do);
-M3b is done on branch `mcp-m3b`, cut from `mcp-m3a` (`e86935538`, not merged yet; its live check
-to do); M4 is done on branch `mcp-m4`, cut from `mcp-m3b` (not merged yet; its live check to do); M5 (the wiki) is done on branch `mcp-m5`, cut from `mcp-m4` (not merged yet; its live check to do); M6 (the gated tools) is done on branch `mcp-m6`, cut from `mcp-m5` (not merged yet; its live check to do); M7 (several accounts and packaging) is done on branch `mcp-m7`, cut from `mcp-m6` (not merged yet; its live check to do). After M7: `goto` (branch `mcp-goto`), and M8 (hearing and following) built on branch `mcp-chat` (not pushed; its live check to do). Where the work stands and how to continue it:
-`docs/AQW_MCP_HANDOVER.md`. What the review changed, and what it didn't, is at the end ("Review
-log").
+Status (updated 2026-12-21): **M0 through M8 and `goto` are all built and merged on `main`**
+(originally drafted 2026-11-30, revision 3, after two design reviews by Gemini 4 Neon (High);
+see "Review log"). User-facing documentation: `docs/MCP.md`; historical build/milestone record:
+`docs/archive/AQW_MCP_HANDOVER.md`. Live interactive checks against a real account remain noted
+in that handover.
 
 ## The question
 
@@ -1312,8 +1310,7 @@ farming) arrive with M4. Roughly 12 to 16 weeks for one person, M0 to M7.
 Gemini 4 Neon (High) reviewed revision 1 through `agy` (`--model gemini-4-neon-high --mode
 plan`, read-only, limited to a list of files: this doc, CLAUDE.md, ARCHITECTURE.md,
 HEADLESS.md, the control API, script, repo, quest-cache, grabber and map-scripts sources,
-`turu.ts` and the three Core scripts). Its full review is kept beside this doc as
-`AQW_MCP_REVIEW_GEMINI.md` (not committed).
+`turu.ts` and the three Core scripts). Its findings are summarized below.
 
 **Confirmed in the code, and taken:**
 
@@ -1359,8 +1356,8 @@ CBO, boosts, game options, skills, exit combat).
 ### Second review (revision 2 and its milestones)
 
 Same model and restrictions, with the list widened to the shell forwarding, the frontend's
-models, events, auto-relogin, shops, the CI workflow and the tests' `main.rs`. Kept as
-`AQW_MCP_REVIEW_GEMINI_2.md` (not committed).
+models, events, auto-relogin, shops, the CI workflow and the tests' `main.rs`. Findings summarized
+below.
 
 **Confirmed in the code, and taken:**
 

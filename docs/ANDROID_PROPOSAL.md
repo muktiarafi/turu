@@ -2,7 +2,7 @@
 
 Status: phases 0 to 4 built (see "As built"); of phase 5, tabs, Army and Butler (steps 1 to 7 of
 "Plan: tabs, Army and Butler") and Cosmetics are built. Phase 1 logged in and farmed on an emulator;
-phones have run it since (docs/ANDROID_HANDOVER.md, "Where it stands"). Build and run:
+phones have run it since (`docs/ANDROID.md`; archived handover: `docs/archive/ANDROID_HANDOVER.md`). Build and run:
 `docs/ANDROID.md`. Written 2026-11-03 against Turu `db698ca36`, ruffle-aqw on Ruffle `fda41800` +
 Mugetsu 1.6.0, and `ruffle-rs/ruffle-android` `main` of 2026-11-02.
 

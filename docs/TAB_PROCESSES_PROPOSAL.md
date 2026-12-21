@@ -1070,7 +1070,7 @@ so the 503 wasn't seen there). Not run: `POST /update` through it (the client's 
   goes with them, as each client has one player). `turu_frontend`'s tab list (`turu::TABS`,
   `turu::add_tab`) stays: Turu Mas keeps several bots in one process through it
   (`air/ane/rust/src/clients.rs`). Update docs/STATUS.md, docs/ANDROID.md, docs/UI.md,
-  docs/HEADLESS.md and docs/GPU_RECOVERY_PROPOSAL.md (a lost device becomes "restart that
+  docs/HEADLESS.md and `docs/archive/GPU_RECOVERY_PROPOSAL.md` (a lost device becomes "restart that
   client").
 * **Done when** CI passes without the in-process path and the docs describe one model.
 

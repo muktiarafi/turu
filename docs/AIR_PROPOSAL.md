@@ -7,7 +7,7 @@ the runs on the phones that fail on Ruffle and the 6 hours screen-off haven't ha
 `turu.swf`, not VibeSkua's `skua.swf` (docs/HOST_SWF_PROPOSAL.md, R4). Written 2026-11-07 against
 Turu `5263a0a17` (0.2.0-beta.2 on Android) and VibeSkua's `Skua.AS3`.
 
-Read `docs/ARCHITECTURE.md` (the Flash bridge, `FlashHost`) and `docs/ANDROID_HANDOVER.md`
+Read `docs/ARCHITECTURE.md` (the Flash bridge, `FlashHost`) and `docs/ANDROID.md`
 first.
 
 ## Summary
@@ -119,7 +119,7 @@ the next map. 275 MB PSS in battleon. Two problems, neither from the patch:
 * **The game disconnected within seconds of going to the background.** AIR suspends a
   deactivated app by default. The host now sets `NativeApplication.executeInBackground` and
   `SystemIdleMode.KEEP_AWAKE`; Android's own limits (network cut ~17 s after Home without a
-  foreground service, docs/ANDROID_HANDOVER.md) still call for the service in the ANE.
+  foreground service, docs/archive/ANDROID_HANDOVER.md) still call for the service in the ANE.
 * **`softKeyboardBehavior` `pan` left the stage drawn ~325 px low** (with stale pixels above it)
   after tapping the chat box, though no keyboard showed (the emulator's is hidden while the Mac's
   counts as hardware). It drew right again after a trip to the background. To try: `none` and the

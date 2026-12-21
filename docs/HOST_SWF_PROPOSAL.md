@@ -13,7 +13,7 @@ parity mode and the opt-out removed; merged after 0.3.0-beta.5 shipped R6a); M4 
 `air/app/src/` (Turu Mas's host SWF), `air/ane/rust/src/` (`android.rs`'s `patched`,
 `clients.rs`), `app/src/player.rs`. Reference: `docs/VIBESKUA_SPEC.md` (VibeSkua's Flash bridge:
 the behaviour to match), `docs/EVENT_WAITS_PROPOSAL.md` (waits that wake on packets),
-`docs/PACKET_BUTLER_PROPOSAL.md`, `docs/TURU_MAS.md` (the AIR patcher), `docs/STATUS.md` (the
+`docs/archive/PACKET_BUTLER_PROPOSAL.md`, `docs/TURU_MAS.md` (the AIR patcher), `docs/STATUS.md` (the
 measurements and workarounds cited below).
 
 ## Where things stand

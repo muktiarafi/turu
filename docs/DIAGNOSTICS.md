@@ -3,7 +3,7 @@
 For working on Turu: where the game thread's time and the memory go, measuring a long run,
 recording what passes between the bot and the game, and a speed profile. Running Turu on a
 server is `docs/HEADLESS.md`. Most of this works with a window too; it was built on
-windowless runs, and the findings so far are in `docs/HEADLESS_MONITORING_HANDOFF.md` and
+windowless runs, and earlier findings are in `docs/archive/HEADLESS_MONITORING_HANDOFF.md` and
 `docs/STATUS.md`.
 
 ## The game thread: `/debug/perf` and `TURU_PERF_LOG`

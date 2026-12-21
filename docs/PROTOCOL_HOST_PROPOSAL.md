@@ -1,17 +1,14 @@
 # Proposal: a Flashless protocol host for headless Turu
 
-Status (2026-12-08): revision 2 (design reviewed by Gemini 4 Neon (Medium); see "Review log").
-M0 done on branch `protocol-m0` (`1ad3fb125`, 2 review rounds to `VERDICT: CLEAN`); M1 done on
-branch `protocol-m1` (`67a528029`, 2 review rounds to `VERDICT: CLEAN`; live check on `Twig` still
-to do); M2 done on branch `protocol-m2` (`afec04fdd`, 2 review rounds to `VERDICT: CLEAN`;
-`TURU_TAPE_FROM_START=1` live recording on `Twig` still to do); M3 done on branch `protocol-m3`
-(`76e7a0788`, 2 review rounds to `VERDICT: CLEAN`; live soak test on `Twig` still to do); M4 done
-on branch `protocol-m4` (2 review rounds to `VERDICT: CLEAN`).
-Touches a new crate `protocol/` (`turu_protocol`), `frontend/` (`map_pads.rs` tag 86
-extension), `app/src/headless.rs`, a future `turu-headless` binary, `bot/src/host.rs`,
-`bot/src/flash.rs`, `Dockerfile`, and `docs/HEADLESS.md`.
-Reference: `docs/ARCHITECTURE.md`, `docs/HEADLESS.md`, `docs/HOST_SWF_PROPOSAL.md`,
-`docs/VIBESKUA_SPEC.md`, `docs/REPLAY_TESTS_PROPOSAL.md`.
+Status (2026-12-21): **M0–M4 and all 19 audited parity items (`P0-1`–`P2-4`) built and merged on
+`main`** (design reviewed by Gemini 4 Neon (Medium); each milestone reviewed to `VERDICT: CLEAN`;
+see "Review log"). Remaining verification: live soak/relogin runs on `Twig`.
+Touches crate `protocol/` (`turu_protocol`, standalone `turu-headless` binary), `frontend/`
+(`map_pads.rs` tag 86 extension), `app/src/headless.rs`, `bot/src/host.rs`, `bot/src/flash.rs`,
+`Dockerfile`, and `docs/HEADLESS.md`.
+Reference: `docs/PROTOCOL_HOST_HANDOVER.md` (traps, invariants, and verification checklist),
+`docs/ARCHITECTURE.md`, `docs/HEADLESS.md`, `docs/HOST_SWF_PROPOSAL.md`, `docs/VIBESKUA_SPEC.md`,
+`docs/REPLAY_TESTS_PROPOSAL.md`.
 
 ## The problem
 

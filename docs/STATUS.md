@@ -262,7 +262,7 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   holds and which exports all their classes, so the library cleanup, testing one library at a
   time, always found each kept in use by the others. ruffle-aqw now tests libraries sharing a
   domain together (`Library::sweep_movie_libraries`). Re-measured over 50 joins: live movies flat
-  at 21-29 (before: 29 -> 123 by the 40th join), heap flat (`docs/HEADLESS_MONITORING_HANDOFF.md`).
+  at 21-29 (before: 29 -> 123 by the 40th join), heap flat (`docs/archive/HEADLESS_MONITORING_HANDOFF.md`).
   Players' gear piled up the same way (2026-11-28): AQW loads all of a map's players' gear into
   one domain (`World.loaderD`), and a group bigger than a cycle's test bound (64) was left out,
   so a busy town's gear stayed after leaving. Groups are now tested whole whatever their size.
@@ -1251,7 +1251,7 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   client. A run that skips it logs which values it uses, saved or defaults (`ScriptManager::note_unshown`; with
   the defaults also a monitor `scriptOptions` event, and `/script/start` answers `options`/`optionsWindow`, which
   Army Control and the monitor show); the control API's `/script/options` and `/scheduler/options` and the web
-  monitor's Script Options tab read and set them (`docs/SCRIPT_OPTIONS_PROPOSAL.md`). The monitor tab was
+  monitor's Script Options tab read and set them (`docs/archive/SCRIPT_OPTIONS_PROPOSAL.md`). The monitor tab was
   checked against a mock server only, not a live client.
 - **CoreStory's `mapItemQuest` and `killQuest` are checked in game** (2026-11-27, phase 3 of
   docs/REPLAY_TESTS_PROPOSAL.md): the first two Dark Dungeon quests (three map items, then eight
@@ -1282,7 +1282,7 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   `bot.player.webBadges` (a request to account.aq.com's character page, for `Core.hasWebBadge`)
   need real runs.
 - **FarmerJoe is mostly unverified in game:** DoAll has run, a fresh character from level 1 to
-  35 over about 14 hours headless (docs/HEADLESS_MONITORING_HANDOFF.md). It type-checks and its
+  35 over about 14 hours headless (docs/archive/HEADLESS_MONITORING_HANDOFF.md). It type-checks and its
   runtime test only loads DoAll (all 128 modules), runs `setOptions` and stops. The C# was
   converted by a script and fixed by hand, so expect wrong arguments in calls no test reaches;
   the Core members it added (`killMonster` by monster map ID, `isSeasonalMapActive`,
@@ -1712,7 +1712,7 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   the first acquire after it failed with that validation error before the device-lost callback
   ran (where TURU-DESKTOP-5 panicked), was skipped, and the next frame stopped drawing; the game
   went on (no panic, the debug log and title said so). Not seen on a real driver reset. Getting
-  the picture back without a restart: docs/GPU_RECOVERY_PROPOSAL.md.
+  the picture back without a restart (superseded by process tabs): `docs/archive/GPU_RECOVERY_PROPOSAL.md`.
 - **Clippy** lints only `bot/`, `frontend/` and `app/`, and `host/` in CI's Host SWF job (the
   `ruffle/` crates are path dependencies outside the workspace). It passes with `--all-targets`
   and `-A clippy::redundant_clone` (that lint, denied by Ruffle's workspace lints, still flags a
@@ -1734,5 +1734,5 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   window, which are all formatted). In `ruffle/`, `cargo fmt --all` formats Ruffle's workspace
   (Mugetsu's and Turu's changes included); the crates in `ruffle/patches/` are outside it:
   `rustfmt --edition <its Cargo.toml's edition> ruffle/patches/<crate>/src/lib.rs`.
-- `docs/mugetsu-patch.md` describes what Mugetsu's patch changes, including the egui
-  palette.
+- `docs/archive/mugetsu-patch.md` describes what Mugetsu 1.6.0's patch changed, including the egui
+  palette (ruffle-aqw is on Mugetsu 2.0.0 since 2026-11-17).

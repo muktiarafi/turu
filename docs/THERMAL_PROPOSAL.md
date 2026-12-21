@@ -1,7 +1,8 @@
 # Proposal: cooling down on a hot phone, and Battery Saver (Android)
 
-Status: M0 and M1 built (2026-12-06; "M0 as built", "M1 as built"), M2 and M3 proposed. Revised
-after review the same day ("Review log").
+Status: **M0, M1 and M2 built and merged on `main`** (2026-12-06: `f514e23b1`, `e4d7ff691`,
+`6246f5129`; see "M0 as built", "M1 as built", "M2 as built"), **M3** (on-phone measurement)
+proposed. Revised after review the same day ("Review log").
 
 When the phone gets hot, the tab whose game is on screen draws more lightly (fewer pixels, no
 in-between pictures) until the phone cools. Battery Saver can do the same, under a switch of its

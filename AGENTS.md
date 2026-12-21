@@ -8,28 +8,27 @@ pass in `docs/UI.md` ("Native shells"), with every feature reachable and behavin
 
 Read first: `docs/ARCHITECTURE.md` and `docs/STATUS.md` (what works, known gaps,
 tooling quirks). Continuing the tests from recorded game sessions (tapes, their replay, the world
-fake and the draft run, the virtual clock): `docs/REPLAY_TESTS_HANDOVER.md`. Continuing the
-Mugetsu 2.0.0 update or the process tabs (M6):
-`docs/MUGETSU_2_M6_HANDOVER.md` (state, open items, decisions, traps). The Android port: `docs/ANDROID_HANDOVER.md` (start here: state,
-branches, setup, testing, pitfalls), `docs/ANDROID_PROPOSAL.md` (plan) and `docs/ANDROID.md`
-(build, run); what of Turu's UI is native Android there, and why: `docs/ANDROID_NATIVE_UI.md`. Native
-windows on Android (Compose pages over view models, branch `native-ui`): `docs/NATIVE_UI_PROPOSAL.md`,
-"L4 and L5b so far" and its "Handover".
-The MCP server that lets an AI agent play AQW through Turu: `docs/AQW_MCP_HANDOVER.md` (start
-here: state, next milestone, how the work is done, traps), and
-`docs/AQW_MCP_PROPOSAL.md` (design, milestones M0 to M7, measurements, review log).
+fake and the draft run, the virtual clock): `docs/REPLAY_TESTS_HANDOVER.md`.
+The Android port: `docs/ANDROID.md` (build, run, slots, crash reports, pitfalls) and
+`docs/ANDROID_NATIVE_UI.md` (what of Turu's UI is native Android and why); native Compose pages
+over typed view models (and how to add a model / test on the emulator): `docs/NATIVE_UI_PROPOSAL.md`
+("L4 and L5b so far" and "Handover").
+The MCP server that lets an AI agent play AQW through Turu: `docs/MCP.md` (setup, tools, limits)
+and `docs/AQW_MCP_PROPOSAL.md` (design, milestones M0 to M8, review log).
 Running an independent multi-round review loop on a milestone or proposal: `docs/REVIEW_LOOP.md`
 (also the `review-loop` skill).
 Porting Skua's C# scripts, or catching up with upstream's changes to them: the `port-skua-scripts`
 skill (`.agents/skills/port-skua-scripts/SKILL.md`), with `scripts/docs/PORTING.md`.
 The Flashless wire-protocol headless host (`protocol/`, `turu-headless`):
-`docs/PROTOCOL_HOST_PROPOSAL.md`.
+`docs/PROTOCOL_HOST_HANDOVER.md` (state, traps & invariants, verification checklist) and
+`docs/PROTOCOL_HOST_PROPOSAL.md` (design, milestones M0 to M4).
 Turu Mas, the Android app on Adobe AIR: `docs/TURU_MAS.md` (build, release,
 license; how it came about: `docs/AIR_PROPOSAL.md`). Reference: `docs/VIBESKUA_SPEC.md` (VibeSkua's
 behaviour, Flash bridge, API and UI, surveyed from its source), `docs/SCRIPTING.md`
 (writing scripts), `docs/UI.md`, `docs/HEADLESS.md` (running without a window: flags,
 service, monitoring; keep it in step with the startup flags and the control API), `docs/DIAGNOSTICS.md`
-(measuring Turu: perf and memory logs, farmrun, tapes, PGO).
+(measuring Turu: perf and memory logs, farmrun, tapes, PGO). Completed or superseded proposals and
+older handovers live in `docs/archive/`.
 
 ## Layout
 
@@ -40,14 +39,14 @@ Turu builds on **ruffle-aqw** (`ruffle/`, submodule `muktiarafi/ruffle-aqw`, bra
 |---|---|
 | `bot/` | crate `turu_bot`: the engine. No dependency on Ruffle or the app crate. TLS is a feature (`native-tls` default, `rustls-tls`). |
 | `bot/js/turu.ts` | **The script API contract** (runtime + types, embedded). Rust implements each `"module.method"` it calls in `bot/src/api/<module>.rs`. Change both sides together. |
-| `protocol/` | crate `turu_protocol`: Flashless AQW wire-protocol client and headless `FlashHost` (`docs/PROTOCOL_HOST_PROPOSAL.md`, `docs/HEADLESS.md`), plus standalone `turu-headless` binary (`src/bin/turu_headless.rs`). Uses `turu_bot`, `turu_frontend` (no default features), and `ruffle/swf` for static SWF metadata, with no `ruffle_core`, GPU, audio, or font dependencies. |
+| `protocol/` | crate `turu_protocol`: Flashless AQW wire-protocol client and headless `FlashHost` (`docs/PROTOCOL_HOST_HANDOVER.md`, `docs/PROTOCOL_HOST_PROPOSAL.md`, `docs/HEADLESS.md`), plus standalone `turu-headless` binary (`src/bin/turu_headless.rs`). Uses `turu_bot`, `turu_frontend` (no default features), and `ruffle/swf` for static SWF metadata, with no `ruffle_core`, GPU, audio, or font dependencies. |
 | `api_types/`, `mcp/` | crates `turu_api_types` (the control API's replies as serde types, shared by the engine and the MCP server) and `turu_mcp` (binary `turu-mcp`: the MCP server over stdio, on the control API's agent token; docs/MCP.md). `turu_mcp` never depends on `turu_bot` (CI checks). |
 | `host/` | crate `turu_host`: Turu's own host SWF, `turu.swf`, the default (`docs/HOST_SWF_PROPOSAL.md`): its AS3 (`as3/`, package `turu.host`, written from `docs/VIBESKUA_SPEC.md`, not from VibeSkua's source) and its build with Ruffle's `asc.jar`. Rebuild and commit `bot/assets/turu.swf` after changing `as3/`; CI checks they match. |
 | `app/` | crate `turu`: the app. Started from ruffle-aqw's `desktop/` (Ruffle's frontend + Mugetsu's changes, marked `AQW build:`); Turu's code is the rest. |
 | `shell/` | crate `turu_shell`: the shells' logic without a window (docs/NATIVE_UI_PROPOSAL.md, L1). Android's: `slots::SlotShell`, the tab list over the slots (`android/src/slot_shell.rs` carries out its actions; Android takes the crate with `default-features = false`). The desktop's (the default `desktop` feature): the tabs' clients started and restarted, the tab list, Grid View, the clients' pictures on the shell's GPU and their pacing, the dialog queue, updates, Army launches, the monitor's peers. `app/src/shell.rs` is its winit front (the window, its GPU choice, input, rfd); the front carries out the `Action`s the shell returns. Takes `turu_frontend` without `ruffle`; tested with a fake client (`tests/shell.rs`). |
 | `frontend/` | crate `turu_frontend`: what frontends share, with no egui, winit or rfd (shared with both Android apps: `docs/ANDROID.md`, `docs/TURU_MAS.md`): the tabs, the Flash host, the view models, the link, layout (`layout.rs`); `client::client()` is a handle over the process's client (its tabs, services, and the models read and acted on in process, typed). The app re-exports its modules (`crate::turu`, ...). |
 | `egui_ui/` | crate `turu_egui`: the egui UI over `turu_frontend` (docs/NATIVE_UI_PROPOSAL.md, L1): the bot windows (`gui/turu/`) and a client's screen (`client_screen.rs`, the `ruffle` feature); `air` gives Turu Mas's accent. It re-exports `turu_frontend`'s modules at its root, so the windows say `crate::turu`, `crate::models`. |
-| `android/` | crate `turu_android` + the Gradle app (`docs/ANDROID.md`): `TuruActivity` (AndroidX's GameActivity) and `TuruService` (foreground service: starts the engine, also alone after a kill; notification; wake lock), the engine thread on `turu_frontend::engine` drawing the game and `TuruUi` with wgpu (`screen.rs`), setup from `turu-args.txt`. Submodule `android/vendor/rustls-platform-verifier` (HTTPS checks). `android/shared`: the Kotlin both Android apps share (crash records and uploads, the text field above the keyboard); Turu Mas's extension includes it by path. |
+| `android/` | crate `turu_android` + the Gradle app (`docs/ANDROID.md`): `TuruActivity` (Compose shell over `turu_shell::slots`) and `Slot1Service`–`Slot9Service` (isolated foreground services, `:c1`–`:c9`, each running an engine thread on `turu_frontend::engine` drawing with wgpu in `screen.rs` or Headless Lite on `turu_protocol`, notification, wake lock, restart after a kill), setup from `turu-args.txt`. Submodule `android/vendor/rustls-platform-verifier` (HTTPS checks). `android/shared`: the Kotlin both Android apps share (crash records and uploads, the text field above the keyboard); Turu Mas's extension includes it by path. |
 | `air/`, `air_patch/` | Turu Mas (`docs/TURU_MAS.md`): crate `turu_air` (`air/ane/rust`, the engine as an AIR native extension, with its Kotlin in `air/ane/android`), the host SWF and `app.xml` (`air/app`), and crate `turu_air_patch` (patches AQW's client and the SWFs it loads for AIR's sandbox at run time). Built with the AIR SDK: `air/app/build.sh`. |
 | `frontend/src/turu.rs`, `frontend/src/turu/ruffle_host.rs` | Tabs and `spawn_action`; `ruffle_host.rs` holds the Flash host (`TuruFlashHost`, bot -> player via the event loop) and the ExternalInterface provider (player -> bot). |
 | `egui_ui/src/gui/turu/` | egui UI: nav bar, Script Loader, Options, Skills, logs (VibeSkua layout, Mugetsu palette). |

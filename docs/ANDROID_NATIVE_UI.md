@@ -4,7 +4,7 @@ Turu's windows on Android are egui, the same code as the desktop's (`egui_ui/src
 drawn over the game. Some of what they do works better as Android's own components: typing,
 first-start questions, file dialogs, installing an update, alerts. This says which pieces were moved to native Android, in both
 Android apps (Turu, on Ruffle, and Turu Mas, on AIR), how each works, what stays in egui and why,
-and what was learned doing it. Read `docs/ANDROID_HANDOVER.md` and `docs/TURU_MAS.md` first.
+and what was learned doing it. Read `docs/ANDROID.md` and `docs/TURU_MAS.md` first.
 
 | Piece | Commit | Turu | Turu Mas |
 |---|---|---|---|

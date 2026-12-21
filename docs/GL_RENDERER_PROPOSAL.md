@@ -4,7 +4,7 @@ Status (2026-11-18): G0 to G4 built on branch `gl-renderer` (here and in ruffle-
 on the Android emulator; OpenGL ES is now Android's default. Not yet run on desktop GL, or with
 G3's NVIDIA/AMD extensions. 2026-11-28: G5 built (branch `gl-g5`) and measured on a real phone
 (ANGLE over Vulkan): the whole picture draws, only G5a is on by default (see G5). Before G0, OpenGL ES on Android drew only parts of the
-game (docs/ANDROID_HANDOVER.md, "Known gaps"), and on the desktop the app warns that OpenGL "is
+game (`docs/archive/ANDROID_HANDOVER.md`, "Known gaps"), and on the desktop the app warns that OpenGL "is
 much slower" (`app/src/gui/controller.rs:1018`). This proposal makes OpenGL correct first, then
 cuts what it costs per render pass, as Mugetsu did for D3D12 and Vulkan.
 
@@ -120,7 +120,7 @@ platform.
 
 - **Android:** since G4, `--graphics auto` (the default) tries GL, then Vulkan
   (`android/src/screen.rs`), and `--graphics gl` forces it. Before G4 it tried Vulkan first. Phones whose Vulkan driver crashes or runs out of memory (the
-  Redmi 10's Mali-G52 in docs/GPU_RECOVERY_PROPOSAL.md) have nothing to fall back to while GL is
+  Redmi 10's Mali-G52 in `docs/archive/GPU_RECOVERY_PROPOSAL.md`) have nothing to fall back to while GL is
   broken.
 - **Linux** without Vulkan, and **Windows** when neither Vulkan nor D3D12 works
   (`app/src/gui/controller.rs:797`).
