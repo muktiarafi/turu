@@ -21,7 +21,7 @@
 
 ### Headless & Headless Lite (`turu-headless`)
 - **Windowless Automation:** Run unattended on a Linux VPS, home server, or Docker container with `--headless`—no display, GPU, or Xvfb required.
-- **Headless Lite (No Flash):** Run with `--backend=protocol`, the standalone `turu-headless` binary, the slim Docker target, or directly inside **Headless Lite tabs** on desktop and Android. It speaks AQW's game protocol natively in Rust with zero Flash, GPU, audio, or font dependencies, using a fraction of the RAM and CPU of a full client.
+- **Headless Lite (No Flash):** Run with `--backend=protocol`, the standalone `turu-headless` binary, the slim Docker target, or directly inside **Headless Lite tabs** on desktop and Android (bypassing Android's Ruffle Tab Limit to use all 9 slots). It speaks AQW's game protocol natively in Rust with zero Flash, GPU, audio, or font dependencies, using a fraction of the RAM and CPU of a full client.
 
 ### TypeScript Scripting
 - **Zero Compile Step:** Write synchronous TypeScript (no `async`/`await`); types are stripped by `oxc` and executed directly in QuickJS (`rquickjs`).
@@ -31,11 +31,14 @@
 ### Built-in Tools & Plugins
 - **Daily Tracker:** Track 35+ built-in daily and weekly quests, all 10 Lord of Order chain steps, Daily/Weekly Ultra Bosses, and custom quest IDs—run any quest or queue all remaining dailies into the Scheduler in one click.
 - **Army & Butler:** Manage accounts (with OS keychain / Android Keystore password storage), coordinate parties via **Army Control** and **Army Queue** (desktop), and sync masters and followers with built-in **Butler**.
-- **Combat & Farming Helpers:** **Auto Attack / Auto Hunt**, advanced class skill rotations, background drop/quest/boost loops, **Loadouts Manager** with auto-enhancer, **Fast Travel**, **Cosmetics** (client-side outfits & catalog), and draggable **Player HUD** & **Target Auras** overlays.
+- **Combat & Farming Helpers:** **Auto Attack / Auto Hunt**, advanced class skill rotations, background drop/quest/boost loops, **Loadouts Manager** with auto-enhancer, **Fast Travel**, **Cosmetics** (client-side outfits & catalog), and draggable **Player HUD**, **Monster HUD**, & **Target Auras** overlays.
 - **Diagnostics:** Built-in **Console**, **Grabber**, **Packet Logger**, **Interceptor**, **Spammer**, and **Notification Center**.
 
-### Remote Monitoring, Control API & AI Agents
-- **Turu Monitor & Control (`--monitor`):** A built-in web page served by Turu itself, for a desktop browser or a phone, to watch and control bots: live state, logs, Script Options, history, and CPU/RAM across local tabs, containers, or remote machines (`--report-to`).
+### Turu Monitor & Control, HTTP API & AI Agents
+- **Turu Monitor & Control (`--monitor`):** A built-in desktop web UI and installable mobile PWA served by Turu itself (light/dark themes, Streamer Mode, 1-hour gain history, stalled-script detection, CPU/RAM, and per-bot browser notifications) across local tabs, containers, or remote machines (`--report-to`):
+  - **Scripts & Playlists:** Search, download, load, and start scripts (with the **Script Options** popup) and edit per-bot Scheduler playlists.
+  - **Direct Control & Vault:** Move (join map, jump cell, Go to Player, House, Rest), fight (target, skills 1–5, Auto Attack/Hunt), toggle 15 game options, and manage **Bag**, **Bank**, **Loadouts** (including army loadouts), **Drops**, and **Quests**.
+  - **Fleet, Chat & Diagnostics:** Launch saved accounts/groups, run **Army Queue** squads, summon/follow with **Butler**, read and send in-game **Chat** (`/p`, `/g`, `/w`), inspect live SSE/command diagnostics, install host updates in place, and send opt-in raw packets.
 - **HTTP Control API (`--api`):** Token-authenticated REST and Server-Sent Events API to inspect and steer bots programmatically.
 - **MCP Server (`turu-mcp`):** Ships with an MCP server over stdio so AI agents (Claude Code, Gemini CLI, Claude Desktop, and other MCP clients) can inspect your character, inventory, quests, scripts, and the AQW Wiki, and play or run farming jobs safely under a scoped agent token with rate limits and user-confirmed gated actions ([docs/MCP.md](docs/MCP.md)).
 
@@ -81,6 +84,9 @@ turu-headless --user Questwalker --server Yorumi --run-script farm/GoldFarm
 ```
 
 Docker images are included for both targets (`docker build -t turu .` and `docker build --target protocol -t turu-headless .`). See [docs/HEADLESS.md](docs/HEADLESS.md) for systemd units, Docker Compose, multi-account setups, and the control API.
+
+### Monitor & Control (Desktop, Phone, or Remote)
+Enable **Monitor & Control** in **Options > Application** (use **Open**, **Copy Link**, or **Phone QR** to connect from your phone), or pass `--monitor=127.0.0.1:9021` in headless mode. Turn on **Allow Control** to steer bots, edit Script Options/playlists, use Vault/Chat, and launch accounts from the browser (see [docs/HEADLESS.md](docs/HEADLESS.md)).
 
 ### AI Agent (MCP)
 Start Turu with `--api=127.0.0.1:9091` and connect `turu-mcp` with the scoped `agent-token` from Turu's data folder. See [docs/MCP.md](docs/MCP.md) for setup with Claude Code, Gemini CLI, multi-account configs, and safety rules.
