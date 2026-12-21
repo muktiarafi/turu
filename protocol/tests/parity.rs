@@ -189,7 +189,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
     // Server "Please slow down" refunds skill 1's 2800 ms per-skill cooldown while backing off
-    // fixed GCD (1500 ms, matching `Combat.as`) so the client doesn't immediately re-spam.
+    // skills for a full unscaled GCD (1500 ms) so the client doesn't immediately re-spam.
     host.apply_packet(&wire::parse("%xt%warning%-1%Please slow down.%"));
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
     clock.advance(1499);
@@ -797,7 +797,7 @@ fn live_protocol_fixes_parity() {
         Some("%xt%zm%gar%1%1%a1>p:10,a1>p:11%wvz%")
     );
 
-    // 5. Auto-attack (slot 0) is exempt from GCD, while GCD stays fixed at 1500 ms (not haste-scaled).
+    // 5. Auto-attack (slot 0) is exempt from GCD, while GCD itself scales by haste (750 ms at 50%).
     assert_eq!(host.call("canUseSkill", vec![0.into()]).unwrap(), "true");
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
@@ -859,8 +859,8 @@ fn live_protocol_fixes_parity() {
         })
         .to_string(),
     ));
-    // Fixed GCD boundary: 1500 ms even at 50% haste -> still on GCD at +1400 ms, ready at +1500 ms.
-    clock.advance(1400);
+    // Haste-scaled GCD boundary: 1500 ms * 0.5 = 750 ms -> still on GCD at +700 ms, ready at +800 ms.
+    clock.advance(700);
     assert_eq!(host.call("canUseSkill", vec![5.into()]).unwrap(), "false");
     clock.advance(100);
     assert_eq!(host.call("canUseSkill", vec![5.into()]).unwrap(), "true");

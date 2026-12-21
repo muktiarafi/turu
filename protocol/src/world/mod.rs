@@ -162,7 +162,11 @@ pub struct WorldState {
     pub active_skills: Vec<Value>,
     pub passive_skills: Vec<Value>,
     pub gcd_ts: i64,
+    /// Unscaled global cooldown (the client's `world.GCDO`); see [`Self::effective_gcd_ms`].
     pub gcd_ms: i64,
+    /// When the server last warned "Please slow down": non-auto skills hold from here for
+    /// `gcd_ms` unscaled, or for the scaled cooldown when negative haste makes that longer.
+    pub slow_down_ts: i64,
     pub base_haste: f64,
     pub mana_cost_multiplier: f64,
     pub action_id: i64,
@@ -309,6 +313,7 @@ impl WorldState {
             passive_skills: Vec::new(),
             gcd_ts: 0,
             gcd_ms: 1500,
+            slow_down_ts: 0,
             base_haste: 0.0,
             mana_cost_multiplier: 1.0,
             action_id: 0,
@@ -423,6 +428,7 @@ impl WorldState {
         self.active_skills.clear();
         self.passive_skills.clear();
         self.gcd_ts = 0;
+        self.slow_down_ts = 0;
         self.base_haste = 0.0;
         self.mana_cost_multiplier = 1.0;
         self.action_id = 0;
@@ -2561,7 +2567,7 @@ impl WorldState {
     }
 
     /// Whether skill `slot` (0..=5) can be used right now: requires a live target, not stunned,
-    /// unlocked, enough mana, and off fixed GCD & haste-scaled per-skill cooldown (matching
+    /// unlocked, enough mana, and off the haste-scaled GCD & per-skill cooldown (matching
     /// `Combat.as` `canUseSkill`).
     pub fn can_use_skill(&self, slot: usize, now_ms: i64) -> bool {
         if !self.has_live_target() {
@@ -2632,14 +2638,29 @@ impl WorldState {
             || skill.get("auto").and_then(Value::as_bool) == Some(true)
     }
 
+    /// The global cooldown between two non-auto skills, scaled by haste: 1500 ms at none, 750 ms at
+    /// the 50% cap, 3000 ms at -100%. AQW's client sets `world.GCD = Math.round(haste multiplier * world.GCDO)` on
+    /// every `stu`, so `Combat.as` compares against an already scaled `world.GCD`.
+    #[must_use]
+    pub fn effective_gcd_ms(&self) -> i64 {
+        ((self.gcd_ms as f64) * self.haste_multiplier()).round() as i64
+    }
+
+    /// Whether `cd_ms` from `ts` is still running at `now_ms`. A `ts` of 0 (never stamped) or one
+    /// in the future (the wall clock went back) doesn't count.
+    fn is_cooling_down(ts: i64, cd_ms: i64, now_ms: i64) -> bool {
+        ts > 0 && now_ms >= ts && now_ms - ts < cd_ms
+    }
+
     fn skill_time_ready(&self, skill: &Value, now_ms: i64) -> bool {
         let is_auto = Self::is_auto_skill(skill);
-        if !is_auto
-            && self.gcd_ts > 0
-            && now_ms >= self.gcd_ts
-            && now_ms - self.gcd_ts < self.gcd_ms
-        {
-            return false;
+        if !is_auto {
+            let gcd = self.effective_gcd_ms();
+            if Self::is_cooling_down(self.gcd_ts, gcd, now_ms)
+                || Self::is_cooling_down(self.slow_down_ts, gcd.max(self.gcd_ms), now_ms)
+            {
+                return false;
+            }
         }
         let haste = self.haste_multiplier();
         let base_cd = skill
@@ -2649,7 +2670,7 @@ impl WorldState {
             .unwrap_or(0);
         let eff_cd = ((base_cd as f64) * haste).round() as i64;
         let ts = val_i64(skill.get("ts"));
-        ts <= 0 || now_ms < ts || now_ms - ts >= eff_cd
+        !Self::is_cooling_down(ts, eff_cd, now_ms)
     }
 
     /// Attempts to cast skill `slot`, returning the `%xt%zm%gar%...%` packet if ready.
@@ -2812,13 +2833,15 @@ impl WorldState {
     /// Handles a server `"Please slow down"` rate-limit warning at `now_ms`.
     ///
     /// Refunds the most recent non-auto skill's per-skill cooldown so a rejected long-cooldown
-    /// skill isn't locked out, while advancing `gcd_ts` and any auto-attack's `ts` to at least
+    /// skill isn't locked out, while stamping `slow_down_ts` and any auto-attack's `ts` with
     /// `now_ms` so the client backs off for a full cooldown instead of immediately re-spamming
-    /// the server and triggering a `logoutWarning` spam kick. Advancing `gcd_ts` even when no
+    /// the server and triggering a `logoutWarning` spam kick. Stamping `slow_down_ts` even when no
     /// recent skill was recorded is intentional: AQW's slow-down bucket is shared across actions,
     /// so casting into a fresh non-skill slow-down warning can still trigger a spam kick.
+    // Turu: at least 1500 ms whatever the haste, so it also covers a haste aura that has just run out,
+    // when the server already wants a longer gap than our last `stu` says.
     pub fn refund_last_skill(&mut self, now_ms: i64) {
-        self.gcd_ts = self.gcd_ts.max(now_ms);
+        self.slow_down_ts = now_ms;
         if let (Some(slot), Some(prev_ts)) =
             (self.last_skill_slot.take(), self.last_skill_prev_ts.take())
             && let Some(skill) = self.active_skills.get_mut(slot)
@@ -2834,8 +2857,7 @@ impl WorldState {
             if Self::is_auto_skill(skill)
                 && let Some(obj) = skill.as_object_mut()
             {
-                let ts = val_i64(obj.get("ts"));
-                obj.insert("ts".into(), json!(ts.max(now_ms)));
+                obj.insert("ts".into(), json!(now_ms));
             }
         }
     }
@@ -3711,22 +3733,22 @@ mod tests {
         assert!(w.use_skill(1, 10_500).is_some());
         assert!(!w.can_use_skill(1, 10_600));
 
-        // Server warns "Please slow down" 500 ms later: GCD and auto-attack must back off from
+        // Server warns "Please slow down" 500 ms later: skills and auto-attack must back off from
         // the warning timestamp (11_000) instead of clearing GCD to 0 and immediately re-spamming.
         let warn = wire::parse("%xt%warning%-1%Please slow down. Last action was too soon!%");
         w.on_packet(&warn, 11_000);
 
-        // 85 ms later (the next Skill Timer tick): still blocked by GCD from 11_000 (1500 ms).
+        // 85 ms later (the next Skill Timer tick): still blocked from 11_000 (1500 ms).
         assert!(!w.can_use_skill(1, 11_085));
         assert!(!w.can_use_skill(1, 12_499));
-        // Once the full GCD from 11_000 elapses, slot 1 is ready (its 6000 ms cd was refunded).
+        // Once the full 1500 ms from 11_000 elapse, slot 1 is ready (its 6000 ms cd was refunded).
         assert!(w.can_use_skill(1, 12_500));
 
         // Auto-attack also backs off for its full 2000 ms swing from 11_000.
         assert!(!w.can_use_skill(0, 12_999));
         assert!(w.can_use_skill(0, 13_000));
 
-        // A second slow-down with no new skill cast still backs off GCD and any auto-attack slot.
+        // A second slow-down with no new skill cast still backs off skills and any auto-attack slot.
         w.active_skills.push(json!({
             "ref": "aa", "auto": true, "tgt": "h", "cd": 2000, "ts": 0, "isOK": true
         }));
@@ -3766,6 +3788,7 @@ mod tests {
         // Disconnect clears GCD and last-skill bookkeeping so a reconnect never inherits stale ts.
         w.on_disconnected("closed");
         assert_eq!(w.gcd_ts, 0);
+        assert_eq!(w.slow_down_ts, 0);
         assert_eq!(w.last_skill_slot, None);
         assert_eq!(w.last_skill_prev_ts, None);
     }
@@ -4358,7 +4381,82 @@ mod tests {
     }
 
     #[test]
-    fn can_use_skill_requires_target_and_mana_while_gcd_stays_fixed() {
+    fn gcd_scales_with_haste_like_the_games_client() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.mon_tree
+            .insert(1, json!({ "intHP": 5000, "intState": 2 }));
+        w.target_mon_map_id = Some(1);
+        w.active_skills = vec![
+            json!({ "ref": "aa", "auto": true, "tgt": "h", "cd": 2000, "ts": 0, "isOK": true }),
+            json!({ "ref": "a1", "tgt": "h", "cd": 4000, "ts": 0, "isOK": true }),
+            json!({ "ref": "a2", "tgt": "h", "cd": 4000, "ts": 0, "isOK": true }),
+        ];
+        let mut now = 100_000;
+        // `$tha` -> `round((1 - clamp($tha, -1, 0.5)) * 1500)`.
+        for (tha, gcd) in [
+            (0.0, 1500),
+            (0.2, 1200),
+            (0.125, 1313),
+            (0.3332, 1000),
+            (0.374, 939),
+            (0.375, 938),
+            (0.42, 870),
+            (0.5, 750),
+            (1.113, 750),
+            (-0.25, 1875),
+            (-1.5, 3000),
+        ] {
+            let stu = wire::parse(
+                &json!({ "t": "xt", "b": { "r": 1, "o": { "cmd": "stu", "sta": { "$tha": tha } } } })
+                    .to_string(),
+            );
+            w.on_packet(&stu, now);
+            assert!(w.use_skill(1, now).is_some(), "$tha {tha}");
+            assert!(!w.can_use_skill(2, now + gcd - 1), "$tha {tha}");
+            assert!(w.can_use_skill(2, now + gcd), "$tha {tha}");
+            now += 20_000;
+        }
+
+        // Haste that changes during the cooldown applies to the cooldown already running.
+        w.base_haste = 0.5;
+        assert!(w.use_skill(1, now).is_some());
+        w.base_haste = 0.0;
+        assert!(!w.can_use_skill(2, now + 1499));
+        assert!(w.can_use_skill(2, now + 1500));
+        w.base_haste = 0.5;
+        assert!(w.can_use_skill(2, now + 750));
+
+        // "Please slow down" holds skills for a full 1500 ms even at the haste cap, and a wall
+        // clock set back doesn't stretch that hold.
+        now += 20_000;
+        w.base_haste = 0.5;
+        assert!(w.use_skill(1, now).is_some());
+        let warn = wire::parse("%xt%warning%-1%Please slow down. Last action was too soon!%");
+        w.on_packet(&warn, now + 100);
+        assert!(!w.can_use_skill(2, now + 1599));
+        assert!(w.can_use_skill(2, now + 1600));
+        assert!(w.can_use_skill(2, now - 1000));
+
+        // A warning after the clock went back holds from its own time, and leaves no hold behind
+        // for when the clock catches up with the first warning.
+        w.on_packet(&warn, now - 10_000);
+        assert!(!w.can_use_skill(2, now - 8501));
+        assert!(!w.can_use_skill(0, now - 9001));
+        assert!(w.can_use_skill(2, now - 8500));
+        assert!(w.can_use_skill(0, now - 9000));
+        w.gcd_ts = 0;
+        assert!(w.can_use_skill(2, now + 200));
+
+        // Negative haste makes the hold longer: 3000 ms at -100%.
+        w.base_haste = -1.0;
+        w.on_packet(&warn, now + 20_000);
+        assert!(!w.can_use_skill(2, now + 22_999));
+        assert!(w.can_use_skill(2, now + 23_000));
+    }
+
+    #[test]
+    fn can_use_skill_requires_target_mana_and_haste_scaled_gcd() {
         let mut w = WorldState::new();
         w.connected = true;
         w.uid = 42;
@@ -4381,13 +4479,12 @@ mod tests {
         assert!(!w.can_use_skill(2, 10_000));
         assert!(w.use_skill(1, 10_000).is_some());
 
-        // With a live target: fixed 1500 ms GCD holds even at 50% haste (not 750 ms).
+        // With a live target: at 50% haste the GCD is 750 ms.
         w.mon_tree
             .insert(1, json!({ "intHP": 5000, "intState": 2 }));
         w.target_mon_map_id = Some(1);
-        assert!(!w.can_use_skill(2, 10_750));
-        assert!(!w.can_use_skill(2, 11_499));
-        assert!(w.can_use_skill(2, 11_500));
+        assert!(!w.can_use_skill(2, 10_749));
+        assert!(w.can_use_skill(2, 10_750));
 
         // Out of mana blocks both `can_use_skill` and `use_skill`.
         w.uo_tree
