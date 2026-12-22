@@ -3875,3 +3875,42 @@ fn the_monitors_controls_work_without_flash() {
     let map = ask(false, "/map").1;
     assert_eq!(map["monsters"][0]["monsters"][0]["name"], "Frogzard");
 }
+
+/// `merge_buy`: the shop's price is charged, and the partial `stu`s after the full one leave every
+/// stat in place. (It held exactly the one material it spent, so it can't show a second deduction:
+/// `purchases_take_materials_once_and_charge_the_shop_price` does.)
+#[test]
+fn merge_buy_tape_charges_gold_and_keeps_every_stat() {
+    let tape = tape::read(&repo_root().join("bot/tests/tapes/merge_buy.tape.jsonl.gz"))
+        .expect("read merge_buy tape");
+    let host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    let mut before = None;
+    let mut most_stats = 0;
+    for line in &tape.lines {
+        match line {
+            Line::Received { text, .. } => {
+                let buys = text.contains(r#""cmd":"buyItem""#);
+                if buys {
+                    before = host.world().read().my_obj_data["intGold"].as_i64();
+                }
+                host.apply_packet(&wire::parse(text));
+                let w = host.world().read();
+                if buys {
+                    let gold = w.my_obj_data["intGold"].as_i64();
+                    assert_eq!(gold, before.map(|g| g - 1_000));
+                }
+                let stats = w
+                    .uo_tree
+                    .get(&w.me_key())
+                    .and_then(|leaf| leaf["sta"].as_object())
+                    .map_or(0, |sta| sta.len());
+                assert!(stats >= most_stats, "lost stats: {stats} of {most_stats}");
+                most_stats = stats;
+            }
+            Line::Sent { text, .. } => host.apply_outgoing(text),
+            _ => {}
+        }
+    }
+    assert!(before.is_some(), "the tape has a purchase");
+    assert!(most_stats >= 30, "{most_stats}");
+}

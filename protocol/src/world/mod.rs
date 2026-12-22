@@ -188,6 +188,9 @@ pub struct WorldState {
     pub quest_tree: BTreeMap<String, Value>,
     pub accepted_quests: BTreeSet<i64>,
     pub shop_info: Option<Value>,
+    /// The `ItemID` of the last `buyItem` sent and its shop entry (`world.shopBuyItem`), `None`
+    /// when the loaded shop doesn't have it: the reply names neither price nor `ShopItemID`.
+    shop_buy_item: Option<(i64, Option<Value>)>,
     pub hair_shop_info: Option<Value>,
 
     // Party & preferences
@@ -331,6 +334,7 @@ impl WorldState {
             quest_tree: BTreeMap::new(),
             accepted_quests: BTreeSet::new(),
             shop_info: None,
+            shop_buy_item: None,
             hair_shop_info: None,
             party_members: Vec::new(),
             party_owner: String::new(),
@@ -440,6 +444,7 @@ impl WorldState {
         self.quest_tree.clear();
         self.accepted_quests.clear();
         self.shop_info = None;
+        self.shop_buy_item = None;
         self.hair_shop_info = None;
         self.party_members.clear();
         self.party_owner.clear();
@@ -535,6 +540,18 @@ impl WorldState {
             "loadBank" if self.popup_label.is_empty() => {
                 self.popup_label = "Init".into();
             }
+            "buyItem" => {
+                // `ItemID%ShopID%ShopItemID[%qty]`
+                let id_at = |i: usize| args.get(i).and_then(|s| s.parse::<i64>().ok());
+                let shop_id = val_i64(self.shop_info.as_ref().and_then(|s| s.get("ShopID")));
+                self.shop_buy_item = id_at(0).map(|id| {
+                    let entry = id_at(1)
+                        .is_none_or(|asked| asked == shop_id)
+                        .then(|| self.shop_entry(id, id_at(2)).cloned())
+                        .flatten();
+                    (id, entry)
+                });
+            }
             _ => {}
         }
     }
@@ -592,6 +609,10 @@ impl WorldState {
                         self.username = name.clone();
                     }
                     self.connected = true;
+                    // A login that was reset before its inventory came may not have gone through
+                    // `on_disconnected`: the next `moveToArea` must not keep that session's stats.
+                    self.uo_tree.clear();
+                    self.shop_buy_item = None;
                     self.mc_login_visible = false;
                     self.kicked = false;
                     self.conn_detail_visible = true;
@@ -872,6 +893,13 @@ impl WorldState {
                 self.target_mon_map_id = None;
                 self.target_player_uid = None;
                 self.auto_attacking = false;
+                // AQW keeps your own leaf across maps: `uoBranch` never carries `sta`, and the
+                // next `stu` may hold only the stats that changed.
+                let my_sta = self
+                    .uo_tree
+                    .get_mut(&self.me_key())
+                    .and_then(Value::as_object_mut)
+                    .and_then(|leaf| leaf.remove("sta"));
                 self.uo_tree.clear();
                 self.avatars.clear();
                 self.player_auras.clear();
@@ -965,6 +993,14 @@ impl WorldState {
                         }
                         self.uo_tree.insert(key, u.clone());
                     }
+                }
+                if let Some(sta) = my_sta
+                    && let Some(leaf) = self
+                        .uo_tree
+                        .get_mut(&self.me_key())
+                        .and_then(Value::as_object_mut)
+                {
+                    leaf.entry("sta").or_insert(sta);
                 }
                 events.push(WorldEvent::MapLoaded {
                     map: self.str_map_name.clone(),
@@ -1074,7 +1110,15 @@ impl WorldState {
                     if !key.is_empty() {
                         let leaf = self.uo_tree.entry(key).or_insert_with(|| json!({}));
                         if let Some(obj) = leaf.as_object_mut() {
-                            obj.insert("sta".into(), Value::Object(sta.clone()));
+                            // Most `stu`s carry only the stats that changed.
+                            match obj.get_mut("sta").and_then(Value::as_object_mut) {
+                                Some(kept) => {
+                                    kept.extend(sta.iter().map(|(k, v)| (k.clone(), v.clone())));
+                                }
+                                None => {
+                                    obj.insert("sta".into(), Value::Object(sta.clone()));
+                                }
+                            }
                         }
                     }
                 }
@@ -1445,45 +1489,31 @@ impl WorldState {
                 }
             }
             Some("buyItem") => {
+                // Taken by a refusal too, so no later reply is charged for it.
+                let asked = self.shop_buy_item.take();
                 if val_i64(data.get("bitSuccess")) == 1 {
-                    let cost = val_i64(data.get("iCost"));
-                    let is_ac = val_i64(data.get("bCoins")) == 1;
-                    if cost > 0 {
-                        let key = if is_ac { "intCoins" } else { "intGold" };
-                        let cur = val_i64(self.my_obj_data.get(key));
-                        self.my_obj_data
-                            .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
-                    }
                     let bought_id = val_i64(data.get("ItemID"));
                     let bought_qty = val_i64(data.get("iQty")).max(1);
-                    let bought_shop_item_id = val_i64(data.get("ShopItemID"));
-                    let shop_entry = self
-                        .shop_info
-                        .as_ref()
-                        .and_then(|s| s.get("items"))
-                        .and_then(Value::as_array)
-                        .and_then(|arr| {
-                            arr.iter().find(|it| {
-                                (bought_shop_item_id > 0
-                                    && val_i64(it.get("ShopItemID")) == bought_shop_item_id)
-                                    || (bought_id > 0 && val_i64(it.get("ItemID")) == bought_id)
-                            })
-                        })
-                        .cloned();
-                    if let Some(mut entry) = shop_entry {
-                        if let Some(turnins) = entry.get("turnin").and_then(Value::as_array) {
-                            let bundle = val_i64(entry.get("iQty")).max(1);
-                            let bundles = (bought_qty / bundle).max(1);
-                            let pairs: Vec<(i64, i64)> = turnins
-                                .iter()
-                                .map(|m| {
-                                    (
-                                        val_i64(m.get("ItemID")),
-                                        val_i64(m.get("iQty")).saturating_mul(bundles),
-                                    )
-                                })
-                                .collect();
-                            self.apply_turnin_pairs(pairs);
+                    let asked = asked.filter(|(id, _)| *id == bought_id).map(|(_, it)| it);
+                    // Bought from a shop that isn't loaded: the loaded one's entry still says what
+                    // the item is, but not what it cost there (the next `balance` will).
+                    let price_known = !matches!(asked, Some(None));
+                    let entry = asked
+                        .flatten()
+                        .or_else(|| self.shop_entry(bought_id, None).cloned());
+                    if let Some(mut entry) = entry {
+                        // The reply has no price: AQW charges the shop entry's. The materials of a
+                        // merge go with the `turnIn` the server sends before this reply.
+                        let cost = val_i64(entry.get("iCost")).saturating_mul(bought_qty);
+                        if price_known && cost > 0 {
+                            let key = if inv_cat::is_ac(&entry) {
+                                "intCoins"
+                            } else {
+                                "intGold"
+                            };
+                            let cur = val_i64(self.my_obj_data.get(key));
+                            self.my_obj_data
+                                .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
                         }
                         if let Some(obj) = entry.as_object_mut() {
                             if let Some(cid) = data.get("CharItemID") {
@@ -1496,6 +1526,20 @@ impl WorldState {
                     }
                     self.rev_items += 1;
                     self.refresh_quest_statuses();
+                }
+            }
+            Some(cmd @ ("xpboost" | "gboost" | "repboost" | "cpboost")) => {
+                let counter = match cmd {
+                    "xpboost" => "iBoostXP",
+                    "gboost" => "iBoostG",
+                    "repboost" => "iBoostRep",
+                    _ => "iBoostCP",
+                };
+                if val_str(data.get("op")) == "+" {
+                    self.my_obj_data
+                        .insert(counter.into(), json!(val_i64(data.get("iSecsLeft"))));
+                } else {
+                    self.my_obj_data.remove(counter);
                 }
             }
             Some("sellItem") => {
@@ -2442,6 +2486,20 @@ impl WorldState {
         if let Some(obj) = target.and_then(Value::as_object_mut) {
             obj.insert("iQty".into(), json!(clamped));
         }
+    }
+
+    /// The loaded shop's entry for `item_id`; with several, the one with `shop_item_id`.
+    fn shop_entry(&self, item_id: i64, shop_item_id: Option<i64>) -> Option<&Value> {
+        self.shop_info
+            .as_ref()?
+            .get("items")?
+            .as_array()?
+            .iter()
+            .find(|it| {
+                item_id > 0
+                    && val_i64(it.get("ItemID")) == item_id
+                    && shop_item_id.is_none_or(|id| val_i64(it.get("ShopItemID")) == id)
+            })
     }
 
     fn apply_turnin_deductions(&mut self, csv: &str) {
@@ -4698,7 +4756,7 @@ mod tests {
             Some(json!("p"))
         );
 
-        // 5. buyItem merge turn-in deducts required material -> "p".
+        // 5. A merge purchase's `turnIn` deducts the required material -> "p".
         w.items[0]
             .as_object_mut()
             .unwrap()
@@ -4719,7 +4777,11 @@ mod tests {
             }]
         }));
         let buy = wire::parse(
-            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":55,"ItemID":300,"iQty":1,"CharItemID":9003,"iCost":0,"bCoins":0}}}"#,
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"CharItemID":9003,"iQty":1,"ItemID":300,"bBank":0}}}"#,
+        );
+        w.on_packet(
+            &wire::parse(r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"turnIn","sItems":"100:3"}}}"#),
+            1600,
         );
         w.on_packet(&buy, 1600);
         assert_eq!(
@@ -4762,83 +4824,179 @@ mod tests {
         );
     }
 
+    fn json_packet(o: Value) -> Packet {
+        wire::parse(&json!({ "t": "xt", "b": { "r": -1, "o": o } }).to_string())
+    }
+
     #[test]
-    fn buy_item_merge_deduction_bumps_rev_temp_for_temp_materials() {
+    fn turn_in_bumps_only_the_bags_it_deducts_from() {
         let mut w = WorldState::new();
-        w.temp_items.push(json!({
-            "ItemID": 500,
-            "sName": "Temp Essence",
-            "bTemp": 1,
-            "iQty": 5,
-            "iStk": 50,
-        }));
-        w.items.push(json!({
-            "ItemID": 501,
-            "sName": "Bag Token",
-            "sType": "Resource",
-            "iQty": 4,
-            "iStk": 50,
-        }));
-        w.shop_info = Some(json!({
-            "items": [
-                {
-                    "ShopItemID": 60,
-                    "ItemID": 600,
-                    "sType": "Sword",
-                    "iQty": 1,
-                    "iStk": 1,
-                    "turnin": [{ "ItemID": 500, "iQty": 2 }],
-                },
-                {
-                    "ShopItemID": 61,
-                    "ItemID": 601,
-                    "sType": "Sword",
-                    "iQty": 1,
-                    "iStk": 1,
-                    "turnin": [{ "ItemID": 501, "iQty": 2 }],
-                },
-            ]
-        }));
+        w.temp_items
+            .push(json!({ "ItemID": 500, "sName": "Temp Essence", "bTemp": 1, "iQty": 5 }));
+        w.items
+            .push(json!({ "ItemID": 501, "sName": "Bag Token", "sType": "Resource", "iQty": 4 }));
 
-        // 1. Partial deduction from temp_items bumps rev_temp.
-        let rev_temp_before = w.rev_temp;
-        let buy_temp = wire::parse(
-            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":60,"ItemID":600,"iQty":1,"CharItemID":9100,"iCost":0,"bCoins":0}}}"#,
-        );
-        w.on_packet(&buy_temp, 1000);
-        assert!(
-            w.rev_temp > rev_temp_before,
-            "rev_temp should bump on partial temp merge deduction"
-        );
-        assert_eq!(
-            w.temp_items
-                .iter()
-                .find(|it| val_i64(it.get("ItemID")) == 500)
-                .and_then(|it| it.get("iQty")),
-            Some(&json!(3)),
-        );
+        let (items, temp) = (w.rev_items, w.rev_temp);
+        w.apply_turnin_deductions("500:2");
+        assert_eq!(w.temp_items[0]["iQty"], 3);
+        assert!(w.rev_temp > temp);
+        assert_eq!(w.rev_items, items);
 
-        // 2. Full removal from temp_items also bumps rev_temp.
-        let rev_temp_before = w.rev_temp;
-        let buy_temp_all = wire::parse(
-            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":60,"ItemID":600,"iQty":2,"CharItemID":9101,"iCost":0,"bCoins":0}}}"#,
-        );
-        w.on_packet(&buy_temp_all, 1100);
-        assert!(
-            w.rev_temp > rev_temp_before,
-            "rev_temp should bump when temp merge material is fully consumed"
-        );
+        let temp = w.rev_temp;
+        w.apply_turnin_deductions("500:3");
         assert!(w.temp_items.is_empty());
+        assert!(w.rev_temp > temp);
 
-        // 3. Regular bag-only merge deduction bumps rev_items without needlessly bumping rev_temp.
-        let rev_temp_before = w.rev_temp;
-        let rev_items_before = w.rev_items;
-        let buy_bag = wire::parse(
-            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":1,"ShopItemID":61,"ItemID":601,"iQty":1,"CharItemID":9102,"iCost":0,"bCoins":0}}}"#,
+        let temp = w.rev_temp;
+        w.apply_turnin_deductions("501:2");
+        assert_eq!(w.items[0]["iQty"], 2);
+        assert_eq!(w.rev_temp, temp);
+        assert!(w.rev_items > items);
+    }
+
+    /// Packet shapes and order as in `merge_buy.tape.jsonl.gz`: the server's `turnIn` takes the
+    /// materials, and the `buyItem` reply has no price.
+    #[test]
+    fn purchases_take_materials_once_and_charge_the_shop_price() {
+        let mut w = WorldState::new();
+        w.my_obj_data.insert("intGold".into(), json!(5_000));
+        w.my_obj_data.insert("intCoins".into(), json!(300));
+        w.items
+            .push(json!({ "ItemID": 100, "sName": "Souvenir", "sType": "Item", "iQty": 3 }));
+        w.on_packet(
+            &json_packet(
+                json!({ "cmd": "loadShop", "shopinfo": { "ShopID": 9, "items": [
+                { "ItemID": 200, "ShopItemID": 1, "iCost": 1000, "bCoins": false, "sType": "Sword",
+                  "iQty": 1, "iStk": 1, "turnin": [{ "ItemID": 100, "iQty": 1 }] },
+                { "ItemID": 201, "ShopItemID": 2, "iCost": 50, "bCoins": 0, "sType": "Item",
+                  "iQty": 1, "iStk": 100 },
+                { "ItemID": 201, "ShopItemID": 3, "iCost": 20, "bCoins": true, "sType": "Item",
+                  "iQty": 1, "iStk": 100 },
+            ] } }),
+            ),
+            1_000,
         );
-        w.on_packet(&buy_bag, 1200);
-        assert_eq!(w.rev_temp, rev_temp_before);
-        assert!(w.rev_items > rev_items_before);
+        let bought = |id: i64, qty: i64| {
+            json_packet(
+                json!({ "cmd": "buyItem", "bitSuccess": 1, "CharItemID": id + 9_000,
+                "iQty": qty, "ItemID": id, "bBank": 0 }),
+            )
+        };
+        let qty = |w: &WorldState, id: i64| {
+            inv_cat::owned(&w.items, id).map_or(0, |it| val_i64(it.get("iQty")))
+        };
+
+        // Merge: one material of three, and the entry's gold.
+        w.on_outgoing("%xt%zm%buyItem%7%200%9%1%1%", 2_000);
+        w.on_packet(
+            &json_packet(json!({ "cmd": "turnIn", "sItems": "100:1" })),
+            2_100,
+        );
+        w.on_packet(&bought(200, 1), 2_100);
+        assert_eq!((qty(&w, 100), qty(&w, 200)), (2, 1));
+        assert_eq!(w.my_obj_data["intGold"], 4_000);
+
+        // The same item sold for ACs under another ShopItemID: the entry that was asked for.
+        w.on_outgoing("%xt%zm%buyItem%7%201%9%3%4%", 4_000);
+        w.on_packet(&bought(201, 4), 4_100);
+        assert_eq!(qty(&w, 201), 4);
+        assert_eq!(w.my_obj_data["intCoins"], 220);
+        assert_eq!(w.my_obj_data["intGold"], 4_000);
+
+        // A refused purchase takes nothing.
+        w.on_outgoing("%xt%zm%buyItem%7%201%9%2%1%", 6_000);
+        w.on_packet(
+            &json_packet(json!({ "cmd": "buyItem", "bitSuccess": 0, "strMessage": "No" })),
+            6_100,
+        );
+        assert_eq!(w.my_obj_data["intGold"], 4_000);
+        assert_eq!(qty(&w, 201), 4);
+
+        // Nor does it leave its entry for a reply nothing was sent for: that takes the shop's
+        // first entry of the item (50 gold), not the refused one (20 ACs).
+        w.on_outgoing("%xt%zm%buyItem%7%201%9%3%1%", 8_000);
+        w.on_packet(
+            &json_packet(json!({ "cmd": "buyItem", "bitSuccess": 0, "strMessage": "No" })),
+            8_100,
+        );
+        w.on_packet(&bought(201, 1), 9_000);
+        assert_eq!(w.my_obj_data["intGold"], 3_950);
+        assert_eq!(w.my_obj_data["intCoins"], 220);
+
+        // Another shop's entry of the same item: the item comes, at a price this shop can't tell.
+        for (i, packet) in ["%xt%zm%buyItem%7%201%10%99%1%", "%xt%zm%buyItem%7%201%10%"]
+            .into_iter()
+            .enumerate()
+        {
+            w.on_outgoing(packet, 10_000);
+            w.on_packet(&bought(201, 1), 10_100);
+            assert_eq!(qty(&w, 201), 6 + i as i64, "{packet}");
+            assert_eq!(w.my_obj_data["intGold"], 3_950, "{packet}");
+            assert_eq!(w.my_obj_data["intCoins"], 220, "{packet}");
+        }
+    }
+
+    #[test]
+    fn partial_stu_keeps_the_other_stats_and_a_new_map_keeps_them_all() {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 42;
+        let sta = |w: &WorldState| w.uo_tree["questwalker"]["sta"].clone();
+        let stu = |sta: Value| json_packet(json!({ "cmd": "stu", "sta": sta }));
+
+        w.on_packet(
+            &stu(json!({ "$tha": 0.2, "$cmc": 0.5, "$tcr": 0.1 })),
+            1_000,
+        );
+        w.on_packet(&stu(json!({ "$tcr": 0.4 })), 2_000);
+        let merged = json!({ "$tha": 0.2, "$cmc": 0.5, "$tcr": 0.4 });
+        assert_eq!(sta(&w), merged);
+
+        w.on_packet(
+            &json_packet(
+                json!({ "cmd": "moveToArea", "areaId": 7, "strMapName": "yulgar",
+                "uoBranch": [
+                    { "entID": 42, "strUsername": "Questwalker", "intHP": 900, "intState": 1 },
+                    { "entID": 43, "strUsername": "Duskwarden", "intHP": 800, "intState": 1 },
+                ] }),
+            ),
+            3_000,
+        );
+        assert_eq!(sta(&w), merged);
+        assert_eq!(w.uo_tree["questwalker"]["intHP"], 900);
+        assert!(w.uo_tree["duskwarden"].get("sta").is_none());
+
+        // Another login starts afresh, also without a disconnect in between.
+        w.on_packet(
+            &wire::parse("%xt%loginResponse%-1%true%42%Questwalker%"),
+            4_000,
+        );
+        w.on_packet(
+            &json_packet(
+                json!({ "cmd": "moveToArea", "areaId": 8, "strMapName": "battleon",
+                "uoBranch": [{ "entID": 42, "strUsername": "Questwalker", "intHP": 900 }] }),
+            ),
+            5_000,
+        );
+        assert!(w.uo_tree["questwalker"].get("sta").is_none());
+    }
+
+    #[test]
+    fn boost_packets_start_and_end_the_boost_counters() {
+        let mut w = WorldState::new();
+        for (cmd, counter) in [
+            ("xpboost", "iBoostXP"),
+            ("gboost", "iBoostG"),
+            ("repboost", "iBoostRep"),
+            ("cpboost", "iBoostCP"),
+        ] {
+            w.my_obj_data.insert(counter.into(), json!(0));
+            let on = json!({ "cmd": cmd, "op": "+", "iSecsLeft": 967, "bShowShop": false });
+            w.on_packet(&json_packet(on), 1_000);
+            assert_eq!(w.my_obj_data[counter], 967, "{cmd}");
+            w.on_packet(&json_packet(json!({ "cmd": cmd, "op": "-" })), 2_000);
+            assert!(!w.my_obj_data.contains_key(counter), "{cmd}");
+        }
     }
 
     #[test]

@@ -75,6 +75,12 @@ server (`Twig`).
    - **False-positive trap — `cmd: "aura+p"`**: In `Game4000r10.swf`, `aura+p` (class passives)
      writes to `leaf.passives`, never `leaf.auras` or `leaf.hudAuras`, and `Auras.as` ignores
      `passives`. `WorldState::apply_aura_event` intentionally ignores `aura+p`.
+   - **`buyItem` has no price and takes no materials**: the reply is only `CharItemID`, `iQty`,
+     `ItemID` and `bBank`. AQW charges the shop entry it asked for (`iCost` by `bCoins`), and a
+     merge's materials go with the `turnIn` the server sends just before (`merge_buy` tape).
+     Deducting them on `buyItem` too takes them twice.
+   - **`stu` is usually partial**: only the first after login (and some others) carries every stat.
+     Merge its `sta` into your leaf's, and keep your `sta` on `moveToArea`, whose `uoBranch` has none.
 2. **Always bump `rev_*` counters when mutating cached state**:
    - `ProtocolHost` (`bridge.rs`) caches serialized JSON strings in `ReadCache` keyed by
      `WorldState`'s `rev_items`, `rev_temp`, `rev_house`, `rev_bank`, `rev_quests`, `rev_shop`,
@@ -281,6 +287,7 @@ server (`Twig`).
 - [x] **Status**: Done
 - **Files**: `protocol/src/world/mod.rs:1388-1402`
 - **Problem**: `buyItem` calls `self.apply_turnin_pairs(pairs)` (which can deduct from `self.temp_items`) and bumps `self.rev_items += 1`, omitting `self.rev_temp += 1` (unlike `turnIn` at line 1236). Have `apply_turnin_pairs` bump `self.rev_items` / `self.rev_temp` directly whenever it mutates the respective bag.
+- **Since then**: `buyItem` no longer deducts anything (it took a merge's materials a second time); `turnIn` alone does, through the same `apply_turnin_pairs`.
 
 #### P2-3. Pass JSON detail second argument in `emit_flash_events`
 
