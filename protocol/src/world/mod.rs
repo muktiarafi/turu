@@ -3,10 +3,12 @@
 pub mod inv_cat;
 pub mod path;
 
+use crate::resume::LinkState;
 use crate::wire::{self, Packet};
 use inv_cat::{is_truthy_flag, val_i64, val_str};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Wake events emitted when `WorldState` transitions (mirrors `host/as3/turu/host/Events.as`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -102,6 +104,8 @@ pub const INFINITE_RANGE: i64 = 20_000;
 pub struct WorldState {
     // Session & login
     pub connected: bool,
+    /// The session's connection: `connected` stays true while it's being resumed.
+    pub link: Arc<LinkState>,
     pub uid: i64,
     pub username: String,
     pub password: String,
@@ -273,6 +277,7 @@ impl WorldState {
 
         Self {
             connected: false,
+            link: Arc::default(),
             uid: 0,
             username: String::new(),
             password: String::new(),
@@ -411,6 +416,7 @@ impl WorldState {
     pub fn on_disconnected(&mut self, reason: &str) -> Vec<WorldEvent> {
         let was_connected = self.connected;
         self.connected = false;
+        self.link = Arc::default();
         self.uid = 0;
         self.cur_room = 1;
         self.area_id = 1;
@@ -853,6 +859,9 @@ impl WorldState {
                 let text = args.join(" ");
                 if wire::is_slow_down(&text) {
                     self.refund_last_skill(now_ms);
+                }
+                if cmd == "warning" {
+                    self.link.answered_all(now_ms);
                 }
             }
             _ => {
@@ -1427,6 +1436,7 @@ impl WorldState {
                 }
             }
             Some("addItems") => {
+                self.link.answered("getMapItem", now_ms);
                 self.apply_item_grants(data);
             }
             Some("turnIn") => {
@@ -1520,6 +1530,7 @@ impl WorldState {
                 }
             }
             Some("buyItem") => {
+                self.link.answered("buyItem", now_ms);
                 // Taken by a refusal too, so no later reply is charged for it.
                 let asked = self.shop_buy_item.take();
                 if val_i64(data.get("bitSuccess")) == 1 {
@@ -1574,6 +1585,7 @@ impl WorldState {
                 }
             }
             Some("sellItem") => {
+                self.link.answered("sellItem", now_ms);
                 let char_item_id = val_i64(data.get("CharItemID"));
                 let qty_now = val_i64(data.get("iQtyNow"));
                 let cost = val_i64(data.get("intAmount"));
@@ -2746,6 +2758,11 @@ impl WorldState {
         if self.is_player_stunned(now_ms) || (slot == 5 && self.is_potion_locked(now_ms)) {
             return false;
         }
+        // Turu: the game keeps what a player casts while the connection is down and sends it all
+        // with the resume. A script casts many times a second, for up to two minutes.
+        if self.link.is_down() {
+            return false;
+        }
         if skill.get("isOK").and_then(Value::as_bool) == Some(false)
             || skill.get("lock").and_then(Value::as_bool) == Some(true)
             || skill.get("skillLock").and_then(Value::as_bool) == Some(true)
@@ -2857,8 +2874,11 @@ impl WorldState {
     }
 
     fn is_potion_locked(&self, now_ms: i64) -> bool {
-        self.potion_locked_at
-            .is_some_and(|at| (0..=POTION_LOCK_MS).contains(&now_ms.saturating_sub(at)))
+        // An answer that a lost connection held up may still come.
+        self.potion_locked_at.is_some_and(|at| {
+            (0..=POTION_LOCK_MS).contains(&now_ms.saturating_sub(at))
+                || self.link.is_unsettled(now_ms)
+        })
     }
 
     /// When the potion slot was last used and that potion's cooldown, while it still runs:
@@ -4678,6 +4698,53 @@ mod tests {
         w.on_packet(&warn, now + 20_000);
         assert!(!w.can_use_skill(2, now + 22_999));
         assert!(w.can_use_skill(2, now + 23_000));
+    }
+
+    #[test]
+    fn no_skill_is_cast_while_the_connection_is_down() {
+        let mut w = WorldState::new();
+        w.connected = true;
+        w.uid = 42;
+        w.username = "Support".into();
+        w.uo_tree.insert(
+            "support".into(),
+            json!({ "entID": 42, "strUsername": "Support", "intHP": 3000, "intMP": 100, "intState": 1 }),
+        );
+        w.active_skills = vec![
+            Value::Null,
+            json!({ "ref": "a1", "tgt": "s", "cd": 2000, "mp": 0, "ts": 0, "isOK": true }),
+        ];
+        let mut resume = crate::resume::Resume::default();
+        resume.control("~h0123456789abcdef,60000", 10_000);
+        resume.dropped(10_000).unwrap();
+        w.link.sync(&resume, 10_000);
+        assert!(w.use_skill(1, 10_000).is_none());
+
+        resume.dial(10_000).unwrap();
+        resume.connected();
+        resume.control("~R0", 10_100);
+        w.link.sync(&resume, 10_100);
+        assert!(w.use_skill(1, 10_100).is_some());
+    }
+
+    #[test]
+    fn a_potion_waits_for_an_answer_the_connection_held_up() {
+        let mut w = WorldState::new();
+        w.lock_potion(10_000);
+        assert!(w.is_potion_locked(15_000));
+        assert!(!w.is_potion_locked(15_001));
+
+        let mut resume = crate::resume::Resume::default();
+        resume.control("~h0123456789abcdef,60000", 10_000);
+        resume.dropped(11_000).unwrap();
+        w.link.sync(&resume, 11_000);
+        assert!(w.is_potion_locked(40_000));
+        resume.dial(40_000).unwrap();
+        resume.connected();
+        resume.control("~R0", 40_000);
+        w.link.sync(&resume, 40_000);
+        assert!(w.is_potion_locked(43_000));
+        assert!(!w.is_potion_locked(43_001));
     }
 
     #[test]

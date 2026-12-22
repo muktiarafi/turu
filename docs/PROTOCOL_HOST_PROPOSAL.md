@@ -151,7 +151,7 @@ Non-goals:
    - Connect to `(sIP, iPort)` with `TCP_NODELAY` and TCP keepalive; assign a monotonically
      increasing `socket_id: u64` per connection.
    - Handshake:
-     1. Send `<msg t='sys'><body action='verChk' r='0'><ver v='166' /></body></msg>\0`.
+     1. Send `<msg t='sys'><body action='verChk' r='0'><ver v='166' rs='1' /></body></msg>\0`.
      2. On `apiOK`, send `<msg t='sys'><body action='login' r='0'><login z='zone_master'><nick><![CDATA[SPIDER#0001~<user>~<vParam>]]></nick><pword><![CDATA[<sToken>]]></pword></login></body></msg>\0`.
      3. On `%xt%loginResponse%-1%true%<uid>%...`, wait ~700 ms (matching the game client) and send
         `%xt%zm%firstJoin%1%%\0`.
@@ -205,7 +205,9 @@ Non-goals:
        `loadShop`, `loadBank`, `tryQuestComplete`, `buyItem`, `sellItem`, `bankFromInv`,
        `bankToInv`, `retrieveUserData`) receives zero inbound traffic for 25 s, send a
        `retrieveUserData` probe; if silent for another 10 s, close the socket and emit
-       `ConnectionLost` so `turu_bot`'s auto-relogin takes over.
+       `ConnectionLost` so `turu_bot`'s auto-relogin takes over. This is for servers without
+       connection resume: with it, the session pings after 4 s of silence and reconnects after
+       8 s (`resume.rs`; `docs/PROTOCOL_HOST_HANDOVER.md`, "Traps & invariants").
 
 ### 2. In-memory AQW world model (`world/`)
 

@@ -37,9 +37,12 @@ pub enum Packet {
     Bad { raw: String },
 }
 
-/// SmartFoxServer version check message (without trailing NUL).
+/// SmartFoxServer version check message (without trailing NUL). `rs='1'` says this client can
+/// resume a dropped connection ([`crate::resume`]).
 pub fn ver_chk() -> String {
-    format!("<msg t='sys'><body action='verChk' r='0'><ver v='{API_VERSION}' /></body></msg>")
+    format!(
+        "<msg t='sys'><body action='verChk' r='0'><ver v='{API_VERSION}' rs='1' /></body></msg>"
+    )
 }
 
 /// Validates a field embedded inside XML CDATA (rejects `]]>`, NUL, and CR/LF).
@@ -279,7 +282,7 @@ mod tests {
     fn builds_and_validates_wire_messages() {
         assert_eq!(
             ver_chk(),
-            "<msg t='sys'><body action='verChk' r='0'><ver v='166' /></body></msg>"
+            "<msg t='sys'><body action='verChk' r='0'><ver v='166' rs='1' /></body></msg>"
         );
         assert_eq!(
             login_msg("Questwalker", "tok123", "5.01").unwrap(),

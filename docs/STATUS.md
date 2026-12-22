@@ -1361,6 +1361,15 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **The Flashless client while its connection is being resumed** (2026-12-22,
+  `protocol/src/resume.rs`; `docs/HEADLESS.md`): the game keeps a session over a dropped
+  connection, and so does Turu, with these differences. It casts no skills and pulls no monsters
+  until the connection is back, because a script would queue hundreds for the server to get at
+  once. A purchase, sale or map item packet of a script's own that a lost connection holds up
+  isn't sent again, because scripts retry one that gets no answer (the game holds back only what
+  its own functions ask for). A login that drops fails at once instead of being resumed, because
+  the relogin tries again anyway. When the server is gone, the relogin starts only after the time
+  it gave for a resume (two minutes at most). Unverified in game: no recording has a resume.
 - **Equipping a potion waits until it can be used** (2026-12-22, `api/inventory.rs`
   `equip_usable_item`): the game refuses a potion until the server has said what it does (about
   0.5 s in a recording), without telling the script. VibeSkua's `EquipUsableItem` returns at once,

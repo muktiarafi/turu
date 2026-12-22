@@ -84,6 +84,7 @@ bot/                     crate `turu_bot`: the bot engine (no dependency on the 
 protocol/                crate `turu_protocol`: Flashless AQW wire-protocol client and headless
                          `FlashHost` (docs/PROTOCOL_HOST_PROPOSAL.md, docs/HEADLESS.md):
   src/auth.rs, socket.rs AQW login/vParam fetch and TCP socket transport (`wire.rs`)
+  src/resume.rs          AQW's connection resume: message counts, what to send again, when to give up
   src/world/             in-memory AQW client state (`WorldState`: player, map, combat, quests, items)
   src/bridge.rs          `FlashHost` implementation answering bot calls without Flash/Ruffle
   src/driver.rs          headless session driver, auto-attack/respawn, and socket packet dispatch

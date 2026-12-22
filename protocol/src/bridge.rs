@@ -430,7 +430,13 @@ impl ProtocolHost {
             "sfc.sendString" | "sfc.sendJson" => {
                 let pkt = arg_str(args, 0);
                 if !pkt.is_empty() {
-                    self.world.write().on_outgoing(&pkt, now);
+                    {
+                        let mut w = self.world.write();
+                        if !w.link.request_raw(&pkt, now) {
+                            return "null".into();
+                        }
+                        w.on_outgoing(&pkt, now);
+                    }
                     self.sink.send_packet(pkt.into_owned());
                 }
                 return "null".into();
@@ -596,6 +602,9 @@ impl ProtocolHost {
                 let pkt = {
                     let mut w = self.world.write();
                     let pkt = wire::xt("getMapItem", &[id.as_str()], w.cur_room);
+                    if !w.link.request(&pkt, now) {
+                        return "null".into();
+                    }
                     w.on_outgoing(&pkt, now);
                     pkt
                 };
@@ -1468,7 +1477,13 @@ impl ProtocolHost {
                 room,
             )
         };
-        self.world.write().on_outgoing(&pkt, now_ms);
+        {
+            let mut w = self.world.write();
+            if !w.link.request(&pkt, now_ms) {
+                return;
+            }
+            w.on_outgoing(&pkt, now_ms);
+        }
         self.sink.send_packet(pkt);
     }
 }

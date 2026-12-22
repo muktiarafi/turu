@@ -6,6 +6,7 @@
 //! - [`socket`]: dedicated Tokio session actor managing the TCP SmartFoxServer connection,
 //!   `CaptureProxy` + `Bot::on_socket` / `Bot::on_socket_closed`, adaptive outbound pacing,
 //!   priority queue, AFK postpone, aggro timers, and liveness probing.
+//! - [`resume`]: AQW's connection resume (message counts, what to send again, when to give up).
 //! - [`world`]: in-memory AQW client state model (`WorldState`), AQW 5.0 `InvCat` pools, and typed path router.
 //! - [`bridge`]: [`bridge::ProtocolHost`] implementing [`turu_bot::host::FlashHost`] (all 68 callbacks).
 //! - [`swf_meta`]: async cached map SWF metadata loader (`map_pads`, `map_items`, `mtcid`, `map-hooks.json`).
@@ -14,6 +15,7 @@
 pub mod auth;
 pub mod bridge;
 pub mod driver;
+pub mod resume;
 pub mod socket;
 pub mod swf_meta;
 pub mod wire;

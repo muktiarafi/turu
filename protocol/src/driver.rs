@@ -522,8 +522,18 @@ impl LiveDriverInner {
             if let Some(item_id) = hook.map_item_id {
                 let id_s = item_id.to_string();
                 let pkt = wire::xt("getMapItem", &[id_s.as_str()], room);
-                self.world.write().on_outgoing(&pkt, self.clock.now_ms());
-                self.send_raw(&pkt);
+                let asked = {
+                    let now = self.clock.now_ms();
+                    let mut w = self.world.write();
+                    let asked = w.link.request(&pkt, now);
+                    if asked {
+                        w.on_outgoing(&pkt, now);
+                    }
+                    asked
+                };
+                if asked {
+                    self.send_raw(&pkt);
+                }
             }
             if let Some((ref cell, ref pad)) = hook.move_to {
                 let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
@@ -934,6 +944,13 @@ impl PacketSink for Arc<LiveDriver> {
 
             let mut cfg = SessionConfig::new(host, port, username, token, vparam);
             cfg.first_join_delay = inner.first_join_delay;
+            {
+                let mut w = inner.world.write();
+                if inner.session_gen.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                w.link = Arc::clone(&cfg.link);
+            }
             let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
             let bot = inner.bot.clone();
             let clock = inner.clock.clone();
@@ -1052,6 +1069,16 @@ impl PacketSink for Arc<LiveDriver> {
                     }
                     // Already applied synchronously via `on_packet` hook before `Bot::on_socket`.
                     SessionEvent::Packet(_) | SessionEvent::SlowedDown(_) => {}
+                    SessionEvent::LinkDown(why) => {
+                        inner.bot.logs.debug.push(format!(
+                            "Connection to the server was lost ({why}): resuming the session."
+                        ));
+                    }
+                    SessionEvent::LinkUp { resent } => {
+                        inner.bot.logs.debug.push(format!(
+                            "Connection to the server is back, {resent} message(s) sent again."
+                        ));
+                    }
                     SessionEvent::Disconnected(reason) => {
                         let is_current = {
                             let mut slot = inner.session.lock();

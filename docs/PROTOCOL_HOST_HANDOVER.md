@@ -93,6 +93,18 @@ server (`Twig`).
      until then the slot's target and cooldown are our guesses. `equip_usable_item` waits for it.
    - **Party packets**: `pi` (invite) and `ps` (summon) only ask the player; `pa`, `pr`, `pp` and `pc`
      change the party. No tape has any of them: this is from the client's code alone.
+   - **A dropped connection isn't a lost session** (`resume.rs`, from `SmartFoxClient.as`): when the
+     server gave a token (`~h`), the client connects again and each side sends what the other lacks.
+     Both sides count every message that doesn't start with `~`, so an inbound one is counted before
+     `CaptureProxy` can drop it (empty ones too) and an outbound one after. A miscount ends the
+     session, or loses or repeats messages. `Bot` never sees the `~` messages: `~h` and `~r` hold
+     the session's token. Until the resume ends, nothing says `Disconnected`: `connected` stays
+     true, and `WorldState::link` says the connection is down.
+     No tape has a `~h`, a resume or a refusal: those are from the client's code alone.
+   - **Requests that mustn't be made twice** (`LinkState::request`, AQW's `World.pend`): a purchase
+     or a map item isn't asked for again until the server has the last one or answered it, for at
+     most 15 s, and never while the connection is down or in the 3 s after for one asked before.
+     A script's own packets wait only for one that a lost connection holds up.
 2. **Always bump `rev_*` counters when mutating cached state**:
    - `ProtocolHost` (`bridge.rs`) caches serialized JSON strings in `ReadCache` keyed by
      `WorldState`'s `rev_items`, `rev_temp`, `rev_house`, `rev_bank`, `rev_quests`, `rev_shop`,

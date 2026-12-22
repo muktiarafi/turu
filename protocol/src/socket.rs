@@ -2,12 +2,16 @@
 //!
 //! Owns the TCP stream, `\0`-delimited framing, `CaptureProxy` + `Bot::on_socket` /
 //! `Bot::on_socket_closed` dispatch, adaptive outbound pacing, priority lanes, AFK postpone,
-//! active `AggroMonsters` timers, and liveness probing.
+//! active `AggroMonsters` timers, liveness probing, and reconnecting a dropped connection
+//! ([`crate::resume`]).
 
+use crate::resume::{self, Control, Due, End, LinkState, Outgoing, Phase, Resume};
 use crate::wire::{self, Packet};
 use crate::{Clock, ProtocolError, SystemClock};
 use socket2::{SockRef, TcpKeepalive};
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -47,6 +51,7 @@ const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const TCP_KEEPALIVE_RETRIES: u32 = 8;
 const AGGRO_TICK_MS: u64 = 250;
 const LIVENESS_TICK_MS: u64 = 1_000;
+const RESUME_TICK_MS: u64 = 1_000;
 
 static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -72,6 +77,10 @@ pub struct SessionConfig {
     pub liveness_await_ms: i64,
     /// How long to wait for any inbound packet after a liveness probe (default 10 s).
     pub liveness_probe_ms: i64,
+    /// How often a session that can be resumed checks its connection (the game's second).
+    pub resume_tick: Duration,
+    /// Where the session says how its connection is.
+    pub link: Arc<LinkState>,
 }
 
 impl std::fmt::Debug for SessionConfig {
@@ -89,7 +98,8 @@ impl std::fmt::Debug for SessionConfig {
             .field("slow_hold_ms", &self.slow_hold_ms)
             .field("liveness_await_ms", &self.liveness_await_ms)
             .field("liveness_probe_ms", &self.liveness_probe_ms)
-            .finish()
+            .field("resume_tick", &self.resume_tick)
+            .finish_non_exhaustive()
     }
 }
 
@@ -114,6 +124,8 @@ impl SessionConfig {
             slow_hold_ms: DEFAULT_SLOW_HOLD_MS,
             liveness_await_ms: DEFAULT_LIVENESS_AWAIT_MS,
             liveness_probe_ms: DEFAULT_LIVENESS_PROBE_MS,
+            resume_tick: Duration::from_millis(RESUME_TICK_MS),
+            link: Arc::default(),
         }
     }
 }
@@ -148,9 +160,18 @@ pub type AggroProvider = Arc<dyn Fn() -> AggroPoll + Send + Sync>;
 /// Lifecycle and packet events emitted by the session actor (for M2's `WorldState` and tests).
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
-    LoggedIn { uid: i64 },
+    LoggedIn {
+        uid: i64,
+    },
     Packet(Packet),
     SlowedDown(String),
+    /// The connection dropped (why), and the session is being resumed. Nothing else changes.
+    LinkDown(String),
+    /// The session goes on, with this many messages sent again.
+    LinkUp {
+        resent: usize,
+    },
+    /// The session is over.
     Disconnected(String),
 }
 
@@ -417,6 +438,8 @@ impl Session {
                     on_packet,
                     aggro_provider,
                 ));
+                // A host name still being looked up can't be cancelled: don't wait for it.
+                rt.shutdown_background();
             })?;
 
         match ready_rx.recv() {
@@ -462,6 +485,12 @@ impl Session {
         if packet.as_bytes().contains(&0) {
             return Err(ProtocolError::Invalid(
                 "outbound packet must not contain NUL bytes".into(),
+            ));
+        }
+        if packet.as_bytes().first() == Some(&resume::CONTROL) {
+            // The server would take it for the connection's own (`~b` ends the session).
+            return Err(ProtocolError::Invalid(
+                "outbound packet must not be a connection control message".into(),
             ));
         }
         self.send_cmd(Command::Send(packet))
@@ -513,6 +542,48 @@ impl Drop for Session {
     }
 }
 
+/// Why the actor stops: the reason the session reports, and the error a caller still waiting for
+/// the login gets.
+struct Closed {
+    reason: String,
+    error: ProtocolError,
+}
+
+impl Closed {
+    fn new(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        Self {
+            error: ProtocolError::Disconnected(reason.clone()),
+            reason,
+        }
+    }
+
+    fn failed(what: &str, error: ProtocolError) -> Self {
+        Self {
+            reason: format!("{what}: {error}"),
+            error,
+        }
+    }
+}
+
+impl From<ProtocolError> for Closed {
+    fn from(error: ProtocolError) -> Self {
+        Self {
+            reason: error.to_string(),
+            error,
+        }
+    }
+}
+
+impl From<End> for Closed {
+    fn from(End(reason): End) -> Self {
+        Self::new(reason)
+    }
+}
+
+type Dial = Pin<Box<dyn Future<Output = std::io::Result<TcpStream>>>>;
+type Timer = Pin<Box<tokio::time::Sleep>>;
+
 struct ActorState {
     socket_id: u64,
     bot: Arc<Bot>,
@@ -521,6 +592,17 @@ struct ActorState {
     clock: Arc<dyn Clock>,
     events: Option<mpsc::UnboundedSender<SessionEvent>>,
     on_packet: Option<PacketHook>,
+    ready_tx: Option<std::sync::mpsc::Sender<Result<(), ProtocolError>>>,
+    /// The connection; `None` while it's down.
+    stream: Option<TcpStream>,
+    read_buf: Vec<u8>,
+    /// How much of `read_buf` is known to hold no NUL.
+    scan_offset: usize,
+    resume: Resume,
+    /// The attempt to connect again, or the wait before it.
+    dial: Option<Dial>,
+    redial: Option<Timer>,
+    first_join: Option<Timer>,
     outbox: Outbox,
     cur_room: i64,
     uid: i64,
@@ -542,29 +624,285 @@ impl ActorState {
         }
     }
 
-    async fn write_wire(
-        &self,
-        stream: &mut TcpStream,
-        raw: &str,
-        timeout: Duration,
-    ) -> Result<(), ProtocolError> {
-        let Some(kept) = self.bot.capture.process(raw.as_bytes(), true) else {
-            return Ok(());
-        };
-        if kept.contains(&0) {
-            return Err(ProtocolError::Invalid(
-                "outbound packet contains embedded NUL after capture".into(),
-            ));
+    /// Answers whoever waits for the login, once.
+    fn finish_ready(&mut self, res: Result<(), ProtocolError>) {
+        if let Some(tx) = self.ready_tx.take() {
+            let _ = tx.send(res);
         }
-        let mut framed = Vec::with_capacity(kept.len() + 1);
-        framed.extend_from_slice(&kept);
-        framed.push(0);
+    }
+
+    fn sync_link(&self) {
+        self.config.link.sync(&self.resume, self.clock.now_ms());
+    }
+
+    async fn write_bytes(&mut self, bytes: &[u8], timeout: Duration) -> Result<(), ProtocolError> {
+        let Some(stream) = &mut self.stream else {
+            return Err(ProtocolError::Disconnected("not connected".into()));
+        };
         tokio::time::timeout(timeout, async {
-            stream.write_all(&framed).await?;
+            stream.write_all(bytes).await?;
             stream.flush().await
         })
         .await
         .map_err(|_| ProtocolError::Timeout("TCP write"))??;
+        Ok(())
+    }
+
+    /// Sends a control message. `Bot` never sees these: one of them carries the session's token.
+    async fn write_control(&mut self, message: &str) -> Result<(), ProtocolError> {
+        self.write_bytes(format!("{message}\0").as_bytes(), WRITE_TIMEOUT)
+            .await
+    }
+
+    /// Sends a message, or keeps it for the resume while the connection is down. A connection
+    /// that fails here is resumed when it can be.
+    async fn write_wire(&mut self, what: &str, raw: &str, timeout: Duration) -> Result<(), Closed> {
+        let Some(kept) = self.bot.capture.process(raw.as_bytes(), true) else {
+            return Ok(());
+        };
+        if kept.contains(&0) {
+            return Err(Closed::failed(
+                what,
+                ProtocolError::Invalid(
+                    "outbound packet contains embedded NUL after capture".into(),
+                ),
+            ));
+        }
+        if kept.first().is_none_or(|&b| b == resume::CONTROL) {
+            // The two sides wouldn't count it alike.
+            tracing::warn!("protocol: an empty or control message isn't sent");
+            return Ok(());
+        }
+        let mut framed = Vec::with_capacity(kept.len() + 1);
+        framed.extend_from_slice(&kept);
+        framed.push(0);
+
+        // Counted before it's written: a write that fails halfway is sent again.
+        let outgoing = match self.resume.count_sent(&framed) {
+            Ok(outgoing) => outgoing,
+            Err(end) => return Err(end.into()),
+        };
+        if self.resume.is_active() {
+            self.config.link.sent(raw, self.resume.sent());
+        }
+        let written = match outgoing {
+            Outgoing::Hold => Ok(()),
+            Outgoing::Write => self.write_bytes(&framed, timeout).await,
+            Outgoing::GiveUpResume => {
+                tracing::warn!("protocol: too much unconfirmed: this session can't be resumed now");
+                self.sync_link();
+                let mut bytes = b"~o\0".to_vec();
+                bytes.extend_from_slice(&framed);
+                self.write_bytes(&bytes, timeout).await
+            }
+        };
+        if let Err(error) = written {
+            self.lost(Closed::failed(what, error))?;
+        }
+        self.bot.on_socket(self.socket_id, Direction::Sent, &framed);
+        Ok(())
+    }
+
+    /// The connection failed: starts resuming the session, or ends it with `closed` when it
+    /// can't be.
+    fn lost(&mut self, closed: Closed) -> Result<(), Closed> {
+        // Turu: the game would resume a login too. There's nothing to keep yet, and whoever
+        // connects waits for the answer and tries again.
+        if !self.resume.is_active() || !self.logged_in {
+            return Err(closed);
+        }
+        self.kill();
+        let now = self.clock.now_ms();
+        if self.resume.phase() != Phase::Live {
+            return self.try_failed();
+        }
+        self.resume.dropped(now)?;
+        tracing::warn!("protocol: connection lost ({}), resuming", closed.reason);
+        self.outbox.clear_aggro();
+        self.start_dial()?;
+        self.sync_link();
+        self.emit(SessionEvent::LinkDown(closed.reason));
+        Ok(())
+    }
+
+    /// Drops the connection and whatever half message came on it.
+    fn kill(&mut self) {
+        self.stream = None;
+        self.dial = None;
+        self.redial = None;
+        self.read_buf.clear();
+        self.scan_offset = 0;
+    }
+
+    fn start_dial(&mut self) -> Result<(), Closed> {
+        self.redial = None;
+        let timeout = self.resume.dial(self.clock.now_ms())?;
+        let addr = format!("{}:{}", self.config.host, self.config.port);
+        self.dial = Some(Box::pin(async move {
+            tokio::time::timeout(Duration::from_millis(timeout), TcpStream::connect(addr)).await?
+        }));
+        Ok(())
+    }
+
+    /// This attempt failed: waits for the next one, or gives up.
+    fn try_failed(&mut self) -> Result<(), Closed> {
+        let wait = self.resume.try_failed(self.clock.now_ms())?;
+        self.kill();
+        self.redial = Some(Box::pin(tokio::time::sleep(Duration::from_millis(wait))));
+        Ok(())
+    }
+
+    async fn say_bye(&mut self) {
+        let bye = format!("{}\0", resume::BYE);
+        let _ = self.write_bytes(bye.as_bytes(), SHUTDOWN_TIMEOUT).await;
+    }
+
+    /// Connected again: asks for the session back.
+    async fn dialed(&mut self, res: std::io::Result<TcpStream>) -> Result<(), Closed> {
+        self.dial = None;
+        match res {
+            Ok(stream) => {
+                configure_socket(&stream);
+                self.stream = Some(stream);
+                let ask = self.resume.connected();
+                match self.write_control(&ask).await {
+                    Ok(()) => Ok(()),
+                    Err(e) => self.lost(Closed::failed("resume", e)),
+                }
+            }
+            Err(e) => {
+                tracing::debug!("protocol: connecting again failed: {e}");
+                self.try_failed()
+            }
+        }
+    }
+
+    /// Whether something came that isn't read yet. Asks the system, not tokio, whose own idea of
+    /// it can be behind after a stall.
+    fn has_unread(&self) -> bool {
+        self.stream.as_ref().is_some_and(|stream| {
+            let mut byte = [std::mem::MaybeUninit::uninit()];
+            matches!(SockRef::from(stream).peek(&mut byte), Ok(1..))
+        })
+    }
+
+    async fn resume_tick(&mut self) -> Result<(), Closed> {
+        if self.has_unread() {
+            self.resume.heard(self.clock.now_ms());
+        }
+        match self.resume.tick(self.clock.now_ms()) {
+            Due::Send(messages) => {
+                for message in messages {
+                    if let Err(e) = self.write_control(&message).await {
+                        return self.lost(Closed::failed("write failed", e));
+                    }
+                }
+                Ok(())
+            }
+            Due::Drop => self.lost(Closed::new("server went silent")),
+            Due::TryFailed => self.try_failed(),
+            Due::End(end) => Err(end.into()),
+        }
+    }
+
+    /// `n` bytes came, now in `chunk`.
+    async fn on_bytes(&mut self, chunk: &[u8]) -> Result<(), Closed> {
+        self.resume.heard(self.clock.now_ms());
+        self.read_buf.extend_from_slice(chunk);
+        while let Some(rel_nul) = self.read_buf[self.scan_offset..]
+            .iter()
+            .position(|&b| b == 0)
+        {
+            let nul = self.scan_offset + rel_nul;
+            if nul > MAX_FRAME_BYTES {
+                return Err(
+                    ProtocolError::Disconnected("frame exceeded 16 MiB limit".into()).into(),
+                );
+            }
+            let frame: Vec<u8> = self.read_buf.drain(..=nul).collect();
+            self.scan_offset = 0;
+            self.on_frame(&frame[..nul]).await?;
+            if self.stream.is_none() {
+                // Writing an answer failed: what else came with it, the server sends again.
+                return Ok(());
+            }
+        }
+        if self.read_buf.len() > MAX_FRAME_BYTES {
+            return Err(ProtocolError::Disconnected("frame exceeded 16 MiB limit".into()).into());
+        }
+        self.scan_offset = self.read_buf.len();
+        if self.read_buf.is_empty() && self.read_buf.capacity() > READ_BUF_SHRINK_THRESHOLD {
+            self.read_buf.shrink_to(READ_BUF_INIT_CAP);
+        }
+        Ok(())
+    }
+
+    async fn on_frame(&mut self, raw: &[u8]) -> Result<(), Closed> {
+        if raw.first() == Some(&resume::CONTROL) {
+            return self.on_control(&String::from_utf8_lossy(raw)).await;
+        }
+        // Before anything can drop or fail on it: the server counted it too, empty or not.
+        self.resume.count_received()?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        match handle_inbound_frame(self, raw, PacketSource::Network) {
+            FrameAction::Continue => Ok(()),
+            FrameAction::SendXml(xml) => self.write_wire("write failed", &xml, WRITE_TIMEOUT).await,
+            FrameAction::ScheduleFirstJoin => {
+                self.finish_ready(Ok(()));
+                let delay = self.config.first_join_delay;
+                self.first_join = Some(Box::pin(tokio::time::sleep(delay)));
+                Ok(())
+            }
+            FrameAction::Fail(err) => Err(err.into()),
+        }
+    }
+
+    async fn on_control(&mut self, message: &str) -> Result<(), Closed> {
+        let now = self.clock.now_ms();
+        match self.resume.control(message, now) {
+            Control::Nothing => self.sync_link(),
+            Control::Started => {
+                self.bot
+                    .logs
+                    .debug
+                    .push("The server can resume this session if the connection drops.".to_owned());
+                self.sync_link();
+            }
+            Control::Resumed { bytes, resent } => {
+                tracing::info!("protocol: session resumed, {resent} message(s) sent again");
+                self.sync_link();
+                self.last_inbound_ms = now;
+                self.await_since_ms = None;
+                self.probe_at_ms = None;
+                self.emit(SessionEvent::LinkUp { resent });
+                if let Err(e) = self.write_bytes(&bytes, WRITE_TIMEOUT).await {
+                    return self.lost(Closed::failed("write failed", e));
+                }
+            }
+            Control::End(end) => return Err(end.into()),
+        }
+        Ok(())
+    }
+
+    /// The client's own disconnect: logs out where it can.
+    async fn log_out(&mut self) -> Closed {
+        if self.logged_in && self.stream.is_some() && !self.resume.is_down() {
+            let logout = wire::xt("cmd", &["logout"], 1);
+            // Turu: not counted for a resume when it fails, as nothing resumes from here.
+            let _ = self.write_last(&logout).await;
+        }
+        Closed::new("disconnected by client")
+    }
+
+    async fn write_last(&mut self, raw: &str) -> Result<(), ProtocolError> {
+        let Some(kept) = self.bot.capture.process(raw.as_bytes(), true) else {
+            return Ok(());
+        };
+        let mut framed = kept.into_owned();
+        framed.push(0);
+        self.write_bytes(&framed, SHUTDOWN_TIMEOUT).await?;
         self.bot.on_socket(self.socket_id, Direction::Sent, &framed);
         Ok(())
     }
@@ -628,7 +966,6 @@ async fn run_actor(
         }
     };
     configure_socket(&stream);
-    let mut stream = stream;
 
     let now = clock.now_ms();
     let outbox = Outbox::new(
@@ -644,6 +981,14 @@ async fn run_actor(
         clock,
         events,
         on_packet,
+        ready_tx: Some(ready_tx),
+        stream: Some(stream),
+        read_buf: Vec::with_capacity(READ_BUF_INIT_CAP),
+        scan_offset: 0,
+        resume: Resume::default(),
+        dial: None,
+        redial: None,
+        first_join: None,
         outbox,
         cur_room: 1,
         uid: 0,
@@ -658,47 +1003,84 @@ async fn run_actor(
         aggro_provider,
     };
 
-    let mut ready_tx = Some(ready_tx);
-    let mut finish_ready = |res: Result<(), ProtocolError>| {
-        if let Some(tx) = ready_tx.take() {
-            let _ = tx.send(res);
-        }
-    };
-
     let remaining = connect_deadline.saturating_duration_since(tokio::time::Instant::now());
-    if let Err(e) = state
-        .write_wire(&mut stream, &wire::ver_chk(), remaining.min(WRITE_TIMEOUT))
+    if let Err(closed) = state
+        .write_wire(
+            "write failed",
+            &wire::ver_chk(),
+            remaining.min(WRITE_TIMEOUT),
+        )
         .await
     {
         state.bot.on_socket_closed(socket_id);
-        finish_ready(Err(e));
+        state.finish_ready(Err(closed.error));
         return;
     }
 
-    let mut read_buf = Vec::<u8>::with_capacity(READ_BUF_INIT_CAP);
-    let mut scan_offset: usize = 0;
+    let Err(closed) =
+        run_session(&mut state, &mut cmd_rx, &mut shutdown_rx, connect_deadline).await;
+
+    if state.resume.wants_bye() {
+        state.say_bye().await;
+    }
+    state.resume = Resume::default();
+    state.sync_link();
+    state.finish_ready(Err(closed.error));
+    if let Some(stream) = &mut state.stream {
+        let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, stream.shutdown()).await;
+    }
+    state.bot.on_socket_closed(socket_id);
+    state.emit(SessionEvent::Disconnected(closed.reason));
+}
+
+/// Waits for `timer`, or forever without one.
+async fn elapsed(timer: &mut Option<Timer>) {
+    match timer {
+        Some(timer) => timer.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn read_some(stream: &mut Option<TcpStream>, chunk: &mut [u8]) -> std::io::Result<usize> {
+    match stream {
+        Some(stream) => stream.read(chunk).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn dial_done(dial: &mut Option<Dial>) -> std::io::Result<TcpStream> {
+    match dial {
+        Some(dial) => dial.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Runs the session, over as many connections as it takes, until it returns why it ended.
+async fn run_session(
+    state: &mut ActorState,
+    cmd_rx: &mut mpsc::Receiver<Command>,
+    shutdown_rx: &mut oneshot::Receiver<()>,
+    connect_deadline: tokio::time::Instant,
+) -> Result<std::convert::Infallible, Closed> {
     let mut chunk = [0u8; 8192];
-    let mut first_join_rx: Option<oneshot::Receiver<()>> = None;
     let handshake_deadline = tokio::time::sleep_until(connect_deadline);
     tokio::pin!(handshake_deadline);
 
-    let mut liveness_tick = tokio::time::interval(Duration::from_millis(LIVENESS_TICK_MS));
-    liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut aggro_tick = tokio::time::interval(Duration::from_millis(AGGRO_TICK_MS));
-    aggro_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    let disconnect_reason: String;
+    let ticker = |period: Duration| {
+        let mut tick = tokio::time::interval(period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick
+    };
+    let mut liveness_tick = ticker(Duration::from_millis(LIVENESS_TICK_MS));
+    let mut resume_tick = ticker(state.config.resume_tick);
+    let mut aggro_tick = ticker(Duration::from_millis(AGGRO_TICK_MS));
 
     loop {
+        // While the connection is down these are kept for the resume, as the game does.
         while let Some(msg) = state.outbox.pop_ready(state.clock.now_ms()) {
-            if let Err(e) = state.write_wire(&mut stream, &msg, WRITE_TIMEOUT).await {
-                disconnect_reason = format!("write failed: {e}");
-                finish_ready(Err(e));
-                let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, stream.shutdown()).await;
-                state.bot.on_socket_closed(socket_id);
-                state.emit(SessionEvent::Disconnected(disconnect_reason));
-                return;
-            }
+            state
+                .write_wire("write failed", &msg, WRITE_TIMEOUT)
+                .await?;
         }
 
         let flush_wait = state.outbox.wait_ms(state.clock.now_ms());
@@ -708,104 +1090,28 @@ async fn run_actor(
                 None => std::future::pending::<()>().await,
             }
         };
-        let first_join_wait = async {
-            match &mut first_join_rx {
-                Some(rx) => {
-                    let _ = rx.await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
 
         tokio::select! {
-            _ = &mut shutdown_rx => {
-                if state.logged_in {
-                    let _ = state
-                        .write_wire(&mut stream, &wire::xt("cmd", &["logout"], 1), SHUTDOWN_TIMEOUT)
-                        .await;
-                }
-                disconnect_reason = "disconnected by client".into();
-                finish_ready(Err(ProtocolError::Disconnected(disconnect_reason.clone())));
-                break;
-            }
+            _ = &mut *shutdown_rx => return Err(state.log_out().await),
             () = &mut handshake_deadline, if !state.logged_in => {
-                disconnect_reason = "handshake timed out".into();
-                finish_ready(Err(ProtocolError::Timeout("SmartFox handshake")));
-                break;
+                return Err(Closed {
+                    reason: "handshake timed out".into(),
+                    error: ProtocolError::Timeout("SmartFox handshake"),
+                });
             }
-            res = stream.read(&mut chunk) => {
-                match res {
-                    Ok(0) => {
-                        disconnect_reason = "server closed connection".into();
-                        finish_ready(Err(ProtocolError::Disconnected(disconnect_reason.clone())));
-                        break;
-                    }
-                    Ok(n) => {
-                        read_buf.extend_from_slice(&chunk[..n]);
-                        let mut failed: Option<ProtocolError> = None;
-                        while let Some(rel_nul) = read_buf[scan_offset..].iter().position(|&b| b == 0) {
-                            let nul = scan_offset + rel_nul;
-                            if nul > MAX_FRAME_BYTES {
-                                failed = Some(ProtocolError::Disconnected("frame exceeded 16 MiB limit".into()));
-                                break;
-                            }
-                            let frame: Vec<u8> = read_buf.drain(..=nul).collect();
-                            scan_offset = 0;
-                            let raw = &frame[..frame.len() - 1];
-                            if raw.is_empty() {
-                                continue;
-                            }
-                            match handle_inbound_frame(&mut state, raw, PacketSource::Network) {
-                                FrameAction::Continue => {}
-                                FrameAction::SendXml(xml) => {
-                                    if let Err(e) = state.write_wire(&mut stream, &xml, WRITE_TIMEOUT).await {
-                                        failed = Some(e);
-                                        break;
-                                    }
-                                }
-                                FrameAction::ScheduleFirstJoin => {
-                                    finish_ready(Ok(()));
-                                    let delay = state.config.first_join_delay;
-                                    let (tx, rx) = oneshot::channel();
-                                    first_join_rx = Some(rx);
-                                    tokio::spawn(async move {
-                                        if !delay.is_zero() {
-                                            tokio::time::sleep(delay).await;
-                                        }
-                                        let _ = tx.send(());
-                                    });
-                                }
-                                FrameAction::Fail(err) => {
-                                    failed = Some(err);
-                                    break;
-                                }
-                            }
-                        }
-                        if failed.is_none() {
-                            if read_buf.len() > MAX_FRAME_BYTES {
-                                failed = Some(ProtocolError::Disconnected("frame exceeded 16 MiB limit".into()));
-                            } else {
-                                scan_offset = read_buf.len();
-                                if read_buf.is_empty() && read_buf.capacity() > READ_BUF_SHRINK_THRESHOLD {
-                                    read_buf.shrink_to(READ_BUF_INIT_CAP);
-                                }
-                            }
-                        }
-                        if let Some(err) = failed {
-                            disconnect_reason = err.to_string();
-                            finish_ready(Err(err));
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        disconnect_reason = format!("read error: {e}");
-                        finish_ready(Err(ProtocolError::Io(e)));
-                        break;
-                    }
-                }
-            }
-            () = first_join_wait => {
-                first_join_rx = None;
+            res = read_some(&mut state.stream, &mut chunk) => match res {
+                Ok(0) => state.lost(Closed::new("server closed connection"))?,
+                Ok(n) => state.on_bytes(&chunk[..n]).await?,
+                Err(e) => state.lost(Closed {
+                    reason: format!("read error: {e}"),
+                    error: ProtocolError::Io(e),
+                })?,
+            },
+            res = dial_done(&mut state.dial) => state.dialed(res).await?,
+            () = elapsed(&mut state.redial) => state.start_dial()?,
+            _ = resume_tick.tick(), if state.resume.is_active() => state.resume_tick().await?,
+            () = elapsed(&mut state.first_join) => {
+                state.first_join = None;
                 let now = state.clock.now_ms();
                 state.enqueue_outbound(wire::xt("firstJoin", &[], 1), now);
             }
@@ -816,15 +1122,13 @@ async fn run_actor(
                         if msg.starts_with("%xt%") {
                             let now = state.clock.now_ms();
                             state.enqueue_outbound(msg, now);
-                        } else if let Err(e) = state.write_wire(&mut stream, &msg, WRITE_TIMEOUT).await {
-                            disconnect_reason = format!("write failed: {e}");
-                            finish_ready(Err(e));
-                            break;
+                        } else {
+                            state.write_wire("write failed", &msg, WRITE_TIMEOUT).await?;
                         }
                     }
                     Some(Command::InjectClient(pkt)) => {
                         let _ = handle_inbound_frame(
-                            &mut state,
+                            state,
                             pkt.as_bytes(),
                             PacketSource::Injected,
                         );
@@ -841,19 +1145,12 @@ async fn run_actor(
                             state.outbox.clear_aggro();
                         }
                     }
-                    None => {
-                        if state.logged_in {
-                            let _ = state
-                                .write_wire(&mut stream, &wire::xt("cmd", &["logout"], 1), SHUTDOWN_TIMEOUT)
-                                .await;
-                        }
-                        disconnect_reason = "disconnected by client".into();
-                        finish_ready(Err(ProtocolError::Disconnected(disconnect_reason.clone())));
-                        break;
-                    }
+                    None => return Err(state.log_out().await),
                 }
             }
-            _ = aggro_tick.tick(), if state.logged_in && ((state.aggro_enabled && state.aggro_provider.is_some()) || !state.aggro_targets.is_empty()) => {
+            // Turu: no pulls while the connection is down. The game's player wouldn't make them,
+            // and the server would get them all at once.
+            _ = aggro_tick.tick(), if state.logged_in && !state.resume.is_down() && ((state.aggro_enabled && state.aggro_provider.is_some()) || !state.aggro_targets.is_empty()) => {
                 let poll = if state.aggro_enabled
                     && let Some(provider) = &state.aggro_provider
                 {
@@ -885,12 +1182,12 @@ async fn run_actor(
                     }
                 }
             }
-            _ = liveness_tick.tick(), if state.logged_in => {
+            // A session that can be resumed pings instead (`resume_tick`), and sooner.
+            _ = liveness_tick.tick(), if state.logged_in && !state.resume.is_active() => {
                 let now = state.clock.now_ms();
                 if let Some(probe_at) = state.probe_at_ms {
                     if now.saturating_sub(probe_at) >= state.config.liveness_probe_ms {
-                        disconnect_reason = "liveness probe timed out".into();
-                        break;
+                        return Err(Closed::new("liveness probe timed out"));
                     }
                 } else if let Some(await_since) = state.await_since_ms
                     && now.saturating_sub(await_since) >= state.config.liveness_await_ms
@@ -899,18 +1196,13 @@ async fn run_actor(
                     state.probe_at_ms = Some(now);
                     let uid = state.uid.to_string();
                     let probe = wire::xt("retrieveUserData", &[uid.as_str()], state.cur_room);
-                    if let Err(e) = state.write_wire(&mut stream, &probe, WRITE_TIMEOUT).await {
-                        disconnect_reason = format!("liveness probe write failed: {e}");
-                        break;
-                    }
+                    state
+                        .write_wire("liveness probe write failed", &probe, WRITE_TIMEOUT)
+                        .await?;
                 }
             }
         }
     }
-
-    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, stream.shutdown()).await;
-    state.bot.on_socket_closed(socket_id);
-    state.emit(SessionEvent::Disconnected(disconnect_reason));
 }
 
 fn handle_inbound_frame(state: &mut ActorState, raw: &[u8], source: PacketSource) -> FrameAction {
