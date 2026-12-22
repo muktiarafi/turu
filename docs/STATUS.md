@@ -1361,6 +1361,11 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Equipping a potion waits until it can be used** (2026-12-22, `api/inventory.rs`
+  `equip_usable_item`): the game refuses a potion until the server has said what it does (about
+  0.5 s in a recording), without telling the script. VibeSkua's `EquipUsableItem` returns at once,
+  so a script that equipped a potion and used it soon after could lose it. Turu waits for the
+  answer, at most the 5 s the game does.
 - **A quest's items can be listed in another order on a hash collision** (2026-12-06,
   `bot/src/flash_order.rs`): Turu lists `oItems` and `oReqd` in Flash Player's order, as VibeSkua
   does, but when two item IDs share a home slot of Flash's hash table their order depends on the

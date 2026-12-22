@@ -556,3 +556,29 @@ fn quest_and_equip_waits_wake_on_packets() {
         "for_item_equip woke {late:?} after equipItem"
     );
 }
+
+#[test]
+fn equipping_a_potion_waits_until_the_game_lets_it_be_used() {
+    use turu_bot::api::inventory;
+
+    // How often `lockdownPots` says the potion is locked, how long that takes.
+    for (locked, wait_ms) in [(0, 0), (3, 300), (1_000, 5_000)] {
+        let (bot, game) = bot();
+        bot.control.set_virtual();
+        let _participant = bot.control.participate();
+        game.set(
+            "world.myAvatar.items",
+            &json!([{ "ItemID": 9002, "sName": "Fate Tonic", "bEquip": 1 }]).to_string(),
+        );
+        game.set("world.lock.equipItem", r#"{"ts":0,"cd":0}"#);
+        game.queue("world.lockdownPots", &vec!["true".to_owned(); locked]);
+        let started = bot.control.now();
+        inventory::equip_usable_item(&bot, NameOrId::Id(9002)).unwrap();
+        let elapsed = bot.control.now().since(started);
+        assert!(
+            elapsed >= Duration::from_millis(wait_ms)
+                && elapsed < Duration::from_millis(wait_ms + 500),
+            "locked for {locked} looks: {elapsed:?}"
+        );
+    }
+}

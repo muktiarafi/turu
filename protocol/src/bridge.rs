@@ -719,6 +719,7 @@ impl ProtocolHost {
                             let id_s = item_id.to_string();
                             let pkt = if !s_link.is_empty() && !s_link.eq_ignore_ascii_case("none")
                             {
+                                w.lock_potion(now);
                                 wire::xt(
                                     "geia",
                                     &[s_link.as_str(), s_meta.as_str(), id_s.as_str()],

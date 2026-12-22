@@ -92,6 +92,9 @@ pub const MAX_AGGRO_TARGETS: usize = 30;
 /// The most turn-ins `world.maximumQuestTurnIns` gives for one packet.
 const MAX_QUEST_TURN_INS: i64 = 250;
 
+/// How long an equipped potion waits for its `seia` (`World.testAction`).
+const POTION_LOCK_MS: i64 = 5_000;
+
 /// Skill range applied by `infiniteRange` / `modEnable("InfiniteRange")` (matches `Combat.as`).
 pub const INFINITE_RANGE: i64 = 20_000;
 
@@ -180,6 +183,9 @@ pub struct WorldState {
     pub last_skill_prev_ts: Option<i64>,
     skill_act_ids: [Option<i64>; 6],
     skill_prev_ts: [i64; 6],
+    /// `world.lockdownPotsTS` while `lockdownPots`: when a potion was equipped whose `seia` (its
+    /// target and cooldown) hasn't come yet.
+    potion_locked_at: Option<i64>,
     pub last_class_name: String,
     pub auto_attacking: bool,
 
@@ -333,6 +339,7 @@ impl WorldState {
             last_skill_prev_ts: None,
             skill_act_ids: [None; 6],
             skill_prev_ts: [0; 6],
+            potion_locked_at: None,
             last_class_name: String::new(),
             auto_attacking: false,
             player_auras: BTreeMap::new(),
@@ -450,6 +457,7 @@ impl WorldState {
         self.last_skill_prev_ts = None;
         self.skill_act_ids = [None; 6];
         self.skill_prev_ts = [0; 6];
+        self.potion_locked_at = None;
         self.last_class_name.clear();
         self.quest_tree.clear();
         self.accepted_quests.clear();
@@ -622,6 +630,7 @@ impl WorldState {
                     self.passive_skills.clear();
                     self.skill_act_ids = [None; 6];
                     self.skill_prev_ts = [0; 6];
+                    self.potion_locked_at = None;
                     self.last_skill_slot = None;
                     self.last_skill_prev_ts = None;
                     self.leave_party();
@@ -1160,6 +1169,7 @@ impl WorldState {
                 }
             }
             Some("seia") => {
+                self.potion_locked_at = None;
                 if val_i64(data.get("iRes")) == 1
                     && let Some(patch) = data.get("o").and_then(Value::as_object)
                 {
@@ -1939,6 +1949,7 @@ impl WorldState {
             let has_potion = if let Some(potion) = self.active_skills[5].as_object_mut() {
                 potion.insert("ts".into(), json!(0));
                 potion.remove("OldCD");
+                self.potion_locked_at = None;
                 self.clear_skill_tracking(5);
                 true
             } else {
@@ -2720,7 +2731,7 @@ impl WorldState {
 
     /// Whether skill `slot` (0..=5) can be used right now: requires a live target, not stunned,
     /// unlocked, enough mana, and off the haste-scaled GCD & per-skill cooldown (matching
-    /// `Combat.as` `canUseSkill`).
+    /// `Combat.as` `canUseSkill`, which doesn't look at a potion's lock).
     pub fn can_use_skill(&self, slot: usize, now_ms: i64) -> bool {
         if !self.has_live_target() {
             return false;
@@ -2732,7 +2743,7 @@ impl WorldState {
         let Some(skill) = self.active_skills.get(slot).filter(|v| !v.is_null()) else {
             return false;
         };
-        if self.is_player_stunned(now_ms) {
+        if self.is_player_stunned(now_ms) || (slot == 5 && self.is_potion_locked(now_ms)) {
             return false;
         }
         if skill.get("isOK").and_then(Value::as_bool) == Some(false)
@@ -2834,6 +2845,22 @@ impl WorldState {
         skill.insert("ts".into(), json!(if swapped { 0 } else { prev_ts }));
     }
 
+    /// Holds the potion slot back until the server says what the potion just equipped does, or for
+    /// [`POTION_LOCK_MS`]: until then its target and cooldown are guesses.
+    pub fn lock_potion(&mut self, now_ms: i64) {
+        self.potion_locked_at = Some(now_ms);
+    }
+
+    /// `world.lockdownPots`: as in AQW, five seconds without an answer end it at the next cast.
+    pub fn potion_locked(&self) -> bool {
+        self.potion_locked_at.is_some()
+    }
+
+    fn is_potion_locked(&self, now_ms: i64) -> bool {
+        self.potion_locked_at
+            .is_some_and(|at| (0..=POTION_LOCK_MS).contains(&now_ms.saturating_sub(at)))
+    }
+
     /// When the potion slot was last used and that potion's cooldown, while it still runs:
     /// equipping a potion doesn't end it.
     pub fn potion_cooldown(&self, now_ms: i64) -> Option<(i64, i64)> {
@@ -2866,6 +2893,9 @@ impl WorldState {
     /// Unlike [`Self::can_use_skill`], self (`tgt == "s"`) and friendly (`tgt == "f"`) skills may
     /// be cast directly without a live target (matching `Combat.as` `useSkill` / `attackWithoutTarget`).
     pub fn use_skill(&mut self, slot: usize, now_ms: i64) -> Option<String> {
+        if slot == 5 && !self.is_potion_locked(now_ms) {
+            self.potion_locked_at = None;
+        }
         if !self.skill_usable(slot, now_ms) {
             return None;
         }
@@ -5443,6 +5473,46 @@ mod tests {
         );
         assert!(w.active_skills.is_empty());
         assert_eq!(w.party_id, -1);
+    }
+
+    #[test]
+    fn an_equipped_potion_waits_for_the_server() {
+        let equipped = || {
+            let mut w = in_game();
+            w.active_skills = vec![Value::Null; 6];
+            w.active_skills[0] = json!({ "ref": "aa", "tgt": "s", "cd": 0 });
+            w.active_skills[5] = json!({ "ref": "i1", "tgt": "s", "cd": 2_000, "ts": 0 });
+            w.lock_potion(100_000);
+            assert!(!w.skill_usable(5, 100_000));
+            assert!(w.use_skill(5, 100_500).is_none());
+            assert!(w.skill_usable(0, 100_500), "only the potion waits");
+            w
+        };
+        // Without a reply it waits five seconds.
+        let mut w = equipped();
+        assert!(!w.skill_usable(5, 105_000));
+        assert!(w.skill_usable(5, 105_001));
+        assert!(w.potion_locked());
+        assert!(w.use_skill(5, 105_001).is_some());
+        assert!(!w.potion_locked());
+        // The reply ends the wait, a refusal too, and so does a new class.
+        for reply in [
+            json!({ "cmd": "seia", "iRes": 1, "o": { "cd": 20_000, "tgt": "s" } }),
+            json!({ "cmd": "seia", "iRes": 0 }),
+            json!({ "cmd": "sAct", "actions": { "active": [] } }),
+        ] {
+            let mut w = equipped();
+            w.on_packet(&json_packet(reply.clone()), 100_600);
+            assert!(w.skill_usable(5, 100_601), "{reply}");
+        }
+        // Another login doesn't wait for the last one's.
+        let mut w = equipped();
+        w.on_disconnected("");
+        assert!(!w.potion_locked());
+        let mut w = equipped();
+        let login = wire::parse("%xt%loginResponse%-1%true%42%Questwalker%");
+        w.on_packet(&login, 100_700);
+        assert!(!w.potion_locked());
     }
 
     #[test]

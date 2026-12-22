@@ -283,6 +283,7 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "partyMembers" => Some(json!(state.party_members)),
         "partyOwner" => Some(Value::String(state.party_owner.clone())),
         "partyID" => Some(json!(state.party_id)),
+        "lockdownPots" => Some(json!(state.potion_locked())),
         "spawnPoint" => {
             let (cell, pad) = &state.spawn_point;
             walk_value(&json!({ "strFrame": cell, "strPad": pad }), tail)

@@ -88,6 +88,9 @@ server (`Twig`).
      `GetPlayerAura`, `GetAurasValue` and `HasAnyActiveAura` read, gets nothing from them.
    - **Skill targets**: the one aimed at (you, for a friendly skill without a friendly target), then
      the lowest HP, up to `tgtMax` (1 without it). `kill_farm` and `merge_buy` check it.
+     Range isn't checked, as if Infinite Range were always on: `moveToArea` doesn't say where monsters stand.
+   - **An equipped potion waits for its `seia`** (`lockdownPots`; a class change or 5 s end it too):
+     until then the slot's target and cooldown are our guesses. `equip_usable_item` waits for it.
    - **Party packets**: `pi` (invite) and `ps` (summon) only ask the player; `pa`, `pr`, `pp` and `pc`
      change the party. No tape has any of them: this is from the client's code alone.
 2. **Always bump `rev_*` counters when mutating cached state**:

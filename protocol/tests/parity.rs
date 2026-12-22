@@ -2003,6 +2003,20 @@ fn test_action_load_house_inventory_and_load_map_functions() {
     .unwrap();
     sink.sent.lock().clear();
 
+    // The potion waits for the server to say what it does.
+    let locked = || {
+        host.call("getGameObject", vec!["world.lockdownPots".into()])
+            .unwrap()
+    };
+    assert_eq!(locked(), "true");
+    assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "false");
+    assert!(sink.sent.lock().is_empty());
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": 1, "o": {"cmd": "seia", "iRes": 1, "o": {"cd": 6000, "tgt": "s"}}}})
+            .to_string(),
+    ));
+    assert_eq!(locked(), "false");
+
     let raw_potion = host
         .call(
             "getArrayObject",
@@ -3548,6 +3562,10 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
         vec!["world.equipUseableItem".into(), FlashArg::Object(pot_a)],
     )
     .unwrap();
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "seia", "iRes": 1, "o": {"cd": 2000, "tgt": "s"}}}})
+            .to_string(),
+    ));
     clock.advance(2_000);
     assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
     let pot_a_act = host

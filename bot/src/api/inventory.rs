@@ -439,6 +439,9 @@ pub fn equip_item(bot: &Bot, which: NameOrId) -> BotResult<bool> {
 /// `world.equipUseableItem({ItemID, sDesc, sFile, sName})` sends the `equipItem` packet and also
 /// fills the client's potion action (`world.actions.active[5]`), which using the potion fires;
 /// the bare packet only equips it on the server.
+///
+/// Turu: then it waits for the server's answer (`seia`: the potion's target and cooldown), at most
+/// the 5 s the game does. VibeSkua returns at once, and the game drops a potion used before it.
 pub fn equip_usable_item(bot: &Bot, which: NameOrId) -> BotResult<()> {
     let Some(item) = get_item(bot, Container::Inventory, which)? else {
         return Ok(());
@@ -453,6 +456,11 @@ pub fn equip_usable_item(bot: &Bot, which: NameOrId) -> BotResult<()> {
     bot.flash
         .call_game_function("world.equipUseableItem", vec![arg.into()])?;
     wait::for_item_equip(bot, NameOrId::Id(item.id), 10)?;
+    wait::until(
+        bot,
+        || Ok(!bot.flash.get_or("world.lockdownPots", false)?),
+        50,
+    )?;
     Ok(())
 }
 
