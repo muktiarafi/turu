@@ -103,7 +103,7 @@ pub struct GuildRoster {
 #[serde(default, rename_all = "camelCase")]
 pub struct RunInfo {
     pub id: u64,
-    /// `script`, `snippet` or `auto`.
+    /// `script`, `snippet`, `auto` or `manual`.
     pub kind: String,
     /// `user` or `agent`.
     pub holder: String,
@@ -1057,7 +1057,7 @@ pub struct EnhanceReport {
 #[serde(default, rename_all = "camelCase")]
 pub struct RunResult {
     pub run_id: u64,
-    /// `script`, `snippet` or `auto`.
+    /// `script`, `snippet`, `auto` or `manual`.
     pub kind: String,
     /// The script's file name or the snippet run's name (`hunt`), when known.
     #[serde(skip_serializing_if = "Option::is_none")]

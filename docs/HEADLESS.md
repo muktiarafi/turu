@@ -314,7 +314,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 
 | Route | Parameters | What |
 |---|---|---|
-| `GET /status` | | Connected, server, map and cell, the player (level, health), the run's kills, quests, deaths and relogins, the script, `runs` (what runs, and whose), `cursor` (for `/events`), `update`. Asks the game each time. |
+| `GET /status` | | Connected, server, map and cell, the player (level, health), the run's kills, quests, deaths and relogins, the script, `runs` (what runs, and whose), `butlerFollowing` (this client follows another account as its Butler, which is no run), `cursor` (for `/events`), `update`. Asks the game each time. |
 | `GET /log` | `since`, `type` (`script`, `debug`, `packet`) | Log lines after `since`, and the next `since`. |
 | `GET /events` | `logs` (as `type`, comma-separated); `since_log`, `since_news`; `chat`, `since_chat` | Server-sent events (below). |
 | `GET /chat` | `since` (0), `limit` (50; 1 to 300) | What the game's chat says to this client: zone, party and guild lines and whispers, from the server's packets only (a client packet a script makes isn't heard), the last 300 kept in memory and nowhere else. `lines` (`seq` from 0, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`), `cursor` (ask from it next), `available` (false on a host without the player's packets, which hears nothing) and `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. Gated for the agent token (`allowChat`). |
@@ -380,6 +380,8 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `GET /butler` | | Online accounts, who can be summoned. |
 | `POST /butler/summon`, `/release`, `/summon-all`, `/release-all` | `user` | As a master. |
 | `POST /butler/follow`, `/unfollow` | `master` | As a follower. |
+| `POST /manual/hold` | `stop` | Hold the bot to play it by hand: a run of kind `manual`, so a program that starts jobs when nothing runs leaves it alone, and the agent's changes answer 409 `busy`. It stops nothing and refuses none of your own commands; with `stop=1` the script, snippet, Auto or playlist is stopped first. Answers `manualHold` and `run`; holding again answers the same run. `POST /stop` ends it too, `/script/stop` doesn't, and it doesn't outlive Turu. Not for the agent token. |
+| `POST /manual/release` | | End the hold, if there is one. Not for the agent token. |
 | `GET /tabs`, any route under `/tabs/<n>/` | | With a window: the tabs, and a route for one tab. |
 
 `bot/src/control_api.rs` has the full list of failure codes with their statuses.
@@ -461,7 +463,7 @@ into a bad call, not against an agent with a shell running as Turu's own user: t
 `api-token`. Run Turu as another user, or in its container, for that.
 
 `/status` lists what runs in `runs`: each with its `id` (kept across an auto-relogin), `kind`
-(`script`, `snippet`, `auto`), `holder` (`user`, `agent`) and `what`. Run starts answer theirs in
+(`script`, `snippet`, `auto`, `manual`), `holder` (`user`, `agent`) and `what`. Run starts answer theirs in
 `run`, and `/events`' `run` frames carry `runId` and `holder`. An auto-relogin's stop is a `run`
 `suspended`, then the same run `started` again with `resumed`. It's `ended` (`stopped`) instead
 if the relogin gives up, if another script starts meanwhile, or if nothing is left to resume it.
@@ -488,7 +490,7 @@ It also sends the bot's news, each with its number (`seq`) and time (`at`, ms):
 
 | Event | Fields |
 |---|---|
-| `run` | `runId`, `kind` (`script`, `snippet`, `auto`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `null` for a Console snippet), `resumed` (started again after a relogin), and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line) |
+| `run` | `runId`, `kind` (`script`, `snippet`, `auto`, `manual`), `holder` (`user`, `agent`), `state` (`started`, `suspended` by an auto-relogin, `ended`), `what` (the script's file name, the Auto mode, `hunt` for the agent's hunt, `null` for a Console snippet), `resumed` (started again after a relogin), and once ended `outcome` (`finished`, `stopped`, `timedOut`: a hunt's deadline, `failed`) and `error` (its first line) |
 | `death` | |
 | `quest` | `questId` (turned in) |
 | `map` | `map` |
