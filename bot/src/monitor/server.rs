@@ -965,7 +965,13 @@ async fn ingest(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Bod
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    json_reply(StatusCode::OK, &ReportReply { commands })
+    json_reply(
+        StatusCode::OK,
+        &ReportReply {
+            commands,
+            watched: super::watched(),
+        },
+    )
 }
 
 fn json_reply(status: StatusCode, value: &impl Serialize) -> Response<Body> {

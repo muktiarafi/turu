@@ -1036,6 +1036,8 @@ pub struct CommandResult {
 #[serde(default)]
 pub struct ReportReply {
     pub commands: Vec<RemoteCommand>,
+    /// Whether someone is currently watching the hub's monitor UI (`monitor::watched()`).
+    pub watched: bool,
 }
 
 #[derive(Default)]

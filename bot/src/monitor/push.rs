@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long to wait for more results after a reply, before the next report.
 const BETWEEN: Duration = Duration::from_secs(1);
@@ -117,8 +117,15 @@ fn run(
     // The event numbers the monitor has: sent in a report it took.
     let mut sent: HashMap<String, u64> = HashMap::new();
     let mut results: Vec<CommandResult> = Vec::new();
+    // Keep samplers active every 2 s while someone watches the hub, or once per IDLE_EVERY (30 s)
+    // when nobody is watching so 1-minute history continues without unnecessary 2 s polling.
+    let mut hub_watched = true;
+    let mut last_touch: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
-        touch();
+        if hub_watched || last_touch.is_none_or(|t| t.elapsed() >= super::IDLE_EVERY) {
+            touch();
+            last_touch = Some(Instant::now());
+        }
         results.extend(results_rx.try_iter());
         let bots = hub.export(&sent);
         let report = Report {
@@ -153,6 +160,7 @@ fn run(
             });
         match reply {
             Ok(reply) => {
+                hub_watched = reply.watched;
                 for bot in &report.bots {
                     sent.insert(bot.id.clone(), bot.next);
                 }
