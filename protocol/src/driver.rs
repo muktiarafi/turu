@@ -14,6 +14,7 @@ use crate::world::{WorldEvent, WorldState, inv_cat};
 use crate::{Clock, ProtocolError, SystemClock};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -208,8 +209,20 @@ impl LiveDriverInner {
                 .get(&w.me_key())
                 .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
                 .unwrap_or(1);
+            let prev_room = w.cur_room;
+            let alive = living_monsters(&w);
             let events = w.on_packet(pkt, now);
-            let side_effects = collect_packet_side_effects(&w, pkt, &prev_frame, prev_hp);
+            let mut side_effects = collect_packet_side_effects(&w, pkt, &prev_frame, prev_hp);
+            if w.cur_room == prev_room {
+                let still_alive = living_monsters(&w);
+                let map_name = w.str_map_name.clone();
+                side_effects
+                    .hook_triggers
+                    .extend(alive.difference(&still_alive).map(|&mon_map_id| {
+                        let trigger = HookTrigger::MonsterDeath { mon_map_id };
+                        (map_name.clone(), trigger, prev_room)
+                    }));
+            }
             (events, side_effects)
         };
 
@@ -519,6 +532,16 @@ impl LiveDriverInner {
             {
                 continue;
             }
+            if let Some((slot, value)) = hook.quest_value
+                && self.world.read().quest_value(slot) != value
+            {
+                continue;
+            }
+            if let Some(item_id) = hook.unless_temp_item
+                && has_temp_item(&self.world.read(), item_id)
+            {
+                continue;
+            }
             if let Some(item_id) = hook.map_item_id {
                 let id_s = item_id.to_string();
                 let pkt = wire::xt("getMapItem", &[id_s.as_str()], room);
@@ -570,6 +593,21 @@ impl LiveDriverInner {
         }
         next_gen
     }
+}
+
+/// The map's monsters that are alive, by `MonMapID`.
+fn living_monsters(w: &WorldState) -> BTreeSet<i64> {
+    w.mon_tree
+        .iter()
+        .filter(|(_, leaf)| inv_cat::val_i64(leaf.get("intHP")) > 0)
+        .map(|(&id, _)| id)
+        .collect()
+}
+
+fn has_temp_item(w: &WorldState, item_id: i64) -> bool {
+    w.temp_items.iter().any(|it| {
+        inv_cat::val_i64(it.get("ItemID")) == item_id && inv_cat::val_i64(it.get("iQty")) > 0
+    })
 }
 
 struct AreaJoinBootstrap {

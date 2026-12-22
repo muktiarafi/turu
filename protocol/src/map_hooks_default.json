@@ -9,6 +9,39 @@
         "5": ["r5", "Left"]
       },
       "hooks": []
+    },
+    "dragonkoi": {
+      "hooks": [
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 6,
+          "quest_id": 382,
+          "unless_temp_item": 2008,
+          "map_item_id": 66
+        }
+      ]
+    },
+    "overworld": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "Enter",
+          "quest_value": [122, 9],
+          "unless_temp_item": 17480,
+          "map_item_id": 1804
+        }
+      ]
+    },
+    "yokaigrave": {
+      "hooks": [
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 11,
+          "quest_id": 479,
+          "unless_temp_item": 2702,
+          "map_item_id": 93
+        }
+      ]
     }
   }
 }

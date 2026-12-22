@@ -46,9 +46,17 @@ pub fn default_fetcher() -> SwfFetcher {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "trigger", rename_all = "snake_case")]
 pub enum HookTrigger {
-    CellEnter { cell: String },
+    CellEnter {
+        cell: String,
+    },
     PlayerDeath,
-    Event { name: String },
+    /// A monster died: the map's own `eventTrigger({cmd: "monDeath", args: MonMapID})`.
+    MonsterDeath {
+        mon_map_id: i64,
+    },
+    Event {
+        name: String,
+    },
 }
 
 /// A data-driven map-specific action triggered by a server event or cell entry.
@@ -58,6 +66,13 @@ pub struct MapHook {
     pub trigger: HookTrigger,
     #[serde(default)]
     pub quest_id: Option<i64>,
+    /// Runs the hook only while this quest slot has this value (`[slot, value]`, the maps'
+    /// `getQuestValue(slot) == value`), whether or not a quest is accepted.
+    #[serde(default)]
+    pub quest_value: Option<(i64, i64)>,
+    /// Skips the hook while the player has this temporary item (the maps' `checkTempItem`).
+    #[serde(default)]
+    pub unless_temp_item: Option<i64>,
     #[serde(default)]
     pub map_item_id: Option<i64>,
     #[serde(default)]
@@ -538,6 +553,10 @@ fn triggers_match(a: &HookTrigger, b: &HookTrigger) -> bool {
             x.eq_ignore_ascii_case(y)
         }
         (HookTrigger::PlayerDeath, HookTrigger::PlayerDeath) => true,
+        (
+            HookTrigger::MonsterDeath { mon_map_id: x },
+            HookTrigger::MonsterDeath { mon_map_id: y },
+        ) => x == y,
         (HookTrigger::Event { name: x }, HookTrigger::Event { name: y }) => {
             x.eq_ignore_ascii_case(y)
         }
@@ -934,5 +953,41 @@ mod tests {
             .loaded_swf("town-TestMap.swf")
             .expect("loaded_swf hit");
         assert_eq!(&loaded[..3], b"FWS");
+    }
+
+    #[test]
+    fn embedded_hooks_ask_for_what_a_maps_monsters_give() {
+        let table = MapHookTable::load(None);
+        for (map, mon_map_id, quest, temp_item, map_item) in [
+            ("dragonkoi", 6, 382, 2008, 66),
+            ("yokaigrave", 11, 479, 2702, 93),
+        ] {
+            assert_eq!(
+                table.hooks_for(map),
+                [MapHook {
+                    trigger: HookTrigger::MonsterDeath { mon_map_id },
+                    quest_id: Some(quest),
+                    quest_value: None,
+                    unless_temp_item: Some(temp_item),
+                    map_item_id: Some(map_item),
+                    move_to: None,
+                }],
+                "{map}"
+            );
+        }
+        // "Speak to Dage The Good" (2918): the map gives its item before the quest is accepted.
+        assert_eq!(
+            table.hooks_for("overworld"),
+            [MapHook {
+                trigger: HookTrigger::CellEnter {
+                    cell: "Enter".into(),
+                },
+                quest_id: None,
+                quest_value: Some((122, 9)),
+                unless_temp_item: Some(17480),
+                map_item_id: Some(1804),
+                move_to: None,
+            }]
+        );
     }
 }

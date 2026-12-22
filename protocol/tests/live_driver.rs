@@ -256,9 +256,15 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
                         "intMPMax": 100,
                         "intState": 1
                     }],
-                    "monBranch": [],
+                    "monBranch": [
+                        { "MonMapID": 6, "MonID": 1, "intHP": 100, "intHPMax": 100, "intState": 1 },
+                        { "MonMapID": 7, "MonID": 1, "intHP": 100, "intHPMax": 100, "intState": 1 }
+                    ],
                     "mondef": [],
-                    "monmap": []
+                    "monmap": [
+                        { "MonMapID": 6, "MonID": 1, "strFrame": "r3" },
+                        { "MonMapID": 7, "MonID": 1, "strFrame": "r3" }
+                    ]
                 }
             }
         });
@@ -276,6 +282,11 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
             }
         });
         send_frame(&mut stream, &accept_quest.to_string());
+
+        send_frame(
+            &mut stream,
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"updateQuest","iIndex":5,"iValue":2}}}"#,
+        );
 
         // Wait briefly for map SWF metadata to parse, then send mtcid(3) and uotls into r3.
         thread::sleep(Duration::from_millis(120));
@@ -297,7 +308,22 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
         });
         send_frame(&mut stream, &uotls_r3.to_string());
 
+        // Both monsters die, 7 with its item already in the bag; the second packet about the dead
+        // monster 6 isn't another death.
+        for o in [
+            json!({ "cmd": "addItems", "items": { "55": { "ItemID": 55, "bTemp": true, "iQty": 1 } } }),
+            json!({ "cmd": "ct", "m": {
+                "6": { "intHP": 0, "intState": 0 },
+                "7": { "intHP": 0, "intState": 0 }
+            } }),
+            json!({ "cmd": "ct", "m": { "6": { "intHP": 0 } } }),
+        ] {
+            let pkt = json!({ "t": "xt", "b": { "r": -1, "o": o } });
+            send_frame(&mut stream, &pkt.to_string());
+        }
+
         // Read outbound packets until we see both mtcid moveToCell and hook getMapItem.
+        let mut asked = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             let Some(pkt) = read_frame(&mut stream, &mut buf) else {
@@ -309,10 +335,15 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
             if pkt.contains("%getMapItem%") && pkt.contains("%999%") {
                 got_hook_srv.store(true, Ordering::SeqCst);
             }
-            if got_mtcid_srv.load(Ordering::SeqCst) && got_hook_srv.load(Ordering::SeqCst) {
+            if pkt.contains("%getMapItem%") {
+                asked.push(pkt.split('%').nth(5).unwrap_or_default().to_owned());
+            }
+            if pkt.contains("%retrieveInventory%") {
+                // The bootstrap's last packet, over a second after the deaths.
                 break;
             }
         }
+        assert_eq!(asked, ["999", "994", "998"], "map items asked for");
         // Drop TCP connection to simulate unexpected server disconnect.
     });
 
@@ -323,7 +354,14 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
         Ok(swf_bytes.clone())
     });
     let hooks = MapHookTable::from_json(
-        r#"{"maps":{"testmap":{"hooks":[{"trigger":"cell_enter","cell":"r3","quest_id":42,"map_item_id":999}]}}}"#,
+        r#"{"maps":{"testmap":{"hooks":[
+            {"trigger":"cell_enter","cell":"r3","quest_id":42,"map_item_id":999},
+            {"trigger":"monster_death","mon_map_id":6,"quest_id":42,"unless_temp_item":55000,"map_item_id":998},
+            {"trigger":"monster_death","mon_map_id":7,"quest_id":42,"unless_temp_item":55,"map_item_id":997},
+            {"trigger":"monster_death","mon_map_id":6,"quest_id":43,"map_item_id":996},
+            {"trigger":"cell_enter","cell":"r3","quest_value":[5,1],"map_item_id":995},
+            {"trigger":"cell_enter","cell":"r3","quest_value":[5,2],"map_item_id":994}
+        ]}}}"#,
     )
     .unwrap();
 
