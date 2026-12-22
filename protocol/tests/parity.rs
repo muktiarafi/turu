@@ -407,9 +407,18 @@ fn inventory_pools_quests_shops_party_and_synthetic_ui() {
         "true"
     );
 
-    // Party packets.
+    // Party packets: an invite changes nothing, joining does; `partyMembers` leaves you out.
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": 5, "o": {"cmd": "pi", "owner": "Questwalker", "ul": ["Questwalker", "Ally"]}}})
+        &json!({"t": "xt", "b": {"r": 5, "o": {"cmd": "pi", "owner": "Stranger", "pid": 3}}})
+            .to_string(),
+    ));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.partyID".into()])
+            .unwrap(),
+        "-1"
+    );
+    host.apply_packet(&wire::parse(
+        &json!({"t": "xt", "b": {"r": 5, "o": {"cmd": "pa", "owner": "Questwalker", "pid": 7, "ul": ["Questwalker", "Ally"]}}})
             .to_string(),
     ));
     assert_eq!(
@@ -423,7 +432,12 @@ fn inventory_pools_quests_shops_party_and_synthetic_ui() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(members, json!(["Questwalker", "Ally"]));
+    assert_eq!(members, json!(["ally"]));
+    assert_eq!(
+        host.call("getGameObject", vec!["world.partyID".into()])
+            .unwrap(),
+        "7"
+    );
 
     // Bank load sets ui.mcPopup.currentLabel = "Bank".
     host.apply_packet(&wire::parse(
@@ -3523,8 +3537,8 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
     );
     assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "true");
 
-    // `world.equipUseableItem` clears slot 5 tracking so a late `sars` for consumable A does not
-    // overwrite consumable B's `ts`.
+    // Equipping consumable B while A's cooldown runs keeps that cooldown, and a late `sars` that
+    // rejects A frees the slot.
     let mut pot_a = BTreeMap::new();
     pot_a.insert("ItemID".into(), FlashArg::Number(1749.0));
     pot_a.insert("sName".into(), FlashArg::String("Fate Tonic".into()));
@@ -3541,7 +3555,7 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
         .unwrap()
         .parse::<i64>()
         .unwrap();
-    // Simulate a previous non-zero `ts` by re-casting after cooldown, then swapping to pot B.
+    // Cast again after the cooldown, then swap to pot B.
     clock.advance(3_000);
     assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
     let pot_a_act2 = host
@@ -3559,6 +3573,11 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
         vec!["world.equipUseableItem".into(), FlashArg::Object(pot_b)],
     )
     .unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.5.ts".into()])
+            .unwrap(),
+        clock.now_ms().to_string()
+    );
     host.apply_packet(&wire::parse(
         &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": pot_a_act2, "iRes": 0}}})
             .to_string(),
@@ -3913,4 +3932,55 @@ fn merge_buy_tape_charges_gold_and_keeps_every_stat() {
     }
     assert!(before.is_some(), "the tape has a purchase");
     assert!(most_stats >= 30, "{most_stats}");
+}
+
+/// Every skill AQW's client cast at several monsters, cast by `use_skill` from the same state,
+/// names the same ones in the same order.
+#[test]
+fn taped_skills_hit_the_same_monsters_as_the_client() {
+    assert_eq!(skills_at_several_monsters("kill_farm"), 7);
+    assert_eq!(skills_at_several_monsters("merge_buy"), 6);
+}
+
+fn skills_at_several_monsters(name: &str) -> usize {
+    let tape = tape::read(&repo_root().join(format!("bot/tests/tapes/{name}.tape.jsonl.gz")))
+        .expect("read the tape");
+    let host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    let mut compared = 0;
+    for line in &tape.lines {
+        match line {
+            Line::Received { text, .. } => host.apply_packet(&wire::parse(text)),
+            Line::Sent { text, .. } => {
+                host.apply_outgoing(text);
+                let parts: Vec<&str> = text.split('%').collect();
+                if parts.get(3) != Some(&"gar") || !parts[6].contains(",") {
+                    continue;
+                }
+                let (skill, aimed) = parts[6]
+                    .split(',')
+                    .next()
+                    .and_then(|first| first.split_once(">m:"))
+                    .expect("a skill aimed at a monster");
+                let mut w = host.world().write();
+                let slot = w
+                    .active_skills
+                    .iter()
+                    .position(|s| s["ref"] == skill)
+                    .expect("a skill of the class");
+                for s in &mut w.active_skills {
+                    if let Some(s) = s.as_object_mut() {
+                        s.insert("ts".into(), json!(0));
+                    }
+                }
+                w.target_mon_map_id = aimed.parse().ok();
+                w.gcd_ts = 0;
+                w.connected = true;
+                let ours = w.use_skill(slot, 1_000_000).expect("cast");
+                assert_eq!(ours.split('%').nth(6), Some(parts[6]), "{name}");
+                compared += 1;
+            }
+            _ => {}
+        }
+    }
+    compared
 }

@@ -478,9 +478,7 @@ impl ProtocolHost {
             }
             "world.cancelTarget" => {
                 let mut w = self.world.write();
-                w.target_mon_map_id = None;
-                w.target_player_uid = None;
-                w.auto_attacking = false;
+                w.clear_target();
                 return "null".into();
             }
             "world.cancelAutoAttack" => {
@@ -489,9 +487,7 @@ impl ProtocolHost {
             }
             "world.exitCombat" => {
                 let mut w = self.world.write();
-                w.target_mon_map_id = None;
-                w.target_player_uid = None;
-                w.auto_attacking = false;
+                w.clear_target();
                 let room = w.cur_room;
                 let cell = w.str_frame.clone();
                 let pad = w.str_pad.clone();
@@ -663,6 +659,7 @@ impl ProtocolHost {
                             }
                             let arg_s_link = inv_cat::val_str(item.get("sLink")).to_owned();
                             let arg_s_meta = inv_cat::val_str(item.get("sMeta")).to_owned();
+                            let cooling = w.potion_cooldown(now);
                             let mut skill = item;
                             if let Some(obj) = skill.as_object_mut() {
                                 let name_lower = inv_cat::val_str(obj.get("sName")).to_lowercase();
@@ -675,12 +672,20 @@ impl ProtocolHost {
                                 obj.insert("sArg1".into(), Value::String(item_id.to_string()));
                                 obj.entry("tgt".to_owned())
                                     .or_insert_with(|| Value::String(default_tgt.into()));
-                                obj.entry("ts".to_owned()).or_insert_with(|| json!(0));
+                                if let Some((ts, cd)) = cooling {
+                                    obj.insert("ts".into(), json!(ts));
+                                    obj.insert("OldCD".into(), json!(cd));
+                                } else {
+                                    obj.insert("ts".into(), json!(0));
+                                    obj.remove("OldCD");
+                                }
                                 obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
                                 obj.entry("cd".to_owned()).or_insert_with(|| json!(2000));
                             }
                             w.active_skills[5] = skill;
-                            w.clear_skill_tracking(5);
+                            if cooling.is_none() {
+                                w.clear_skill_tracking(5);
+                            }
                             if w.enabled_mods.contains("InfiniteRange") {
                                 w.apply_infinite_range();
                             }
@@ -753,12 +758,8 @@ impl ProtocolHost {
             "world.setSpawnPoint" => {
                 let cell = arg_str(args, 0);
                 let pad = arg_str(args, 1);
-                let mut w = self.world.write();
-                if !cell.is_empty() {
-                    w.str_frame = cell.into_owned();
-                }
-                if !pad.is_empty() {
-                    w.str_pad = pad.into_owned();
+                if !cell.is_empty() && !pad.is_empty() {
+                    self.world.write().spawn_point = (cell.into_owned(), pad.into_owned());
                 }
                 return "null".into();
             }

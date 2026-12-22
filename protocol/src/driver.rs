@@ -213,6 +213,12 @@ impl LiveDriverInner {
             (events, side_effects)
         };
 
+        // Tell the server the cell a revive (`resTimed`) put us in, before a script woken by the
+        // event can send its own move.
+        if let Some(pkt) = side_effects.revive_move {
+            self.send_raw(&pkt);
+        }
+
         if !events.is_empty() {
             self.emit_flash_events(&events);
         }
@@ -568,6 +574,7 @@ struct PacketSideEffects {
     load_map: Option<(String, String)>,
     area_join: Option<AreaJoinBootstrap>,
     player_died: Option<(i64, i64)>,
+    revive_move: Option<String>,
     load_bank: bool,
     mtcid: Option<(String, String, i64, i64)>,
     hook_triggers: Vec<(String, HookTrigger, i64)>,
@@ -711,6 +718,21 @@ fn collect_packet_side_effects(
                 && tid > 0
             {
                 out.mtcid = Some((map_name, map_file, tid, room));
+            } else if cmd == "resTimed" {
+                out.revive_move = Some(wire::xt(
+                    "moveToCell",
+                    &[w.str_frame.as_str(), w.str_pad.as_str()],
+                    room,
+                ));
+                if w.str_frame != prev_frame && !map_name.is_empty() {
+                    out.hook_triggers.push((
+                        map_name,
+                        HookTrigger::CellEnter {
+                            cell: w.str_frame.clone(),
+                        },
+                        room,
+                    ));
+                }
             } else if cmd == "uotls" && !map_name.is_empty() {
                 if w.str_frame != prev_frame && !w.str_frame.is_empty() {
                     out.hook_triggers.push((
@@ -1111,5 +1133,28 @@ impl ProtocolHost {
             Arc::new(driver),
             clock,
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_revive_tells_the_server_the_cell_and_runs_its_hooks() {
+        let mut w = WorldState::new();
+        w.cur_room = 7;
+        w.str_map_name = "battleon".into();
+        w.spawn_point = ("r2".into(), "Left".into());
+        let revive = wire::parse("%xt%resTimed%-1%");
+        for (from, hooks) in [("Enter", 1), ("r2", 0)] {
+            w.on_packet(&revive, 1_000);
+            let effects = collect_packet_side_effects(&w, &revive, from, 1);
+            assert_eq!(
+                effects.revive_move.as_deref(),
+                Some("%xt%zm%moveToCell%7%r2%Left%")
+            );
+            assert_eq!(effects.hook_triggers.len(), hooks, "from {from}");
+        }
     }
 }

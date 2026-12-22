@@ -89,6 +89,9 @@ const DEFAULT_LOCKS: &[(&str, i64)] = &[
 /// Maximum distinct `MonMapID`s included in a single `aggroMon` packet.
 pub const MAX_AGGRO_TARGETS: usize = 30;
 
+/// The most turn-ins `world.maximumQuestTurnIns` gives for one packet.
+const MAX_QUEST_TURN_INS: i64 = 250;
+
 /// Skill range applied by `infiniteRange` / `modEnable("InfiniteRange")` (matches `Combat.as`).
 pub const INFINITE_RANGE: i64 = 20_000;
 
@@ -157,6 +160,9 @@ pub struct WorldState {
     pub monsters: Vec<Value>,
     pub mon_def: BTreeMap<i64, Value>,
     pub mon_tree: BTreeMap<i64, Value>,
+    /// `world.spawnPoint` (cell, pad): where a revive puts you. `setSpawnPoint` sets it, and each
+    /// new map puts it back to Enter/Spawn.
+    pub spawn_point: (String, String),
     pub target_mon_map_id: Option<i64>,
     pub target_player_uid: Option<i64>,
     pub active_skills: Vec<Value>,
@@ -196,6 +202,8 @@ pub struct WorldState {
     // Party & preferences
     pub party_members: Vec<String>,
     pub party_owner: String,
+    /// `world.partyID`: -1 without a party.
+    pub party_id: i64,
     pub uo_pref: Map<String, Value>,
     pub lite_pref: Map<String, Value>,
     pub user_pref: Map<String, Value>,
@@ -310,6 +318,7 @@ impl WorldState {
             monsters: Vec::new(),
             mon_def: BTreeMap::new(),
             mon_tree: BTreeMap::new(),
+            spawn_point: ("Enter".into(), "Spawn".into()),
             target_mon_map_id: None,
             target_player_uid: None,
             active_skills: Vec::new(),
@@ -338,6 +347,7 @@ impl WorldState {
             hair_shop_info: None,
             party_members: Vec::new(),
             party_owner: String::new(),
+            party_id: -1,
             uo_pref,
             lite_pref,
             user_pref,
@@ -446,10 +456,9 @@ impl WorldState {
         self.shop_info = None;
         self.shop_buy_item = None;
         self.hair_shop_info = None;
-        self.party_members.clear();
-        self.party_owner.clear();
-        self.target_mon_map_id = None;
-        self.target_player_uid = None;
+        self.leave_party();
+        self.reset_spawn_point();
+        self.clear_target();
         for lock in self.locks.values_mut() {
             lock.ts = 0;
         }
@@ -518,12 +527,7 @@ impl WorldState {
         match cmd {
             "moveToCell" => {
                 if let Some(&cell) = args.first() {
-                    if !self.str_frame.eq_ignore_ascii_case(cell) {
-                        self.auto_attacking = false;
-                    }
-                    self.str_frame = cell.to_owned();
-                    self.str_pad = args.get(1).copied().unwrap_or("Spawn").to_owned();
-                    self.update_my_leaf_cell();
+                    self.enter_cell(cell, args.get(1).copied().unwrap_or("Spawn"));
                 }
             }
             "acceptQuest" => {
@@ -610,8 +614,17 @@ impl WorldState {
                     }
                     self.connected = true;
                     // A login that was reset before its inventory came may not have gone through
-                    // `on_disconnected`: the next `moveToArea` must not keep that session's stats.
+                    // `on_disconnected`: nothing of that session's may carry over.
                     self.uo_tree.clear();
+                    self.player_auras.clear();
+                    self.player_hud_auras.clear();
+                    self.active_skills.clear();
+                    self.passive_skills.clear();
+                    self.skill_act_ids = [None; 6];
+                    self.skill_prev_ts = [0; 6];
+                    self.last_skill_slot = None;
+                    self.last_skill_prev_ts = None;
+                    self.leave_party();
                     self.shop_buy_item = None;
                     self.mc_login_visible = false;
                     self.kicked = false;
@@ -657,10 +670,12 @@ impl WorldState {
                         }
                     }
                     if is_me && self.str_frame != old_cell {
+                        self.clear_target();
                         events.push(WorldEvent::CellChanged {
                             cell: self.str_frame.clone(),
                         });
                     }
+                    self.drop_target_in_another_cell();
                 }
             }
             "mtls" => {
@@ -732,12 +747,25 @@ impl WorldState {
             }
             "gtc" => {
                 if let (Some(cell), Some(pad)) = (args.first(), args.get(1)) {
-                    self.str_frame = cell.clone();
-                    self.str_pad = pad.clone();
-                    self.update_my_leaf_cell();
+                    self.enter_cell(cell, pad);
                     events.push(WorldEvent::CellChanged {
                         cell: self.str_frame.clone(),
                     });
+                }
+            }
+            "resTimed" => {
+                // You were revived: AQW goes to the cell the server names, else (as in every
+                // recorded one) to the spawn point. The driver sends the `moveToCell`.
+                let (cell, pad) = match (args.first(), args.get(1)) {
+                    (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {
+                        (cell.clone(), pad.clone())
+                    }
+                    _ => self.spawn_point.clone(),
+                };
+                let old_cell = self.str_frame.clone();
+                self.enter_cell(&cell, &pad);
+                if self.str_frame != old_cell {
+                    events.push(WorldEvent::CellChanged { cell });
                 }
             }
             "dungeonMTC" => {
@@ -746,13 +774,7 @@ impl WorldState {
                 {
                     let (cell, pad) = spec.split_once(',').unwrap_or((spec.as_str(), "Spawn"));
                     if !cell.is_empty() {
-                        self.str_frame = cell.to_owned();
-                        self.str_pad = if pad.is_empty() {
-                            "Spawn".into()
-                        } else {
-                            pad.to_owned()
-                        };
-                        self.update_my_leaf_cell();
+                        self.enter_cell(cell, if pad.is_empty() { "Spawn" } else { pad });
                         events.push(WorldEvent::CellChanged {
                             cell: self.str_frame.clone(),
                         });
@@ -824,38 +846,6 @@ impl WorldState {
                     self.refund_last_skill(now_ms);
                 }
             }
-            "pa" => {
-                // Party accepted / member joined: args vary; keep member list updated.
-                if let Some(member) = args.get(1).or_else(|| args.first())
-                    && !member.is_empty()
-                    && !self
-                        .party_members
-                        .iter()
-                        .any(|m| m.eq_ignore_ascii_case(member))
-                {
-                    self.party_members.push(member.clone());
-                }
-            }
-            "pr" | "pl" => {
-                // Party remove / leave.
-                if let Some(member) = args.get(1).or_else(|| args.first()) {
-                    if member.eq_ignore_ascii_case(&self.username) {
-                        self.party_members.clear();
-                        self.party_owner.clear();
-                    } else {
-                        self.party_members
-                            .retain(|m| !m.eq_ignore_ascii_case(member));
-                    }
-                }
-            }
-            "ps" => {
-                // Party leader / promote.
-                if let Some(owner) = args.first()
-                    && !owner.is_empty()
-                {
-                    self.party_owner = owner.clone();
-                }
-            }
             _ => {
                 let _ = now_ms;
             }
@@ -890,9 +880,8 @@ impl WorldState {
                 self.map_load_in_progress = false;
                 self.conn_detail_visible = false;
                 self.conn_detail_text.clear();
-                self.target_mon_map_id = None;
-                self.target_player_uid = None;
-                self.auto_attacking = false;
+                self.clear_target();
+                self.reset_spawn_point();
                 // AQW keeps your own leaf across maps: `uoBranch` never carries `sta`, and the
                 // next `stu` may hold only the stats that changed.
                 let my_sta = self
@@ -902,7 +891,9 @@ impl WorldState {
                     .and_then(|leaf| leaf.remove("sta"));
                 self.uo_tree.clear();
                 self.avatars.clear();
-                self.player_auras.clear();
+                // Your raw auras stay with your leaf; the HUD's come from `au` below.
+                let me = self.me_key();
+                self.player_auras.retain(|name, _| *name == me);
                 self.player_hud_auras.clear();
                 self.monsters.clear();
                 self.mon_def.clear();
@@ -968,6 +959,10 @@ impl WorldState {
                                 leaf.insert(k.clone(), v.clone());
                             }
                         }
+                        if let Some(au) = leaf.remove("au") {
+                            let hud = self.seed_hud_auras(&au, now_ms);
+                            self.mon_hud_auras.insert(map_id, hud);
+                        }
                         self.mon_tree.insert(map_id, Value::Object(leaf));
                         self.monsters.push(Value::Object(merged));
                     }
@@ -987,11 +982,16 @@ impl WorldState {
                                 self.str_pad = p.to_owned();
                             }
                         }
+                        let mut leaf = u.clone();
+                        if let Some(au) = leaf.as_object_mut().and_then(|leaf| leaf.remove("au")) {
+                            let hud = self.seed_hud_auras(&au, now_ms);
+                            self.player_hud_auras.insert(key.clone(), hud);
+                        }
                         let uid = val_i64(u.get("entID"));
                         if uid > 0 {
-                            self.avatars.insert(uid, u.clone());
+                            self.avatars.insert(uid, leaf.clone());
                         }
-                        self.uo_tree.insert(key, u.clone());
+                        self.uo_tree.insert(key, leaf);
                     }
                 }
                 if let Some(sta) = my_sta
@@ -1036,11 +1036,23 @@ impl WorldState {
                             self.str_pad = p.to_owned();
                         }
                         if self.str_frame != old_cell {
+                            self.clear_target();
                             events.push(WorldEvent::CellChanged {
                                 cell: self.str_frame.clone(),
                             });
                         }
                     }
+                    self.drop_target_in_another_cell();
+                }
+            }
+            Some("auSnap") => {
+                // The auras a player already had when they came into view.
+                let key = val_str(data.get("unm")).to_lowercase();
+                if let Some(au) = data.get("au").filter(|au| au.is_array())
+                    && self.uo_tree.contains_key(&key)
+                {
+                    let hud = self.seed_hud_auras(au, now_ms);
+                    self.player_hud_auras.insert(key, hud);
                 }
             }
             Some("mtls") => {
@@ -1157,11 +1169,18 @@ impl WorldState {
                     if !self.active_skills[5].is_object() {
                         self.active_skills[5] = json!({ "ref": "i1", "ts": 0, "isOK": true });
                     }
+                    let cooling = self.potion_cooldown(now_ms);
                     if let Some(obj) = self.active_skills[5].as_object_mut() {
                         obj.remove("tgtMax");
                         obj.remove("tgtMin");
                         obj.remove("auras");
-                        obj.insert("ts".into(), json!(0));
+                        if let Some((ts, cd)) = &cooling {
+                            obj.insert("ts".into(), json!(ts));
+                            obj.insert("OldCD".into(), json!(cd));
+                        } else {
+                            obj.insert("ts".into(), json!(0));
+                            obj.remove("OldCD");
+                        }
                         obj.insert("isOK".into(), json!(true));
                         for (k, v) in patch {
                             if !matches!(k.as_str(), "nam" | "ref" | "desc" | "typ") {
@@ -1169,7 +1188,9 @@ impl WorldState {
                             }
                         }
                     }
-                    self.clear_skill_tracking(5);
+                    if cooling.is_none() {
+                        self.clear_skill_tracking(5);
+                    }
                     if self.enabled_mods.contains("InfiniteRange") {
                         self.apply_infinite_range();
                     }
@@ -1866,57 +1887,40 @@ impl WorldState {
                     }
                 }
             }
-            Some("pi") => {
-                if let Some(owner) = data.get("owner").and_then(Value::as_str) {
-                    self.party_owner = owner.to_owned();
-                }
-                if let Some(ul) = data.get("ul").and_then(Value::as_array) {
-                    self.party_members = ul
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                }
-            }
+            // `pi` (an invite), `ps` (a summon) and `pd` (declined) only ask or tell the player.
             Some("pa") => {
-                if let Some(owner) = data.get("owner").and_then(Value::as_str) {
-                    self.party_owner = owner.to_owned();
+                if self.party_owner.is_empty() {
+                    self.party_owner = val_str(data.get("owner")).to_owned();
                 }
-                if let Some(ul) = data.get("ul").and_then(Value::as_array) {
-                    self.party_members = ul
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                } else if let Some(unm) = data.get("unm").and_then(Value::as_str)
-                    && !self
-                        .party_members
-                        .iter()
-                        .any(|m| m.eq_ignore_ascii_case(unm))
+                if self.party_id == -1
+                    && let Some(pid) = opt_i64(data.get("pid"))
                 {
-                    self.party_members.push(unm.to_owned());
+                    self.party_id = pid;
                 }
-            }
-            Some("pr") | Some("pl") => {
-                if let Some(unm) = data.get("unm").and_then(Value::as_str) {
-                    if unm.eq_ignore_ascii_case(&self.username) {
-                        self.party_members.clear();
-                        self.party_owner.clear();
-                    } else {
-                        self.party_members.retain(|m| !m.eq_ignore_ascii_case(unm));
+                let me = self.me_key();
+                for name in data
+                    .get("ul")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let name = val_str(Some(name)).to_lowercase();
+                    if !name.is_empty() && name != me && !self.party_members.contains(&name) {
+                        self.party_members.push(name);
                     }
                 }
             }
-            Some("ps") => {
-                if let Some(owner) = data
-                    .get("owner")
-                    .or_else(|| data.get("unm"))
-                    .and_then(Value::as_str)
-                    && !owner.is_empty()
-                {
-                    self.party_owner = owner.to_owned();
+            Some("pr") => {
+                self.set_party_owner(data);
+                let name = val_str(data.get("unm")).to_lowercase();
+                if !name.is_empty() && name == self.me_key() {
+                    self.leave_party();
+                } else {
+                    self.party_members.retain(|m| *m != name);
                 }
             }
+            Some("pp") => self.set_party_owner(data),
+            Some("pc") => self.leave_party(),
             _ => {}
         }
         events
@@ -1931,6 +1935,15 @@ impl WorldState {
             if self.active_skills.len() < 6 {
                 self.active_skills.resize(6, Value::Null);
             }
+            // A new class keeps the potion you have equipped, off cooldown.
+            let has_potion = if let Some(potion) = self.active_skills[5].as_object_mut() {
+                potion.insert("ts".into(), json!(0));
+                potion.remove("OldCD");
+                self.clear_skill_tracking(5);
+                true
+            } else {
+                false
+            };
             for (i, skill) in incoming.iter().enumerate() {
                 let slot = if val_str(skill.get("ref")) == "i1" {
                     5
@@ -1938,6 +1951,9 @@ impl WorldState {
                     i
                 };
                 if slot >= self.active_skills.len() {
+                    continue;
+                }
+                if slot == 5 && has_potion {
                     continue;
                 }
                 let prev = &self.active_skills[slot];
@@ -1953,12 +1969,6 @@ impl WorldState {
                 if let Some(obj) = next.as_object_mut() {
                     obj.insert("ts".into(), json!(prev_ts));
                     obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
-                    if slot == 5
-                        && !obj.contains_key("sArg1")
-                        && let Some(arg1) = prev.get("sArg1")
-                    {
-                        obj.insert("sArg1".into(), arg1.clone());
-                    }
                 }
                 self.active_skills[slot] = next;
                 if !same_skill {
@@ -2068,8 +2078,7 @@ impl WorldState {
             && !Self::is_auto_skill(&self.active_skills[slot])
             && let Some(obj) = self.active_skills[slot].as_object_mut()
         {
-            obj.insert("ts".into(), json!(self.skill_prev_ts[slot]));
-            obj.remove("OldCD");
+            Self::refund_cooldown(obj, self.skill_prev_ts[slot]);
         }
     }
 
@@ -2217,6 +2226,43 @@ impl WorldState {
                 obj.insert("dur".into(), json!(dur_sec));
             }
         }
+    }
+
+    /// `World.hudAuraSeed`: the auras that were already on a player or monster you come to see
+    /// (`au`: `[name, icon, seconds left, stacks, persist, duration]`). AQW puts them only in the
+    /// HUD's (`GetAuraSnapshots`), never in `leaf.auras`.
+    fn seed_hud_auras(&mut self, au: &Value, now_ms: i64) -> BTreeMap<String, HudAura> {
+        let mut hud = BTreeMap::new();
+        for aura in au.as_array().into_iter().flatten() {
+            let Some(aura) = aura.as_array().filter(|a| a.len() >= 5) else {
+                continue;
+            };
+            let name = val_str(aura.first()).to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            let left = val_f64(aura.get(2)).filter(|&s| s > 0.0).unwrap_or(0.0);
+            let total = val_f64(aura.get(5)).unwrap_or(0.0);
+            hud.insert(
+                name.to_lowercase(),
+                HudAura {
+                    name,
+                    stacks: val_i64(aura.get(3)).max(1),
+                    dur: if left > 0.0 { left.max(total) } else { 0.0 },
+                    end_ms: if left > 0.0 {
+                        now_ms.saturating_add((left * 1000.0) as i64)
+                    } else {
+                        0
+                    },
+                    persist: is_truthy_flag(aura.get(4)),
+                    icon: val_str(aura.get(1)).to_owned(),
+                    desc: String::new(),
+                    seq: self.next_aura_seq,
+                },
+            );
+            self.next_aura_seq += 1;
+        }
+        hud
     }
 
     fn upsert_aura(&mut self, target: &AuraTarget, aura: &Value, now_ms: i64) {
@@ -2569,6 +2615,54 @@ impl WorldState {
         None
     }
 
+    /// Puts you in `cell` as `World.moveToCell` does: it lets go of your target every time, also
+    /// for the cell you are in.
+    fn enter_cell(&mut self, cell: &str, pad: &str) {
+        self.str_frame = cell.to_owned();
+        self.str_pad = pad.to_owned();
+        self.update_my_leaf_cell();
+        self.clear_target();
+    }
+
+    /// `World.setTarget(null)`.
+    pub fn clear_target(&mut self) {
+        self.target_mon_map_id = None;
+        self.target_player_uid = None;
+        self.auto_attacking = false;
+    }
+
+    /// Lets go of a targeted player who went to another cell.
+    fn drop_target_in_another_cell(&mut self) {
+        let Some(uid) = self.target_player_uid.filter(|&uid| uid != self.uid) else {
+            return;
+        };
+        let elsewhere = self
+            .username_for_uid(uid)
+            .and_then(|name| self.uo_tree.get(&name))
+            .and_then(|leaf| leaf.get("strFrame"))
+            .and_then(Value::as_str)
+            .is_some_and(|cell| !cell.eq_ignore_ascii_case(&self.str_frame));
+        if elsewhere {
+            self.clear_target();
+        }
+    }
+
+    fn reset_spawn_point(&mut self) {
+        self.spawn_point = ("Enter".into(), "Spawn".into());
+    }
+
+    fn leave_party(&mut self) {
+        self.party_members.clear();
+        self.party_owner.clear();
+        self.party_id = -1;
+    }
+
+    fn set_party_owner(&mut self, data: &Value) {
+        if let Some(owner) = data.get("owner").and_then(Value::as_str) {
+            self.party_owner = owner.to_owned();
+        }
+    }
+
     fn update_my_leaf_cell(&mut self) {
         let key = self.me_key();
         if key.is_empty() {
@@ -2666,23 +2760,22 @@ impl WorldState {
         else {
             return true;
         };
-        let eff_mp = ((base_mp as f64) * self.mana_cost_multiplier).floor() as i64;
+        let eff_mp = ((base_mp as f64) * self.mana_cost_multiplier).round() as i64;
         cur_mp >= eff_mp
     }
 
-    /// Whether an active stun/petrify/disable aura (`cat` = `stone`, `stun`, `freeze`, `disabled`)
-    /// is currently locking the player's skills (e.g. Ultra Speaker's `Stasis`).
+    /// Whether an active stun/petrify/paralyze/disable aura (`cat`, as `World.auraCatOf` reads it) is currently locking the player's skills (e.g. Ultra Speaker's `Stasis`).
     fn is_player_stunned(&self, now_ms: i64) -> bool {
         let Some(auras) = self.player_auras.get(&self.me_key()) else {
             return false;
         };
         auras.iter().any(|a| {
-            let cat = val_str(a.get("cat"));
-            if !cat.eq_ignore_ascii_case("stone")
-                && !cat.eq_ignore_ascii_case("stun")
-                && !cat.eq_ignore_ascii_case("freeze")
-                && !cat.eq_ignore_ascii_case("disabled")
-            {
+            let mut cat = val_str(a.get("cat")).to_lowercase();
+            cat.retain(|c| !c.is_whitespace());
+            if !matches!(
+                cat.as_str(),
+                "stun" | "stone" | "paralyze" | "disable" | "disabled" | "freeze"
+            ) {
                 return false;
             }
             let dur = a.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
@@ -2720,15 +2813,52 @@ impl WorldState {
                 return false;
             }
         }
-        let haste = self.haste_multiplier();
-        let base_cd = skill
-            .get("OldCD")
-            .or_else(|| skill.get("cd"))
-            .map(|v| val_i64(Some(v)))
-            .unwrap_or(0);
-        let eff_cd = ((base_cd as f64) * haste).round() as i64;
-        let ts = val_i64(skill.get("ts"));
-        !Self::is_cooling_down(ts, eff_cd, now_ms)
+        !self.skill_cooling_down(skill, now_ms)
+    }
+
+    /// The skill's own cooldown before haste: `OldCD` is that of the potion last used, while the
+    /// slot already holds the next one.
+    fn base_cooldown(skill: &Value) -> i64 {
+        val_i64(skill.get("OldCD").or_else(|| skill.get("cd")))
+    }
+
+    fn skill_cooling_down(&self, skill: &Value, now_ms: i64) -> bool {
+        let cd = ((Self::base_cooldown(skill) as f64) * self.haste_multiplier()).round() as i64;
+        Self::is_cooling_down(val_i64(skill.get("ts")), cd, now_ms)
+    }
+
+    /// Undoes the last cast in `skill`, whose cast before it was at `prev_ts`. After another potion
+    /// was equipped (`OldCD`) the slot is ready: neither cast was of this one.
+    fn refund_cooldown(skill: &mut Map<String, Value>, prev_ts: i64) {
+        let swapped = skill.remove("OldCD").is_some();
+        skill.insert("ts".into(), json!(if swapped { 0 } else { prev_ts }));
+    }
+
+    /// When the potion slot was last used and that potion's cooldown, while it still runs:
+    /// equipping a potion doesn't end it.
+    pub fn potion_cooldown(&self, now_ms: i64) -> Option<(i64, i64)> {
+        let potion = self.active_skills.get(5)?;
+        self.skill_cooling_down(potion, now_ms)
+            .then(|| (val_i64(potion.get("ts")), Self::base_cooldown(potion)))
+    }
+
+    /// How many targets `skill` hits (`World.getRealTgtMax`): `tgtMax`, 1 without one, or
+    /// `toggleAoeLimit` while you have the `toggleAoe` aura.
+    fn max_targets(&self, skill: &Value, now_ms: i64) -> usize {
+        let toggle = val_str(skill.get("toggleAoe"));
+        let toggled = !toggle.is_empty()
+            && self.player_auras.get(&self.me_key()).is_some_and(|auras| {
+                auras
+                    .iter()
+                    .any(|a| val_str(a.get("nam")) == toggle && is_aura_live(a, now_ms))
+            });
+        toggled
+            .then(|| opt_i64(skill.get("toggleAoeLimit")))
+            .flatten()
+            .or_else(|| opt_i64(skill.get("tgtMax")))
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(1)
     }
 
     /// Attempts to cast skill `slot`, returning the `%xt%zm%gar%...%` packet if ready.
@@ -2747,82 +2877,60 @@ impl WorldState {
         if skill_ref.is_empty() {
             return None;
         }
-        let tgt_max = val_i64(self.active_skills[slot].get("tgtMax"));
+        // The one aimed at first, then the lowest HP (`World.testAction`).
+        let max_targets = self.max_targets(&self.active_skills[slot], now_ms);
         let spec = match tgt {
             "s" => format!("{skill_ref}>p:{}", self.uid),
             "f" => {
-                // Friendly skills hit up to `tgtMax` alive players in the same cell, preferring
-                // any explicitly targeted friendly player (if alive & in cell) and self.
-                let max_targets = usize::try_from(tgt_max)
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .unwrap_or(6);
-                let mut uids = Vec::with_capacity(max_targets.min(self.uo_tree.len() + 1));
-                if let Some(tp) = self.target_player_uid
-                    && tp > 0
-                {
-                    let tp_valid = self.uo_tree.values().any(|leaf| {
-                        val_i64(leaf.get("entID")) == tp
-                            && val_str(leaf.get("strFrame")).eq_ignore_ascii_case(&self.str_frame)
-                            && val_i64(leaf.get("intState")) != 0
-                    });
-                    if tp_valid {
-                        uids.push(tp);
-                    }
-                }
-                if self.uid > 0 && uids.len() < max_targets && !uids.contains(&self.uid) {
-                    uids.push(self.uid);
-                }
-                if max_targets > uids.len() {
-                    for leaf in self.uo_tree.values() {
-                        if uids.len() >= max_targets {
-                            break;
-                        }
-                        let id = val_i64(leaf.get("entID"));
-                        let same_cell =
-                            val_str(leaf.get("strFrame")).eq_ignore_ascii_case(&self.str_frame);
-                        let alive = val_i64(leaf.get("intState")) != 0;
-                        if id > 0 && same_cell && alive && !uids.contains(&id) {
-                            uids.push(id);
-                        }
-                    }
-                }
-                if uids.is_empty() {
-                    return None;
-                }
-                uids.into_iter()
-                    .map(|id| format!("{skill_ref}>p:{id}"))
+                let me = self.me_key();
+                let allies: Vec<(i64, i64)> = self
+                    .uo_tree
+                    .iter()
+                    .filter_map(|(name, leaf)| {
+                        let (uid, here) = if *name == me {
+                            (self.uid, true)
+                        } else {
+                            let cell = val_str(leaf.get("strFrame"));
+                            let here = cell.eq_ignore_ascii_case(&self.str_frame);
+                            (val_i64(leaf.get("entID")), here)
+                        };
+                        let alive = opt_i64(leaf.get("intState")) != Some(0);
+                        let hp = opt_i64(leaf.get("intHP")).unwrap_or(i64::MAX);
+                        (uid > 0 && here && alive).then_some((hp, uid))
+                    })
+                    .collect();
+                let aimed = self
+                    .target_player_uid
+                    .filter(|uid| allies.iter().any(|(_, ally)| ally == uid))
+                    .or_else(|| (self.uid > 0).then_some(self.uid))?;
+                aim_first(aimed, allies, max_targets)
+                    .into_iter()
+                    .map(|uid| format!("{skill_ref}>p:{uid}"))
                     .collect::<Vec<_>>()
                     .join(",")
             }
             _ => {
-                let max_targets = usize::try_from(tgt_max)
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .unwrap_or(1);
-                if let Some(mid) = self.target_mon_map_id {
-                    let mut mids = vec![mid];
+                if let Some(aimed) = self.target_mon_map_id {
+                    let mut others: Vec<(i64, i64)> = Vec::new();
                     if max_targets > 1 {
                         for m in &self.monsters {
-                            if mids.len() >= max_targets {
-                                break;
-                            }
                             let id = val_i64(m.get("MonMapID"));
-                            if id <= 0 || mids.contains(&id) {
+                            if id <= 0
+                                || id == aimed
+                                || !val_str(m.get("strFrame")).eq_ignore_ascii_case(&self.str_frame)
+                            {
                                 continue;
                             }
-                            if !val_str(m.get("strFrame")).eq_ignore_ascii_case(&self.str_frame) {
-                                continue;
-                            }
-                            let alive = self.mon_tree.get(&id).is_none_or(|leaf| {
-                                val_i64(leaf.get("intState")) != 0 && val_i64(leaf.get("intHP")) > 0
-                            });
-                            if alive {
-                                mids.push(id);
+                            let leaf = self.mon_tree.get(&id);
+                            let hp = leaf.map_or(i64::MAX, |leaf| val_i64(leaf.get("intHP")));
+                            let state = leaf.and_then(|leaf| opt_i64(leaf.get("intState")));
+                            if hp > 0 && state != Some(0) {
+                                others.push((hp, id));
                             }
                         }
                     }
-                    mids.into_iter()
+                    aim_first(aimed, others, max_targets)
+                        .into_iter()
                         .map(|id| format!("{skill_ref}>m:{id}"))
                         .collect::<Vec<_>>()
                         .join(",")
@@ -2841,7 +2949,12 @@ impl WorldState {
             self.action_id + 1
         };
         let is_auto = Self::is_auto_skill(&self.active_skills[slot]);
-        let prev_ts = val_i64(self.active_skills[slot].get("ts"));
+        // With an `OldCD`, `ts` is the last potion's: this one has no earlier cast.
+        let prev_ts = if self.active_skills[slot].get("OldCD").is_some() {
+            0
+        } else {
+            val_i64(self.active_skills[slot].get("ts"))
+        };
         if let Some(obj) = self.active_skills[slot].as_object_mut() {
             obj.insert("ts".into(), json!(now_ms));
             obj.insert("actID".into(), json!(self.action_id));
@@ -2906,7 +3019,7 @@ impl WorldState {
             && !Self::is_auto_skill(skill)
             && let Some(obj) = skill.as_object_mut()
         {
-            obj.insert("ts".into(), json!(prev_ts));
+            Self::refund_cooldown(obj, prev_ts);
             if slot < 6 {
                 self.skill_act_ids[slot] = None;
             }
@@ -3276,7 +3389,9 @@ impl WorldState {
         val_i64(self.my_obj_data.get("intActivationFlag")) == 5
     }
 
-    /// Computes `world.maximumQuestTurnIns(questId)` from `questTree[id].turnin` against bags.
+    /// `world.maximumQuestTurnIns(questId)`: how often the bags cover `questTree[id].turnin`, up to
+    /// 250; 0 when one of its items is equipped.
+    // Turu: 1 for a quest that takes no items, where AQW's client answers -1.
     pub fn maximum_quest_turn_ins(&self, id: i64) -> i64 {
         let Some(turnins) = self
             .quest_tree
@@ -3296,13 +3411,20 @@ impl WorldState {
                 continue;
             }
             let item_id = val_i64(req.get("ItemID"));
-            let have = inv_cat::owned(&self.items, item_id)
+            let item = inv_cat::owned(&self.items, item_id)
                 .or_else(|| inv_cat::owned(&self.temp_items, item_id))
-                .or_else(|| inv_cat::owned(&self.house_items, item_id))
-                .map_or(0, |it| val_i64(it.get("iQty")));
+                .or_else(|| inv_cat::owned(&self.house_items, item_id));
+            if item.is_some_and(|it| is_truthy_flag(it.get("bEquip"))) {
+                return 0;
+            }
+            let have = item.map_or(0, |it| val_i64(it.get("iQty")).max(0));
             max_turns = max_turns.min(have / need);
         }
-        if max_turns == i64::MAX { 1 } else { max_turns }
+        if max_turns == i64::MAX {
+            1
+        } else {
+            max_turns.min(MAX_QUEST_TURN_INS)
+        }
     }
 
     /// Live (non-expired) raw auras for a player.
@@ -3494,6 +3616,21 @@ fn build_eqp_entry(data: &Value, item: Option<&Value>) -> Value {
 enum AuraTarget {
     Player(String),
     Monster(i64),
+}
+
+/// The IDs a skill hits: `aimed`, then `others` (`(HP, ID)`) from the lowest HP, up to `max`.
+fn aim_first(aimed: i64, mut others: Vec<(i64, i64)>, max: usize) -> Vec<i64> {
+    others.sort_unstable();
+    let mut ids = vec![aimed];
+    for (_, id) in others {
+        if ids.len() >= max {
+            break;
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 fn is_aura_live(aura: &Value, now_ms: i64) -> bool {
@@ -4996,6 +5133,410 @@ mod tests {
             assert_eq!(w.my_obj_data[counter], 967, "{cmd}");
             w.on_packet(&json_packet(json!({ "cmd": cmd, "op": "-" })), 2_000);
             assert!(!w.my_obj_data.contains_key(counter), "{cmd}");
+        }
+    }
+
+    /// Questwalker (uid 42) on a map, in `Enter`.
+    fn in_game() -> WorldState {
+        let mut w = WorldState::new();
+        w.username = "Questwalker".into();
+        w.uid = 42;
+        w.connected = true;
+        w.on_packet(&join(json!([me_leaf()])), 1_000);
+        w
+    }
+
+    fn me_leaf() -> Value {
+        json!({ "entID": 42, "strUsername": "Questwalker", "strFrame": "Enter",
+            "strPad": "Spawn", "intHP": 900, "intMP": 100, "intState": 1 })
+    }
+
+    fn join(users: Value) -> Packet {
+        json_packet(json!({
+            "cmd": "moveToArea", "areaId": 7, "strMapName": "battleon", "uoBranch": users,
+            "mondef": [{ "MonID": 1, "strMonName": "Slime", "intHPMax": 500 }],
+            "monmap": [{ "MonID": 1, "MonMapID": 1, "strFrame": "r2" }],
+            "monBranch": [{ "MonMapID": 1, "intHP": 500, "intState": 1,
+                "au": [["Rage", "ied1", 8, 2, 0, 10]] }],
+        }))
+    }
+
+    fn cell(w: &WorldState) -> (&str, &str) {
+        (&w.str_frame, &w.str_pad)
+    }
+
+    #[test]
+    fn a_revive_goes_to_the_spawn_point_and_a_new_map_resets_it() {
+        let mut w = in_game();
+        let revive = wire::parse("%xt%resTimed%-1%");
+        w.on_outgoing("%xt%zm%moveToCell%7%r2%Left%", 2_000);
+        // The usual case: nothing set a spawn point.
+        let events = w.on_packet(&revive, 3_000);
+        assert_eq!(cell(&w), ("Enter", "Spawn"));
+        assert_eq!(
+            events,
+            [WorldEvent::CellChanged {
+                cell: "Enter".into()
+            }]
+        );
+        assert!(w.on_packet(&revive, 3_000).is_empty(), "already there");
+
+        w.spawn_point = ("r2".into(), "Left".into());
+        w.on_packet(&revive, 4_000);
+        assert_eq!(cell(&w), ("r2", "Left"));
+        assert_eq!(w.uo_tree["questwalker"]["strFrame"], "r2");
+        // A cell the server names comes first.
+        w.on_packet(&wire::parse("%xt%resTimed%-1%r5%Down%"), 5_000);
+        assert_eq!(cell(&w), ("r5", "Down"));
+
+        w.on_packet(&join(json!([me_leaf()])), 6_000);
+        w.on_outgoing("%xt%zm%moveToCell%7%r2%Left%", 6_500);
+        w.on_packet(&revive, 7_000);
+        assert_eq!(cell(&w), ("Enter", "Spawn"));
+    }
+
+    #[test]
+    fn moving_to_a_cell_lets_go_of_the_target() {
+        let aimed = || {
+            let mut w = in_game();
+            w.target_mon_map_id = Some(1);
+            w.auto_attacking = true;
+            w
+        };
+        let let_go = |w: &WorldState| w.target_mon_map_id.is_none() && !w.auto_attacking;
+
+        // Also to the cell you are in.
+        for to in ["r3%Left", "Enter%Spawn"] {
+            let mut w = aimed();
+            w.on_outgoing(&format!("%xt%zm%moveToCell%7%{to}%"), 2_000);
+            assert!(let_go(&w), "{to}");
+        }
+        for packet in [
+            "%xt%gtc%-1%r3%Left%",
+            "%xt%dungeonMTC%-1%true%r3,Left%",
+            "%xt%resTimed%-1%",
+            "%xt%uotls%-1%questwalker%strFrame:r3,strPad:Left%",
+            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"uotls","unm":"questwalker","o":{"strFrame":"r3"}}}}"#,
+        ] {
+            let mut w = aimed();
+            w.on_packet(&wire::parse(packet), 2_000);
+            assert!(let_go(&w), "{packet}");
+        }
+        // Not for a walk within the cell.
+        let mut w = aimed();
+        w.on_packet(
+            &wire::parse("%xt%uotls%-1%questwalker%strFrame:Enter,tx:100,ty:200%"),
+            2_000,
+        );
+        assert!(!let_go(&w));
+
+        // A targeted player is let go of when they leave the cell, not when they walk in it.
+        let ally = json!({ "entID": 43, "strUsername": "Ally", "strFrame": "Enter",
+            "intHP": 800, "intState": 1 });
+        w.on_packet(&join(json!([me_leaf(), ally])), 3_000);
+        w.target_player_uid = Some(43);
+        w.on_packet(&wire::parse("%xt%uotls%-1%ally%tx:100,ty:200%"), 3_100);
+        assert_eq!(w.target_player_uid, Some(43));
+        w.on_packet(
+            &wire::parse("%xt%uotls%-1%ally%strFrame:r2,strPad:Left%"),
+            3_200,
+        );
+        assert_eq!(w.target_player_uid, None);
+    }
+
+    #[test]
+    fn auras_already_on_show_in_the_hud_and_yours_stay_across_maps() {
+        let mut w = in_game();
+        let hud = |w: &WorldState, name: &str, now| {
+            w.player_hud_auras
+                .get(name)
+                .into_iter()
+                .flat_map(BTreeMap::values)
+                .map(|a| (a.name.clone(), a.stacks, a.dur, a.end_ms - now, a.persist))
+                .collect::<Vec<_>>()
+        };
+        w.on_packet(
+            &json_packet(json!({ "cmd": "aura+", "tInf": "p:42",
+                "auras": [{ "nam": "Sage Tonic", "val": 3 }] })),
+            1_500,
+        );
+        // Monsters on the map, and you.
+        let mut me = me_leaf();
+        me["au"] = json!([
+            ["Fate", "ict", 26.5, 1, 1, 900],
+            ["Endless", "ice", 0, 3, 0],
+            ["bad"]
+        ]);
+        let ally = json!({ "entID": 43, "strUsername": "Ally", "strFrame": "Enter" });
+        w.on_packet(&join(json!([me, ally])), 2_000);
+        assert_eq!(
+            hud(&w, "questwalker", 2_000),
+            [
+                ("Endless".into(), 3, 0.0, -2_000, false),
+                ("Fate".into(), 1, 900.0, 26_500, true),
+            ]
+        );
+        assert_eq!(w.mon_hud_auras[&1]["rage"].stacks, 2);
+        assert!(w.uo_tree["questwalker"].get("au").is_none());
+        assert!(w.mon_tree[&1].get("au").is_none());
+        // `leaf.auras` keeps yours and gets nothing from `au`.
+        assert_eq!(w.aura_value("Self", "Sage Tonic", 2_000), 3.0);
+        assert!(!w.has_any_active_aura("Self", "Fate", 2_000));
+
+        // Someone coming into view; it replaces what was known of them.
+        for (au, stacks) in [(4, 4), (5, 5)] {
+            w.on_packet(
+                &json_packet(json!({ "cmd": "auSnap", "unm": "Ally",
+                    "au": [["Temporal Rift", "i", 6.5, au, 0, 30]] })),
+                3_000,
+            );
+            assert_eq!(
+                hud(&w, "ally", 3_000),
+                [("Temporal Rift".into(), stacks, 30.0, 6_500, false)]
+            );
+        }
+        w.on_packet(
+            &json_packet(json!({ "cmd": "auSnap", "unm": "ally", "au": [] })),
+            3_500,
+        );
+        assert!(hud(&w, "ally", 3_500).is_empty());
+        w.on_packet(
+            &json_packet(json!({ "cmd": "auSnap", "unm": "Stranger", "au": [] })),
+            3_600,
+        );
+        assert!(!w.player_hud_auras.contains_key("stranger"));
+
+        // Another login doesn't take them over.
+        w.on_packet(
+            &wire::parse("%xt%loginResponse%-1%true%42%Questwalker%"),
+            4_000,
+        );
+        w.on_packet(&join(json!([me_leaf()])), 5_000);
+        assert_eq!(w.aura_value("Self", "Sage Tonic", 5_000), 0.0);
+    }
+
+    #[test]
+    fn skills_take_the_one_aimed_at_then_the_lowest_hp() {
+        let ally = |uid: i64, hp: i64, frame: &str, state: i64| {
+            json!({ "entID": uid, "strUsername": format!("Ally{uid}"), "strFrame": frame,
+                "intHP": hp, "intState": state })
+        };
+        let mut w = in_game();
+        w.on_packet(
+            &join(json!([
+                me_leaf(),
+                ally(50, 700, "Enter", 1),
+                ally(51, 300, "Enter", 2),
+                ally(52, 100, "r2", 1),
+                ally(53, 0, "Enter", 0),
+                ally(54, 500, "Enter", 1),
+            ])),
+            1_000,
+        );
+        let mut cast = |target: Option<i64>, skill: Value| {
+            w.active_skills = vec![Value::Null, skill];
+            w.gcd_ts = 0;
+            w.target_player_uid = target;
+            let packet = w.use_skill(1, 1_000_000).expect("cast");
+            packet
+                .split('%')
+                .nth(6)
+                .unwrap_or_default()
+                .replace("a1>p:", "")
+        };
+        let heal = |max: Value| json!({ "ref": "a1", "tgt": "f", "cd": 0, "tgtMax": max });
+        assert_eq!(cast(None, heal(json!(7))), "42,51,54,50");
+        assert_eq!(cast(None, heal(json!(3))), "42,51,54");
+        assert_eq!(cast(Some(50), heal(json!(3))), "50,51,54");
+        // A dead or absent target doesn't count.
+        assert_eq!(cast(Some(53), heal(json!(2))), "42,51");
+        assert_eq!(cast(Some(52), heal(json!(2))), "42,51");
+        // One target without `tgtMax`.
+        assert_eq!(cast(None, heal(Value::Null)), "42");
+        assert_eq!(
+            cast(None, json!({ "ref": "a1", "tgt": "f", "cd": 0 })),
+            "42"
+        );
+
+        // `toggleAoe` counts while you have its aura.
+        let toggled = json!({ "ref": "a1", "tgt": "f", "cd": 0, "tgtMax": 1,
+            "toggleAoe": "Radiance", "toggleAoeLimit": 2 });
+        assert_eq!(cast(None, toggled.clone()), "42");
+        w.player_auras
+            .insert("questwalker".into(), vec![json!({ "nam": "Radiance" })]);
+        w.active_skills = vec![Value::Null, toggled];
+        w.gcd_ts = 0;
+        assert!(
+            w.use_skill(1, 1_000_000)
+                .is_some_and(|p| p.contains("a1>p:42,a1>p:51%"))
+        );
+    }
+
+    #[test]
+    fn stuns_and_mana_block_skills_as_in_the_client() {
+        let mut w = in_game();
+        w.active_skills = vec![json!({ "ref": "a1", "tgt": "s", "cd": 0, "mp": 15 })];
+        for (cat, blocks) in [
+            ("stun", true),
+            ("stone", true),
+            ("paralyze", true),
+            ("Disable", true),
+            ("dis abled", true),
+            ("d", false),
+        ] {
+            w.player_auras.insert(
+                "questwalker".into(),
+                vec![json!({ "nam": "X", "cat": cat })],
+            );
+            assert_eq!(w.skill_usable(0, 5_000), !blocks, "{cat}");
+        }
+        w.player_auras.clear();
+        // 15 * 0.9 = 13.5 costs 14; 15 * 0.95 = 14.25 costs 14.
+        for (cmc, mp, enough) in [(0.9, 13, false), (0.9, 14, true), (0.95, 14, true)] {
+            w.mana_cost_multiplier = cmc;
+            w.uo_tree.get_mut("questwalker").unwrap()["intMP"] = json!(mp);
+            assert_eq!(w.skill_usable(0, 5_000), enough, "{cmc} {mp}");
+        }
+    }
+
+    #[test]
+    fn another_potion_waits_for_the_last_ones_cooldown() {
+        let mut w = in_game();
+        w.active_skills = vec![Value::Null; 6];
+        w.active_skills[5] =
+            json!({ "ref": "i1", "tgt": "s", "cd": 10_000, "sArg1": "1749", "ts": 0 });
+        assert!(w.use_skill(5, 100_000).is_some());
+        let seia = json_packet(json!({ "cmd": "seia", "iRes": 1,
+            "o": { "cd": 30_000, "tgt": "h", "range": 301 } }));
+        w.on_packet(&seia, 104_000);
+        // Ten seconds from the cast, as the potion used, not thirty as the one equipped.
+        assert_eq!(w.active_skills[5]["cd"], 30_000);
+        assert!(!w.skill_usable(5, 109_999));
+        assert!(w.skill_usable(5, 110_000));
+        // Equipped off cooldown, it is ready at once.
+        w.on_packet(&seia, 120_000);
+        assert!(w.skill_usable(5, 120_001));
+        // Then its own cooldown counts.
+        w.target_mon_map_id = Some(1);
+        assert!(w.use_skill(5, 121_000).is_some());
+        assert!(!w.skill_usable(5, 150_999));
+
+        // A new class keeps the potion, ready, and not the class's empty slot.
+        let class = json!({ "ref": "aa", "nam": "Auto Attack", "tgt": "h", "cd": 2000 });
+        let slot = json!({ "ref": "i1", "nam": "Potions", "tgt": "f", "cd": 0 });
+        for active in [json!([class, slot]), json!([class])] {
+            w.active_skills[5]["ts"] = json!(121_000);
+            w.on_packet(
+                &json_packet(json!({ "cmd": "sAct", "actions": { "active": active } })),
+                122_000,
+            );
+            assert_eq!(w.active_skills[5]["tgt"], "h");
+            assert_eq!(w.active_skills[5]["sArg1"], "1749");
+            assert!(w.skill_usable(5, 123_000));
+        }
+
+        // Nor does another login start with it, or with a party.
+        w.party_id = 9;
+        w.on_packet(
+            &wire::parse("%xt%loginResponse%-1%true%42%Questwalker%"),
+            130_000,
+        );
+        assert!(w.active_skills.is_empty());
+        assert_eq!(w.party_id, -1);
+    }
+
+    #[test]
+    fn a_refused_cast_never_starts_the_next_potions_cooldown() {
+        let seia = json_packet(json!({ "cmd": "seia", "iRes": 1, "o": { "cd": 30_000 } }));
+        let refuse = |w: &mut WorldState, slow_down: bool, now: i64| {
+            if slow_down {
+                w.refund_last_skill(now);
+            } else {
+                let act = w.action_id;
+                w.on_packet(
+                    &json_packet(json!({ "cmd": "sars", "cInf": "p:42", "a": [],
+                        "actID": act, "iRes": 0 })),
+                    now,
+                );
+            }
+            // Past the wait after a slow-down, well within thirty seconds.
+            assert!(w.skill_usable(5, now + 2_000), "slow down: {slow_down}");
+        };
+        for slow_down in [false, true] {
+            let start = || {
+                let mut w = in_game();
+                w.active_skills = vec![Value::Null; 6];
+                w.active_skills[5] = json!({ "ref": "i1", "tgt": "s", "cd": 2_000, "ts": 0 });
+                assert!(w.use_skill(5, 100_000).is_some());
+                w
+            };
+            // The first potion's second cast, refused after the next one was equipped.
+            let mut w = start();
+            assert!(w.use_skill(5, 103_000).is_some());
+            w.on_packet(&seia, 103_100);
+            refuse(&mut w, slow_down, 103_200);
+            // The next potion's first cast.
+            let mut w = start();
+            w.on_packet(&seia, 101_000);
+            assert!(w.use_skill(5, 103_000).is_some());
+            refuse(&mut w, slow_down, 103_100);
+        }
+    }
+
+    #[test]
+    fn party_follows_joins_promotions_and_leaving() {
+        let mut w = in_game();
+        let party = |w: &WorldState| (w.party_owner.clone(), w.party_id, w.party_members.join(","));
+        let none = (String::new(), -1, String::new());
+        let mut on = |o: Value| {
+            w.on_packet(&json_packet(o), 2_000);
+            party(&w)
+        };
+        // Being invited or summoned joins nothing.
+        assert_eq!(on(json!({ "cmd": "pi", "owner": "Ally", "pid": 9 })), none);
+        assert_eq!(on(json!({ "cmd": "ps", "unm": "Ally" })), none);
+        let joined = |owner: &str, members: &str| (owner.into(), 9, members.into());
+        let pa =
+            |owner: &str, ul: Value| json!({ "cmd": "pa", "owner": owner, "pid": 9, "ul": ul });
+        assert_eq!(
+            on(pa("Ally", json!(["Ally", "Questwalker"]))),
+            joined("Ally", "ally")
+        );
+        // Later joins add to the party.
+        assert_eq!(
+            on(pa("Ally", json!(["Friend", "Ally"]))),
+            joined("Ally", "ally,friend")
+        );
+        assert_eq!(
+            on(json!({ "cmd": "ps", "unm": "Friend" })),
+            joined("Ally", "ally,friend")
+        );
+        assert_eq!(
+            on(json!({ "cmd": "pp", "owner": "Friend" })),
+            joined("Friend", "ally,friend")
+        );
+        assert_eq!(
+            on(json!({ "cmd": "pr", "owner": "Ally", "unm": "Friend", "typ": "l" })),
+            joined("Ally", "ally")
+        );
+        assert_eq!(on(json!({ "cmd": "pc" })), none);
+        on(pa("Ally", json!(["Ally"])));
+        assert_eq!(
+            on(json!({ "cmd": "pr", "owner": "Ally", "unm": "QUESTWALKER", "typ": "k" })),
+            none
+        );
+    }
+
+    #[test]
+    fn turn_ins_stop_at_250_and_at_equipped_items() {
+        let mut w = in_game();
+        w.quest_tree.insert(
+            "9".into(),
+            json!({ "turnin": [{ "ItemID": 100, "iQty": 2 }] }),
+        );
+        for (owned, equipped, turn_ins) in [(1, 0, 0), (7, 0, 3), (900, 0, 250), (900, 1, 0)] {
+            w.items = vec![json!({ "ItemID": 100, "iQty": owned, "bEquip": equipped })];
+            assert_eq!(w.maximum_quest_turn_ins(9), turn_ins, "{owned} {equipped}");
         }
     }
 

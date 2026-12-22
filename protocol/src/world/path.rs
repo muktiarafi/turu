@@ -282,6 +282,11 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "mapLoadInProgress" => Some(Value::Bool(state.map_load_in_progress)),
         "partyMembers" => Some(json!(state.party_members)),
         "partyOwner" => Some(Value::String(state.party_owner.clone())),
+        "partyID" => Some(json!(state.party_id)),
+        "spawnPoint" => {
+            let (cell, pad) = &state.spawn_point;
+            walk_value(&json!({ "strFrame": cell, "strPad": pad }), tail)
+        }
         "areaUsers" => {
             let users: Vec<Value> = state
                 .uo_tree

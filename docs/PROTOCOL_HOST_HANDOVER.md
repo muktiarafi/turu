@@ -81,6 +81,15 @@ server (`Twig`).
      Deducting them on `buyItem` too takes them twice.
    - **`stu` is usually partial**: only the first after login (and some others) carries every stat.
      Merge its `sta` into your leaf's, and keep your `sta` on `moveToArea`, whose `uoBranch` has none.
+   - **`uotls` revives you, `resTimed` places you**: `resTimed` has named no cell in any recording,
+     so AQW goes to `world.spawnPoint` (Enter/Spawn on every new map, or what `setSpawnPoint` set)
+     and sends `moveToCell`, also for Enter/Spawn.
+   - **`au` and `auSnap` are only the HUD's auras** (`GetAuraSnapshots`): `leaf.auras`, which
+     `GetPlayerAura`, `GetAurasValue` and `HasAnyActiveAura` read, gets nothing from them.
+   - **Skill targets**: the one aimed at (you, for a friendly skill without a friendly target), then
+     the lowest HP, up to `tgtMax` (1 without it). `kill_farm` and `merge_buy` check it.
+   - **Party packets**: `pi` (invite) and `ps` (summon) only ask the player; `pa`, `pr`, `pp` and `pc`
+     change the party. No tape has any of them: this is from the client's code alone.
 2. **Always bump `rev_*` counters when mutating cached state**:
    - `ProtocolHost` (`bridge.rs`) caches serialized JSON strings in `ReadCache` keyed by
      `WorldState`'s `rev_items`, `rev_temp`, `rev_house`, `rev_bank`, `rev_quests`, `rev_shop`,
