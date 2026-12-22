@@ -17,7 +17,7 @@ import * as control from "./control.js";
 import { VIEWS, bulkCommand, bulkHtml, bulkMoreHtml, chosen, fleet, listHtml, needs, needsHtml, pickGroup, pickMenuHtml, pickQuick, sortBy, summary } from "./fleet.js";
 import * as launch from "./launch.js";
 import { keepHours, machineTrouble, machinesPage, wire as wireMachines } from "./machines.js";
-import { AUTO, AUTO_STOP, CLOSE, FOCUS, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, PAUSE, RELOGIN, RESTART, RESUME, START, STOP, bots, byId, mute, nameOf, roomless, scriptRuns } from "./model.js";
+import { AUTO, AUTO_STOP, CLOSE, FOCUS, FORGET, HOUSE, LOAD, LOGIN, LOGOUT, MANUAL_HOLD, MANUAL_RELEASE, PAUSE, RELOGIN, RESTART, RESUME, START, STOP, bots, byId, mute, nameOf, roomless, scriptRuns } from "./model.js";
 import * as notify from "./notify.js";
 import * as options from "./options.js";
 import { drawPicker, moved, openPicker, wire as wirePicker } from "./picker.js";
@@ -202,7 +202,7 @@ function render() {
 
 // Clicks ---------------------------------------------------------------------------------------
 
-const COMMANDS = Object.fromEntries([START, RESUME, PAUSE, STOP, AUTO, AUTO_STOP, HOUSE, RELOGIN, LOGOUT, LOGIN, FORGET, FOCUS, RESTART, CLOSE].map(c => [c.route, c]));
+const COMMANDS = Object.fromEntries([START, RESUME, PAUSE, STOP, AUTO, AUTO_STOP, HOUSE, RELOGIN, LOGOUT, LOGIN, FORGET, FOCUS, RESTART, CLOSE, MANUAL_HOLD, MANUAL_RELEASE].map(c => [c.route, c]));
 let journalFilter = "all";
 let sendingUpdate = false;
 let lastUpdateFail = "";

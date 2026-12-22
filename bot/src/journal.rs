@@ -40,6 +40,9 @@ pub enum RunKind {
     Script,
     Snippet,
     Auto,
+    /// Human operator holds manual control (signals external drivers like guild-driver or MCP
+    /// without blocking direct Control/Vault actions).
+    Manual,
 }
 
 impl RunKind {
@@ -48,6 +51,7 @@ impl RunKind {
             Self::Script => "script",
             Self::Snippet => "snippet",
             Self::Auto => "auto",
+            Self::Manual => "manual",
         }
     }
 }

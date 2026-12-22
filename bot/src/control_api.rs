@@ -1933,6 +1933,21 @@ static ROUTES: &[Route] = &[
         butler::stop_follow(r.bot);
         butler_reply(r.bot, Ok("Stopped following.".into()))
     }),
+    Route::post("/manual/hold", |r| {
+        if r.flag("stop")
+            && let Err(e) = make_way(r.bot, &EVERY_RUN)
+        {
+            return e;
+        }
+        let run = r.bot.runs.of(RunKind::Manual).unwrap_or_else(|| {
+            crate::runs::started(r.bot, RunKind::Manual, Some("manual"), holder_of(r.scope))
+        });
+        ok(json!({ "manualHold": true, "run": run }))
+    }),
+    Route::post("/manual/release", |r| {
+        crate::runs::ended(r.bot, RunKind::Manual, &crate::journal::RunEnd::Finished);
+        ok(json!({ "manualHold": false }))
+    }),
 ];
 
 /// A request for `scope`: the agent's go through [`agent_route`] first.
@@ -2337,6 +2352,9 @@ fn end_runs(bot: &Arc<Bot>, targets: &[crate::runs::Run]) {
             RunKind::Script => crate::script::stop(bot),
             RunKind::Snippet => crate::script::stop_snippet(bot),
             RunKind::Auto => auto::stop(bot),
+            RunKind::Manual => {
+                crate::runs::ended(bot, RunKind::Manual, &crate::journal::RunEnd::Stopped);
+            }
         }
     }
 }
@@ -2353,6 +2371,7 @@ fn ended_within(bot: &Bot, targets: &[crate::runs::Run], wait: Duration) -> bool
                 RunKind::Script => bot.scripts.is_running(),
                 RunKind::Snippet => bot.scripts.is_snippet_running(),
                 RunKind::Auto => bot.auto.is_running(),
+                RunKind::Manual => bot.runs.of(RunKind::Manual).is_some(),
             })
     };
     let deadline = std::time::Instant::now() + wait;
@@ -3729,6 +3748,7 @@ fn status_of(bot: &Bot) -> turu_api_types::Status {
         relogging: bot.servers.is_relogging(),
         script,
         auto: bot.auto.mode().map(|m| m.label().to_owned()),
+        butler_following: bot.butler.following().is_some(),
         stats,
         cursor,
         // What runs and whose (`crate::runs`), a script an auto-relogin holds included.
@@ -4147,5 +4167,44 @@ mod tests {
         assert!(!same(b"abcdef", b"abcdeg"));
         assert!(!same(b"abc", b"abcdef"));
         assert_eq!(new_token().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn manual_hold_and_release_track_run_and_snapshot() {
+        let bot = Bot::new();
+        assert!(!crate::monitor::Snapshot::read(&bot).manual_hold);
+        assert!(!status_of(&bot).butler_following);
+
+        // Agent token cannot toggle manual hold.
+        let denied = route_as(&bot, Scope::Agent, "POST", "/manual/hold", b"");
+        assert_eq!(denied.status, 403);
+
+        // User hold starts a manual run and is idempotent.
+        let held1 = route_as(&bot, Scope::User, "POST", "/manual/hold", b"");
+        assert_eq!(held1.status, 200);
+        assert_eq!(held1.body["manualHold"], json!(true));
+        let run_id = held1.body["run"]["id"].as_u64().unwrap();
+        assert_eq!(held1.body["run"]["kind"], json!("manual"));
+        assert!(crate::monitor::Snapshot::read(&bot).manual_hold);
+        assert!(
+            status_of(&bot)
+                .runs
+                .iter()
+                .any(|r| r.id == run_id && r.kind == "manual")
+        );
+
+        let held2 = route_as(&bot, Scope::User, "POST", "/manual/hold", b"");
+        assert_eq!(held2.status, 200);
+        assert_eq!(held2.body["run"]["id"].as_u64(), Some(run_id));
+
+        // Release ends it cleanly and is idempotent.
+        let rel1 = route_as(&bot, Scope::User, "POST", "/manual/release", b"");
+        assert_eq!(rel1.status, 200);
+        assert_eq!(rel1.body["manualHold"], json!(false));
+        assert!(!crate::monitor::Snapshot::read(&bot).manual_hold);
+        assert!(status_of(&bot).runs.is_empty());
+
+        let rel2 = route_as(&bot, Scope::User, "POST", "/manual/release", b"");
+        assert_eq!(rel2.status, 200);
     }
 }

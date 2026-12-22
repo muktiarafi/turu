@@ -88,7 +88,7 @@ pub const READS: [&str; 17] = [
 /// Search Scripts, its game options ([`OPTION_SWITCHES`], [`OPTION_NUMBERS`]), its Vault
 /// ([`vault_query`]), its Chat, its Scheduler ([`fleet_query`]), its Butler, and (when explicitly
 /// enabled via `Allow Raw Packets`) `/packet/send`.
-pub const COMMANDS: [&str; 56] = [
+pub const COMMANDS: [&str; 58] = [
     "/script/load",
     "/scripts/refresh",
     "/script/start",
@@ -145,6 +145,8 @@ pub const COMMANDS: [&str; 56] = [
     "/butler/release-all",
     "/butler/follow",
     "/butler/unfollow",
+    "/manual/hold",
+    "/manual/release",
 ];
 
 /// Whether `route` waits for Allow Control, or Accept Commands on a machine that reports: every
@@ -187,7 +189,7 @@ pub const OPTION_NUMBERS: [(&str, std::ops::RangeInclusive<i64>); 2] =
 /// leave combat and the skill bar. `vault` is the bag, the bank, loadouts, drops and quests.
 /// `chat` is reading the game's chat and saying things in it. `scheduler` is a bot's playlist,
 /// `butler` is Butler summoning and following.
-pub const FEATURES: [&str; 13] = [
+pub const FEATURES: [&str; 14] = [
     "script",
     "scriptOptions",
     "scriptLoad",
@@ -201,6 +203,7 @@ pub const FEATURES: [&str; 13] = [
     "chat",
     "scheduler",
     "butler",
+    "manualHold",
 ];
 /// What a Turu that says nothing of its features can do: the routes v0.4.0-beta.10, the last
 /// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page has the

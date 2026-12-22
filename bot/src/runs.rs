@@ -518,7 +518,7 @@ pub fn stop_agents_extra(bot: &Bot) {
         match run.kind {
             RunKind::Snippet => crate::script::stop_snippet(bot),
             RunKind::Auto => crate::auto::stop(bot),
-            RunKind::Script => {}
+            RunKind::Script | RunKind::Manual => {}
         }
     }
 }

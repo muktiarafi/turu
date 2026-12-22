@@ -8,7 +8,7 @@ import { controlHtml, sync as syncControl } from "./control.js";
 import { mapHtml, needs } from "./fleet.js";
 import { processLine } from "./machines.js";
 import {
-  CLOSE, EVENT_KIND, FOCUS, FORGET, LOAD, RESTART, START, applies, bots, can, goldPerHour, inGame, isMuted,
+  CLOSE, EVENT_KIND, FOCUS, FORGET, LOAD, MANUAL_HOLD, MANUAL_RELEASE, RESTART, START, applies, bots, can, goldPerHour, inGame, isMuted,
   machineOf, nameOf, paused, perHour, placeOf, readOnly, runCommands, scriptRuns, stalledFor, status,
 } from "./model.js";
 import { bellHtml, isQuiet } from "./notify.js";
@@ -71,7 +71,10 @@ export function runHtml(b) {
     : scriptRuns(b) ? [clock(s.stats.runSeconds), paused(b) && "paused", gold != null && `<span class="priv">${fmt(gold)}</span> gold/h`, gain && `<span class="priv">+${brief(gain.gold)}</span> gold`]
     : [s?.auto, s?.script.name && s.script.status.replace(/^\[|\]$/g, "").toLowerCase()].map(text => text && esc(text));
   const commands = readOnly(b) ? [] : runCommands(b);
-  const acts = commands.map(c => button(b, c)).join("") || (mayLoad(b) && !s.script.name ? chooser("Choose a script") : "");
+  const holdBtn = !readOnly(b) && inGame(b) && can(b, "manualHold")
+    ? button(b, s?.manualHold ? MANUAL_RELEASE : MANUAL_HOLD, { filled: !!s?.manualHold })
+    : "";
+  const acts = (commands.map(c => button(b, c)).join("") || (mayLoad(b) && !s.script.name ? chooser("Choose a script") : "")) + holdBtn;
   return `<div class="what"><b title="${esc(s?.script.name ?? "")}">${esc(s?.script.name ?? "No script")}</b><small>${facts.filter(Boolean).join(" · ") || "&nbsp;"}</small></div><div class="acts">${acts}</div>`;
 }
 const mayLoad = b => !readOnly(b) && applies[LOAD.route](b);

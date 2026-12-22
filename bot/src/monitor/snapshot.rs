@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub script: ScriptInfo,
     /// "Auto Attack" or "Auto Hunt" while one runs (`crate::auto`).
     pub auto: Option<String>,
+    /// True while a human operator holds manual control (`RunKind::Manual`).
+    pub manual_hold: bool,
     pub server: String,
     /// `map-room`, as VibeSkua shows it.
     pub map: String,
@@ -158,6 +160,7 @@ impl Snapshot {
                 scheduler: bot.scheduler.is_running(),
             },
             auto: bot.auto.mode().map(|m| m.label().to_owned()),
+            manual_hold: bot.runs.of(crate::journal::RunKind::Manual).is_some(),
             pending_drops,
             stats,
             sampled_at: now_ms(),

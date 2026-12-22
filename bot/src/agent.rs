@@ -463,7 +463,7 @@ impl Workers {
         let taken: &[Helper] = match (kind, holder) {
             (RunKind::Script, _) | (RunKind::Snippet, crate::runs::Holder::Agent) => &HELPERS,
             (RunKind::Auto, _) => &[Helper::Skills, Helper::Drops],
-            (RunKind::Snippet, crate::runs::Holder::User) => &[],
+            (RunKind::Snippet, crate::runs::Holder::User) | (RunKind::Manual, _) => &[],
         };
         let mut state = self.state.lock();
         state.seq += 1;

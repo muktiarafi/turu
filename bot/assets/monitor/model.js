@@ -57,6 +57,7 @@ export function status(b) {
       return quiet != null && !isMuted(b) ? [`No gains ${span(quiet)}`, "warn"] : ["Running", "ok"];
     }
     if (s.auto) return [s.auto, "ok"];
+    if (s.manualHold) return ["Manual hold", "warn"];
   }
   return STATES[s.state] ?? [String(s.state), "off"];
 }
@@ -96,6 +97,8 @@ export const FORGET = { label: "Forget", route: "/forget", icon: "trash", look: 
 export const FOCUS = { label: "Show on PC", route: "/focus", icon: "focus", look: "" };
 export const RESTART = { label: "Restart client", route: "/restart", icon: "relog", look: "", ask: b => `Restart ${who(nameOf(b))}? The client will close and relaunch.` };
 export const CLOSE = { label: "Close", route: "/close", icon: "x", look: "dan", ask: b => `Close ${who(nameOf(b))}?` };
+export const MANUAL_HOLD = { label: "Manual hold", route: "/manual/hold", icon: "pause", look: "" };
+export const MANUAL_RELEASE = { label: "Release hold", route: "/manual/release", icon: "play", look: "pri" };
 
 /** Those a selection has besides. Two that share a route differ in `id`; `asks` names the dialog that fills them in. */
 export const JOIN = { label: "Join map", route: "/map/join", icon: "pin", look: "", asks: "join" };

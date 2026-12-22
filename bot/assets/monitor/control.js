@@ -5,7 +5,7 @@
 import { app, botPath, get } from "./api.js";
 import { SLOW_MS, button, say, send, sentAt } from "./commands.js";
 import { mapHtml } from "./fleet.js";
-import { AUTO, AUTO_STOP, HOUSE, HUNT, LOGIN, LOGOUT, RELOGIN, applies, byId, can, inGame, machineOf, readOnly, roomless, scriptRuns } from "./model.js";
+import { AUTO, AUTO_STOP, HOUSE, HUNT, LOGIN, LOGOUT, MANUAL_RELEASE, RELOGIN, STOP, applies, byId, can, inGame, machineOf, readOnly, roomless, scriptRuns } from "./model.js";
 import { bar, esc, fmt, icon, store } from "./ui.js";
 
 // The options of Options > Game shown here, with its names and descriptions. As JSON: a test in
@@ -477,7 +477,13 @@ export function controlHtml(b) {
   if (why) return inGame(b) ? readable(b, why) : `<p class="aside">${esc(why)}</p>`;
   if (s?.state === "loggedOut") return `<section><h3>Logged out</h3><p class="quiet">Log in to move it, fight or start its script.</p>${button(b, LOGIN)}</section>`;
   if (!inGame(b)) return `<p class="quiet">The game isn't loaded yet.</p>`;
-  return `${can(b, "goto") ? moveHtml(b) : can(b, "move") ? olderMove(b) : ""}${can(b, "fight") ? fightHtml(b) : can(b, "auto") ? olderFight(b) : ""}${can(b, "gameOptions") ? gameHtml(b) : ""}
+  const scriptGuard = scriptRuns(b)
+    ? `<p class="aside warn" data-key="scriptGuard"><span><strong>${esc(s.script.name ?? "A script")}</strong> is running — manual controls may conflict with it.</span> ${button(b, STOP)}</p>`
+    : "";
+  const holdNote = s?.manualHold
+    ? `<p class="aside" data-key="manualHold"><span>Manual hold is active — external drivers won't start jobs on this bot.</span> ${button(b, MANUAL_RELEASE, { filled: false })}</p>`
+    : "";
+  return `${scriptGuard}${holdNote}${can(b, "goto") ? moveHtml(b) : can(b, "move") ? olderMove(b) : ""}${can(b, "fight") ? fightHtml(b) : can(b, "auto") ? olderFight(b) : ""}${can(b, "gameOptions") ? gameHtml(b) : ""}
     <section data-key="account"><h3>Account</h3><div class="acts">${button(b, RELOGIN)}${button(b, LOGOUT)}</div></section>${rawPacketHtml(b)}`;
 }
 

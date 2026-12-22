@@ -171,6 +171,8 @@ pub struct Status {
     pub script: ScriptState,
     /// The Auto mode running, if any.
     pub auto: Option<String>,
+    /// True while Turu's built-in Butler is following another account.
+    pub butler_following: bool,
     pub stats: Stats,
     pub cursor: Cursor,
     pub runs: Vec<RunInfo>,
