@@ -8,10 +8,12 @@
 //!   ([`init`]), as if the GPU were always nearly full;
 //! * every minute, the geometry of shapes not drawn for 5 minutes is freed (other maps, the gear
 //!   of players who left; AQW keeps every SWF it loaded, so it otherwise grows all session);
-//! * when Turu itself grows past its budget ([`process_memory::over_budget`]: RSS over the larger
-//!   of 1 GB and 20% of the phone's memory, or 30 000 mappings), it trims urgently (shapes not
-//!   drawn for 30 s) at most every 30 seconds: a Pixel 8 aborted at 1.9 GB with 3 GB of the phone
-//!   free, so the phone's free memory alone never said so;
+//! * when Turu itself grows past its budget ([`process_memory::over_budget_for_slots`]: RSS over
+//!   the larger of 1 GB and 20% of the phone's memory for a single tab, or 35% of the phone's
+//!   memory divided across active Ruffle slots with a 450 MB floor, or 30 000 mappings), it trims
+//!   urgently (shapes not drawn for 30 s) at most every 30 seconds: a Pixel 8 aborted at 1.9 GB
+//!   with 3 GB of the phone free, and 4 concurrent Ruffle slots on 8 GB phones climbed past 1.1 GB
+//!   each before losing the GPU (TURU-ANDROID-B);
 //! * every 10 s, finished GPU work is let go ([`release_finished_gpu_work`]), so its command
 //!   buffers are freed though the game submits nothing new (wgpu only looks after a submit);
 //! * when the phone runs low on memory ([`MemAvailable`](read_meminfo) under 15%) or Android asks
@@ -281,13 +283,22 @@ fn check_memory_limit(watch: &mut Watch, player: &mut Player, now: Instant) {
     );
 }
 
-/// Trims when Turu itself is over its memory budget ([`process_memory::over_budget`]), at most
-/// every [`OWN_TRIM_EVERY`]. Going over and back are warnings, so they reach Sentry as breadcrumbs.
+/// Trims when Turu itself is over its memory budget ([`process_memory::over_budget_for_slots`]),
+/// scaled by the number of active Ruffle slots (`crash/memory-<pid>.log`), at most every
+/// [`OWN_TRIM_EVERY`]. Going over and back are warnings, so they reach Sentry as breadcrumbs.
 fn check_own_budget(watch: &mut Watch, player: &mut Player, phone_memory: u64, now: Instant) {
     let Some(reading) = Reading::now() else {
         return;
     };
-    let over = process_memory::over_budget(&reading, phone_memory);
+    let active_slots = crate::CRASH_DIR.get().map_or(1, |dir| {
+        process_memory::active_memory_logs(
+            dir,
+            std::process::id(),
+            std::time::SystemTime::now(),
+            process_memory::ACTIVE_MEMORY_LOG_MAX_AGE,
+        )
+    });
+    let over = process_memory::over_budget_for_slots(&reading, phone_memory, active_slots);
     if over.is_some() != watch.over {
         watch.over = over.is_some();
         match &over {

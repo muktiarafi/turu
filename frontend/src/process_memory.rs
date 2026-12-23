@@ -12,7 +12,8 @@
 
 use std::fmt;
 use std::io::{BufRead, BufReader};
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 // The `/proc` parsers the web monitor shares (`turu_bot::monitor::resources`).
 use turu_bot::monitor::resources::field_kb;
@@ -230,6 +231,20 @@ impl fmt::Display for Reading {
 /// free, so a check of the phone's free memory alone never fired; a farming client is ~500 MB.
 pub const MIN_RSS_BUDGET: u64 = 1024 * MB;
 pub const RSS_BUDGET_PERCENT: u64 = 20;
+/// Share of phone memory budgeted across multiple concurrent Ruffle slot processes on Android,
+/// divided evenly per active slot with a floor of [`MIN_MULTI_SLOT_RSS_BUDGET`] and capped at the
+/// single-process budget. Prevents 3-4 concurrent Ruffle slots on 6-8 GB phones from climbing past
+/// 1.1 GB each without trimming (Sentry TURU-ANDROID-B / TURU-ANDROID-A).
+pub const MULTI_SLOT_RSS_BUDGET_PERCENT: u64 = 35;
+pub const MIN_MULTI_SLOT_RSS_BUDGET: u64 = 450 * MB;
+/// Maximum age of another slot's `crash/memory-<pid>.log` to count it as an active Ruffle slot
+/// (`android/src/memory.rs` rewrites its log every 60 s).
+pub const ACTIVE_MEMORY_LOG_MAX_AGE: Duration = Duration::from_secs(150);
+/// Upper bound on concurrent slots counted from `crash/memory-*.log` (Android has 9 slots).
+const MAX_COUNTED_SLOTS: usize = 9;
+/// Small forward-clock slack when checking `memory-<pid>.log` mtimes against `SystemTime::now()`
+/// so a minor NTP step-back does not drop a live peer slot.
+const CLOCK_SKEW_SLACK: Duration = Duration::from_secs(60);
 /// Half the kernel's usual `vm.max_map_count` (65530), which apps can't read on Android.
 pub const MAX_MAPS: u64 = 30_000;
 
@@ -250,6 +265,87 @@ pub fn over_budget(reading: &Reading, phone_memory: u64) -> Option<String> {
         Some(maps) if maps > MAX_MAPS => Some(format!("{maps} memory maps, over {MAX_MAPS}")),
         _ => None,
     }
+}
+
+/// Like [`over_budget`], scaled for `active_slots` concurrent Ruffle slot processes.
+///
+/// For `active_slots <= 1`, matches [`over_budget`] exactly. For 2 or more concurrent Ruffle slots,
+/// splits [`MULTI_SLOT_RSS_BUDGET_PERCENT`] of `phone_memory` across the active slots (clamped to
+/// `[MIN_MULTI_SLOT_RSS_BUDGET, single_slot_budget]`), so each slot trims proactively before
+/// combined GPU/RAM pressure causes device loss or OOM kills.
+pub fn over_budget_for_slots(reading: &Reading, phone_memory: u64, active_slots: usize) -> Option<String> {
+    if active_slots <= 1 {
+        return over_budget(reading, phone_memory);
+    }
+    let slots = active_slots.min(MAX_COUNTED_SLOTS);
+    let single = MIN_RSS_BUDGET.max(phone_memory / 100 * RSS_BUDGET_PERCENT);
+    let share = (u128::from(phone_memory) * u128::from(MULTI_SLOT_RSS_BUDGET_PERCENT) / 100 / (slots as u128)) as u64;
+    let budget = share.max(MIN_MULTI_SLOT_RSS_BUDGET).min(single);
+    if reading.rss > budget {
+        return Some(format!(
+            "RSS {} MB is over Turu's {} MB ({MULTI_SLOT_RSS_BUDGET_PERCENT}% of the phone's {} MB across {slots} tabs, at least {})",
+            reading.rss / MB,
+            budget / MB,
+            phone_memory / MB,
+            MIN_MULTI_SLOT_RSS_BUDGET / MB,
+        ));
+    }
+    match reading.maps {
+        Some(maps) if maps > MAX_MAPS => Some(format!("{maps} memory maps, over {MAX_MAPS}")),
+        _ => None,
+    }
+}
+
+/// Counts active Ruffle slot processes by scanning `dir` for recently updated `memory-<pid>.log`
+/// files, always counting `self_pid` as at least 1 (Headless Lite slots do not write memory logs).
+/// Clamped to `1..=9`.
+///
+/// A recently exited/restarted slot's old `memory-<pid>.log` stays fresh for up to `max_age`
+/// (failing safe with tighter trimming until it ages out or `CrashReports` deletes it); after a
+/// long suspend peers look stale until their next `LOG_EVERY` (60 s) write.
+pub fn active_memory_logs(dir: &Path, self_pid: u32, now: SystemTime, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 1;
+    };
+    let mut others = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(pid_str) = name.strip_prefix("memory-").and_then(|s| s.strip_suffix(".log")) else {
+            continue;
+        };
+        if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let fresh = match now.duration_since(modified) {
+            Ok(age) => age <= max_age,
+            Err(err) => err.duration() <= CLOCK_SKEW_SLACK,
+        };
+        if fresh {
+            others += 1;
+            if 1 + others >= MAX_COUNTED_SLOTS {
+                return MAX_COUNTED_SLOTS;
+            }
+        }
+    }
+    1 + others
 }
 
 /// The kernel's limit on a process's mappings (`vm.max_map_count`), when it can be read.
@@ -454,6 +550,121 @@ mod tests {
         assert_eq!(
             over_budget(&with(500, Some(31_000)), 7572 * MB).as_deref(),
             Some("31000 memory maps, over 30000")
+        );
+    }
+
+    #[test]
+    fn multi_slot_budget_scales_with_active_ruffle_tabs() {
+        let with = |rss_mb: u64, maps| Reading {
+            rss: rss_mb * MB,
+            maps,
+            ..Default::default()
+        };
+        // 0 or 1 active slot matches single-slot over_budget exactly.
+        assert_eq!(
+            over_budget_for_slots(&with(1200, None), 7680 * MB, 0),
+            over_budget(&with(1200, None), 7680 * MB)
+        );
+        assert_eq!(
+            over_budget_for_slots(&with(1200, None), 7680 * MB, 1),
+            over_budget(&with(1200, None), 7680 * MB)
+        );
+        assert_eq!(over_budget_for_slots(&with(1200, None), 7680 * MB, 1), None);
+
+        // 8 GB (7680 MB) phone with 4 Ruffle slots: 35% / 4 = 672 MB per slot.
+        // Would have stayed untrimmed up to 1536 MB before (TURU-ANDROID-B on RMX3630/X6833B).
+        assert_eq!(over_budget_for_slots(&with(672, None), 7680 * MB, 4), None);
+        assert_eq!(
+            over_budget_for_slots(&with(700, None), 7680 * MB, 4).as_deref(),
+            Some("RSS 700 MB is over Turu's 672 MB (35% of the phone's 7680 MB across 4 tabs, at least 450)")
+        );
+
+        // 4 GB (3800 MB) phone with 2 slots: 35% / 2 = 665 MB; with 4 slots: hits 450 MB floor.
+        assert_eq!(over_budget_for_slots(&with(660, None), 3800 * MB, 2), None);
+        assert!(over_budget_for_slots(&with(670, None), 3800 * MB, 2).is_some());
+        assert_eq!(over_budget_for_slots(&with(450, None), 3800 * MB, 4), None);
+        assert!(over_budget_for_slots(&with(460, None), 3800 * MB, 4).is_some());
+
+        // Mapping limit still applies in multi-slot mode.
+        assert_eq!(
+            over_budget_for_slots(&with(300, Some(31_000)), 7680 * MB, 4).as_deref(),
+            Some("31000 memory maps, over 30000")
+        );
+
+        // Extreme slot counts clamp cleanly to MAX_COUNTED_SLOTS (9). On a 16 GB phone, 35% / 9
+        // is 637 MB (well above the 450 MB floor), proving numeric clamping — not just the floor.
+        assert_eq!(over_budget_for_slots(&with(637, None), 16384 * MB, 100), None);
+        assert_eq!(
+            over_budget_for_slots(&with(638, None), 16384 * MB, 100),
+            over_budget_for_slots(&with(638, None), 16384 * MB, 9)
+        );
+        assert!(over_budget_for_slots(&with(638, None), 16384 * MB, 100).is_some());
+
+        // Exact +1 byte boundary and extreme phone_memory bounds (0 and u64::MAX, no overflow).
+        let exact_4_slot = Reading {
+            rss: 672 * MB + 1,
+            ..Default::default()
+        };
+        assert!(over_budget_for_slots(&exact_4_slot, 7680 * MB, 4).is_some());
+        assert_eq!(over_budget_for_slots(&with(450, None), 0, 2), None);
+        assert!(over_budget_for_slots(&with(451, None), 0, 2).is_some());
+        assert_eq!(over_budget_for_slots(&with(1000, None), u64::MAX, 4), None);
+    }
+
+    #[test]
+    fn active_memory_logs_counts_fresh_peer_ruffle_slots() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TempDir(std::env::temp_dir().join(format!("turu-active-memory-logs-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let now = SystemTime::now();
+        let write_with_mtime = |name: &str, mtime: SystemTime| {
+            let file = std::fs::File::create(dir.0.join(name)).unwrap();
+            file.set_modified(mtime).unwrap();
+        };
+
+        // Self (ignored as peer, counted as 1), normal fresh peer, exact max_age boundary peer,
+        // and minor forward clock-skew peer.
+        write_with_mtime("memory-100.log", now - Duration::from_secs(10));
+        write_with_mtime("memory-200.log", now - Duration::from_secs(60));
+        write_with_mtime("memory-300.log", now - ACTIVE_MEMORY_LOG_MAX_AGE);
+        write_with_mtime("memory-302.log", now + Duration::from_secs(30));
+
+        // Excluded: past max_age, beyond CLOCK_SKEW_SLACK, Headless Lite tabs log, bad pid, txt, dir.
+        write_with_mtime(
+            "memory-301.log",
+            now - ACTIVE_MEMORY_LOG_MAX_AGE - Duration::from_secs(1),
+        );
+        write_with_mtime("memory-303.log", now + Duration::from_secs(90));
+        write_with_mtime("tabs-400.log", now - Duration::from_secs(5));
+        write_with_mtime("memory-+500.log", now - Duration::from_secs(5));
+        write_with_mtime("exit-low_memory.txt", now - Duration::from_secs(5));
+        std::fs::create_dir(dir.0.join("memory-600.log")).unwrap();
+
+        // 1 (self 100) + 3 fresh peers (200, 300, 302) = 4.
+        assert_eq!(active_memory_logs(&dir.0, 100, now, ACTIVE_MEMORY_LOG_MAX_AGE), 4);
+        // Self absent from dir still counts self + 4 fresh logs (100, 200, 300, 302) = 5.
+        assert_eq!(active_memory_logs(&dir.0, 999, now, ACTIVE_MEMORY_LOG_MAX_AGE), 5);
+        // Non-existent dir safely falls back to 1.
+        assert_eq!(
+            active_memory_logs(&dir.0.join("does-not-exist"), 100, now, ACTIVE_MEMORY_LOG_MAX_AGE),
+            1
+        );
+
+        // Many fresh peers clamp to MAX_COUNTED_SLOTS (9).
+        for pid in 1000..1012 {
+            write_with_mtime(&format!("memory-{pid}.log"), now - Duration::from_secs(5));
+        }
+        assert_eq!(
+            active_memory_logs(&dir.0, 100, now, ACTIVE_MEMORY_LOG_MAX_AGE),
+            MAX_COUNTED_SLOTS
         );
     }
 
