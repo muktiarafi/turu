@@ -1323,6 +1323,79 @@ fn a_turn_in_reply_refreshes_only_what_it_changed() {
     assert_eq!(revs(&w), (items + 1, temp + 2, quests + 1));
 }
 
+/// As the client's `Avatar.removeItemByID`: from your bags, or from the house's when they don't
+/// have it.
+#[test]
+fn a_turn_in_takes_house_items_too() {
+    let mut w = WorldState::new();
+    let cottage =
+        json!({ "ItemID": 700, "sName": "Cottage", "sType": "House", "bHouse": 1, "iQty": 1 });
+    let chairs = json!({ "ItemID": 701, "sName": "Spooky Chair", "sType": "Floor Item", "bHouse": 1, "iQty": 5 });
+    w.house_items.extend([cottage, chairs]);
+    w.items
+        .push(json!({ "ItemID": 501, "sName": "Bag Token", "sType": "Resource", "iQty": 4 }));
+    w.accepted_quests.insert(7);
+    w.quest_tree.insert(
+        "7".into(),
+        json!({ "QuestID": 7, "status": "c", "turnin": [{ "ItemID": 700, "iQty": 1 }] }),
+    );
+    let revs = |w: &WorldState| (w.rev_items, w.rev_house);
+    let (items, house) = revs(&w);
+
+    w.on_packet(
+        &json_packet(json!({ "cmd": "turnIn", "sItems": "700:1,701:2" })),
+        1_000,
+    );
+    assert_eq!(w.house_items.len(), 1);
+    assert_eq!(w.house_items[0]["ItemID"], 701);
+    assert_eq!(w.house_items[0]["iQty"], 3);
+    assert_eq!(w.quest_tree["7"]["status"], "p");
+    assert_eq!(revs(&w), (items, house + 1));
+
+    // One your bags have is taken from there only.
+    w.house_items
+        .push(json!({ "ItemID": 501, "sName": "Bag Token", "iQty": 4 }));
+    w.on_packet(
+        &json_packet(json!({ "cmd": "turnIn", "sItems": "501:1" })),
+        2_000,
+    );
+    assert_eq!(w.items[0]["iQty"], 3);
+    assert_eq!(w.house_items[1]["iQty"], 4);
+    assert_eq!(revs(&w), (items + 1, house + 1));
+}
+
+/// As the client's `Avatar.removeItem`.
+#[test]
+fn sold_and_removed_house_items_leave_the_house() {
+    let chair = |qty: i64| json!({ "ItemID": 701, "CharItemID": 9701, "sName": "Spooky Chair", "sType": "Floor Item", "bHouse": 1, "iQty": qty });
+    let token = json!({ "ItemID": 501, "CharItemID": 9501, "sName": "Bag Token", "iQty": 4 });
+    for cmd in ["sellItem", "removeItem"] {
+        let mut w = WorldState::new();
+        w.house_items.push(chair(5));
+        w.items.push(token.clone());
+        let (items, house) = (w.rev_items, w.rev_house);
+        let left = |item: i64, qty: i64, now: i64| {
+            json_packet(
+                json!({ "cmd": cmd, "ItemID": item, "CharItemID": item + 9_000, "iQty": qty, "iQtyNow": now }),
+            )
+        };
+
+        w.on_packet(&left(701, 2, 3), 1_000);
+        assert_eq!(w.house_items, [chair(3)], "{cmd}");
+        w.on_packet(&left(701, 3, 0), 2_000);
+        assert!(w.house_items.is_empty(), "{cmd}");
+        assert_eq!(w.items.first(), Some(&token), "{cmd}");
+        assert_eq!((w.rev_items, w.rev_house), (items, house + 2), "{cmd}");
+
+        // Your bags' items still leave your bags.
+        w.on_packet(&left(501, 1, 3), 3_000);
+        assert_eq!(w.items[0]["iQty"], 3, "{cmd}");
+        w.on_packet(&left(501, 3, 0), 4_000);
+        assert!(w.items.is_empty(), "{cmd}");
+        assert_eq!((w.rev_items, w.rev_house), (items + 2, house + 2), "{cmd}");
+    }
+}
+
 #[test]
 fn sales_and_enhancements_change_the_right_balance() {
     let mut w = WorldState::new();

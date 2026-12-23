@@ -81,19 +81,7 @@ impl WorldState {
             self.add_money(is_ac, cost);
         }
         if char_item_id > 0 {
-            if qty_now <= 0 {
-                self.items
-                    .retain(|it| val_i64(it.get("CharItemID")) != char_item_id);
-            } else if let Some(it) = self
-                .items
-                .iter_mut()
-                .find(|it| val_i64(it.get("CharItemID")) == char_item_id)
-                && let Some(obj) = it.as_object_mut()
-            {
-                obj.insert("iQty".into(), json!(qty_now));
-            }
-            self.rev_items += 1;
-            self.refresh_quest_statuses();
+            self.set_quantity_left("CharItemID", char_item_id, qty_now);
         }
     }
 }

@@ -236,22 +236,33 @@ impl WorldState {
     /// `removeItem`.
     pub(super) fn on_remove_item(&mut self, data: &Value) {
         let item_id = val_i64(data.get("ItemID"));
-        let qty_now = data.get("iQtyNow").map(|v| val_i64(Some(v)));
         if item_id > 0 {
-            if qty_now.is_none_or(|q| q <= 0) {
-                self.items.retain(|it| val_i64(it.get("ItemID")) != item_id);
-            } else if let Some(q) = qty_now
-                && let Some(it) = self
-                    .items
-                    .iter_mut()
-                    .find(|it| val_i64(it.get("ItemID")) == item_id)
-                && let Some(obj) = it.as_object_mut()
-            {
-                obj.insert("iQty".into(), json!(q));
-            }
-            self.rev_items += 1;
-            self.refresh_quest_statuses();
+            self.set_quantity_left("ItemID", item_id, val_i64(data.get("iQtyNow")));
         }
+    }
+
+    /// Leaves `left` of the item whose `id_field` is `id`, none when 0: in your bags, else in your
+    /// house items (`Avatar.removeItem`).
+    pub(super) fn set_quantity_left(&mut self, id_field: &str, id: i64, left: i64) {
+        let is_it = |it: &Value| val_i64(it.get(id_field)) == id;
+        let (bag, rev) = if self.items.iter().any(is_it) {
+            (&mut self.items, &mut self.rev_items)
+        } else if self.house_items.iter().any(is_it) {
+            (&mut self.house_items, &mut self.rev_house)
+        } else {
+            return;
+        };
+        if left <= 0 {
+            bag.retain(|it| !is_it(it));
+        } else if let Some(obj) = bag
+            .iter_mut()
+            .find(|it| is_it(it))
+            .and_then(Value::as_object_mut)
+        {
+            obj.insert("iQty".into(), json!(left));
+        }
+        *rev += 1;
+        self.refresh_quest_statuses();
     }
 
     /// `equipItem` (`equip`) and `unequipItem`, yours or another player's.

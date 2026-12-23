@@ -126,14 +126,22 @@ impl WorldState {
     fn apply_turnin_pairs(&mut self, pairs: impl IntoIterator<Item = (i64, i64)>) {
         let mut items_changed = false;
         let mut temp_changed = false;
+        let mut house_changed = false;
         for (id, used) in pairs {
             if used <= 0 {
                 continue;
             }
+            // `Avatar.removeItemByID` looks in the house only for what your bags don't have.
+            let in_bags = inv_cat::owned(&self.items, id).is_some()
+                || inv_cat::owned(&self.temp_items, id).is_some();
+            let house = (!in_bags).then_some((&mut self.house_items, &mut house_changed));
             for (bag, changed) in [
                 (&mut self.items, &mut items_changed),
                 (&mut self.temp_items, &mut temp_changed),
-            ] {
+            ]
+            .into_iter()
+            .chain(house)
+            {
                 if let Some(pos) = bag.iter().position(|x| val_i64(x.get("ItemID")) == id) {
                     let left = val_i64(bag[pos].get("iQty")).saturating_sub(used);
                     if left <= 0 && id != inv_cat::KEPT_AT_ZERO {
@@ -151,6 +159,9 @@ impl WorldState {
         }
         if temp_changed {
             self.rev_temp += 1;
+        }
+        if house_changed {
+            self.rev_house += 1;
         }
     }
 
