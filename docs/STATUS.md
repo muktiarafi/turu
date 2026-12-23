@@ -1,7 +1,7 @@
 # Turu status
 
 What works, what is missing, and the things that trip up work on Turu. Keep it current when
-something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` first.
+something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` first.
 
 ## What works
 
@@ -1360,7 +1360,7 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
 
 ## Differences from VibeSkua
 
-Where Turu's behaviour differs from VibeSkua's C# on purpose, and why (`CLAUDE.md`: behaviour
+Where Turu's behaviour differs from VibeSkua's C# on purpose, and why (`AGENTS.md`: behaviour
 follows the C# by default; a difference needs a reason and is listed here). In the Rust code each
 is marked `Turu:` (`grep -rn 'Turu:' bot/src frontend/src`); in the scripts, fixes to C# bugs are
 marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known gaps" above, as
@@ -1759,25 +1759,26 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   ran (where TURU-DESKTOP-5 panicked), was skipped, and the next frame stopped drawing; the game
   went on (no panic, the debug log and title said so). Not seen on a real driver reset. Getting
   the picture back without a restart (superseded by process tabs): `docs/archive/GPU_RECOVERY_PROPOSAL.md`.
-- **Clippy** lints only `bot/`, `frontend/` and `app/`, and `host/` in CI's Host SWF job (the
-  `ruffle/` crates are path dependencies outside the workspace). It passes with `--all-targets`
-  and `-A clippy::redundant_clone` (that lint, denied by Ruffle's workspace lints, still flags a
-  few clones in tests and UI windows); CI runs exactly that (`.github/workflows/ci.yml`).
+- **Clippy** in CI lints `bot/`, `frontend/`, `egui_ui/`, `shell/`, `app/`, `api_types/`, `mcp/` and
+  `protocol/`, with `host/` in the Host SWF job and `android/` in the Android one (the `ruffle/`
+  crates are path dependencies outside the workspace). It passes with `--all-targets` and
+  `-A clippy::redundant_clone` (that lint, denied by Ruffle's workspace lints, still flags a few
+  clones in tests and UI windows); CI runs the command in `CONTRIBUTING.md`
+  (`.github/workflows/ci.yml`).
 - **HTTPS in `turu_bot`:** the bot crate asks for reqwest's TLS itself, through its default
   `native-tls` feature (`rustls-tls` instead where there's no system TLS: Android); without one a
   `cargo test -p turu_bot` build could only fetch `http://` (the app got TLS from Ruffle's crates).
   `turu_frontend` takes `turu_bot` without default features: the app picks the backend.
 - **Testing `turu_frontend`:** test it with the app (`cargo test -p turu -p turu_frontend` and the
-  app's features as `turu/...`, as in `CLAUDE.md`). Alone, `ruffle_core` gets other features, so its
+  app's features as `turu/...`, as in `AGENTS.md`). Alone, `ruffle_core` gets other features, so its
   build script compiles the AS3 playerglobals again, with Java and `ruffle/tools/asc/asc.jar`;
   that failed here with Java 25 ("Could not find or load main class
   macromedia.asc.embedding.ScriptCompiler"), while the app's cached build is reused.
-- **Formatting:** the bot crate uses `cargo fmt`, and so does the shell library (`cargo fmt -p
-  turu_shell`: its own `rustfmt.toml` sets `max_width = 120`, as `app/src/shell.rs` is). Not the app (Ruffle's files keep their own
-  layout: `cargo fmt -p turu` rewraps 50 of them). The files in `egui_ui/src/gui/turu/` are
-  formatted with `max_width = 120`, so format them with rustfmt rather than `cargo fmt`
-  (`rustfmt --edition 2024 --config max_width=120 <file>`; on `mod.rs` it formats every
-  window, which are all formatted). In `ruffle/`, `cargo fmt --all` formats Ruffle's workspace
+- **Formatting:** every crate of Turu's but the app uses `cargo fmt -p <crate>`; `shell/`,
+  `frontend/` and `egui_ui/` have a `rustfmt.toml` of their own with `max_width = 120`. Not the app
+  (Ruffle's files keep their own layout: `cargo fmt -p turu` rewraps 50 of them): only its files
+  that are Turu's own, by name, with `rustfmt --edition 2024 --config max_width=120 <file>`
+  (`CONTRIBUTING.md` has the list). In `ruffle/`, `cargo fmt --all` formats Ruffle's workspace
   (Mugetsu's and Turu's changes included); the crates in `ruffle/patches/` are outside it:
   `rustfmt --edition <its Cargo.toml's edition> ruffle/patches/<crate>/src/lib.rs`.
 - `docs/archive/mugetsu-patch.md` describes what Mugetsu 1.6.0's patch changed, including the egui

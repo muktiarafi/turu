@@ -1586,6 +1586,24 @@ above, and why:
 * **Contrast**: white on the accent (`#7C6CF0`) is about 4.0:1, under 4.5:1 for small text. The
   pass pins it (as egui does); it is used on the filled buttons (Add/Save, Start queue, Start script) and the count badge.
 
+## Changing UI
+
+UI work follows the Impeccable skill (the owner's rule), in this order:
+
+1. Load the skill and run `impeccable context --target <file>` once.
+2. Read its platform reference and craft-floor before editing.
+3. Run `impeccable detect <file>` after editing, and act on what it finds.
+4. Look at the result.
+
+Impeccable's own hook skips every file here (`skipped: native-platform`: PRODUCT.md's platform is
+`adaptive`); don't edit `.impeccable/config.json` to force it. Two areas have checks of their own:
+
+* **Android's Compose screens**: `android/AGENTS.md` (Turu's hook, the screenshots to take). They
+  look like `ShellTheme.kt` and "Native shells" above, not DESIGN.md, which is the web monitor's.
+* **The web monitor** (`bot/assets/monitor/`): scanned as drawn, with `node
+  tools/monitor/detect.mjs`, not by file or URL (docs/MONITOR_CONTROL_DESIGN.md, "Checking a
+  change").
+
 ## Adding a window
 
 Add `foo.rs` with a struct and `show(&mut self, ctx, &mut bool)`, build the window with

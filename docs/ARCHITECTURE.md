@@ -132,7 +132,9 @@ shell/                   crate `turu_shell`: the shells' logic without a window.
                          (`desktop` feature: the tabs' clients and their restarts, the tab list,
                          Grid View, the pictures on the shell's GPU, pacing, dialogs asked for,
                          updates, Army launches; a front owns the window and carries out the
-                         `Action`s it returns) and Android's (`slots`: `SlotShell`)
+                         `Action`s it returns) and Android's (`slots`: `SlotShell`, whose actions
+                         `android/src/slot_shell.rs` carries out); tested with a fake client
+                         (`tests/shell.rs`)
 app/                     crate `turu`, the desktop app: started from ruffle-aqw's desktop frontend
                          (Ruffle's, with Mugetsu's changes marked `AQW build:`), plus the window,
                          the headless loop and the dialogs; it re-exports `turu_frontend`'s modules
@@ -143,6 +145,7 @@ docker/                  container support files (`entrypoint.sh`, `turu.env.exa
                          `mcp-smoke-test.sh`) for `Dockerfile` and `compose.yaml`
 tools/                   helper tools and benchmarks: crate `turu_charpic` (`tools/charpic/`),
                          plus `drafts/`, `farmrun/`, `memrun/`, `pgo/`, `shell/`, `slots/` scripts
+                         (docs/DIAGNOSTICS.md) and `monitor/` (the web monitor's design check)
 docs/                    these docs
 ```
 

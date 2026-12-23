@@ -1353,10 +1353,8 @@ tab; Stats' `0d9ede239` and `e4bb580a4` one with settings and an answer):
    `com.muktiarafi.turu.models` (enum constants are UPPER_CASE). Then `Page.<Name>`
    (`ShellState.kt`), its route and panel field (`TabPanel.kt`, `widePages` if 440 dp),
    `ShellScreens` (`openScreen`'s string, the panel), and More's mapping (`RailPages.kt`).
-5. **Formatting**: never `cargo fmt -p turu_frontend` (it rewraps every file at 100). Run
-   `rustfmt --edition 2024 --config max_width=120 <file>` on each changed file, not on
-   `gui/turu/mod.rs` or `models/mod.rs` (it follows their `mod` lines into every file; check
-   `git status` after and restore what you didn't touch).
+5. **Formatting**: `cargo fmt -p turu_frontend -p turu_egui` (each crate's `rustfmt.toml` sets
+   its 120 columns; CI checks both).
 6. **Design**: the Impeccable skill's context (`impeccable context --target <page>`) and its
    Android reference; Turu's Compose hook checks each edit (`.claude/hooks/compose-design-check.py
    --check <page>` by hand), Impeccable's own skips Kotlin. The shell's look is `ShellTheme.kt` and the pass in
