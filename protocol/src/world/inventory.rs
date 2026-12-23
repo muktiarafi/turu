@@ -1,10 +1,398 @@
-//! What you own: item grants, equipment, enhancements, class points and faction reputation.
+//! What you own: bags, drops, equipment, enhancements, gold, boosts, class points and factions.
 
 use super::inv_cat::{is_truthy_flag, val_i64, val_str};
-use super::{WorldState, inv_cat};
+use super::{WorldState, inv_cat, opt_i64};
 use serde_json::{Map, Value, json};
 
 impl WorldState {
+    /// `loadFactions`.
+    pub(super) fn on_load_factions(&mut self, data: &Value) {
+        if let Some(factions) = data.get("factions").and_then(Value::as_array) {
+            self.factions = factions.clone();
+            for f in &mut self.factions {
+                inv_cat::init_faction(f);
+            }
+        }
+    }
+
+    /// `addFaction`.
+    pub(super) fn on_add_faction(&mut self, data: &Value) {
+        if let Some(mut f) = data.get("faction").cloned() {
+            inv_cat::init_faction(&mut f);
+            let fid = val_i64(f.get("FactionID"));
+            if fid > 0
+                && let Some(existing) = self
+                    .factions
+                    .iter_mut()
+                    .find(|e| val_i64(e.get("FactionID")) == fid)
+            {
+                *existing = f;
+            } else {
+                self.factions.push(f);
+            }
+        }
+    }
+
+    /// `loadInventoryBig`: your bags, factions and slot counts after a login.
+    pub(super) fn on_load_inventory_big(&mut self, data: &Value) {
+        let mut bags_changed = false;
+        if let Some(items) = data.get("items").and_then(Value::as_array) {
+            self.items = items.clone();
+            for it in &mut self.items {
+                sync_item_ienh(it);
+            }
+            self.rev_items += 1;
+            self.seed_initial_class_points();
+            bags_changed = true;
+        }
+        if let Some(hitems) = data.get("hitems").and_then(Value::as_array) {
+            self.house_items = hitems.clone();
+            self.rev_house += 1;
+            bags_changed = true;
+        }
+        if let Some(factions) = data.get("factions").and_then(Value::as_array) {
+            self.factions = factions.clone();
+            for f in &mut self.factions {
+                inv_cat::init_faction(f);
+            }
+        }
+        if let Some(ms) = data.get("iMiscSlots") {
+            let v = val_i64(Some(ms));
+            if v > 0 {
+                self.misc_slots = v;
+            }
+        }
+        if let Some(bc) = opt_i64(data.get("bankCount")) {
+            self.bank_count = bc.max(0);
+        }
+        self.inv_loaded = true;
+        if bags_changed {
+            self.refresh_quest_statuses();
+        }
+    }
+
+    /// `initInventory`.
+    pub(super) fn on_init_inventory(&mut self, data: &Value) {
+        if let Some(items) = data.get("items").and_then(Value::as_array) {
+            self.items = items.clone();
+            for it in &mut self.items {
+                sync_item_ienh(it);
+            }
+            self.rev_items += 1;
+            self.inv_loaded = true;
+            self.seed_initial_class_points();
+            self.refresh_quest_statuses();
+        }
+    }
+
+    /// `loadHouseInventory`.
+    pub(super) fn on_load_house_inventory(&mut self, data: &Value) {
+        if let Some(items) = data
+            .get("hitems")
+            .or_else(|| data.get("items"))
+            .and_then(Value::as_array)
+        {
+            self.house_items = items.clone();
+            self.rev_house += 1;
+            self.refresh_quest_statuses();
+        }
+    }
+
+    /// `dropItem`: items offered to you.
+    pub(super) fn on_drop_item(&mut self, data: &Value) {
+        if let Some(items) = data.get("items").and_then(Value::as_object) {
+            for (key, item) in items {
+                let id = val_i64(item.get("ItemID"));
+                let id = if id > 0 {
+                    id
+                } else {
+                    key.parse::<i64>().unwrap_or(0)
+                };
+                if id > 0 {
+                    self.pending_drops.insert(id, item.clone());
+                }
+            }
+        }
+    }
+
+    /// `getDrop`: a drop you took.
+    pub(super) fn on_get_drop(&mut self, data: &Value) {
+        if val_i64(data.get("bSuccess")) != 0 {
+            let item_id = val_i64(data.get("ItemID"));
+            if item_id > 0 {
+                let mut merged = self
+                    .pending_drops
+                    .get(&item_id)
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(obj) = data.as_object() {
+                    for (k, v) in obj {
+                        if !matches!(k.as_str(), "cmd" | "bSuccess" | "sMsg") {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                self.apply_single_item_grant(&Value::Object(merged));
+            }
+        }
+    }
+
+    /// `enhanceItemShop` and `enhanceItemLocal`.
+    pub(super) fn on_enhance_item(&mut self, data: &Value) {
+        let ok = data
+            .get("bSuccess")
+            .or_else(|| data.get("bitSuccess"))
+            .is_none_or(|v| val_i64(Some(v)) != 0);
+        if ok {
+            let mut target_ids: Vec<i64> = data
+                .get("ItemIDs")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| val_i64(Some(v)))
+                        .filter(|&id| id > 0)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let single_id = val_i64(data.get("ItemID"));
+            if single_id > 0 && !target_ids.contains(&single_id) {
+                target_ids.push(single_id);
+            }
+            let enh = data.get("enh").unwrap_or(data);
+            let mut updated = false;
+            for target_id in target_ids {
+                if let Some(item) = self
+                    .items
+                    .iter_mut()
+                    .find(|i| val_i64(i.get("ItemID")) == target_id)
+                    && let Some(obj) = item.as_object_mut()
+                {
+                    let enh_id = val_i64(
+                        enh.get("EnhID")
+                            .or_else(|| enh.get("iEnh"))
+                            .or_else(|| data.get("enh").and_then(|e| e.get("ItemID"))),
+                    );
+                    if enh_id > 0 {
+                        obj.insert("EnhID".into(), json!(enh_id));
+                        obj.insert("iEnh".into(), json!(enh_id));
+                    }
+                    if let Some(lvl) = enh.get("EnhLvl").or_else(|| enh.get("iLvl")) {
+                        obj.insert("EnhLvl".into(), json!(val_i64(Some(lvl))));
+                    }
+                    if let Some(pat) = enh
+                        .get("EnhPatternID")
+                        .or_else(|| enh.get("EnhPID"))
+                        .or_else(|| enh.get("PatternID"))
+                    {
+                        obj.insert("EnhPatternID".into(), json!(val_i64(Some(pat))));
+                    }
+                    if let Some(dps) = enh.get("EnhDPS").or_else(|| enh.get("iDPS")) {
+                        obj.insert("EnhDPS".into(), json!(val_i64(Some(dps))));
+                    }
+                    if let Some(rty) = enh.get("EnhRty").or_else(|| enh.get("iRty")) {
+                        obj.insert("EnhRty".into(), json!(val_i64(Some(rty))));
+                    }
+                    if let Some(rng) = enh.get("EnhRng") {
+                        obj.insert("EnhRng".into(), json!(val_i64(Some(rng))));
+                    }
+                    let proc_id = val_i64(enh.get("ProcID"));
+                    obj.insert("ProcID".into(), json!(proc_id));
+                    if let Some(meta) = enh.get("sMeta").and_then(Value::as_str) {
+                        obj.insert("sMeta".into(), Value::String(meta.to_owned()));
+                    }
+                    updated = true;
+                }
+            }
+            if updated {
+                self.rev_items += 1;
+            }
+            let cost = val_i64(data.get("iCost"));
+            if cost > 0 {
+                let key = if val_i64(data.get("bCoins")) != 0 {
+                    "intCoins"
+                } else {
+                    "intGold"
+                };
+                let cur = val_i64(self.my_obj_data.get(key));
+                self.my_obj_data
+                    .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
+            }
+        }
+    }
+
+    /// `xpboost`, `gboost`, `repboost` and `cpboost`: a boost started or ended.
+    pub(super) fn on_boost(&mut self, cmd: &str, data: &Value) {
+        let counter = match cmd {
+            "xpboost" => "iBoostXP",
+            "gboost" => "iBoostG",
+            "repboost" => "iBoostRep",
+            _ => "iBoostCP",
+        };
+        if val_str(data.get("op")) == "+" {
+            self.my_obj_data
+                .insert(counter.into(), json!(val_i64(data.get("iSecsLeft"))));
+        } else {
+            self.my_obj_data.remove(counter);
+        }
+    }
+
+    /// `removeItem`.
+    pub(super) fn on_remove_item(&mut self, data: &Value) {
+        let item_id = val_i64(data.get("ItemID"));
+        let qty_now = data.get("iQtyNow").map(|v| val_i64(Some(v)));
+        if item_id > 0 {
+            if qty_now.is_none_or(|q| q <= 0) {
+                self.items.retain(|it| val_i64(it.get("ItemID")) != item_id);
+            } else if let Some(q) = qty_now
+                && let Some(it) = self
+                    .items
+                    .iter_mut()
+                    .find(|it| val_i64(it.get("ItemID")) == item_id)
+                && let Some(obj) = it.as_object_mut()
+            {
+                obj.insert("iQty".into(), json!(q));
+            }
+            self.rev_items += 1;
+            self.refresh_quest_statuses();
+        }
+    }
+
+    /// `equipItem` (`equip`) and `unequipItem`, yours or another player's.
+    pub(super) fn on_equip_item(&mut self, data: &Value, equip: bool) {
+        let uid = val_i64(data.get("uid"));
+        let is_me = uid == 0 || uid == self.uid;
+        let item_id = val_i64(data.get("ItemID"));
+        let mut slot = val_str(data.get("strES").or_else(|| data.get("sES"))).to_owned();
+        if is_me
+            && slot.is_empty()
+            && let Some(found) = self
+                .items
+                .iter()
+                .find(|it| val_i64(it.get("ItemID")) == item_id)
+        {
+            slot = val_str(found.get("sES")).to_owned();
+        }
+        let mut matched_item: Option<Value> = None;
+        if is_me {
+            for it in &mut self.items {
+                let id = val_i64(it.get("ItemID"));
+                if let Some(obj) = it.as_object_mut() {
+                    if id == item_id {
+                        obj.insert("bEquip".into(), json!(i64::from(equip)));
+                        matched_item = Some(Value::Object(obj.clone()));
+                    } else if equip && !slot.is_empty() && val_str(obj.get("sES")) == slot {
+                        obj.insert("bEquip".into(), json!(0));
+                    }
+                }
+            }
+            if !slot.is_empty() {
+                if equip {
+                    let entry = build_eqp_entry(data, matched_item.as_ref());
+                    let eqp = ensure_eqp_map(&mut self.my_obj_data);
+                    eqp.insert(slot.clone(), entry);
+                } else if let Some(eqp) = self
+                    .my_obj_data
+                    .get_mut("eqp")
+                    .and_then(Value::as_object_mut)
+                {
+                    eqp.remove(&slot);
+                }
+            }
+            self.rev_items += 1;
+        }
+        if uid > 0
+            && !slot.is_empty()
+            && let Some(avatar) = self.avatars.get_mut(&uid).and_then(Value::as_object_mut)
+        {
+            if equip {
+                let entry = build_eqp_entry(data, matched_item.as_ref());
+                let eqp = ensure_eqp_map(avatar);
+                eqp.insert(slot, entry);
+            } else if let Some(eqp) = avatar.get_mut("eqp").and_then(Value::as_object_mut) {
+                eqp.remove(&slot);
+            }
+        }
+    }
+
+    /// `updateClass`: your class and its points.
+    pub(super) fn on_update_class(&mut self, data: &Value) {
+        let uid = val_i64(data.get("uid"));
+        if uid == self.uid || uid == 0 {
+            if let Some(name) = data.get("sClassName").and_then(Value::as_str) {
+                self.my_obj_data
+                    .insert("strClassName".into(), Value::String(name.to_owned()));
+            }
+            if let Some(cp) = data.get("iCP") {
+                self.set_class_points(val_i64(Some(cp)));
+            }
+            self.rev_items += 1;
+        }
+    }
+
+    /// `addGoldExp`: gold, experience, class points and reputation you earned.
+    pub(super) fn on_add_gold_exp(&mut self, data: &Value) {
+        if let Some(gold) = data.get("intGold") {
+            let cur = val_i64(self.my_obj_data.get("intGold"));
+            self.my_obj_data.insert(
+                "intGold".into(),
+                json!(cur.saturating_add(val_i64(Some(gold)))),
+            );
+        }
+        if let Some(exp) = data.get("intExp") {
+            let cur = val_i64(self.my_obj_data.get("intExp"));
+            self.my_obj_data.insert(
+                "intExp".into(),
+                json!(cur.saturating_add(val_i64(Some(exp)))),
+            );
+        }
+        if let Some(cp) = data.get("iCP") {
+            let add = val_i64(Some(cp));
+            let cur = val_i64(self.my_obj_data.get("iCP"));
+            self.set_class_points(cur.saturating_add(add));
+            self.rev_items += 1;
+        }
+        let fid = val_i64(data.get("FactionID"));
+        let add_rep = val_i64(data.get("iRep"));
+        if fid > 0 && add_rep != 0 {
+            for f in &mut self.factions {
+                if val_i64(f.get("FactionID")) == fid {
+                    if let Some(obj) = f.as_object_mut() {
+                        let next = val_i64(obj.get("iRep")).saturating_add(add_rep);
+                        obj.insert("iRep".into(), json!(next));
+                    }
+                    inv_cat::init_faction(f);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// `levelUp`.
+    pub(super) fn on_level_up(&mut self, data: &Value) {
+        if let Some(lvl) = data.get("intLevel") {
+            self.my_obj_data.insert("intLevel".into(), lvl.clone());
+        }
+        if let Some(xp) = data.get("xp") {
+            self.my_obj_data
+                .insert("intExp".into(), json!(val_i64(Some(xp))));
+        }
+        if let Some(req) = data.get("intExpToLevel") {
+            self.my_obj_data.insert("intExpToLevel".into(), req.clone());
+        }
+    }
+
+    /// `balance`: your gold, experience, ACs and upgrade days.
+    pub(super) fn on_balance(&mut self, data: &Value) {
+        for field in ["intGold", "intExp", "intCoins", "iUpgDays"] {
+            if let Some(v) = data.get(field)
+                && !v.is_null()
+            {
+                self.my_obj_data.insert(field.into(), v.clone());
+            }
+        }
+    }
+
     pub(super) fn apply_item_grants(&mut self, data: &Value) {
         let Some(items) = data.get("items").and_then(Value::as_object) else {
             return;
@@ -94,7 +482,7 @@ impl WorldState {
     /// Seeds `iCP` / `iRank` / `iCurCP` / `iCPToRank` (and `strClassName` if empty) from the
     /// equipped Class item when `iCP == 0` on `loadInventoryBig` / `initInventory`, matching
     /// `Game*.swf` before `updateClass` arrives.
-    pub(super) fn seed_initial_class_points(&mut self) {
+    fn seed_initial_class_points(&mut self) {
         if val_i64(self.my_obj_data.get("iCP")) != 0 {
             return;
         }
@@ -153,20 +541,6 @@ impl WorldState {
         }
     }
 
-    /// The loaded shop's entry for `item_id`; with several, the one with `shop_item_id`.
-    pub(super) fn shop_entry(&self, item_id: i64, shop_item_id: Option<i64>) -> Option<&Value> {
-        self.shop_info
-            .as_ref()?
-            .get("items")?
-            .as_array()?
-            .iter()
-            .find(|it| {
-                item_id > 0
-                    && val_i64(it.get("ItemID")) == item_id
-                    && shop_item_id.is_none_or(|id| val_i64(it.get("ShopItemID")) == id)
-            })
-    }
-
     /// Returns cumulative class points (`iQty`) for inventory item `item_id`, or `0` if absent
     /// (`world.myAvatar.getCPByID(itemId)`).
     #[must_use]
@@ -194,7 +568,7 @@ impl WorldState {
     }
 }
 
-pub(super) fn ensure_eqp_map(obj: &mut Map<String, Value>) -> &mut Map<String, Value> {
+fn ensure_eqp_map(obj: &mut Map<String, Value>) -> &mut Map<String, Value> {
     let needs_init = !obj.get("eqp").is_some_and(Value::is_object);
     if needs_init {
         obj.insert("eqp".into(), Value::Object(Map::new()));
@@ -204,7 +578,7 @@ pub(super) fn ensure_eqp_map(obj: &mut Map<String, Value>) -> &mut Map<String, V
         .expect("eqp initialized as object above")
 }
 
-pub(super) fn build_eqp_entry(data: &Value, item: Option<&Value>) -> Value {
+fn build_eqp_entry(data: &Value, item: Option<&Value>) -> Value {
     let mut entry = Map::new();
     for field in ["ItemID", "sFile", "sLink", "sType", "sMeta"] {
         if let Some(v) = data

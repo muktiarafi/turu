@@ -24,6 +24,18 @@ enum AuraTarget {
 }
 
 impl WorldState {
+    /// `auSnap`: the auras of a player who came into view.
+    pub(super) fn on_au_snap(&mut self, data: &Value, now_ms: i64) {
+        // The auras a player already had when they came into view.
+        let key = val_str(data.get("unm")).to_lowercase();
+        if let Some(au) = data.get("au").filter(|au| au.is_array())
+            && self.uo_tree.contains_key(&key)
+        {
+            let hud = self.seed_hud_auras(au, now_ms);
+            self.player_hud_auras.insert(key, hud);
+        }
+    }
+
     pub(super) fn apply_aura_event(&mut self, ev: &Value, now_ms: i64) {
         let cmd = val_str(ev.get("cmd"));
         if cmd == "clearAuras" {

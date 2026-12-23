@@ -2,7 +2,7 @@
 
 use super::auras::is_aura_live;
 use super::inv_cat::{val_i64, val_str};
-use super::{WorldState, opt_i64};
+use super::{WorldState, opt_i64, val_f64};
 use crate::wire;
 use serde_json::{Map, Value, json};
 
@@ -13,6 +13,75 @@ const POTION_LOCK_MS: i64 = 5_000;
 pub const INFINITE_RANGE: i64 = 20_000;
 
 impl WorldState {
+    /// `stu`: your stats, among them haste and the mana cost multiplier.
+    pub(super) fn on_stu(&mut self, data: &Value) {
+        if let Some(sta) = data.get("sta").and_then(Value::as_object) {
+            if let Some(haste) = sta.get("$tha").or_else(|| sta.get("$HASTE")) {
+                self.base_haste = val_f64(Some(haste)).unwrap_or(0.0);
+            }
+            if let Some(cmc) = sta.get("$cmc")
+                && let Some(val) = val_f64(Some(cmc))
+            {
+                self.mana_cost_multiplier = val.clamp(0.0, 2.0);
+            }
+            let key = self.me_key();
+            if !key.is_empty() {
+                let leaf = self.uo_tree.entry(key).or_insert_with(|| json!({}));
+                if let Some(obj) = leaf.as_object_mut() {
+                    // Most `stu`s carry only the stats that changed.
+                    match obj.get_mut("sta").and_then(Value::as_object_mut) {
+                        Some(kept) => {
+                            kept.extend(sta.iter().map(|(k, v)| (k.clone(), v.clone())));
+                        }
+                        None => {
+                            obj.insert("sta".into(), Value::Object(sta.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `seia`: what the potion you equipped does.
+    pub(super) fn on_seia(&mut self, data: &Value, now_ms: i64) {
+        self.potion_locked_at = None;
+        if val_i64(data.get("iRes")) == 1
+            && let Some(patch) = data.get("o").and_then(Value::as_object)
+        {
+            if self.active_skills.len() < 6 {
+                self.active_skills.resize(6, Value::Null);
+            }
+            if !self.active_skills[5].is_object() {
+                self.active_skills[5] = json!({ "ref": "i1", "ts": 0, "isOK": true });
+            }
+            let cooling = self.potion_cooldown(now_ms);
+            if let Some(obj) = self.active_skills[5].as_object_mut() {
+                obj.remove("tgtMax");
+                obj.remove("tgtMin");
+                obj.remove("auras");
+                if let Some((ts, cd)) = &cooling {
+                    obj.insert("ts".into(), json!(ts));
+                    obj.insert("OldCD".into(), json!(cd));
+                } else {
+                    obj.insert("ts".into(), json!(0));
+                    obj.remove("OldCD");
+                }
+                obj.insert("isOK".into(), json!(true));
+                for (k, v) in patch {
+                    if !matches!(k.as_str(), "nam" | "ref" | "desc" | "typ") {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            if cooling.is_none() {
+                self.clear_skill_tracking(5);
+            }
+            if self.enabled_mods.contains("InfiniteRange") {
+                self.apply_infinite_range();
+            }
+        }
+    }
+
     pub(super) fn apply_sact(&mut self, acts: &Value) {
         let cur_class = val_str(self.my_obj_data.get("strClassName")).to_owned();
         if !cur_class.is_empty() {

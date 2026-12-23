@@ -21,9 +21,10 @@ Milestones **M0–M4** from `docs/PROTOCOL_HOST_PROPOSAL.md` are built and merge
 - **`turu_protocol` library (`protocol/src/`)**: HTTP auth + dynamic `Game*.swf` `vParam` extraction
   (`auth.rs`), SmartFox NUL-framed XML/XT/JSON codec (`wire.rs`), paced TCP session + reconnect/aggro
   actor (`socket.rs`, `driver.rs`), headless `WorldState` + `InvCat` + dotted-path router
-  (`world/mod.rs`: the state and the packet handlers; its methods by area in `world/area.rs`,
-  `auras.rs`, `inventory.rs`, `monsters.rs`, `quests.rs`, `skills.rs`; `world/inv_cat.rs`,
-  `world/path.rs`), static map SWF label/pad/walkable parser
+  (`world/mod.rs`: the state and which method handles each packet, in `on_xt` and `on_json`; the
+  handlers by area in `world/area.rs`, `auras.rs`, `bank.rs`, `inventory.rs`, `monsters.rs`,
+  `quests.rs`, `shop.rs`, `skills.rs`; `world/inv_cat.rs`, `world/path.rs`), static map SWF
+  label/pad/walkable parser
   on `ruffle/swf` (`swf_meta.rs`, `map_hooks_default.json`), and the 68-callback `FlashHost`
   implementation (`bridge.rs`).
 - **Entry points**:

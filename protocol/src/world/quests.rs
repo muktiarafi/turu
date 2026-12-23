@@ -8,6 +8,109 @@ use serde_json::{Map, Value, json};
 const MAX_QUEST_TURN_INS: i64 = 250;
 
 impl WorldState {
+    /// `getQuests` and `getQuests2`: the quests you asked for.
+    pub(super) fn on_get_quests(&mut self, data: &Value) {
+        if let Some(quests) = data.get("quests").and_then(Value::as_object) {
+            for (id_s, q) in quests {
+                let mut q_val = q.clone();
+                if let Ok(id) = id_s.parse::<i64>()
+                    && self.accepted_quests.contains(&id)
+                    && let Some(obj) = q_val.as_object_mut()
+                {
+                    obj.insert("status".into(), Value::String("p".into()));
+                }
+                self.quest_tree.insert(id_s.clone(), q_val);
+            }
+            self.rev_quests += 1;
+            self.refresh_quest_statuses();
+        }
+    }
+
+    /// `acceptQuest`: whether a quest was accepted.
+    pub(super) fn on_accept_quest(&mut self, data: &Value) {
+        if let Some(id) = data.get("QuestID").map(|v| val_i64(Some(v))) {
+            let ok = data.get("bSuccess").is_none_or(|v| val_i64(Some(v)) != 0);
+            if ok {
+                self.accepted_quests.insert(id);
+                if let Some(q) = self.quest_tree.get_mut(&id.to_string())
+                    && let Some(obj) = q.as_object_mut()
+                {
+                    obj.insert("status".into(), Value::String("p".into()));
+                }
+                self.refresh_quest_statuses();
+            } else {
+                self.accepted_quests.remove(&id);
+                if let Some(q) = self.quest_tree.get_mut(&id.to_string())
+                    && let Some(obj) = q.as_object_mut()
+                {
+                    obj.remove("status");
+                }
+            }
+            self.rev_quests += 1;
+        }
+    }
+
+    /// `ccqr`: whether a quest was completed.
+    pub(super) fn on_ccqr(&mut self, data: &Value) {
+        let ok = data.get("bSuccess").is_none_or(|v| val_i64(Some(v)) != 0);
+        if ok && let Some(id) = data.get("QuestID").map(|v| val_i64(Some(v))) {
+            self.accepted_quests.remove(&id);
+            if let Some(q) = self.quest_tree.get_mut(&id.to_string())
+                && let Some(obj) = q.as_object_mut()
+            {
+                obj.remove("status");
+            }
+            self.rev_quests += 1;
+        }
+    }
+
+    /// `updateQuest`: one slot of your quest progress strings.
+    pub(super) fn on_update_quest(&mut self, data: &Value) {
+        let slot = val_i64(data.get("iIndex"));
+        let value = val_i64(data.get("iValue"));
+        if let Some((key, idx)) = quest_string_key_and_offset(slot)
+            && (0..36).contains(&value)
+        {
+            let ch = if value < 10 {
+                (b'0' + value as u8) as char
+            } else {
+                (b'a' + (value - 10) as u8) as char
+            };
+            let mut chars: Vec<char> = val_str(self.my_obj_data.get(&key)).chars().collect();
+            if chars.len() <= idx {
+                chars.resize(idx + 1, '0');
+            }
+            chars[idx] = ch;
+            self.my_obj_data
+                .insert(key, Value::String(chars.into_iter().collect()));
+        }
+    }
+
+    /// `turnIn`: the items a quest or a merge took.
+    pub(super) fn on_turn_in(&mut self, data: &Value) {
+        if let Some(items) = data.get("sItems").and_then(Value::as_str) {
+            self.apply_turnin_deductions(items);
+        }
+        self.rev_items += 1;
+        self.rev_temp += 1;
+        self.rev_quests += 1;
+        self.refresh_quest_statuses();
+    }
+
+    /// `setAchievement`.
+    pub(super) fn on_set_achievement(&mut self, data: &Value) {
+        if let Some(field) = data.get("field").and_then(Value::as_str)
+            && let Some(index) = data.get("index").and_then(|v| match v {
+                Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+                Value::String(s) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            })
+        {
+            let value = val_i64(data.get("value"));
+            self.set_achievement(field, index, value);
+        }
+    }
+
     pub(super) fn apply_turnin_deductions(&mut self, csv: &str) {
         // Format: "ItemID:qty,ItemID:qty"
         let pairs: Vec<(i64, i64)> = csv
@@ -150,7 +253,7 @@ impl WorldState {
 
     /// Updates bit `index` (`0..=31`) of achievement bitfield `field` on `myAvatar.objData`
     /// from an inbound `setAchievement` packet.
-    pub(super) fn set_achievement(&mut self, field: &str, index: i64, value: i64) {
+    fn set_achievement(&mut self, field: &str, index: i64, value: i64) {
         if field.is_empty() || !(0..=31).contains(&index) {
             return;
         }
@@ -220,7 +323,7 @@ fn project_quest_summary(id: i64, value: &Value) -> Value {
 
 /// Maps a quest slot index to its `myAvatar.objData` string key (`strQuests`, `strQuests2`, ...)
 /// and 0..100 character offset (100 slots per string, matching AQW `World.getQuestValue`).
-pub(super) fn quest_string_key_and_offset(slot: i64) -> Option<(String, usize)> {
+fn quest_string_key_and_offset(slot: i64) -> Option<(String, usize)> {
     if slot < 0 {
         return None;
     }

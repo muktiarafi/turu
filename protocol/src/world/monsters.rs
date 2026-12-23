@@ -1,8 +1,9 @@
 //! The map's monsters, what you have targeted, and the aggro tick's targets.
 
 use super::inv_cat::{val_i64, val_str};
-use super::{WorldState, opt_i64};
+use super::{WorldState, opt_i64, parse_scalar};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 /// Maximum distinct `MonMapID`s included in a single `aggroMon` packet.
 pub const MAX_AGGRO_TARGETS: usize = 30;
@@ -20,6 +21,156 @@ const TARGET_SUMMARY_KEYS: [&str; 9] = [
 ];
 
 impl WorldState {
+    /// `mtls` as text: one monster's changed fields, `key:value,...`.
+    pub(super) fn on_mtls_xt(&mut self, args: &[String]) {
+        if let (Some(id_s), Some(csv)) = (args.first(), args.get(1))
+            && let Ok(mon_map_id) = id_s.parse::<i64>()
+        {
+            let mut pairs = Map::new();
+            for pair in csv.split(',') {
+                if let Some((k, v)) = pair.split_once(':')
+                    && !k.is_empty()
+                {
+                    pairs.insert(k.to_owned(), parse_scalar(v));
+                }
+            }
+            self.apply_mon_leaf_update(mon_map_id, &pairs);
+        }
+    }
+
+    /// `respawnMon`: a monster is back at full HP.
+    pub(super) fn on_respawn_mon(&mut self, args: &[String]) {
+        if let Some(id) = args.first().and_then(|s| s.parse::<i64>().ok()) {
+            if let Some(leaf) = self.mon_tree.get_mut(&id).and_then(Value::as_object_mut) {
+                let max_hp = val_i64(leaf.get("intHPMax"));
+                leaf.insert("intHP".into(), json!(max_hp));
+                leaf.insert("intState".into(), json!(1));
+            }
+            self.mon_auras.remove(&id);
+            self.mon_hud_auras.remove(&id);
+        }
+    }
+
+    /// `spcs`: a monster turns into another one.
+    pub(super) fn on_spcs(&mut self, args: &[String]) {
+        if let (Some(map_id), Some(new_mon_id)) = (
+            args.first().and_then(|s| s.parse::<i64>().ok()),
+            args.get(1).and_then(|s| s.parse::<i64>().ok()),
+        ) {
+            let def = self.mon_def.get(&new_mon_id).cloned();
+            if let Some(mon) = self
+                .monsters
+                .iter_mut()
+                .find(|m| val_i64(m.get("MonMapID")) == map_id)
+                && let Some(obj) = mon.as_object_mut()
+            {
+                obj.insert("MonID".into(), json!(new_mon_id));
+                if let Some(ref d) = def {
+                    for field in ["strMonName", "intLevel", "sRace", "intHPMax"] {
+                        if let Some(v) = d.get(field) {
+                            obj.insert(field.into(), v.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(leaf) = self
+                .mon_tree
+                .get_mut(&map_id)
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(ref d) = def
+                    && let Some(max_hp) = d.get("intHPMax")
+                {
+                    leaf.insert("intHPMax".into(), max_hp.clone());
+                }
+                leaf.insert("intHP".into(), json!(0));
+                leaf.insert("intState".into(), json!(0));
+            }
+            self.mon_auras.remove(&map_id);
+            self.mon_hud_auras.remove(&map_id);
+            if self.target_mon_map_id == Some(map_id) {
+                self.target_mon_map_id = None;
+            }
+        }
+    }
+
+    /// `mtls` as JSON: one monster's changed fields.
+    pub(super) fn on_mtls_json(&mut self, data: &Value) {
+        let mon_map_id = val_i64(data.get("id"));
+        if mon_map_id > 0
+            && let Some(patch) = data.get("o").and_then(Value::as_object)
+        {
+            self.apply_mon_leaf_update(mon_map_id, patch);
+        }
+    }
+
+    /// The monsters of the map you joined: `mondef`, `monBranch` and `monmap`.
+    pub(super) fn load_map_monsters(&mut self, data: &Value, now_ms: i64) {
+        if let Some(defs) = data.get("mondef").and_then(Value::as_array) {
+            for d in defs {
+                let id = val_i64(d.get("MonID"));
+                if id > 0 {
+                    self.mon_def.insert(id, d.clone());
+                }
+            }
+        }
+        let mut branch_by_map_id: BTreeMap<i64, Value> = BTreeMap::new();
+        if let Some(branches) = data.get("monBranch").and_then(Value::as_array) {
+            for b in branches {
+                let mid = val_i64(b.get("MonMapID"));
+                if mid > 0 {
+                    branch_by_map_id.insert(mid, b.clone());
+                }
+            }
+        }
+        if let Some(monmap) = data.get("monmap").and_then(Value::as_array) {
+            for m in monmap {
+                let map_id = val_i64(m.get("MonMapID"));
+                let mon_id = val_i64(m.get("MonID"));
+                let mut merged = Map::new();
+                if let Some(def) = self.mon_def.get(&mon_id).and_then(Value::as_object) {
+                    for (k, v) in def {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(obj) = m.as_object() {
+                    for (k, v) in obj {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+                let mut leaf = Map::new();
+                leaf.insert("MonMapID".into(), json!(map_id));
+                let max_hp = val_i64(merged.get("intHPMax"));
+                let hp = merged
+                    .get("intHP")
+                    .map(|v| val_i64(Some(v)))
+                    .unwrap_or(max_hp);
+                leaf.insert("intHP".into(), json!(hp));
+                leaf.insert("intHPMax".into(), json!(max_hp));
+                leaf.insert(
+                    "intState".into(),
+                    json!(
+                        merged
+                            .get("intState")
+                            .map(|v| val_i64(Some(v)))
+                            .unwrap_or(1)
+                    ),
+                );
+                if let Some(br) = branch_by_map_id.get(&map_id).and_then(Value::as_object) {
+                    for (k, v) in br {
+                        leaf.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(au) = leaf.remove("au") {
+                    let hud = self.seed_hud_auras(&au, now_ms);
+                    self.mon_hud_auras.insert(map_id, hud);
+                }
+                self.mon_tree.insert(map_id, Value::Object(leaf));
+                self.monsters.push(Value::Object(merged));
+            }
+        }
+    }
+
     pub(super) fn apply_mon_leaf_update(&mut self, mon_map_id: i64, patch: &Map<String, Value>) {
         let entry = self
             .mon_tree
