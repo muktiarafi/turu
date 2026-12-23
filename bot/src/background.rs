@@ -101,7 +101,9 @@ fn do_work(bot: &Arc<Bot>, work: Work) {
             });
             Ok(())
         }
-        Work::CounterAttack { faded } => crate::api::combat::counter_attack_work(bot, *faded),
+        Work::CounterAttack { faded, pause } => {
+            crate::api::combat::counter_attack_work(bot, *faded, *pause)
+        }
     };
     if let Err(e) = result {
         bot.logs
@@ -245,6 +247,7 @@ fn timer(weak: Weak<Bot>) {
         };
         if !in_game && was_in_game {
             bot.guild.left_game();
+            crate::api::combat::left_game(&bot);
         }
         if !in_game && was_in_game && bot.vitals.is_active() {
             bot.vitals.clear();

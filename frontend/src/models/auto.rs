@@ -117,6 +117,8 @@ pub struct AutoView {
     pub mode: Option<String>,
     /// Manual MapIDs, as typed ("1, 2").
     pub map_ids: String,
+    /// Attacks pause while a monster in your cell counter attacks (saved).
+    pub anti_counter: bool,
     /// What runs: "Attack" or "Hunt".
     pub running_mode: Option<String>,
     /// What the run fights with ("Void Highlord, Base", or "the equipped class, Base").
@@ -155,6 +157,7 @@ pub fn view(bot: &Arc<Bot>) -> AutoView {
             .unwrap_or_default(),
         mode: state.mode.clone(),
         map_ids: state.map_ids.clone(),
+        anti_counter: bot.settings.read().auto_anti_counter,
         running_mode: bot.auto.mode().map(|m| match m {
             AutoMode::Attack => "Attack".to_owned(),
             AutoMode::Hunt => "Hunt".to_owned(),
@@ -235,6 +238,13 @@ pub fn set_map_ids(bot: &Arc<Bot>, map_ids: String) {
     lock(&STATE.of(bot)).map_ids = map_ids;
 }
 
+/// Pause the attacks during counter attacks: saved at once. Another tab open now (its own process)
+/// takes it up when it starts again.
+pub fn set_anti_counter(bot: &Arc<Bot>, on: bool) {
+    bot.settings.write().auto_anti_counter = on;
+    bot.save_settings();
+}
+
 /// Auto's actions (`POST /models/auto/do`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(
@@ -259,6 +269,10 @@ pub enum AutoAct {
     MapIds {
         ids: String,
     },
+    /// Pauses the attacks during counter attacks, or not; a run going on takes it up at once.
+    AntiCounter {
+        on: bool,
+    },
     Attack,
     Hunt,
     Stop,
@@ -270,6 +284,7 @@ pub fn act(bot: &Arc<Bot>, act: AutoAct) -> Result<(), String> {
         AutoAct::Class { name } => pick_class(bot, name),
         AutoAct::Mode { name } => pick_mode(bot, name),
         AutoAct::MapIds { ids } => set_map_ids(bot, ids),
+        AutoAct::AntiCounter { on } => set_anti_counter(bot, on),
         AutoAct::Attack => return start(bot, AutoMode::Attack),
         AutoAct::Hunt => return start(bot, AutoMode::Hunt),
         AutoAct::Stop => stop(bot),
@@ -333,5 +348,18 @@ mod tests {
             (view.running_mode, view.fighting, view.running_secs),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn the_counter_attack_pause_is_on_until_turned_off_and_saved() {
+        let root = std::env::temp_dir().join(format!("turu-auto-model-{}", std::process::id()));
+        let paths = || turu_bot::paths::Paths { root: root.clone() };
+        let bot = Bot::with_paths(paths());
+        assert!(view(&bot).anti_counter);
+        act(&bot, AutoAct::AntiCounter { on: false }).unwrap();
+        assert!(!view(&bot).anti_counter);
+        assert!(!view(&Bot::with_paths(paths())).anti_counter, "kept for the next start");
+        drop(bot);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -584,9 +584,12 @@ something lands or a gap closes. Read `CLAUDE.md` and `docs/ARCHITECTURE.md` fir
   (it tests the case-insensitive match twice).
 - **Counter-attack pause:** `bot.ultraBossHelper` (VibeSkua `Bot.UltraBossHelper`) and
   `bot.combat.stopAttacking` / `enableCounterHandler` (`bot/src/api/combat.rs`). With it on
-  (CoreBots' `setOptions()` turns it on, as in VibeSkua), a `ct` packet's "prepares a counter
-  attack!" stops attacks and drops the target, and the "Counter Attack" aura attacks that target
-  again; meanwhile `combat.attack` refuses and the skill timer waits up to 10 s. The packet
+  (CoreBots' `setOptions()` turns it on, as in VibeSkua), or while Auto Attack, Auto Hunt or
+  Butler fights with "Pause during counter attacks" on (theirs, on by default), a monster in your
+  cell that "prepares a counter attack!" or has the "Counter Attack" aura stops attacks and drops
+  the target, and its end attacks that target again; meanwhile `combat.attack` refuses and the
+  skill timer waits. Which monsters counter is kept by `bot/src/counter_attack.rs` (its rules and
+  their deadlines are there, and under "Differences from VibeSkua"). The packet
   handler only sets flags; the target calls go through the bot's work thread.
 - **Handlers:** `bot.handlers` (VibeSkua `Bot.Handlers`). The engine times them
   (`bot/src/api/handlers.rs`) and the script runs them between bot calls; a `bot.sleep` ends its
@@ -1226,8 +1229,10 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   pending cutscene and enters the cell again, checking every 100 ms (it was the engine's, every
   options pass). Seen in game with the real intro (2026-11-14, ColossalWaresMerge headless on a
   character that hadn't been to lichwar): cancelled 1.7 s after joining the map.
-- **The counter-attack pause is unverified in game:** its tests run the `ct` packets against a
-  fake game. Check the skill timer's 10 s wait and the re-attack on a real counter-attack boss.
+- **The counter-attack pause is unverified in game:** its tests pass, and the packets three
+  clients recorded in one fight (6 counters) start and end it at the right moments, but Auto Attack, Auto Hunt and Butler haven't
+  fought a countering boss with it. Other bosses may word the warning otherwise: only the aura
+  stops the attacks then, and one hit is reflected.
 - **The FarmerJoe Core members are unverified in game:** the new CoreBots (`killKitsune`,
   `killDoomKitten`, `huntMonsterMapID`, `pvpMove`, `usePotion`, ...), CoreFarms (the Bludrut and
   Death Pit brawls, `fishingREP`, `getBoost`, the new REPs) and CoreNation (`theAssistant`,
@@ -1361,6 +1366,20 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Counter attacks are followed per monster** (2026-12-23, `bot/src/counter_attack.rs`, from
+  recordings of Undead Raxgore in `/doomvaultb`). VibeSkua stops at any "prepares a counter
+  attack!" and resumes at any "Counter Attack" aura's end, or after 10 s. In Turu only a monster in
+  your cell counts (the room's other cells send theirs too), also one whose counter was going on
+  when you joined or walked in. Attacks resume when it ends, when that monster dies (no end is sent
+  then), when you leave its cell, or when its time is up: 5 s for the aura to come after the
+  warning, then the aura's length (15 s at most, so an aura of that name that never ends doesn't
+  end the fight) and 1.5 s. Only an end or a deadline attacks the old target again, and only while
+  whoever fought still does: not after the script, Auto or Butler stopped. A counter still going on
+  when a script ends holds whoever fights next. An earlier counter's end no longer ends the next one's wait at once. A script that sets
+  `stopAttacking = false` attacks through that counter; the 10 s are left for a stop set by hand.
+  Auto Attack, Auto Hunt and Butler, which VibeSkua lets hit into the reflection unless a script
+  left the handler on, have a switch each, and Auto Hunt stays with the monster instead of walking
+  on to the next cell.
 - **A "Wait for Cooldown" rotation skips a locked skill** (2026-12-23, `bot/src/skills.rs`
   `wait_for_cooldown`): some monsters lock a skill (Binky in `/doomvault`: "Skill Locked", 45 s;
   the game sets `skillLock` on the skill the aura's `val` names, not the one its message names).

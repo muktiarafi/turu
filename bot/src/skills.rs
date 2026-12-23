@@ -11,7 +11,7 @@
 
 use crate::Bot;
 use crate::api::auras::{self, Subject};
-use crate::api::{inventory, map, monsters, player};
+use crate::api::{combat, inventory, map, monsters, player};
 use crate::control::{ClockTime, ScriptControl, mark_script_thread};
 use crate::error::{BotError, BotResult};
 use crate::models::{Monster, Skill};
@@ -1686,7 +1686,7 @@ fn note_idle(bot: &Bot, note: IdleNote) {
          {living} of {} monsters in the cell alive, attacks stopped: {}).",
         idle.as_secs(),
         monsters.len(),
-        bot.combat.stop_attacking(),
+        combat::stop_attacking(bot),
     ));
 }
 
@@ -1711,17 +1711,23 @@ fn skill_timer(weak: &Weak<Bot>, shared: &SkillShared, cancel: &AtomicBool) {
             if cancel.load(Ordering::Acquire) {
                 return Ok(false);
             }
-            if bot.combat.stop_attacking() {
+            if combat::stop_attacking(&bot) {
                 // VibeSkua `_counterAttack.WaitOne(10000)`: wait for the counter attack to fade.
-                for _ in 0..COUNTER_ATTACK_WAIT / SKILL_INTERVAL {
-                    if bot.combat.take_faded() {
-                        break;
+                // Turu: the 10 s are for a stop set by hand; a counter attack the bot follows
+                // itself has its own deadline (`crate::counter_attack`), as one can take 9.7 s.
+                let mut tries = COUNTER_ATTACK_WAIT / SKILL_INTERVAL;
+                while combat::stop_attacking(&bot) {
+                    if bot.combat.stopped_by_hand() && !combat::counter_holds(&bot) {
+                        if tries == 0 || bot.combat.take_faded() {
+                            bot.combat.end_stop_by_hand();
+                            break;
+                        }
+                        tries -= 1;
                     }
                     if !nap(&bot, SKILL_INTERVAL, cancel)? {
                         return Ok(false);
                     }
                 }
-                bot.combat.set_stop_attacking(false);
             }
             let Some((provider, use_mode)) = current(shared) else {
                 return nap(&bot, SKILL_INTERVAL, cancel);
@@ -1821,13 +1827,13 @@ fn poll(
     let without_target = bot.opts().attack_without_target;
     match use_mode {
         SkillUseMode::UseIfAvailable => {
-            if (without_target || can_use_skill(bot, slot)?) && !bot.combat.stop_attacking() {
+            if (without_target || can_use_skill(bot, slot)?) && !combat::stop_attacking(bot) {
                 use_skill(bot, slot)?;
             }
         }
         SkillUseMode::WaitForCooldown => {
-            if without_target
-                || (wait_for_cooldown(bot, shared, slot, cancel)? && !bot.combat.stop_attacking())
+            if (without_target || wait_for_cooldown(bot, shared, slot, cancel)?)
+                && !combat::stop_attacking(bot)
             {
                 use_skill(bot, slot)?;
             }

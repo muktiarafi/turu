@@ -499,6 +499,16 @@ impl NavBar {
         {
             auto_model::set_map_ids(&bot, map_ids);
         }
+        let mut anti_counter = view.anti_counter;
+        ui.horizontal(|ui| {
+            ui.label("Pause during counter attacks")
+                .on_hover_text("Stop attacking while a monster in your cell reflects damage, then attack again");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::switch(ui, &mut anti_counter).changed() {
+                    auto_model::set_anti_counter(&bot, anti_counter);
+                }
+            });
+        });
     }
 
     fn jump_toggle(&mut self, ui: &mut Ui) {

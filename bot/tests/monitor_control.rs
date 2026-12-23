@@ -457,13 +457,13 @@ fn attacks_one_monster_or_says_why_not() {
     not("Dragon", "no_monster", "There's no Dragon in this cell");
     // A number is a map ID: Frogzard's monster ID is none here.
     not("7", "no_monster", "Monster 7 isn't in this cell");
-    api.bot.combat.set_stop_attacking(true);
+    turu_bot::api::combat::set_stop_attacking(&api.bot, true);
     not(
         "*",
         "held",
         "Attacks are on hold: the monster is countering, or the script stopped them",
     );
-    api.bot.combat.set_stop_attacking(false);
+    turu_bot::api::combat::set_stop_attacking(&api.bot, false);
     let hp = |hp: i64| {
         api.game
             .edit(|w| w.world["monsters"][0]["intHP"] = json!(hp))

@@ -493,6 +493,12 @@ pub fn options(settings: &ButlerSettings, me: &str) -> Vec<OptionView> {
             s.passive_attack,
         ),
         switch(
+            "Pause during counter attacks",
+            "Stop attacking while a monster in the butler's cell reflects damage, then attack again.",
+            EVERY_CLIENT,
+            s.anti_counter,
+        ),
+        switch(
             "Leech mode",
             "Stay in the master's room at the Enter cell and never fight: for dragging a weak alt along.",
             EVERY_CLIENT,
@@ -669,6 +675,7 @@ pub fn set_option(settings: &mut ButlerSettings, me: &str, label: &str, value: &
     match label {
         "Enable Butler" => s.enabled = on()?,
         "Only attack when the master attacks" => s.passive_attack = on()?,
+        "Pause during counter attacks" => s.anti_counter = on()?,
         "Leech mode" => s.leech_mode = on()?,
         "Always goto the master" => s.always_goto = on()?,
         "Copy master's walking" => s.copy_walk = on()?,
@@ -944,7 +951,7 @@ mod tests {
     fn every_option_row_sets_its_field() {
         let mut s = ButlerSettings::default();
         let rows = options(&s, "Questwalker");
-        assert_eq!(rows.len(), 19);
+        assert_eq!(rows.len(), 20);
         for row in &rows {
             let value = match &row.kind {
                 KindView::Switch => json!(true),
@@ -963,7 +970,7 @@ mod tests {
         assert_eq!(s.goto_delay, 10_000, "bounded as the window bounds it");
         assert!(set_option(&mut s, "", "Obey summons", &json!(false)).is_err());
         assert!(set_option(&mut s, "Questwalker", "Leech mode", &json!("yes")).is_err());
-        assert_eq!(options(&s, "").len(), 17, "no account rows while logged out");
+        assert_eq!(options(&s, "").len(), 18, "no account rows while logged out");
     }
 
     /// Streamer Mode: a saved account is "Account n" (its place in the list), another "Alt n",

@@ -39,8 +39,13 @@ struct FakeGame {
     target: Mutex<Option<i64>>,
     /// Map IDs in the order they died.
     kills: Mutex<Vec<i64>>,
+    /// Monsters survive their hits.
+    tough: std::sync::atomic::AtomicBool,
     /// Cells jumped to.
     jumps: Mutex<Vec<String>>,
+    /// The bot whose skill timer is looked at when Auto reads its target.
+    watched: Mutex<std::sync::Weak<Bot>>,
+    skills_ran_first: std::sync::atomic::AtomicBool,
 }
 
 impl FakeGame {
@@ -84,8 +89,11 @@ impl FakeGame {
         else {
             return false;
         };
-        m.hp = 0;
         *self.target.lock() = Some(m.map_id);
+        if self.tough.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        m.hp = 0;
         self.kills.lock().push(m.map_id);
         true
     }
@@ -123,6 +131,10 @@ impl FlashHost for FakeGame {
                 values.insert("world.strPad".into(), format!("\"{}\"", arg(&args, 1)));
                 "null".into()
             }
+            "callGameFunction0" if a0 == "world.cancelTarget" => {
+                *self.target.lock() = None;
+                "null".into()
+            }
             "getMonsters" => {
                 let all: Vec<String> = self.monsters.lock().iter().map(Mon::json).collect();
                 format!("[{}]", all.join(","))
@@ -139,6 +151,13 @@ impl FlashHost for FakeGame {
                 format!("[{}]", here.join(","))
             }
             "getTargetMonster" => {
+                if let Some(bot) = self.watched.lock().upgrade()
+                    && bot.skills.timer_running()
+                    && !turu_bot::api::combat::stop_attacking(&bot)
+                {
+                    self.skills_ran_first
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 let target = *self.target.lock();
                 self.monsters
                     .lock()
@@ -485,4 +504,187 @@ fn control_api_refuses_auto_attack_while_a_script_runs() {
     wait_for("the script stopped", || !bot.scripts.is_running());
     assert!(game.alive(1));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ct(bot: &Arc<Bot>, data: serde_json::Value) {
+    let packet = serde_json::json!({ "params": { "type": "json", "dataObj": data } });
+    bot.on_flash_call("pext", vec![packet.to_string().into()]);
+}
+
+/// `map_id` in `cell` is about to counter (as recorded).
+fn warn_of_counter(bot: &Arc<Bot>, map_id: i64, cell: &str) {
+    ct(
+        bot,
+        serde_json::json!({ "cmd": "ct", "anims": [{
+            "cInf": format!("m:{map_id}"), "strFrame": cell,
+            "msg": "<mon> prepares a counter attack!!"
+        }] }),
+    );
+}
+
+fn counter_fades(bot: &Arc<Bot>, map_id: i64) {
+    ct(
+        bot,
+        serde_json::json!({ "cmd": "ct", "a": [{
+            "cmd": "aura--", "tInf": format!("m:{map_id}"), "aura": { "nam": "Counter Attack" }
+        }] }),
+    );
+}
+
+/// Every way of hunting waits a counter attack out where it is, then hunts on.
+#[test]
+fn hunts_stay_in_the_cell_during_a_counter_attack() {
+    for (target, map_ids) in [(Some(1), vec![]), (None, vec![]), (None, vec![1, 3])] {
+        let game = FakeGame::new(vec![
+            mon(5, 1, "Frogzard", "Enter"),
+            mon(6, 2, "Slime", "Enter"),
+            mon(5, 3, "Frogzard", "r2"),
+        ]);
+        *game.target.lock() = target;
+        let bot = new_bot(&game);
+        warn_of_counter(&bot, 1, "Enter");
+        assert!(
+            !turu_bot::api::combat::stop_attacking(&bot),
+            "nothing fights"
+        );
+
+        let what = format!("target {target:?}, map IDs {map_ids:?}");
+        assert!(auto::start(
+            &bot,
+            AutoMode::Hunt,
+            None,
+            "Base".into(),
+            map_ids
+        ));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            game.kills.lock().is_empty(),
+            "{what}: {:?}",
+            game.kills.lock()
+        );
+        assert!(
+            game.jumps.lock().is_empty(),
+            "{what}: {:?}",
+            game.jumps.lock()
+        );
+
+        counter_fades(&bot, 1);
+        wait_for("both Frogzards dead", || !game.alive(1) && !game.alive(3));
+        stop(&bot);
+    }
+}
+
+/// The pause drops the target, which looks like the end of the fight: the hunt goes back to it.
+#[test]
+fn a_hunt_goes_back_to_the_monster_that_countered() {
+    let game = FakeGame::new(vec![
+        mon(5, 1, "Frogzard", "Enter"),
+        mon(6, 2, "Slime", "Enter"),
+        mon(5, 3, "Frogzard", "r2"),
+    ]);
+    game.tough.store(true, std::sync::atomic::Ordering::SeqCst);
+    let bot = new_bot(&game);
+    assert!(auto::start(
+        &bot,
+        AutoMode::Hunt,
+        None,
+        "Base".into(),
+        vec![]
+    ));
+    wait_for("the fight in r2", || *game.target.lock() == Some(3));
+    std::thread::sleep(Duration::from_millis(100));
+    warn_of_counter(&bot, 3, "r2");
+    wait_for("the target dropped", || game.target.lock().is_none());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(*game.target.lock(), None);
+    counter_fades(&bot, 3);
+    wait_for("the fight again", || *game.target.lock() == Some(3));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*game.jumps.lock(), ["r2"], "never left");
+    stop(&bot);
+}
+
+#[test]
+fn stopping_in_a_counter_attack_attacks_nothing_and_lets_go() {
+    let game = FakeGame::new(vec![mon(5, 1, "Frogzard", "Enter")]);
+    let bot = new_bot(&game);
+    warn_of_counter(&bot, 1, "Enter");
+    assert!(auto::start(
+        &bot,
+        AutoMode::Attack,
+        None,
+        "Base".into(),
+        vec![]
+    ));
+    wait_for("the pause", || turu_bot::api::combat::stop_attacking(&bot));
+    stop(&bot);
+    assert!(!turu_bot::api::combat::stop_attacking(&bot));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(game.alive(1), "{:?}", game.kills.lock());
+}
+
+#[test]
+fn the_setting_off_attacks_through_a_counter() {
+    let game = FakeGame::new(vec![mon(5, 1, "Frogzard", "Enter")]);
+    let bot = new_bot(&game);
+    bot.settings.write().auto_anti_counter = false;
+    // Even with the handler a script left on.
+    turu_bot::api::combat::set_counter_attack(&bot, true);
+    warn_of_counter(&bot, 1, "Enter");
+    assert!(auto::start(
+        &bot,
+        AutoMode::Attack,
+        None,
+        "Base".into(),
+        vec![1]
+    ));
+    wait_for("dead", || !game.alive(1));
+    stop(&bot);
+}
+
+/// The skill timer mustn't cast into a counter attack while Auto still looks for its target.
+#[test]
+fn the_skills_start_once_the_pause_holds() {
+    let game = FakeGame::new(vec![mon(5, 1, "Frogzard", "Enter")]);
+    *game.target.lock() = Some(1);
+    let bot = new_bot(&game);
+    *game.watched.lock() = Arc::downgrade(&bot);
+    warn_of_counter(&bot, 1, "Enter");
+    for mode in [AutoMode::Attack, AutoMode::Hunt] {
+        *game.target.lock() = Some(1);
+        assert!(auto::start(&bot, mode, None, "Base".into(), vec![]));
+        wait_for("the skills", || bot.skills.timer_running());
+        assert!(turu_bot::api::combat::stop_attacking(&bot));
+        stop(&bot);
+        assert!(
+            !game
+                .skills_ran_first
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "{mode:?}"
+        );
+    }
+}
+
+/// With the handler an earlier script left on, the counter's end finds nobody fighting.
+#[test]
+fn a_counter_that_ends_after_auto_stopped_attacks_nothing() {
+    let game = FakeGame::new(vec![mon(5, 1, "Frogzard", "Enter")]);
+    game.tough.store(true, std::sync::atomic::Ordering::SeqCst);
+    let bot = new_bot(&game);
+    turu_bot::api::combat::set_counter_attack(&bot, true);
+    assert!(auto::start(
+        &bot,
+        AutoMode::Attack,
+        None,
+        "Base".into(),
+        vec![]
+    ));
+    wait_for("the fight", || *game.target.lock() == Some(1));
+    warn_of_counter(&bot, 1, "Enter");
+    wait_for("the target dropped", || game.target.lock().is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    stop(&bot);
+    counter_fades(&bot, 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*game.target.lock(), None);
 }

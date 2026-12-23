@@ -211,7 +211,8 @@ pub enum Work {
     BankItemAdded { item_id: i64, quantity_now: i64 },
     /// A counter attack began (save and cancel the target) or faded (attack it again), with
     /// the counter handler on (VibeSkua `ScriptCombat.CounterAttack`).
-    CounterAttack { faded: bool },
+    /// `pause` numbers the pause it's for (`api::combat`).
+    CounterAttack { faded: bool, pause: u64 },
 }
 
 pub struct EventBus {
@@ -319,6 +320,12 @@ pub(crate) fn on_flash_call(bot: &Arc<Bot>, name: &str, args: Vec<Value>) {
             );
         }
         "event" => {
+            if arg_str(0) == "cellChanged"
+                && let Ok(detail) = serde_json::from_str::<Value>(arg_str(1))
+                && let Some(cell) = detail.get("cell").and_then(Value::as_str)
+            {
+                crate::api::combat::on_cell(bot, cell);
+            }
             if let Some(topics) = event_topics(arg_str(0)) {
                 if topics == Topics::SESSION {
                     // A wait woken by a login or logout mustn't read the old answer.

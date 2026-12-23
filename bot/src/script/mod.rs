@@ -731,6 +731,8 @@ fn start_with(
         bot.scripts.running.store(false, Ordering::Release);
         return Err("Auto Attack or Hunt is running".into());
     }
+    // Butler, suspended from here on, may have dropped one in a counter attack.
+    crate::api::combat::forget_target(bot);
     // Loaded once the start is ours, so a refused start loads nothing; what was loaded comes back
     // when it ends.
     let generated = generated.map(|g| {
@@ -918,6 +920,7 @@ fn note_tape_start(bot: &Bot, path: &Path, silent: bool) {
 /// "Stop Script": the script's next bot call (or any running JS) stops it.
 pub fn stop(bot: &Bot) {
     if bot.scripts.is_running() {
+        crate::api::combat::forget_target(bot);
         bot.scripts.set_status(ScriptStatus::Stopping);
         bot.control.request_stop();
     }
@@ -1108,9 +1111,10 @@ fn finish(
 /// agent's snippets: the skill timer, the drop grabber, boosts, registered quests, the script's
 /// handlers and Army locks, and the options a script may change.
 pub(crate) fn clean_up_after_run(bot: &Bot) {
+    // First: a counter attack may end while the rest stops.
+    crate::api::combat::forget_target(bot);
     bot.skills.stop();
-    // VibeSkua `ScriptCombat.ScriptStopped` (the counter handler itself stays on).
-    bot.combat.set_stop_attacking(false);
+    crate::api::combat::script_ended(bot);
     bot.drops.stop();
     bot.boosts.reset();
     bot.quests.unregister_all();

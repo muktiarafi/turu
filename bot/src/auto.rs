@@ -8,7 +8,7 @@ use crate::api::{NameOrId, combat, dispatch, hunt, inventory, kill, monsters, pl
 use crate::control::mark_script_thread;
 use crate::error::{BotError, BotResult};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -121,9 +121,13 @@ pub fn start_as(
             if !bot.scripts.is_running() {
                 bot.control.reset();
             }
+            // First: a counter attack may end while the rest stops.
+            combat::forget_target(&bot);
             // VibeSkua's `finally`.
             bot.drops.stop();
             let _ = dispatch(&bot, "skills.stop", &[]);
+            // After the skills stopped: letting go in the middle of a counter attack mustn't cast one.
+            combat::set_fighting(&bot, combat::Fighter::Auto, false);
             bot.boosts.stop();
             bot.options.write().infinite_range = false;
             bot.log(format!("[{}] Stopped", mode.label()));
@@ -174,6 +178,7 @@ pub fn blocked(bot: &Bot) -> Option<String> {
 pub fn stop(bot: &Bot) {
     if bot.auto.is_running() {
         bot.control.request_stop();
+        combat::forget_target(bot);
     }
 }
 
@@ -182,6 +187,15 @@ pub fn parse_map_ids(text: &str) -> Vec<i64> {
     text.split([',', ' ', ';'])
         .filter_map(|part| part.trim().parse().ok())
         .collect()
+}
+
+/// Waits while a counter attack (or a stop set by hand) holds the attacks. Turu: VibeSkua's hunts
+/// walk on to the next cell meanwhile, as an attack that is refused looks like nothing to fight.
+fn wait_to_attack(bot: &Bot) -> BotResult<()> {
+    while combat::stop_attacking(bot) {
+        bot.sleep(100)?;
+    }
+    Ok(())
 }
 
 fn action_delay(bot: &Bot) -> u64 {
@@ -218,15 +232,19 @@ fn run(
         Some(class) => class,
         None => inventory::current_class(bot)?.unwrap_or_else(|| "Generic".into()),
     };
-    dispatch(
-        bot,
-        "skills.startAdvanced",
-        &[json!(class), json!(true), json!(class_mode)],
-    )?;
+    let skills = [json!(class), json!(true), json!(class_mode)];
     match mode {
-        AutoMode::Attack => attack(bot, map_ids),
-        AutoMode::Hunt => hunt(bot, map_ids),
+        AutoMode::Attack => attack(bot, map_ids, &skills),
+        AutoMode::Hunt => hunt(bot, map_ids, &skills),
     }
+}
+
+/// The target is known: from here on counter attacks hold the attacks (one going on already drops
+/// the target), and only then the skills start, so none is cast into it.
+fn start_fighting(bot: &Arc<Bot>, skills: &[Value]) -> BotResult<()> {
+    combat::set_fighting(bot, combat::Fighter::Auto, true);
+    dispatch(bot, "skills.startAdvanced", skills)?;
+    Ok(())
 }
 
 /// The highest-priority (earliest) map ID that is alive, and its monster.
@@ -241,7 +259,7 @@ fn first_alive(bot: &Bot, map_ids: &[i64]) -> BotResult<Option<crate::models::Mo
 }
 
 /// VibeSkua `_Attack`.
-fn attack(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
+fn attack(bot: &Arc<Bot>, map_ids: &[i64], skills: &[Value]) -> BotResult<()> {
     player::set_spawn_point(bot, None, None)?;
 
     // What to attack: the manual map IDs, else the current target, else anything.
@@ -257,8 +275,10 @@ fn attack(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
     };
     *bot.auto.target.lock() = label.clone();
     bot.log(format!("[Auto Attack] Attacking {label}"));
+    start_fighting(bot, skills)?;
 
     loop {
+        wait_to_attack(bot)?;
         if !map_ids.is_empty() {
             // Always prefer the earliest ID that is alive.
             match first_alive(bot, map_ids)? {
@@ -278,6 +298,9 @@ fn attack(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
             // Any living monster: engage the first one that can be attacked.
             let mut engaged = false;
             for monster in monsters::map_monsters(bot)? {
+                if combat::stop_attacking(bot) {
+                    break;
+                }
                 if !monster.alive() || !combat::attack(bot, NameOrId::Id(monster.map_id))? {
                     continue;
                 }
@@ -309,6 +332,7 @@ fn attack_while_alive(
     hp: impl Fn(&Bot) -> BotResult<Option<i64>>,
 ) -> BotResult<()> {
     while hp(bot)?.is_some_and(|hp| hp > 0) {
+        wait_to_attack(bot)?;
         combat::attack(bot, monster)?;
         bot.sleep(action_delay(bot))?;
     }
@@ -317,11 +341,11 @@ fn attack_while_alive(
 
 /// VibeSkua `_Hunt`: the manual map IDs in priority order, else the current target's name
 /// throughout the map, else every monster of your cell throughout the map.
-fn hunt(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
+fn hunt(bot: &Arc<Bot>, map_ids: &[i64], skills: &[Value]) -> BotResult<()> {
     let target = if !map_ids.is_empty() {
         let ids: Vec<String> = map_ids.iter().map(i64::to_string).collect();
         format!("MapIDs:[{}]", ids.join(", "))
-    } else if bot.combat.stop_attacking() {
+    } else if combat::stop_attacking(bot) {
         bot.auto.target.lock().clone()
     } else if player::has_target(bot)? {
         player::target(bot)?.map_or_else(|| "*".into(), |m| m.name)
@@ -336,6 +360,7 @@ fn hunt(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
     };
     *bot.auto.target.lock() = target.clone();
     bot.log(format!("[Auto Hunt] Hunting for {target}"));
+    start_fighting(bot, skills)?;
 
     if !map_ids.is_empty() {
         return hunt_priority(bot, map_ids);
@@ -351,6 +376,7 @@ fn hunt(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
 /// Goes to the earliest living map ID's cell and attacks it until it dies.
 fn hunt_priority(bot: &Arc<Bot>, map_ids: &[i64]) -> BotResult<()> {
     loop {
+        wait_to_attack(bot)?;
         let Some(monster) = first_alive(bot, map_ids)? else {
             bot.sleep(500)?;
             continue;
@@ -378,6 +404,7 @@ fn hunt_name(bot: &Arc<Bot>, name: &str) -> BotResult<()> {
             continue;
         }
         for cell in &cells {
+            wait_to_attack(bot)?;
             go_to(bot, cell)?;
             if monsters::exists(bot, NameOrId::Name(name))? {
                 attack_while_alive(bot, NameOrId::Name(name), |bot| {
@@ -418,8 +445,9 @@ fn hunt_names(bot: &Arc<Bot>, names: &str) -> BotResult<()> {
             continue;
         }
         let mut i = cells.len();
-        while i > 0 {
+        'cells: while i > 0 {
             i -= 1;
+            wait_to_attack(bot)?;
             go_to(bot, &cells[i].clone())?;
             // VibeSkua `cells.RemoveAt(i)` for each name that isn't here (or can't be
             // attacked); done once here, so several names can't remove other cells (or
@@ -427,12 +455,23 @@ fn hunt_names(bot: &Arc<Bot>, names: &str) -> BotResult<()> {
             let mut remove = false;
             for name in &names {
                 if monsters::exists(bot, NameOrId::Name(name))? {
+                    wait_to_attack(bot)?;
                     if !combat::attack(bot, NameOrId::Name(name))? {
+                        if combat::stop_attacking(bot) {
+                            // A counter attack began just now: the monster is still here.
+                            i += 1;
+                            continue 'cells;
+                        }
                         remove = true;
                         continue;
                     }
                     bot.sleep(action_delay(bot))?;
                     kill::monster(bot, NameOrId::Name(name))?;
+                    if combat::stop_attacking(bot) {
+                        // A counter attack took the target away: back to it, not to the next cell.
+                        i += 1;
+                        continue 'cells;
+                    }
                     break;
                 }
                 remove = true;

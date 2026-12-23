@@ -1298,3 +1298,51 @@ fn broadcast_reads_class_and_target_from_get_many_without_extra_calls() {
         "target still comes from getMany's targetHp"
     );
 }
+
+#[test]
+fn a_butler_waits_out_counter_attacks_unless_told_not_to() {
+    let lead_game = FakeGame::new("Lead", "doomvaultb", "7", "r26");
+    let tail_game = FakeGame::new("Tail", "doomvaultb", "7", "r26");
+    *tail_game.other.lock() = Some(("Lead".into(), lead_game.clone()));
+    let (_dir, lead, tail) = pair(&lead_game, &tail_game);
+    until("both files", Duration::from_secs(5), || {
+        lead.butler.username() == "Lead"
+            && tail.butler.roster().iter().any(|d| d.username == "Lead")
+    });
+    let packet = |data: serde_json::Value| {
+        let packet = serde_json::json!({ "params": { "type": "json", "dataObj": data } });
+        tail.on_flash_call("pext", vec![packet.to_string().into()]);
+    };
+    let counter = || {
+        packet(serde_json::json!({ "cmd": "ct", "a": [{
+            "cmd": "aura++", "tInf": "m:48", "auras": [{ "nam": "Counter Attack", "dur": 10 }]
+        }] }));
+    };
+    let attacks = || tail_game.calls_to("attackMonsterName").len();
+    let held = || turu_bot::api::combat::stop_attacking(&tail);
+
+    counter();
+    assert!(!held(), "not following yet");
+    butler::start_follow(&tail, "Lead").unwrap();
+    until("the pause", Duration::from_secs(5), held);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(attacks(), 0);
+    packet(serde_json::json!({ "cmd": "ct", "a": [{
+        "cmd": "aura--", "tInf": "m:48", "aura": { "nam": "Counter Attack" }
+    }] }));
+    until("the attack", Duration::from_secs(5), || attacks() > 0);
+
+    // Its switch counts at once, and the follow's end lets go.
+    counter();
+    assert!(held());
+    let mut settings = tail.butler.settings();
+    settings.anti_counter = false;
+    tail.butler.set_settings(settings.clone()).unwrap();
+    assert!(!held());
+    settings.anti_counter = true;
+    tail.butler.set_settings(settings).unwrap();
+    assert!(held());
+    butler::stop_follow(&tail);
+    until_follow_ended(&tail);
+    until("letting go", Duration::from_secs(5), || !held());
+}

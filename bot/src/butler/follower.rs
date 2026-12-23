@@ -300,6 +300,7 @@ impl<'a> Follower<'a> {
             ),
         );
         self.was_logged_in = player::logged_in(bot).unwrap_or(false);
+        combat::set_fighting(bot, combat::Fighter::Butler, true);
         self.arm(false);
         while !self.stopping() {
             let ms = match self.tick() {
@@ -503,6 +504,8 @@ impl<'a> Follower<'a> {
                 self.suspended = true;
                 self.clear_synced_quests();
                 self.stop_skills();
+                // The one a counter attack made the butler drop, not the script's.
+                combat::forget_target(bot);
                 self.stop_attacking(true)?;
                 log(
                     bot,
@@ -899,6 +902,10 @@ impl<'a> Follower<'a> {
     /// (cancelling the target alone leaves them hitting the butler).
     fn stop_attacking(&self, deaggro: bool) -> BotResult<()> {
         let bot = self.bot;
+        if !bot.scripts.is_running() {
+            // Nor go back to it when a counter attack ends.
+            combat::forget_target(bot);
+        }
         if !player::has_target(bot)? && !player::in_combat(bot)? {
             return Ok(());
         }
@@ -1327,8 +1334,14 @@ impl<'a> Follower<'a> {
     fn finish(&mut self) {
         let bot = self.bot;
         let mode = self.shared.mode();
+        if !bot.scripts.is_running() {
+            // First: a counter attack may end while the rest stops.
+            combat::forget_target(bot);
+        }
         self.clear_synced_quests();
         self.stop_skills();
+        // After the skills stopped: letting go in the middle of a counter attack mustn't cast one.
+        combat::set_fighting(bot, combat::Fighter::Butler, false);
         if mode != Mode::Abort {
             let _ = self.stop_attacking(true);
         }

@@ -162,6 +162,8 @@ fn run_inner(bot: &Arc<Bot>, path: &Path, queue: EventQueue) -> Result<(), RunEr
         .catch(&ctx);
         let result = outcome.map_err(|e| run_error(bot, e));
         if let Err(e) = &result {
+            // It leaves combat: a counter attack's end mustn't attack again.
+            crate::api::combat::forget_target(bot);
             script_stopping(bot, &ctx, e);
         }
         result

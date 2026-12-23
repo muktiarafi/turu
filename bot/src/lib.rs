@@ -16,6 +16,7 @@ pub mod chat;
 pub mod control;
 pub mod control_api;
 pub mod cosmetics;
+mod counter_attack;
 pub mod daily_tracker;
 pub mod error;
 pub mod events;
@@ -270,6 +271,7 @@ impl Bot {
         }
         // Another game (or none): its session isn't the last one's.
         self.guild.reset();
+        api::combat::left_game(self);
         self.flash.set_host(host);
     }
 

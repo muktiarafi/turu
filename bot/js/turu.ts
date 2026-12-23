@@ -613,14 +613,16 @@ export class Combat {
     exit(): void { call("combat.exit"); }
     /**
      * While true, {@link attack} cancels the target and returns false, and the skill timer
-     * holds its skills until a counter attack fades (10 s at most, then it clears this). A
-     * death or the end of the script clears it.
+     * holds its skills. Set by you, it lasts until a counter attack fades (10 s at most). It also
+     * reads true while {@link enableCounterHandler} waits a counter attack out; setting it to
+     * false attacks through that one. A death clears both, the end of the script what you set.
      */
     get stopAttacking(): boolean { return call("combat.stopAttacking"); }
     set stopAttacking(value: boolean) { call("combat.setStopAttacking", value); }
     /**
-     * When a monster prepares a counter attack, sets {@link stopAttacking} and drops the target;
-     * once its "Counter Attack" aura fades, attacks that target again. Usually turned on with
+     * When a monster in your cell prepares a counter attack, stops attacking ({@link
+     * stopAttacking}) and drops the target; once its "Counter Attack" aura fades, attacks that
+     * target again. It also resumes when that monster dies or you leave its cell. Usually turned on with
      * `bot.ultraBossHelper.enableCounterAttack()`.
      */
     get enableCounterHandler(): boolean { return call("combat.enableCounterHandler"); }

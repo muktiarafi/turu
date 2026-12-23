@@ -117,6 +117,8 @@ pub struct ButlerSettings {
     pub enabled: bool,
     /// Only fight while the master fights.
     pub passive_attack: bool,
+    /// Stop attacking while a monster in the butler's cell counter attacks (Turu).
+    pub anti_counter: bool,
     /// Milliseconds between gotos while chasing the master (the 250 ms loop is the floor).
     pub goto_delay: u64,
     /// Keep sending goto while already in the master's room and cell.
@@ -157,6 +159,7 @@ impl Default for ButlerSettings {
         Self {
             enabled: true,
             passive_attack: false,
+            anti_counter: true,
             goto_delay: 500,
             always_goto: false,
             copy_walk: false,
@@ -324,6 +327,11 @@ impl Butler {
         {
             *self.settings.write() = settings;
         }
+    }
+
+    /// [`ButlerSettings::anti_counter`].
+    pub(crate) fn anti_counter(&self) -> bool {
+        self.settings.read().anti_counter
     }
 
     pub fn enabled(&self) -> bool {
@@ -1096,6 +1104,9 @@ fn follow(bot: &Arc<Bot>, master: &str, source: FollowSource) {
 fn stop_follow_with(bot: &Bot, mode: Mode) {
     if let Some(follow) = bot.butler.follow.lock().as_ref() {
         follow.stop(mode);
+        if !bot.scripts.is_running() {
+            crate::api::combat::forget_target(bot);
+        }
     }
 }
 

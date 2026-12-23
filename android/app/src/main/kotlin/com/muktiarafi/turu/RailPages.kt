@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -63,6 +64,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -200,6 +202,27 @@ fun AutoPage(state: ShellState, models: TabModels) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+            // Not dimmed with the rest: a run going on takes it up at once.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .toggleable(view.antiCounter, role = Role.Switch) { act(AutoAct.anti_counter(it)) }
+                    .heightIn(min = 56.dp)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pause during counter attacks", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Stops attacking while a monster in your cell reflects damage",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Turu.Muted,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = view.antiCounter, onCheckedChange = null)
             }
             AnimatedVisibility(
                 !running,

@@ -98,6 +98,9 @@ pub struct AppSettings {
     /// Fast Map Jump jumps as soon as a cell or pad is picked (VibeSkua
     /// `AutoJumpOnPositionChange`, Application options, off by default); off, Jump does it.
     pub auto_jump_on_position_change: bool,
+    /// Auto Attack and Auto Hunt stop while a monster in your cell counter attacks (Turu; Butler
+    /// has its own, `ButlerSettings::anti_counter`).
+    pub auto_anti_counter: bool,
     // Webhooks & Alerts (`crate::webhooks`)
     pub discord_webhook_url: String,
     pub webhook_notify_started: bool,
@@ -233,6 +236,7 @@ impl Default for AppSettings {
             junk_skip_sell_warning: false,
             inventory_goals: Default::default(),
             auto_jump_on_position_change: false,
+            auto_anti_counter: true,
             discord_webhook_url: String::new(),
             webhook_notify_started: true,
             webhook_notify_stopped: true,

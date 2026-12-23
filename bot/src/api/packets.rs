@@ -8,6 +8,7 @@
 
 use crate::Bot;
 use crate::control::Topics;
+use crate::counter_attack::{self, Change};
 use crate::events::{BotEvent, Work};
 use crate::models::{ItemBase, ShopInfo};
 use crate::state::TurnInSent;
@@ -91,6 +92,8 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 let me = bot.state.lock().username.clone();
                 bot.monster_hud.on_room(data, me.as_deref());
             }
+            let me = bot.state.lock().username.clone();
+            super::combat::on_room(bot, data, me.as_deref());
             bot.events.emit(BotEvent::MapChanged { map });
             bot.control.fire(Topics::MAP | Topics::MONSTERS);
         }
@@ -129,6 +132,12 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             });
             if is_me {
                 crate::events::forget_shared_reads(bot);
+                if let Some(cell) = fields
+                    .and_then(|f| f.get("strFrame"))
+                    .and_then(Value::as_str)
+                {
+                    super::combat::on_cell(bot, cell);
+                }
                 if bot.monster_hud.is_active()
                     && let Some(fields) = fields
                 {
@@ -167,6 +176,9 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
         }
         // An aura change sent alone, not in a `ct` (`aura*` is only `* IMMUNE *` floating text).
         "aura+" | "aura++" | "aura-" | "aura--" | "aura=" => {
+            if let Some(change) = counter_attack::aura_change(data) {
+                on_counter_change(bot, &change);
+            }
             if bot.target_auras.is_active() {
                 bot.target_auras
                     .on_auras(std::slice::from_ref(data), std::time::Instant::now());
@@ -394,34 +406,21 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
             state.player_dead = true;
             first
         };
+        // Turu: VibeSkua looks at none of these while you're dead; a counter attack that starts
+        // then may still be going on when you're back. Scripts aren't told, as there.
+        for change in counter_attack::changes(data) {
+            super::combat::on_counter_attack(bot, &change);
+        }
         if first {
-            // VibeSkua `ScriptCombat.PlayerDead`.
-            bot.combat.set_stop_attacking(false);
+            super::combat::player_died(bot);
             bot.events.emit(BotEvent::PlayerDeath);
         }
     } else {
         if has_me {
             bot.state.lock().player_dead = false;
         }
-        let anim_msg = data
-            .get("anims")
-            .and_then(|a| a.get(0))
-            .and_then(|a| a.get("msg"))
-            .and_then(Value::as_str);
-        if anim_msg.is_some_and(|m| m.contains("prepares a counter attack!")) {
-            super::combat::on_counter_attack(bot, false);
-            bot.events.emit(BotEvent::CounterAttack { faded: false });
-        } else if let Some(auras) = data.get("a").and_then(Value::as_array) {
-            let faded = auras.iter().any(|a| {
-                a.get("aura")
-                    .and_then(|aura| aura.get("nam"))
-                    .and_then(Value::as_str)
-                    == Some("Counter Attack")
-            });
-            if faded {
-                super::combat::on_counter_attack(bot, true);
-                bot.events.emit(BotEvent::CounterAttack { faded: true });
-            }
+        for change in counter_attack::changes(data) {
+            on_counter_change(bot, &change);
         }
     }
     if has_me {
@@ -429,6 +428,17 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
         bot.control.fire(Topics::COMBAT | Topics::SELF);
     } else {
         bot.control.fire(Topics::COMBAT);
+    }
+}
+
+/// A counter attack's change: the pause, and the event of its warning and its end.
+fn on_counter_change(bot: &Bot, change: &Change) {
+    super::combat::on_counter_attack(bot, change);
+    match change {
+        Change::Warned(..) => bot.events.emit(BotEvent::CounterAttack { faded: false }),
+        Change::Faded(_) => bot.events.emit(BotEvent::CounterAttack { faded: true }),
+        // Turu: scripts hear of the warning and the end only, as in VibeSkua.
+        Change::Started(..) | Change::Died(_) => {}
     }
 }
 
@@ -447,7 +457,7 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
                 .username
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(&who));
-            if is_me && bot.monster_hud.is_active() {
+            if is_me {
                 let value = |key: &str| {
                     update
                         .split(',')
@@ -455,15 +465,17 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
                         .find(|(k, _)| *k == key)
                         .map(|(_, v)| v.trim())
                 };
+                let hud = bot.monster_hud.is_active();
                 // A respawn can carry both: the state first, then the cell it puts you in.
-                if let Some(state) = value("intState").and_then(|v| v.parse().ok()) {
+                if hud && let Some(state) = value("intState").and_then(|v| v.parse().ok()) {
                     bot.monster_hud.on_my_state(state);
                 }
                 if let Some(cell) = value("strFrame") {
-                    bot.monster_hud.on_my_cell(cell);
+                    super::combat::on_cell(bot, cell);
+                    if hud {
+                        bot.monster_hud.on_my_cell(cell);
+                    }
                 }
-            }
-            if is_me {
                 let afk = update == "afk:true";
                 bot.state.lock().afk = afk;
                 if afk {
@@ -502,6 +514,7 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
         }
         "loginResponse" => {
             let username = field(4);
+            super::combat::left_game(bot);
             {
                 let mut state = bot.state.lock();
                 state.reset_session();
@@ -578,6 +591,7 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
             }
         }
         "moveToCell" => {
+            super::combat::on_cell(bot, part(4));
             // The server tells the others, not you: the Player HUD learns your cell here.
             if bot.vitals.is_active() {
                 bot.vitals.on_my_cell(part(4));

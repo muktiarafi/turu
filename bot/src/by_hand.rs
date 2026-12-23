@@ -191,7 +191,7 @@ pub fn attack(bot: &Bot, wanted: Wanted) -> Result<Attack, ReadError> {
             "Attacks are on hold: the monster is countering, or the script stopped them".into(),
         )
     };
-    if bot.combat.stop_attacking() {
+    if combat::stop_attacking(bot) {
         return held();
     }
     let one;
@@ -250,7 +250,7 @@ pub fn attack(bot: &Bot, wanted: Wanted) -> Result<Attack, ReadError> {
         });
     }
     // It died, or attacks were stopped, since the look above.
-    if bot.combat.stop_attacking() {
+    if combat::stop_attacking(bot) {
         return held();
     }
     // Which one it went for isn't known here: the game picks among those that match.
