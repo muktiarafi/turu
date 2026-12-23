@@ -2,7 +2,7 @@
 
 use super::inv_cat::val_i64;
 use super::inventory::{push_or_merge_item, sync_item_ienh};
-use super::{WorldState, inv_cat};
+use super::{WorldState, inv_cat, reply_ok};
 use serde_json::Value;
 
 impl WorldState {
@@ -36,11 +36,7 @@ impl WorldState {
 
     /// `bankFromInv`: an item went from your bags to the bank.
     pub(super) fn on_bank_from_inv(&mut self, data: &Value) {
-        let ok = data
-            .get("bSuccess")
-            .or_else(|| data.get("bitSuccess"))
-            .is_none_or(|v| val_i64(Some(v)) != 0);
-        if ok {
+        if reply_ok(data) {
             let item_id = val_i64(data.get("ItemID"));
             if item_id > 0 {
                 let moved = if let Some(pos) = self
@@ -74,11 +70,7 @@ impl WorldState {
 
     /// `bankToInv`: an item went from the bank to your bags.
     pub(super) fn on_bank_to_inv(&mut self, data: &Value) {
-        let ok = data
-            .get("bSuccess")
-            .or_else(|| data.get("bitSuccess"))
-            .is_none_or(|v| val_i64(Some(v)) != 0);
-        if ok {
+        if reply_ok(data) {
             let item_id = val_i64(data.get("ItemID"));
             if item_id > 0
                 && let Some(pos) = self
@@ -106,11 +98,7 @@ impl WorldState {
 
     /// `bankSwapInv`: a bag item and a bank item changed places.
     pub(super) fn on_bank_swap_inv(&mut self, data: &Value) {
-        let ok = data
-            .get("bSuccess")
-            .or_else(|| data.get("bitSuccess"))
-            .is_none_or(|v| val_i64(Some(v)) != 0);
-        if ok {
+        if reply_ok(data) {
             let inv_id = val_i64(data.get("invItemID"));
             let bank_id = val_i64(data.get("bankItemID"));
             let inv_item = (inv_id > 0)

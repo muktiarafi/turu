@@ -1,7 +1,7 @@
 //! What you own: bags, drops, equipment, enhancements, gold, boosts, class points and factions.
 
 use super::inv_cat::{is_truthy_flag, val_i64, val_str};
-use super::{WorldState, inv_cat, opt_i64};
+use super::{WorldState, inv_cat, opt_i64, reply_ok};
 use serde_json::{Map, Value, json};
 
 impl WorldState {
@@ -139,11 +139,7 @@ impl WorldState {
 
     /// `enhanceItemShop` and `enhanceItemLocal`.
     pub(super) fn on_enhance_item(&mut self, data: &Value) {
-        let ok = data
-            .get("bSuccess")
-            .or_else(|| data.get("bitSuccess"))
-            .is_none_or(|v| val_i64(Some(v)) != 0);
-        if ok {
+        if reply_ok(data) {
             let mut target_ids: Vec<i64> = data
                 .get("ItemIDs")
                 .and_then(Value::as_array)
@@ -208,16 +204,17 @@ impl WorldState {
             }
             let cost = val_i64(data.get("iCost"));
             if cost > 0 {
-                let key = if val_i64(data.get("bCoins")) != 0 {
-                    "intCoins"
-                } else {
-                    "intGold"
-                };
-                let cur = val_i64(self.my_obj_data.get(key));
-                self.my_obj_data
-                    .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
+                self.add_money(val_i64(data.get("bCoins")) != 0, -cost);
             }
         }
+    }
+
+    /// Adds `amount` (negative to pay) to your ACs (`coins`) or your gold, never below 0.
+    pub(super) fn add_money(&mut self, coins: bool, amount: i64) {
+        let key = if coins { "intCoins" } else { "intGold" };
+        let cur = val_i64(self.my_obj_data.get(key));
+        self.my_obj_data
+            .insert(key.into(), json!(cur.saturating_add(amount).max(0)));
     }
 
     /// `xpboost`, `gboost`, `repboost` and `cpboost`: a boost started or ended.

@@ -853,6 +853,13 @@ impl WorldState {
     }
 }
 
+/// Whether the server did what you asked: `bSuccess` or `bitSuccess`, yes for a reply with neither.
+fn reply_ok(data: &Value) -> bool {
+    data.get("bSuccess")
+        .or_else(|| data.get("bitSuccess"))
+        .is_none_or(|v| val_i64(Some(v)) != 0)
+}
+
 fn val_f64(v: Option<&Value>) -> Option<f64> {
     match v? {
         Value::Number(n) => n.as_f64(),

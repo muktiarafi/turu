@@ -1324,6 +1324,67 @@ fn a_turn_in_reply_refreshes_only_what_it_changed() {
 }
 
 #[test]
+fn sales_and_enhancements_change_the_right_balance() {
+    let mut w = WorldState::new();
+    w.my_obj_data.insert("intGold".into(), json!(1_000));
+    w.my_obj_data.insert("intCoins".into(), json!(50));
+    let mut balance_after = |o: Value| {
+        w.on_packet(&json_packet(o), 1_000);
+        let of = |key: &str| w.my_obj_data[key].as_i64().unwrap();
+        (of("intGold"), of("intCoins"))
+    };
+    let sell = |amount: i64, coins: i64| json!({ "cmd": "sellItem", "CharItemID": 1, "intAmount": amount, "bCoins": coins });
+    let enhance = |ok: i64, cost: i64, coins: i64| json!({ "cmd": "enhanceItemShop", "bSuccess": ok, "ItemID": 1, "iCost": cost, "bCoins": coins });
+
+    assert_eq!(balance_after(sell(200, 0)), (1_200, 50));
+    assert_eq!(balance_after(sell(5, 1)), (1_200, 55));
+    assert_eq!(balance_after(enhance(1, 300, 0)), (900, 55));
+    assert_eq!(balance_after(enhance(1, 15, 1)), (900, 40));
+    assert_eq!(balance_after(enhance(0, 300, 0)), (900, 40), "refused");
+    for cmd in ["enhanceItemShop", "enhanceItemLocal"] {
+        let refused = json!({ "cmd": cmd, "bitSuccess": 0, "ItemID": 1, "iCost": 300 });
+        assert_eq!(balance_after(refused), (900, 40), "{cmd}");
+    }
+    assert_eq!(
+        balance_after(enhance(1, 5_000, 0)),
+        (0, 40),
+        "never below 0"
+    );
+}
+
+#[test]
+fn a_refused_bank_move_changes_nothing() {
+    for refusal in ["bSuccess", "bitSuccess"] {
+        let mut w = WorldState::new();
+        w.items
+            .push(json!({ "ItemID": 1, "sName": "Bag Token", "iQty": 1 }));
+        w.bank_items
+            .push(json!({ "ItemID": 2, "sName": "Bank Token", "iQty": 1 }));
+        w.bank_count = 1;
+        let state = |w: &WorldState| {
+            let revs = (w.rev_items, w.rev_house, w.rev_bank);
+            (w.items.clone(), w.bank_items.clone(), w.bank_count, revs)
+        };
+        let before = state(&w);
+        for mut packet in [
+            json!({ "cmd": "bankFromInv", "ItemID": 1 }),
+            json!({ "cmd": "bankToInv", "ItemID": 2 }),
+            json!({ "cmd": "bankSwapInv", "invItemID": 1, "bankItemID": 2 }),
+        ] {
+            packet[refusal] = json!(0);
+            w.on_packet(&json_packet(packet), 1_000);
+            assert_eq!(state(&w), before, "{refusal}");
+        }
+        // A reply that says neither went through.
+        w.on_packet(
+            &json_packet(json!({ "cmd": "bankFromInv", "ItemID": 1 })),
+            2_000,
+        );
+        assert_eq!(w.bank_items.len(), 2, "{refusal}");
+    }
+}
+
+#[test]
 fn a_drop_is_pending_until_it_is_taken() {
     let mut w = WorldState::new();
     w.on_packet(

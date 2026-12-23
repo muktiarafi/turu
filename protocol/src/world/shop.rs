@@ -54,14 +54,7 @@ impl WorldState {
                 // merge go with the `turnIn` the server sends before this reply.
                 let cost = val_i64(entry.get("iCost")).saturating_mul(bought_qty);
                 if price_known && cost > 0 {
-                    let key = if inv_cat::is_ac(&entry) {
-                        "intCoins"
-                    } else {
-                        "intGold"
-                    };
-                    let cur = val_i64(self.my_obj_data.get(key));
-                    self.my_obj_data
-                        .insert(key.into(), json!(cur.saturating_sub(cost).max(0)));
+                    self.add_money(inv_cat::is_ac(&entry), -cost);
                 }
                 if let Some(obj) = entry.as_object_mut() {
                     if let Some(cid) = data.get("CharItemID") {
@@ -85,10 +78,7 @@ impl WorldState {
         let cost = val_i64(data.get("intAmount"));
         let is_ac = val_i64(data.get("bCoins")) == 1;
         if cost > 0 {
-            let key = if is_ac { "intCoins" } else { "intGold" };
-            let cur = val_i64(self.my_obj_data.get(key));
-            self.my_obj_data
-                .insert(key.into(), json!(cur.saturating_add(cost)));
+            self.add_money(is_ac, cost);
         }
         if char_item_id > 0 {
             if qty_now <= 0 {
