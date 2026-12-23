@@ -63,16 +63,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 thread_local! {
-    /// AQW build: set by `mugetsu_args` when this start uses DirectX 12 because the Vulkan
-    /// driver crashed before (the crashed file), to log it once logging is set up.
-    static VULKAN_CRASHED: RefCell<Option<std::path::PathBuf>> = RefCell::default();
-    /// AQW build: set by `mugetsu_args` when this start uses DirectX 12 because the graphics
-    /// chip is Intel's (its name), to log it once logging is set up.
-    static INTEL_DX12: RefCell<Option<String>> = RefCell::default();
-    /// AQW build (Mugetsu 2.0.0): set by `mugetsu_args` when this start uses Vulkan because
-    /// DirectX 12 crashed while starting before (the crashed file), to log it once logging is
-    /// set up.
-    static DX12_CRASHED: RefCell<Option<std::path::PathBuf>> = RefCell::default();
+    /// AQW build: set by `mugetsu_args` when Automatic graphics picks a backend, to log the
+    /// reason once logging is set up.
+    static AUTOMATIC_GRAPHICS: RefCell<Option<mugetsu::AutomaticGraphics>> = RefCell::default();
     static CALLSTACK: RefCell<Option<StaticCallstack>> = RefCell::default();
     static RENDER_INFO: RefCell<Option<String>> = RefCell::default();
     static SWF_INFO: RefCell<Option<String>> = RefCell::default();
@@ -366,24 +359,24 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
     } else {
         let chosen = mugetsu::automatic_graphics(
             mugetsu::vulkan_crashed_before(),
-            mugetsu::dx12_crashed_before,
+            mugetsu::dx12_crashed_before(),
             || mugetsu::intel_graphics(low_power),
         );
         match &chosen {
-            mugetsu::AutomaticGraphics::VulkanCrashed(module) => {
+            mugetsu::AutomaticGraphics::BothCrashed { .. } => {
+                mugetsu::add_title_note("DirectX 12: update graphics driver");
+            }
+            mugetsu::AutomaticGraphics::VulkanCrashed(_) => {
                 mugetsu::add_title_note("DirectX 12: Vulkan driver crashed on this PC");
-                VULKAN_CRASHED.with(|crashed| *crashed.borrow_mut() = Some(module.clone()));
             }
-            mugetsu::AutomaticGraphics::Dx12Crashed(module) => {
+            mugetsu::AutomaticGraphics::Dx12Crashed(_) => {
                 mugetsu::add_title_note("Vulkan: DirectX 12 crashed on this PC");
-                DX12_CRASHED.with(|crashed| *crashed.borrow_mut() = Some(module.clone()));
             }
-            mugetsu::AutomaticGraphics::Intel(name) => {
-                INTEL_DX12.with(|intel| *intel.borrow_mut() = Some(name.clone()));
-            }
-            mugetsu::AutomaticGraphics::Default => {}
+            mugetsu::AutomaticGraphics::Intel(_) | mugetsu::AutomaticGraphics::Default => {}
         }
-        chosen.arg()
+        let arg = chosen.arg();
+        AUTOMATIC_GRAPHICS.with(|slot| *slot.borrow_mut() = Some(chosen));
+        arg
     };
     // (option, short form, value)
     let mut defaults: Vec<(&str, Option<&str>, Option<&str>)> =
@@ -519,27 +512,37 @@ fn main() -> Result<(), Error> {
         "Turu {APP_VERSION} (Mugetsu {} on ruffle-aqw)",
         mugetsu::VERSION
     );
-    INTEL_DX12.with(|intel| {
-        if let Some(name) = &*intel.borrow() {
-            tracing::info!(
-                "Using DirectX 12 on {name}: its Vulkan driver is less reliable (Intel, Qualcomm)"
-            );
-        }
-    });
-    VULKAN_CRASHED.with(|crashed| {
-        if let Some(module) = &*crashed.borrow() {
-            tracing::warn!(
-                "Using DirectX 12: the Vulkan driver crashed on this PC before ({})",
-                module.display()
-            );
-        }
-    });
-    DX12_CRASHED.with(|crashed| {
-        if let Some(module) = &*crashed.borrow() {
-            tracing::warn!(
-                "Using Vulkan: DirectX 12 crashed on this PC while starting before ({})",
-                module.display()
-            );
+    AUTOMATIC_GRAPHICS.with(|slot| {
+        if let Some(chosen) = &*slot.borrow() {
+            match chosen {
+                mugetsu::AutomaticGraphics::BothCrashed { vulkan, dx12 } => {
+                    tracing::warn!(
+                        "Using DirectX 12: both DirectX 12 ({}) and Vulkan ({}) crashed on this \
+                         PC before; update your graphics driver",
+                        dx12.display(),
+                        vulkan.display()
+                    );
+                }
+                mugetsu::AutomaticGraphics::VulkanCrashed(module) => {
+                    tracing::warn!(
+                        "Using DirectX 12: the Vulkan driver crashed on this PC before ({})",
+                        module.display()
+                    );
+                }
+                mugetsu::AutomaticGraphics::Dx12Crashed(module) => {
+                    tracing::warn!(
+                        "Using Vulkan: DirectX 12 crashed on this PC before ({})",
+                        module.display()
+                    );
+                }
+                mugetsu::AutomaticGraphics::Intel(name) => {
+                    tracing::info!(
+                        "Using DirectX 12 on {name}: its Vulkan driver is less reliable (Intel, \
+                         Qualcomm)"
+                    );
+                }
+                mugetsu::AutomaticGraphics::Default => {}
+            }
         }
     });
 

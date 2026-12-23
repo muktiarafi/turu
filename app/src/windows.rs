@@ -252,16 +252,22 @@ unsafe extern "system" fn crash_filter(
             if vulkan_starting && module.is_graphics_driver() {
                 crate::mugetsu::save_vulkan_crash(&module.path);
             } else if !crate::mugetsu::exiting()
-                && crate::mugetsu::vulkan_crashed_before().is_none()
+                && (dx12_starting || dx12_active)
                 && (module.is_graphics_driver() || module.is_direct3d())
             {
-                if dx12_starting {
-                    crate::mugetsu::save_dx12_crash(&module.path);
-                } else if dx12_active {
-                    // Turu: TURU-DESKTOP-9 — Intel's Kaby Lake DX12 driver (`igd12um64kbl.dll`)
-                    // crashes mid-session after the startup window. Switch to Vulkan on the second
-                    // runtime crash in the same driver file within 24 hours.
-                    crate::mugetsu::record_dx12_runtime_crash(&module.path);
+                let vulkan_crashed = crate::mugetsu::vulkan_crashed_before().is_some();
+                let should_record_dx12 =
+                    !vulkan_crashed || crate::mugetsu::dx12_crashed_before().is_none();
+                if should_record_dx12 {
+                    if dx12_starting {
+                        crate::mugetsu::save_dx12_crash(&module.path);
+                    } else if dx12_active {
+                        // Turu: TURU-DESKTOP-9 — Intel's Kaby Lake DX12 driver (`igd12um64kbl.dll`)
+                        // crashes mid-session after the startup window. Switch to Vulkan on the
+                        // second runtime crash in the same driver file within 24 hours (or record
+                        // the dual-backend crash state if Vulkan has also crashed).
+                        crate::mugetsu::record_dx12_runtime_crash(&module.path);
+                    }
                 }
             }
         }
@@ -279,82 +285,106 @@ unsafe extern "system" fn crash_filter(
     } else if vulkan_starting
         && let Some(module) = module.as_ref().filter(|module| module.is_graphics_driver())
     {
+        let dx12_crashed = crate::mugetsu::dx12_crashed_before();
         crate::mugetsu::save_vulkan_crash(&module.path);
-        let restart = message_box(
-            &format!(
-                "The graphics driver crashed while Turu was starting Vulkan (in {file_name}).\n\n\
-                Turu will use DirectX 12 on this PC instead, which runs about as well. On \
-                a laptop's built-in graphics, set Quality to Low in AQW's options if the game \
-                runs slowly. Turu tries Vulkan again by itself after you update your \
-                graphics driver.\n\n\
-                Click OK to start Turu again."
-            ),
-            true,
-        );
+        let text =
+            crate::mugetsu::vulkan_startup_crash_message(&file_name, dx12_crashed.as_deref());
+        let restart = message_box(&text, true);
         if restart {
             start_again();
         }
     } else if dx12_starting
         && !crate::mugetsu::exiting()
-        // (With both APIs crashing at start there is nothing left to switch to.)
-        && crate::mugetsu::vulkan_crashed_before().is_none()
         && let Some(module) = module
             .as_ref()
             .filter(|module| module.is_graphics_driver() || module.is_direct3d())
     {
-        crate::mugetsu::save_dx12_crash(&module.path);
-        let restart = message_box(
-            &format!(
-                "The graphics driver crashed while Turu was starting DirectX 12 (in {file_name}).\n\n\
-                Turu will use Vulkan on this PC instead, which runs about as well but needs \
-                more memory. Turu tries DirectX 12 again by itself after you update your \
-                graphics driver or Windows.\n\n\
-                Click OK to start Turu again."
-            ),
-            true,
-        );
-        if restart {
-            start_again();
-        }
-    } else if dx12_active
-        && !crate::mugetsu::exiting()
-        && crate::mugetsu::vulkan_crashed_before().is_none()
-        && let Some(module) = module
-            .as_ref()
-            .filter(|module| module.is_graphics_driver() || module.is_direct3d())
-        && crate::mugetsu::record_dx12_runtime_crash(&module.path)
-    {
-        let restart = message_box(
-            &format!(
-                "The graphics driver crashed repeatedly while using DirectX 12 (in {file_name}).\n\n\
-                Turu will use Vulkan on this PC instead, which runs about as well but needs \
-                more memory. Turu tries DirectX 12 again by itself after you update your \
-                graphics driver or Windows.\n\n\
-                Click OK to start Turu again."
-            ),
-            true,
-        );
-        if restart {
-            start_again();
+        if let Some(vulkan_crashed) = crate::mugetsu::vulkan_crashed_before() {
+            if crate::mugetsu::dx12_crashed_before().is_none() {
+                crate::mugetsu::save_dx12_crash(&module.path);
+            }
+            let text = crate::mugetsu::both_graphics_crashed_message(
+                code,
+                &file_name,
+                &vulkan_crashed,
+                &where_saved,
+                crate::mugetsu::Dx12CrashStage::Startup,
+            );
+            message_box(&text, false);
+        } else {
+            crate::mugetsu::save_dx12_crash(&module.path);
+            let restart = message_box(
+                &format!(
+                    "The graphics driver crashed while Turu was starting DirectX 12 (in {file_name}).\n\n\
+                    Turu will use Vulkan on this PC instead, which runs about as well but needs \
+                    more memory. Turu tries DirectX 12 again by itself after you update your \
+                    graphics driver or Windows.\n\n\
+                    Click OK to start Turu again."
+                ),
+                true,
+            );
+            if restart {
+                start_again();
+            }
         }
     } else {
-        let hint = if in_mugetsu {
-            String::new()
-        } else {
-            format!(
-                "It happened inside {file_name}, which isn't part of Turu: usually the \
-                graphics driver, or a program that hooks into games (overlays, recorders). \
-                Updating your graphics driver often fixes it.\n\n"
-            )
-        };
-        message_box(
-            &format!(
-                "Turu crashed (error 0x{code:08X} in {file_name}) and has to close.\n\n{hint}\
-                Details were saved to {where_saved} (the log is replaced the next time Turu \
-                starts)."
-            ),
-            false,
-        );
+        let mut handled = false;
+        if dx12_active
+            && !crate::mugetsu::exiting()
+            && let Some(module) = module
+                .as_ref()
+                .filter(|module| module.is_graphics_driver() || module.is_direct3d())
+        {
+            if let Some(vulkan_crashed) = crate::mugetsu::vulkan_crashed_before() {
+                let both_crashed = crate::mugetsu::dx12_crashed_before().is_some()
+                    || crate::mugetsu::record_dx12_runtime_crash(&module.path);
+                if both_crashed {
+                    let text = crate::mugetsu::both_graphics_crashed_message(
+                        code,
+                        &file_name,
+                        &vulkan_crashed,
+                        &where_saved,
+                        crate::mugetsu::Dx12CrashStage::Runtime,
+                    );
+                    message_box(&text, false);
+                    handled = true;
+                }
+            } else if crate::mugetsu::record_dx12_runtime_crash(&module.path) {
+                let restart = message_box(
+                    &format!(
+                        "The graphics driver crashed repeatedly while using DirectX 12 (in {file_name}).\n\n\
+                        Turu will use Vulkan on this PC instead, which runs about as well but needs \
+                        more memory. Turu tries DirectX 12 again by itself after you update your \
+                        graphics driver or Windows.\n\n\
+                        Click OK to start Turu again."
+                    ),
+                    true,
+                );
+                if restart {
+                    start_again();
+                }
+                handled = true;
+            }
+        }
+        if !handled {
+            let hint = if in_mugetsu {
+                String::new()
+            } else {
+                format!(
+                    "It happened inside {file_name}, which isn't part of Turu: usually the \
+                    graphics driver, or a program that hooks into games (overlays, recorders). \
+                    Updating your graphics driver often fixes it.\n\n"
+                )
+            };
+            message_box(
+                &format!(
+                    "Turu crashed (error 0x{code:08X} in {file_name}) and has to close.\n\n{hint}\
+                    Details were saved to {where_saved} (the log is replaced the next time Turu \
+                    starts)."
+                ),
+                false,
+            );
+        }
     }
     // End right here: a normal exit runs every DLL's shutdown code, and a crashed graphics
     // driver can hang in its own.
@@ -553,10 +583,7 @@ fn loaded_dx12_module(vendor: Option<u32>) -> Option<std::path::PathBuf> {
 /// graphics driver (or D3D12 runtime) using the same startup and runtime markers as `crash_filter`
 /// so repeated DX12 losses fall back to Vulkan until the driver or Windows updates.
 pub fn record_dx12_gpu_loss(vendor: Option<u32>) {
-    if crate::mugetsu::exiting()
-        || crate::mugetsu::vulkan_crashed_before().is_some()
-        || std::env::var_os("TURU_TEST_GPU_LOSS").is_some()
-    {
+    if crate::mugetsu::exiting() || std::env::var_os("TURU_TEST_GPU_LOSS").is_some() {
         return;
     }
     let dx12_starting = crate::mugetsu::dx12_starting();
@@ -564,13 +591,51 @@ pub fn record_dx12_gpu_loss(vendor: Option<u32>) {
     if !dx12_starting && !dx12_active {
         return;
     }
+    let vulkan_crashed = crate::mugetsu::vulkan_crashed_before();
+    if let Some(vulkan) = &vulkan_crashed
+        && let Some(dx12) = crate::mugetsu::dx12_crashed_before()
+    {
+        tracing::warn!(
+            "DirectX 12 GPU loss while both DirectX 12 ({}) and Vulkan ({}) have crashed on \
+             this PC; staying on DirectX 12 — update your graphics driver",
+            dx12.display(),
+            vulkan.display()
+        );
+        return;
+    }
     let Some(module) = loaded_dx12_module(vendor) else {
         tracing::warn!(
-            "DirectX 12 GPU loss could not be recorded for Vulkan fallback: \
+            "DirectX 12 GPU loss could not be recorded: \
              no loaded graphics driver or D3D12 module found"
         );
         return;
     };
+    if let Some(vulkan) = vulkan_crashed {
+        if dx12_starting {
+            crate::mugetsu::save_dx12_crash(&module);
+            tracing::warn!(
+                "DirectX 12 GPU loss during startup ({}); Vulkan also crashed on this PC \
+                 before ({}) — staying on DirectX 12, update your graphics driver",
+                module.display(),
+                vulkan.display()
+            );
+        } else if crate::mugetsu::record_dx12_runtime_crash(&module) {
+            tracing::warn!(
+                "Repeated DirectX 12 GPU loss ({}); Vulkan also crashed on this PC before ({}) \
+                 — staying on DirectX 12, update your graphics driver",
+                module.display(),
+                vulkan.display()
+            );
+        } else {
+            tracing::warn!(
+                "Recorded DirectX 12 runtime GPU loss ({}); Vulkan also crashed on this PC \
+                 before ({}) — update your graphics driver",
+                module.display(),
+                vulkan.display()
+            );
+        }
+        return;
+    }
     if dx12_starting {
         crate::mugetsu::save_dx12_crash(&module);
         tracing::warn!(

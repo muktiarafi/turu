@@ -407,9 +407,11 @@ pub fn dx12_crashed_before() -> Option<PathBuf> {
 /// Why Automatic graphics chose what it did (`automatic_graphics`), for the log and the title.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AutomaticGraphics {
+    /// DirectX 12: both the Vulkan driver and DirectX 12 crashed on this PC before.
+    BothCrashed { vulkan: PathBuf, dx12: PathBuf },
     /// DirectX 12: the Vulkan driver crashed while starting before (the crashed file).
     VulkanCrashed(PathBuf),
-    /// Vulkan: DirectX 12 crashed while starting before (the crashed file).
+    /// Vulkan: DirectX 12 crashed before (the crashed file).
     Dx12Crashed(PathBuf),
     /// DirectX 12 on Intel or Qualcomm graphics (the chip's name).
     Intel(String),
@@ -421,7 +423,7 @@ impl AutomaticGraphics {
     /// The `--graphics` value.
     pub fn arg(&self) -> &'static str {
         match self {
-            Self::VulkanCrashed(_) | Self::Intel(_) => "dx12",
+            Self::BothCrashed { .. } | Self::VulkanCrashed(_) | Self::Intel(_) => "dx12",
             Self::Dx12Crashed(_) => "vulkan",
             Self::Default if cfg!(windows) => "dx12",
             Self::Default => "vulkan",
@@ -431,25 +433,114 @@ impl AutomaticGraphics {
 
 /// Mugetsu 2.0.0: the graphics API with no choice saved, on Windows and Linux. DirectX 12 is
 /// the default on Windows (as fast or faster than Vulkan in the game, with far less memory held
-/// by the graphics driver); Vulkan on Linux, and on Windows where DirectX 12 crashed while
-/// starting (it can't be started at all: `open_gpu`). A Vulkan crash wins over a DirectX 12
-/// one (with both, DirectX 12 as before), and a DirectX 12 crash over the Intel rule (a DirectX
-/// 12 that crashes at start is no use there either). `intel` (`intel_graphics`) is asked last,
-/// as it queries DXGI; the Intel rule stays for what it logs.
+/// by the graphics driver); Vulkan on Linux, and on Windows where DirectX 12 crashed (at start
+/// or repeatedly at runtime). When both backends have crashed on this PC (`BothCrashed`), Turu
+/// stays on DirectX 12 so it does not loop on a Vulkan startup crash, while surfacing both
+/// crashes in the log and window title so the user knows to update their graphics driver. A
+/// DirectX 12 crash wins over the Intel rule (a crashing DirectX 12 is no use there either).
+/// `intel` (`intel_graphics`) is asked last, as it queries DXGI; the Intel rule stays for what
+/// it logs.
 pub fn automatic_graphics(
     vulkan_crashed: Option<PathBuf>,
-    dx12_crashed: impl FnOnce() -> Option<PathBuf>,
+    dx12_crashed: Option<PathBuf>,
     intel: impl FnOnce() -> Option<String>,
 ) -> AutomaticGraphics {
-    if let Some(module) = vulkan_crashed {
-        AutomaticGraphics::VulkanCrashed(module)
-    } else if let Some(module) = dx12_crashed() {
-        AutomaticGraphics::Dx12Crashed(module)
-    } else if let Some(name) = intel() {
-        AutomaticGraphics::Intel(name)
-    } else {
-        AutomaticGraphics::Default
+    match (vulkan_crashed, dx12_crashed) {
+        (Some(vulkan), Some(dx12)) => AutomaticGraphics::BothCrashed { vulkan, dx12 },
+        (Some(module), None) => AutomaticGraphics::VulkanCrashed(module),
+        (None, Some(module)) => AutomaticGraphics::Dx12Crashed(module),
+        (None, None) => {
+            if let Some(name) = intel() {
+                AutomaticGraphics::Intel(name)
+            } else {
+                AutomaticGraphics::Default
+            }
+        }
     }
+}
+
+/// Turu: whether a Windows DirectX 12 driver crash happened during startup or mid-session.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dx12CrashStage {
+    Startup,
+    Runtime,
+}
+
+/// Extracts the file name from a Windows or Unix path (splitting on both `\` and `/` so Windows
+/// paths format cleanly in host unit tests on macOS and Linux too).
+#[cfg(any(windows, test))]
+fn module_file_name(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let name = text.rsplit(['\\', '/']).next().unwrap_or_default();
+    if name.is_empty() {
+        text.into_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Turu: message shown when the Vulkan driver crashes during startup on Windows. When DirectX 12
+/// has already crashed on this PC (`TURU-DESKTOP-1` after `TURU-DESKTOP-9` / `TURU-DESKTOP-6`),
+/// tells the user both backends are crashing and to update their graphics driver instead of
+/// promising DirectX 12 runs just as well.
+#[cfg(any(windows, test))]
+pub fn vulkan_startup_crash_message(file_name: &str, dx12_crashed: Option<&Path>) -> String {
+    if let Some(dx12_module) = dx12_crashed {
+        let dx12_name = module_file_name(dx12_module);
+        format!(
+            "The graphics driver crashed while Turu was starting Vulkan (in {file_name}), \
+            and DirectX 12 has also crashed on this PC (in {dx12_name}).\n\n\
+            Both graphics backends are crashing in this graphics driver. Turu will try \
+            DirectX 12 on the next start, but please update your graphics driver (and \
+            Windows). Turu will try both backends again automatically after the driver \
+            changes.\n\n\
+            Click OK to start Turu again."
+        )
+    } else {
+        format!(
+            "The graphics driver crashed while Turu was starting Vulkan (in {file_name}).\n\n\
+            Turu will use DirectX 12 on this PC instead, which runs about as well. On \
+            a laptop's built-in graphics, set Quality to Low in AQW's options if the game \
+            runs slowly. Turu tries Vulkan again by itself after you update your \
+            graphics driver.\n\n\
+            Click OK to start Turu again."
+        )
+    }
+}
+
+/// Turu: message shown when DirectX 12 crashes in the graphics driver on Windows and Vulkan has
+/// already crashed on this PC, leaving no other graphics backend to switch to.
+#[cfg(any(windows, test))]
+pub fn both_graphics_crashed_message(
+    code: u32,
+    file_name: &str,
+    vulkan_crashed: &Path,
+    where_saved: &str,
+    stage: Dx12CrashStage,
+) -> String {
+    let vulkan_name = module_file_name(vulkan_crashed);
+    let summary = match stage {
+        Dx12CrashStage::Startup => format!(
+            "The graphics driver crashed while Turu was starting DirectX 12 \
+            (error 0x{code:08X} in {file_name}), and Vulkan has also crashed on this PC \
+            (in {vulkan_name})."
+        ),
+        Dx12CrashStage::Runtime => format!(
+            "The graphics driver crashed repeatedly while using DirectX 12 \
+            (error 0x{code:08X} in {file_name}), and Vulkan has also crashed on this PC \
+            (in {vulkan_name})."
+        ),
+    };
+    format!(
+        "{summary}\n\n\
+        Both DirectX 12 and Vulkan are crashing in this graphics driver, so Turu has no \
+        other graphics backend to switch to. Updating your graphics driver (and Windows) \
+        is the best fix; Turu will try both backends again automatically after the driver \
+        changes.\n\n\
+        Details were saved to {where_saved} (the log is replaced the next time Turu \
+        starts)."
+    )
 }
 
 /// The graphics API the player picked in the title-bar menu (`windows::add_graphics_menu`),
@@ -1473,10 +1564,11 @@ pub fn check_gpu_choice(
 mod tests {
     use super::{
         AutomaticGraphics, DX12_ACTIVE, DX12_RUNTIME_CRASH_MARKER, DX12_RUNTIME_CRASH_WINDOW_SECS,
-        FpsLimit, Performance, VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, VENDOR_QUALCOMM_ACPI,
-        VENDOR_QUALCOMM_PCI, automatic_graphics, open_gpu, record_dx12_runtime_crash_in,
+        Dx12CrashStage, FpsLimit, Performance, VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA,
+        VENDOR_QUALCOMM_ACPI, VENDOR_QUALCOMM_PCI, automatic_graphics,
+        both_graphics_crashed_message, open_gpu, record_dx12_runtime_crash_in,
         render_thread_wanted, select_dx12_driver_module, select_dx12_driver_module_with_override,
-        set_active_graphics,
+        set_active_graphics, vulkan_startup_crash_message,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
@@ -1523,27 +1615,87 @@ mod tests {
 
     #[test]
     fn automatic_graphics_takes_the_api_that_did_not_crash() {
-        let file = || Some(PathBuf::from(r"C:\Windows\System32\igvk64.dll"));
+        let vk = PathBuf::from(r"C:\Windows\System32\igvk64.dll");
+        let dx12 = PathBuf::from(r"C:\Windows\System32\igd12um64kbl.dll");
         let intel = || Some("Intel(R) UHD Graphics 620".to_owned());
-        // A Vulkan crash: DirectX 12, also when DirectX 12 crashed too (nothing to switch to).
-        let chosen = automatic_graphics(file(), file, intel);
+        let no_intel_query = || -> Option<String> {
+            panic!("intel_graphics must not be queried when a crash marker already decides");
+        };
+        // Both APIs crashed: stays on DirectX 12 (avoiding a Vulkan startup loop) while reporting
+        // BothCrashed so the title and log tell the user to update their graphics driver.
+        let chosen = automatic_graphics(Some(vk.clone()), Some(dx12.clone()), no_intel_query);
         assert_eq!(chosen.arg(), "dx12");
-        assert!(matches!(chosen, AutomaticGraphics::VulkanCrashed(_)));
-        // A DirectX 12 crash: Vulkan, before the Intel rule.
-        let chosen = automatic_graphics(None, file, intel);
+        assert_eq!(
+            chosen,
+            AutomaticGraphics::BothCrashed {
+                vulkan: vk.clone(),
+                dx12: dx12.clone(),
+            }
+        );
+        // Only Vulkan crashed: DirectX 12, without querying DXGI for Intel.
+        let chosen = automatic_graphics(Some(vk.clone()), None, no_intel_query);
+        assert_eq!(chosen.arg(), "dx12");
+        assert_eq!(chosen, AutomaticGraphics::VulkanCrashed(vk));
+        // Only DirectX 12 crashed: Vulkan, before the Intel rule.
+        let chosen = automatic_graphics(None, Some(dx12.clone()), no_intel_query);
         assert_eq!(chosen.arg(), "vulkan");
-        assert!(matches!(chosen, AutomaticGraphics::Dx12Crashed(_)));
+        assert_eq!(chosen, AutomaticGraphics::Dx12Crashed(dx12));
         // Intel: DirectX 12, said so in the log.
-        let chosen = automatic_graphics(None, || None, intel);
+        let chosen = automatic_graphics(None, None, intel);
         assert_eq!(
             chosen,
             AutomaticGraphics::Intel("Intel(R) UHD Graphics 620".to_owned())
         );
         assert_eq!(chosen.arg(), "dx12");
         // Otherwise the system's default: DirectX 12 on Windows, Vulkan on Linux.
-        let chosen = automatic_graphics(None, || None, || None);
+        let chosen = automatic_graphics(None, None, || None);
         assert_eq!(chosen, AutomaticGraphics::Default);
         assert_eq!(chosen.arg(), if cfg!(windows) { "dx12" } else { "vulkan" });
+    }
+
+    #[test]
+    fn vulkan_startup_crash_message_mentions_dx12_when_both_crashed() {
+        let single = vulkan_startup_crash_message("igvk64.dll", None);
+        assert!(single.contains("igvk64.dll"));
+        assert!(single.contains("runs about as well"));
+
+        let dx12 = Path::new(r"C:\Windows\System32\DriverStore\FileRepository\igd12um64kbl.dll");
+        let both = vulkan_startup_crash_message("igvk64.dll", Some(dx12));
+        assert!(both.contains("igvk64.dll"));
+        assert!(both.contains("igd12um64kbl.dll"));
+        assert!(!both.contains("DriverStore"));
+        assert!(both.contains("update your graphics driver"));
+        assert!(!both.contains("runs about as well"));
+    }
+
+    #[test]
+    fn both_graphics_crashed_message_covers_startup_and_runtime_stages() {
+        let vk = Path::new(r"C:\Windows\System32\DriverStore\FileRepository\igvk64.dll");
+        let startup = both_graphics_crashed_message(
+            0xC000_0005,
+            "igd12um64kbl.dll",
+            vk,
+            "crash.txt and ruffle.log",
+            Dx12CrashStage::Startup,
+        );
+        assert!(startup.contains("while Turu was starting DirectX 12"));
+        assert!(startup.contains("0xC0000005"));
+        assert!(startup.contains("igd12um64kbl.dll"));
+        assert!(startup.contains("igvk64.dll"));
+        assert!(!startup.contains("DriverStore"));
+        assert!(startup.contains("crash.txt and ruffle.log"));
+
+        let runtime = both_graphics_crashed_message(
+            0xC000_0005,
+            "igd12um64kbl.dll",
+            vk,
+            "crash.txt and ruffle.log",
+            Dx12CrashStage::Runtime,
+        );
+        assert!(runtime.contains("crashed repeatedly while using DirectX 12"));
+        assert!(runtime.contains("0xC0000005"));
+        assert!(runtime.contains("igvk64.dll"));
+        assert!(runtime.contains("Updating your graphics driver"));
     }
 
     #[test]
