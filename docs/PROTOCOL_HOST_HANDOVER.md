@@ -104,6 +104,14 @@ server (`Twig`).
      the session's token. Until the resume ends, nothing says `Disconnected`: `connected` stays
      true, and `WorldState::link` says the connection is down.
      No tape has a `~h`, a resume or a refusal: those are from the client's code alone.
+   - **`mtcid` moves only the client**: `moveToCellByIDb` finds the door with that `tID` (or named
+     `ia<tID>`) and calls `moveToCell(tCell, tPad, clientOnly = true)`, so no `moveToCell` goes back:
+     the server has already moved you. The doors' numbers are component parameters in the map's
+     `__setProp_...` functions (`scan_door_pads`); `/bludrutbrawl` and `/dagepvp` have 30 each. In a
+     live run the server left the first `mtcid` of most rooms unanswered (probably until the `mv`
+     walk reaches the door) and took the second; `Core.pvpMove` asks again by itself.
+     An `mtcid` in `map-hooks.json` overrides the scan, so list one only for a door the scan
+     misses, read from that map's SWF.
    - **Requests that mustn't be made twice** (`LinkState::request`, AQW's `World.pend`): a purchase
      or a map item isn't asked for again until the server has the last one or answered it, for at
      most 15 s, and never while the connection is down or in the 3 s after for one asked before.

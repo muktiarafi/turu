@@ -590,8 +590,9 @@ pub fn sanitize_map_file_name(raw: &str) -> Option<String> {
     Some(clean.to_owned())
 }
 
-/// Layer 1 static AVM2 bytecode scan for `mtcid` (`moveToCellByIDb` / `moveToCell` guarded by an
-/// integer pad ID comparison).
+/// Layer 1 static AVM2 bytecode scan for `mtcid` pads: the map's doors ([`scan_door_pads`]), which
+/// is where the game's `moveToCellByIDb` looks them up, else a `moveToCell` / `moveToCellByIDb`
+/// guarded by an integer pad ID comparison.
 pub fn scan_mtcid_targets(swf_data: &[u8]) -> HashMap<i64, (String, String)> {
     let Ok(buf) = swf::decompress_swf(swf_data) else {
         return HashMap::new();
@@ -600,6 +601,7 @@ pub fn scan_mtcid_targets(swf_data: &[u8]) -> HashMap<i64, (String, String)> {
         return HashMap::new();
     };
     let mut targets = HashMap::new();
+    let mut doors = HashMap::new();
     for tag in &parsed.tags {
         let abc = match tag {
             swf::Tag::DoAbc(data) => *data,
@@ -609,12 +611,17 @@ pub fn scan_mtcid_targets(swf_data: &[u8]) -> HashMap<i64, (String, String)> {
         let Ok(file) = Reader::new(abc).read() else {
             continue;
         };
-        scan_abc_mtcid(&file, &mut targets);
+        scan_abc_mtcid(&file, &mut targets, &mut doors);
     }
+    targets.extend(doors);
     targets
 }
 
-fn scan_abc_mtcid(file: &AbcFile, targets: &mut HashMap<i64, (String, String)>) {
+fn scan_abc_mtcid(
+    file: &AbcFile,
+    targets: &mut HashMap<i64, (String, String)>,
+    doors: &mut HashMap<i64, (String, String)>,
+) {
     let pool = &file.constant_pool;
     for body in &file.method_bodies {
         let mut reader = Reader::new(&body.code);
@@ -626,6 +633,60 @@ fn scan_abc_mtcid(file: &AbcFile, targets: &mut HashMap<i64, (String, String)>) 
             }
         }
         scan_ops_mtcid(pool, &ops, targets);
+        scan_door_pads(pool, &ops, doors);
+    }
+}
+
+/// Reads the numbered doors a function sets up, the PvP maps' (`/bludrutbrawl`): Flash writes a
+/// door's component parameters as `__id11_.tCell = "Morale0C"; __id11_.tPad = "Left";
+/// __id11_.tID = 5;`. As in `moveToCellByIDb`, a door without a `tID` (or with 0) has its
+/// number in its instance name (`ia5`). The parameters are matched up within one function only: another frame's
+/// function can use the same instance name for another door.
+fn scan_door_pads(pool: &ConstantPool, ops: &[Op], doors: &mut HashMap<i64, (String, String)>) {
+    #[derive(Default)]
+    struct DoorParams {
+        cell: Option<String>,
+        pad: Option<String>,
+        id: Option<i64>,
+    }
+    let mut found: BTreeMap<String, DoorParams> = BTreeMap::new();
+    for window in ops.windows(3) {
+        let [
+            Op::GetLex { index: door } | Op::GetProperty { index: door },
+            value,
+            Op::SetProperty { index: property },
+        ] = window
+        else {
+            continue;
+        };
+        let property = multiname_lower(pool, property.0);
+        if !matches!(property.as_str(), "tcell" | "tpad" | "tid") {
+            continue;
+        }
+        let door = multiname_lower(pool, door.0);
+        // A name known only at runtime.
+        if door.is_empty() {
+            continue;
+        }
+        let params = found.entry(door).or_default();
+        // A value that isn't a constant makes the parameter unknown, not the one set before.
+        match property.as_str() {
+            "tcell" => params.cell = const_str(pool, value),
+            "tpad" => params.pad = const_str(pool, value),
+            _ => params.id = const_i64(pool, value),
+        }
+    }
+    for (name, params) in found {
+        let id = params
+            .id
+            .filter(|&id| id > 0)
+            .or_else(|| name.strip_prefix("ia").and_then(|n| n.parse().ok()));
+        if let (Some(cell), Some(pad), Some(id)) = (params.cell, params.pad, id)
+            && id > 0
+            && !cell.is_empty()
+        {
+            doors.entry(id).or_insert((cell, pad));
+        }
     }
 }
 
@@ -701,6 +762,11 @@ fn const_i64(pool: &ConstantPool, op: &Op) -> Option<i64> {
         Op::PushUint { value } => pool
             .uints
             .get((value.0 as usize).wrapping_sub(1))
+            .map(|&v| v as i64),
+        Op::PushDouble { value } => pool
+            .doubles
+            .get((value.0 as usize).wrapping_sub(1))
+            .filter(|v| v.is_finite() && v.fract() == 0.0)
             .map(|&v| v as i64),
         _ => None,
     }
@@ -887,6 +953,115 @@ mod tests {
         assert!(sanitize_map_file_name("").is_none());
         assert!(sanitize_map_file_name("../secret.swf").is_none());
         assert!(sanitize_map_file_name("https://evil.test/a.swf").is_none());
+    }
+
+    #[test]
+    fn scans_the_numbered_doors_of_pvp_maps() {
+        // Multinames 1..=3 are the parameters, 4 and 5 two doors.
+        let names = ["tCell", "tPad", "tID", "__id11_", "ia7"];
+        let texts = ["Morale0C", "Left", "Morale0A", "Right"];
+        let pool = ConstantPool {
+            ints: vec![300],
+            strings: names
+                .iter()
+                .chain(&texts)
+                .map(|s| s.as_bytes().to_vec())
+                .collect(),
+            multinames: (1..=names.len() as u32)
+                .map(|i| Multiname::QName {
+                    namespace: Index::new(0),
+                    name: Index::new(i),
+                })
+                .collect(),
+            uints: vec![],
+            doubles: vec![12.0],
+            namespaces: vec![],
+            namespace_sets: vec![],
+        };
+        let text = |i: u32| Op::PushString {
+            value: Index::new(names.len() as u32 + i),
+        };
+        // `<door>.<property> = <value>`, as Flash's `__setProp_...` functions do it.
+        let set = |door: u32, property: u32, value: Op| {
+            [
+                Op::GetLex {
+                    index: Index::new(door),
+                },
+                value,
+                Op::SetProperty {
+                    index: Index::new(property),
+                },
+            ]
+        };
+        let scan = |ops: Vec<[Op; 3]>, doors: &mut HashMap<i64, (String, String)>| {
+            scan_door_pads(&pool, &ops.concat(), doors);
+        };
+        let mut doors = HashMap::new();
+        scan(
+            vec![
+                set(4, 1, text(1)),
+                set(4, 2, text(2)),
+                set(4, 3, Op::PushByte { value: 5 }),
+                // `tID` left at 0: the number is in the instance's name.
+                set(5, 1, text(3)),
+                set(5, 2, text(2)),
+                set(5, 3, Op::PushByte { value: 0 }),
+            ],
+            &mut doors,
+        );
+        // Another frame's door with the same instance name.
+        scan(
+            vec![
+                set(4, 1, text(3)),
+                set(4, 2, text(4)),
+                set(
+                    4,
+                    3,
+                    Op::PushInt {
+                        value: Index::new(1),
+                    },
+                ),
+            ],
+            &mut doors,
+        );
+        // `this.<door>.tCell = ...`, as `/dagepvp` has it, and a `tID` stored as a `Number`.
+        let door = || Op::GetProperty {
+            index: Index::new(4),
+        };
+        let set_on_this = |property: u32, value: Op| {
+            [
+                door(),
+                value,
+                Op::SetProperty {
+                    index: Index::new(property),
+                },
+            ]
+        };
+        scan(
+            vec![
+                set_on_this(1, text(1)),
+                set_on_this(2, text(4)),
+                set_on_this(
+                    3,
+                    Op::PushDouble {
+                        value: Index::new(1),
+                    },
+                ),
+            ],
+            &mut doors,
+        );
+        // An ordinary door, without a number.
+        scan(vec![set(4, 1, text(1)), set(4, 2, text(4))], &mut doors);
+        let to = |cell: &str, pad: &str| (cell.to_owned(), pad.to_owned());
+        assert_eq!(
+            doors,
+            HashMap::from([
+                (5, to("Morale0C", "Left")),
+                (7, to("Morale0A", "Left")),
+                (12, to("Morale0C", "Right")),
+                (300, to("Morale0A", "Right")),
+            ])
+        );
     }
 
     #[test]

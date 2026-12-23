@@ -279,8 +279,12 @@ impl LiveDriverInner {
             {
                 // SWF metadata is still downloading: wait off the Session TCP thread, then retry.
                 let inner = Arc::clone(self);
+                let generation = self.session_gen.load(Ordering::SeqCst);
                 self.rt_handle.spawn_blocking(move || {
                     let _ = inner.map_meta.wait_for(&map_file, DEFAULT_MAP_WAIT_TIMEOUT);
+                    if inner.session_gen.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
                     if let Some((cell, pad)) = inner.map_meta.resolve_mtcid(&map_name, tid) {
                         inner.execute_mtcid_move(&map_name, &cell, &pad, room);
                     }
@@ -517,16 +521,23 @@ impl LiveDriverInner {
         });
     }
 
+    /// The game's `moveToCellByIDb`: `moveToCell(tCell, tPad, clientOnly = true)`. The server has
+    /// already moved the player and is sent nothing; a `moveToCell` of our own would be a cell
+    /// jump, which PvP maps don't take. Does nothing once the player has left `room`.
     fn execute_mtcid_move(&self, map_name: &str, cell: &str, pad: &str, room: i64) {
-        let pkt_str = wire::xt("moveToCell", &[cell, pad], room);
         let changed = {
             let mut w = self.world.write();
+            if w.cur_room != room || !w.str_map_name.eq_ignore_ascii_case(map_name) {
+                return;
+            }
             let changed = !w.str_frame.eq_ignore_ascii_case(cell);
-            w.on_outgoing(&pkt_str, self.clock.now_ms());
+            w.enter_cell(cell, pad);
             changed
         };
-        self.send_raw(&pkt_str);
         if changed {
+            self.emit_flash_events(&[WorldEvent::CellChanged {
+                cell: cell.to_owned(),
+            }]);
             let hooks = self.map_meta.hooks_for_trigger(
                 map_name,
                 &HookTrigger::CellEnter {

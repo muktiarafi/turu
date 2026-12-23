@@ -316,7 +316,7 @@ Without Flash, two things normally come from the map SWF:
 2. **Map-specific AS3 hooks:**
    - A small subset of AQW maps embed custom ActionScript triggered by server events:
      - `mtcid` (`World.moveToCellByIDb(tID)`): server moves the player through a numbered pad ID
-       (e.g., `/dagepvp`).
+       (e.g., `/bludrutbrawl`, `/dagepvp`); the client follows without sending `moveToCell`.
      - `playerDeath` / `eventTrigger` / cell-entry triggers that call `world.getMapItem(id)` when a
        quest is in progress (e.g., `/firewar`).
    - **Two-layer strategy:**

@@ -1295,9 +1295,10 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   tests. Content scripts read options of their own that DoAll doesn't declare as C#'s defaults
   (`configOr`), as VibeSkua does. Legion's join asks whether to
   sell the "Undead Warrior" armor (`bot.showMessageBox`), as C# does; with nobody to answer it
-  keeps the armor. Three C# bugs are fixed on purpose (marked `C#`):
-  FarmerJoe's pet step reads its real option, TheLeeryContract uses the reward it's given, and
-  Dage PvP reads the CBO solo-boss switch's value.
+  keeps the armor. Four C# bugs are fixed on purpose (marked `C#`
+  or `Turu:`): FarmerJoe's pet step reads its real option, TheLeeryContract uses the reward it's
+  given, Dage PvP reads the CBO solo-boss switch's value, and it farms 50 Technique Observed by
+  default, not 1000: the item stacks to 50, so the farm never ended.
 - **Nation fixes that differ from VibeSkua (unverified in game):** 11 bugs still in VibeSkua's
   C# Nation scripts are fixed in the ports (marked `C#`, listed in `scripts/docs/PORTING.md`): voucher
   turn-ins check the Gems not the Diamonds, the member voucher isn't sold before the quests that

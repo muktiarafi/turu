@@ -5,7 +5,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use swf::avm2::types::{
@@ -16,6 +16,7 @@ use swf::{
     Twips,
 };
 use turu_bot::Bot;
+use turu_bot::control::Topics;
 use turu_bot::events::BotEvent;
 use turu_bot::host::{FlashArg, FlashHost};
 use turu_protocol::SystemClock;
@@ -201,10 +202,13 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
     let addr = listener.local_addr().unwrap();
 
-    let got_mtcid_move = Arc::new(AtomicBool::new(false));
+    let r3_moves = Arc::new(AtomicUsize::new(0));
     let got_hook_item = Arc::new(AtomicBool::new(false));
-    let got_mtcid_srv = got_mtcid_move.clone();
+    let r3_moves_srv = r3_moves.clone();
     let got_hook_srv = got_hook_item.clone();
+    let (joined_tx, joined_rx) = std::sync::mpsc::channel();
+    let (door_tx, door_rx) = std::sync::mpsc::channel();
+    let (checked_tx, checked_rx) = std::sync::mpsc::channel();
 
     let server_handle = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -288,25 +292,18 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
             r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"updateQuest","iIndex":5,"iValue":2}}}"#,
         );
 
-        // Wait briefly for map SWF metadata to parse, then send mtcid(3) and uotls into r3.
-        thread::sleep(Duration::from_millis(120));
-        send_frame(&mut stream, "%xt%mtcid%1001%3%");
-
-        let uotls_r3 = json!({
-            "t": "xt",
-            "b": {
-                "r": -1,
-                "o": {
-                    "cmd": "uotls",
-                    "unm": "questwalker",
-                    "o": {
-                        "strFrame": "r3",
-                        "strPad": "Left"
-                    }
-                }
+        // Once the join's own packets are through (its `moveToCell` counts as a cell change too)
+        // and the client is ready, send mtcid(3): it alone moves us into r3, whose hook asks for
+        // item 999.
+        while let Some(pkt) = read_frame(&mut stream, &mut buf) {
+            assert!(!pkt.contains("%getMapItem%"), "asked too early: {pkt}");
+            if pkt.contains("%retrieveInventory%") {
+                break;
             }
-        });
-        send_frame(&mut stream, &uotls_r3.to_string());
+        }
+        joined_tx.send(()).unwrap();
+        door_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        send_frame(&mut stream, "%xt%mtcid%1001%3%");
 
         // Both monsters die, 7 with its item already in the bag; the second packet about the dead
         // monster 6 isn't another death.
@@ -322,17 +319,15 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
             send_frame(&mut stream, &pkt.to_string());
         }
 
-        // Read outbound packets until we see mtcid moveToCell, all hook getMapItems, and the
-        // final bootstrap packet (`retrieveInventory`).
+        // Read outbound packets until we see all hook getMapItems.
         let mut asked = Vec::new();
-        let mut got_inv = false;
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             let Some(pkt) = read_frame(&mut stream, &mut buf) else {
                 break;
             };
             if pkt.contains("%moveToCell%") && pkt.contains("%r3%Left%") {
-                got_mtcid_srv.store(true, Ordering::SeqCst);
+                r3_moves_srv.fetch_add(1, Ordering::SeqCst);
             }
             if pkt.contains("%getMapItem%") && pkt.contains("%999%") {
                 got_hook_srv.store(true, Ordering::SeqCst);
@@ -340,15 +335,13 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
             if pkt.contains("%getMapItem%") {
                 asked.push(pkt.split('%').nth(5).unwrap_or_default().to_owned());
             }
-            if pkt.contains("%retrieveInventory%") {
-                got_inv = true;
-            }
-            if got_inv && got_mtcid_srv.load(Ordering::SeqCst) && asked.len() >= 3 {
+            if asked.len() >= 3 {
                 break;
             }
         }
         assert_eq!(asked, ["999", "994", "998"], "map items asked for");
-        // Drop TCP connection to simulate unexpected server disconnect.
+        // Drop TCP connection to simulate unexpected server disconnect, once the client is done.
+        checked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     });
 
     let swf_bytes = make_test_map_swf();
@@ -453,6 +446,26 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
         .expect("loaded_swf should return map SWF");
     assert_eq!(&loaded_swf[..3], b"FWS");
 
+    // mtcid(3) moves us before anything else does, and wakes what waits for a cell change.
+    joined_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mark = bot.control.mark();
+    door_tx.send(()).unwrap();
+    let wait_door = Instant::now();
+    while !bot.control.fired_since(&mark, Topics::CELL)
+        && wait_door.elapsed() < Duration::from_secs(3)
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        bot.control.fired_since(&mark, Topics::CELL),
+        "mtcid(3) should say the cell changed"
+    );
+    {
+        let world = host.world();
+        let w = world.read();
+        assert_eq!((w.str_frame.as_str(), w.str_pad.as_str()), ("r3", "Left"));
+    }
+
     // jumpCorrectRoom auto-corrects nonexistent pad "Right" on "r3" to "Left" (clientOnly=true).
     host.call(
         "jumpCorrectRoom",
@@ -479,11 +492,13 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
     .unwrap();
     assert_eq!(host.world().read().str_pad, "CustomPad");
 
-    // Wait for server thread to observe both mtcid moveToCell and cell_enter hook getMapItem.
+    checked_tx.send(()).unwrap();
+    // Wait for the server thread to observe the cell_enter hook's getMapItem.
     server_handle.join().expect("server thread finished");
-    assert!(
-        got_mtcid_move.load(Ordering::SeqCst),
-        "mtcid(3) should send moveToCell r3 Left"
+    assert_eq!(
+        r3_moves.load(Ordering::SeqCst),
+        0,
+        "mtcid(3) moves only the client: the server has already moved us"
     );
     assert!(
         got_hook_item.load(Ordering::SeqCst),

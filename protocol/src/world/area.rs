@@ -384,7 +384,7 @@ impl WorldState {
 
     /// Puts you in `cell` as `World.moveToCell` does: it lets go of your target every time, also
     /// for the cell you are in.
-    pub(super) fn enter_cell(&mut self, cell: &str, pad: &str) {
+    pub(crate) fn enter_cell(&mut self, cell: &str, pad: &str) {
         self.str_frame = cell.to_owned();
         self.str_pad = pad.to_owned();
         self.update_my_leaf_cell();
