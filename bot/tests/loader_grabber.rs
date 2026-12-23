@@ -129,6 +129,13 @@ impl FlashHost for FakeGame {
             ("getGameObject", "world.shopinfo.sName") => {
                 json!(self.shop.lock().map(|(_, name)| name)).to_string()
             }
+            ("getGameObject", "world.shopinfo.items") => {
+                if self.shop.lock().is_some() {
+                    json!([{ "ItemID": 900, "ShopItemID": 901, "sName": "Iron Blade", "iCost": 500, "iQty": 1, "iStk": 1, "sType": "Sword" }]).to_string()
+                } else {
+                    "null".into()
+                }
+            }
             ("sendClientPacket", _) => {
                 self.client_packets.lock().push(arg(0));
                 "null".into()
@@ -934,8 +941,11 @@ fn finds_map_items_in_the_downloaded_map_and_keeps_them() {
 
 #[test]
 fn finds_the_maps_shops_and_loads_the_picked_one() {
-    let (bot, game) = setup("map-shops");
-    let _ = std::fs::remove_file(bot.paths.map_shops_file());
+    let (base_bot, game) = setup("map-shops");
+    let isolated = base_bot.paths.root.join("map-shops");
+    std::fs::create_dir_all(&isolated).unwrap();
+    let bot = Bot::with_paths(turu_bot::paths::Paths { root: isolated });
+    bot.set_host(Some(game.clone()));
     let scan = |swf: &[u8]| -> Result<Vec<i64>, String> {
         match swf {
             b"FWS map" => Ok(vec![250, 2455]),
@@ -1000,7 +1010,44 @@ fn finds_the_maps_shops_and_loads_the_picked_one() {
     // Only the shop that's open has items to show.
     let open = grabber::open_shop(&bot, &rows[0]).unwrap().unwrap();
     assert_eq!(open.shop.summary(), "[250] Blacksmith");
+    assert_eq!(open.items.len(), 1);
+    assert_eq!(open.items[0].name(), "Iron Blade");
     assert!(grabber::open_shop(&bot, &rows[1]).unwrap().is_none());
+
+    // A MapShop row not yet in `state.loaded_shops` still upgrades to `ShopInfo` from Flash's
+    // `world.shopinfo` when open.
+    *game.shop.lock() = Some((2455, "Merge Shop"));
+    let open_map_shop = grabber::open_shop(&bot, &rows[1]).unwrap().unwrap();
+    assert!(matches!(open_map_shop.shop, Grabbed::ShopInfo(_)));
+    assert_eq!(open_map_shop.shop.summary(), "[2455] Merge Shop");
+    assert_eq!(open_map_shop.items.len(), 1);
+
+    // A concurrent writer updating `map-shops.json` while another map is scanning must not be
+    // clobbered by a stale snapshot.
+    bot.state.lock().map_file_path = Some("Other/town-Other.swf".into());
+    *game.loaded_swf.lock() = Some(("Other/town-Other.swf".into(), b"FWS map".to_vec()));
+    let saved_path = bot.paths.map_shops_file();
+    let saved_path_in_scan = saved_path.clone();
+    turu_bot::map_shops::find_at(&bot, NOWHERE, &move |_| {
+        let mut on_disk: serde_json::Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(&saved_path_in_scan).unwrap()).unwrap();
+        on_disk.insert("Concurrent/town-Concurrent.swf".into(), json!([888]));
+        std::fs::write(
+            &saved_path_in_scan,
+            serde_json::to_string(&on_disk).unwrap(),
+        )
+        .unwrap();
+        Ok(vec![999])
+    })
+    .unwrap();
+    let saved_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved_path).unwrap()).unwrap();
+    assert_eq!(
+        saved_json["Battleon/town-Battleon-7Nov23.swf"],
+        json!([250, 2455])
+    );
+    assert_eq!(saved_json["Concurrent/town-Concurrent.swf"], json!([888]));
+    assert_eq!(saved_json["Other/town-Other.swf"], json!([999]));
 
     // A map without shops, or one that can't be read, still lists what was loaded, and says so.
     bot.state.lock().map_file_path = Some("Empty/town-Empty.swf".into());

@@ -50,6 +50,10 @@ pub struct Hooks {
     pub script_repo: RwLock<Option<Arc<ScriptRepo>>>,
     pub map_item_scanner: RwLock<Option<&'static Scanner>>,
     pub map_shop_scanner: RwLock<Option<&'static map_shops::Scanner>>,
+    /// Map files found to have no items in this bot's session.
+    maps_without_items: Mutex<BTreeSet<String>>,
+    /// Map files found to open no shops in this bot's session.
+    maps_without_shops: Mutex<BTreeSet<String>>,
 }
 
 /// Gives the process's repository, making it the first time.
@@ -431,11 +435,6 @@ const MAP: [(&str, &str); 5] = [
     ("users", "world.areaUsers"),
 ];
 
-/// The map files found to have no items, this session.
-static MAPS_WITHOUT_ITEMS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-/// The map files found to open no shops, this session.
-static MAPS_WITHOUT_SHOPS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
 /// What `find` reads from the current map's SWF. It keeps only results that found something, so a
 /// map without any is remembered in `empty`: it isn't downloaded and read again each time.
 fn from_map_file<T>(
@@ -512,7 +511,7 @@ pub fn map(bot: &Bot, players: bool, items: bool, shops: bool) -> Result<MapInfo
         let found = map_item_scanner(bot)
             .ok_or_else(|| "this client can't read map items".to_owned())
             .and_then(|scan| {
-                from_map_file(bot, &MAPS_WITHOUT_ITEMS, || {
+                from_map_file(bot, &bot.read_hooks.maps_without_items, || {
                     map_items::find(bot, scan, false)
                 })
                 .map_err(|e| e.to_string())
@@ -532,8 +531,10 @@ pub fn map(bot: &Bot, players: bool, items: bool, shops: bool) -> Result<MapInfo
         let found = map_shop_scanner(bot)
             .ok_or_else(|| "this client can't read map shops".to_owned())
             .and_then(|scan| {
-                from_map_file(bot, &MAPS_WITHOUT_SHOPS, || map_shops::find(bot, scan))
-                    .map_err(|e| e.to_string())
+                from_map_file(bot, &bot.read_hooks.maps_without_shops, || {
+                    map_shops::find(bot, scan)
+                })
+                .map_err(|e| e.to_string())
             });
         match found {
             Ok(found) => {

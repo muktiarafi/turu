@@ -14,33 +14,34 @@
 //! Turu: an item with no quest gets 0 (VibeSkua leaves those out, or fails on them). An item found
 //! twice keeps the first quest found for it.
 
+use std::collections::{BTreeMap, HashMap};
 use swf::avm2::read::Reader;
 use swf::avm2::types::{AbcFile, ConstantPool, Multiname, Op};
 use swf::extensions::ReadSwfExt;
 
 /// The `turu_bot::map_items::Scanner`: each map item's ID and quest (0 when none), by ID.
 pub fn scan(swf_data: &[u8]) -> Result<Vec<(i64, i64)>, String> {
-    let mut found: Vec<(i64, i64)> = Vec::new();
-    for file in &crate::map_swf::read_abcs(swf_data)? {
-        scan_abc(file, &mut found);
-    }
-    found.sort_by_key(|(id, _)| *id);
-    Ok(found)
+    let mut found = BTreeMap::new();
+    crate::map_swf::visit_abcs(swf_data, |file| scan_abc(&file, &mut found))?;
+    Ok(found.into_iter().collect())
 }
 
 /// Adds an item, keeping the first quest found for it (a later sighting can fill a missing one).
-fn add(found: &mut Vec<(i64, i64)>, id: i64, quest: i64) {
+fn add(found: &mut BTreeMap<i64, i64>, id: i64, quest: i64) {
     if id <= 0 {
         return;
     }
-    match found.iter_mut().find(|(known, _)| *known == id) {
-        Some(entry) if entry.1 == 0 => entry.1 = quest,
-        Some(_) => {}
-        None => found.push((id, quest)),
-    }
+    found
+        .entry(id)
+        .and_modify(|existing| {
+            if *existing == 0 {
+                *existing = quest;
+            }
+        })
+        .or_insert(quest);
 }
 
-fn scan_abc(file: &AbcFile, found: &mut Vec<(i64, i64)>) {
+fn scan_abc(file: &AbcFile, found: &mut BTreeMap<i64, i64>) {
     let pool = &file.constant_pool;
     for body in &file.method_bodies {
         let ops = decode(&body.code);
@@ -94,7 +95,7 @@ pub(crate) fn constant(pool: &ConstantPool, op: &Op) -> Option<i64> {
         Op::PushUint { value } => *pool.uints.get((value.0 as usize).wrapping_sub(1))? as i64,
         Op::PushDouble { value } => {
             let v = *pool.doubles.get((value.0 as usize).wrapping_sub(1))?;
-            if v.fract() != 0.0 || !v.is_finite() {
+            if !v.is_finite() || v.fract() != 0.0 || !(i32::MIN as f64..=i32::MAX as f64).contains(&v) {
                 return None;
             }
             v as i64
@@ -104,31 +105,97 @@ pub(crate) fn constant(pool: &ConstantPool, op: &Op) -> Option<i64> {
     Some(value)
 }
 
-/// What a property is set on: the instruction that pushed the object (its debug text, which
-/// names the local, the lexical name or the property read).
-pub(crate) fn receiver(ops: &[Op], value_at: usize) -> Option<String> {
-    value_at.checked_sub(1).map(|i| format!("{:?}", ops[i]))
+/// Identifies the object a property is set on, without aliasing distinct property chains,
+/// array elements, or call results.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Receiver {
+    /// Bare assignment in a button/frame script (`findproperty` / `findpropstrict`).
+    Scope,
+    /// Unambiguous base object plus zero or more static `getproperty` hops.
+    Path(Vec<ReceiverStep>),
 }
 
-/// A `setproperty` / `initproperty` of a constant: where, the property name, the value, the
-/// object.
-struct Set {
-    at: usize,
-    name: String,
-    value: i64,
-    object: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ReceiverStep {
+    Local(u32),
+    Lex(u32),
+    GlobalSlot(u32),
+    ScopeObject(u8),
+    OuterScope(u32),
+    GlobalScope,
+    Prop(u32),
 }
 
-/// A one-argument call with a constant argument: where, the function name, the argument.
-struct Call {
-    at: usize,
-    name: String,
-    arg: i64,
+fn is_static_multiname(pool: &ConstantPool, index: u32) -> bool {
+    matches!(
+        pool.multinames.get((index as usize).wrapping_sub(1)),
+        Some(
+            Multiname::QName { .. }
+                | Multiname::QNameA { .. }
+                | Multiname::Multiname { .. }
+                | Multiname::MultinameA { .. }
+        )
+    )
 }
 
-fn scan_ops(pool: &ConstantPool, ops: &[Op], found: &mut Vec<(i64, i64)>) {
-    let mut sets = Vec::new();
-    let mut calls = Vec::new();
+/// What a property is set on: walks back from the instruction before `value_at` through any
+/// static `GetProperty` chain to an unambiguous base receiver, or returns `Receiver::Scope` for
+/// bare `FindProperty` / `FindPropStrict` writes.
+pub(crate) fn receiver(pool: &ConstantPool, ops: &[Op], value_at: usize) -> Option<Receiver> {
+    let mut i = value_at.checked_sub(1)?;
+    if matches!(ops[i], Op::FindProperty { .. } | Op::FindPropStrict { .. }) {
+        return Some(Receiver::Scope);
+    }
+    let mut steps = Vec::new();
+    const MAX_CHAIN: usize = 8;
+    for _ in 0..=MAX_CHAIN {
+        match ops[i] {
+            Op::GetLocal { index } => {
+                steps.push(ReceiverStep::Local(index));
+                steps.reverse();
+                return Some(Receiver::Path(steps));
+            }
+            Op::GetLex { index } => {
+                steps.push(ReceiverStep::Lex(index.0));
+                steps.reverse();
+                return Some(Receiver::Path(steps));
+            }
+            Op::GetGlobalSlot { index } => {
+                steps.push(ReceiverStep::GlobalSlot(index));
+                steps.reverse();
+                return Some(Receiver::Path(steps));
+            }
+            Op::GetScopeObject { index } => {
+                steps.push(ReceiverStep::ScopeObject(index));
+                steps.reverse();
+                return Some(Receiver::Path(steps));
+            }
+            Op::GetOuterScope { index } => {
+                steps.push(ReceiverStep::OuterScope(index));
+                steps.reverse();
+                return Some(Receiver::Path(steps));
+            }
+            Op::GetGlobalScope => {
+                steps.push(ReceiverStep::GlobalScope);
+                steps.reverse();
+                return Some(Receiver::Path(steps));
+            }
+            Op::GetProperty { index } if is_static_multiname(pool, index.0) => {
+                steps.push(ReceiverStep::Prop(index.0));
+                i = i.checked_sub(1)?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn scan_ops(pool: &ConstantPool, ops: &[Op], found: &mut BTreeMap<i64, i64>) {
+    let mut item_sets: Vec<(usize, i64, Option<Receiver>)> = Vec::new();
+    let mut quest_sets: HashMap<Receiver, Vec<(usize, i64)>> = HashMap::new();
+    let mut item_calls: Vec<(usize, i64)> = Vec::new();
+    let mut quest_checks: Vec<(usize, i64)> = Vec::new();
+
     for (at, op) in ops.iter().enumerate() {
         let Some(previous) = at.checked_sub(1) else {
             continue;
@@ -136,54 +203,60 @@ fn scan_ops(pool: &ConstantPool, ops: &[Op], found: &mut Vec<(i64, i64)>) {
         match op {
             Op::SetProperty { index } | Op::InitProperty { index } => {
                 if let Some(value) = constant(pool, &ops[previous]) {
-                    let object = receiver(ops, previous);
-                    sets.push(Set {
-                        at,
-                        name: name(pool, index.0),
-                        value,
-                        object,
-                    });
+                    let prop = name(pool, index.0);
+                    match prop.as_str() {
+                        "mapitem" | "itemdrop" => {
+                            let object = receiver(pool, ops, previous);
+                            item_sets.push((at, value, object));
+                        }
+                        "intquest" | "questnum" => {
+                            if let Some(object) = receiver(pool, ops, previous) {
+                                quest_sets.entry(object).or_default().push((at, value));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             Op::CallProperty { index, num_args: 1 }
             | Op::CallPropVoid { index, num_args: 1 }
             | Op::CallPropLex { index, num_args: 1 } => {
                 if let Some(arg) = constant(pool, &ops[previous]) {
-                    calls.push(Call {
-                        at,
-                        name: name(pool, index.0),
-                        arg,
-                    });
+                    let func = name(pool, index.0);
+                    match func.as_str() {
+                        "getmapitem" => item_calls.push((at, arg)),
+                        "isquestinprogress" => quest_checks.push((at, arg)),
+                        _ => {}
+                    }
                 }
             }
             _ => {}
         }
     }
-    let nearest = |at: usize, candidates: &mut dyn Iterator<Item = (usize, i64)>| {
-        candidates
-            .min_by_key(|(other, _)| (other.abs_diff(at), *other > at))
-            .map(|(_, value)| value)
-    };
-    for item in sets.iter().filter(|s| s.name == "mapitem" || s.name == "itemdrop") {
-        let quest = nearest(
-            item.at,
-            &mut sets
-                .iter()
-                .filter(|s| (s.name == "intquest" || s.name == "questnum") && s.object == item.object)
-                .map(|s| (s.at, s.value)),
-        );
-        add(found, item.value, quest.unwrap_or(0));
+
+    for (at, value, object) in item_sets {
+        let quest = object.and_then(|obj| quest_sets.get(&obj)).and_then(|candidates| {
+            let idx = candidates.partition_point(|&(q_at, _)| q_at < at);
+            let before = idx.checked_sub(1).map(|i| candidates[i]);
+            let after = candidates.get(idx).copied();
+            [before, after]
+                .into_iter()
+                .flatten()
+                .min_by_key(|&(other, _)| (other.abs_diff(at), other > at))
+                .map(|(_, q)| q)
+        });
+        add(found, value, quest.unwrap_or(0));
     }
-    for item in calls.iter().filter(|c| c.name == "getmapitem") {
+
+    for (at, arg) in item_calls {
         // The check guards the call (`if (isQuestInProgress(q)) getMapItem(i)`): the nearest one
         // before it, else the nearest after it.
-        let checks = || calls.iter().filter(|c| c.name == "isquestinprogress");
-        let quest = checks()
-            .filter(|c| c.at < item.at)
-            .max_by_key(|c| c.at)
-            .or_else(|| checks().filter(|c| c.at > item.at).min_by_key(|c| c.at))
-            .map(|c| c.arg);
-        add(found, item.arg, quest.unwrap_or(0));
+        let idx = quest_checks.partition_point(|&(q_at, _)| q_at < at);
+        let quest = idx
+            .checked_sub(1)
+            .map(|i| quest_checks[i].1)
+            .or_else(|| quest_checks.get(idx).map(|&(_, q)| q));
+        add(found, arg, quest.unwrap_or(0));
     }
 }
 
@@ -395,12 +468,12 @@ pub(crate) mod tests {
 
     #[test]
     fn keeps_the_first_quest_and_fills_a_missing_one() {
-        let mut found = Vec::new();
+        let mut found = BTreeMap::new();
         add(&mut found, 7, 0);
         add(&mut found, 7, 11);
         add(&mut found, 7, 12);
         add(&mut found, 0, 5);
-        assert_eq!(found, [(7, 11)]);
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), [(7, 11)]);
     }
 
     #[test]

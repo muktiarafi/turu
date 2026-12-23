@@ -147,15 +147,26 @@ pub fn map(map: &MapInfo) -> String {
     } else {
         monsters.join("; ")
     };
-    format!(
-        "{} ({}), at {} / {}, {}; {}.",
+    let mut summary = format!(
+        "{} ({}), at {} / {}, {}; {}",
         map.map,
         map.room,
         map.cell,
         map.pad,
         plural(map.player_count, "player", "players"),
         monsters
-    )
+    );
+    if let Some(shops) = &map.map_shops {
+        if shops.is_empty() {
+            summary.push_str("; no shops");
+        } else {
+            summary.push_str(&format!("; {}", plural(shops.len(), "shop", "shops")));
+        }
+    } else if let Some(err) = &map.map_shops_error {
+        summary.push_str(&format!("; shops error: {err}"));
+    }
+    summary.push('.');
+    summary
 }
 
 pub fn quests(game: Option<&Quests>, data: Option<&QuestIndex>) -> String {

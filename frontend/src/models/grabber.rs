@@ -276,7 +276,9 @@ pub fn view(bot: &Arc<Bot>) -> GrabberView {
     if made.as_ref() != Some(&want) {
         let filtered = filter(&items, &want.1);
         let mut s = lock(&state);
-        if (s.native.kind, s.native.search.as_str()) == (want.0, want.1.as_str()) && s.lists[&want.0].revision == want.2
+        if (s.native.kind, s.native.search.as_str()) == (want.0, want.1.as_str())
+            && s.lists[&want.0].revision == want.2
+            && Arc::ptr_eq(&s.lists[&want.0].items, &items)
         {
             s.native.filtered = filtered;
             s.native.made = Some(want);
@@ -495,7 +497,13 @@ fn run(bot: &Arc<Bot>, kind: GrabKind, action: GrabAction, selected: Vec<Grabbed
                 && let Some(row) = selected.first()
                 && let Some(open) = grabber::open_shop(bot, row)?
             {
-                progress(format!("{} is open: see Open Shop Items.", open.shop.name().trim()));
+                let name = open.shop.name().trim();
+                let label = if name.is_empty() {
+                    format!("Shop {}", open.shop.id())
+                } else {
+                    name.to_owned()
+                };
+                progress(format!("{label} is open: see Open Shop Items."));
                 lock(&state).show_open_shop(open);
             }
             Ok(notice)

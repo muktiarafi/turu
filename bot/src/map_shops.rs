@@ -24,16 +24,14 @@ pub fn find_at(bot: &Bot, base_url: &str, scan: &Scanner) -> BotResult<Vec<MapSh
     let file = map_items::current_file(bot)?;
     let map_name = map_items::current_name(bot);
     let saved_path = bot.paths.map_shops_file();
-    let mut saved = map_items::read_saved::<i64>(&saved_path);
-    let ids = match saved.get(&file) {
-        Some(ids) => ids.clone(),
+    let ids = match map_items::read_saved::<i64>(&saved_path).remove(&file) {
+        Some(ids) => ids,
         None => {
             let swf = map_items::map_swf_at(bot, base_url, &file)?;
             let ids =
                 scan(&swf).map_err(|e| BotError::Other(format!("Couldn't read {file}: {e}")))?;
             if !ids.is_empty() {
-                saved.insert(file.clone(), ids.clone());
-                map_items::save(&saved_path, &saved);
+                map_items::save_entry(&saved_path, file.clone(), ids.clone());
             }
             ids
         }

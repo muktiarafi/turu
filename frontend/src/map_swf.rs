@@ -9,6 +9,25 @@ use swf::extensions::ReadSwfExt;
 use swf::read::Reader;
 use swf::{SwfBuf, Tag};
 
+/// Maximum map SWF size (compressed or uncompressed header length) we will read.
+pub(crate) const MAX_SWF_BYTES: usize = 64 * 1024 * 1024;
+
+/// Rejects oversized SWF inputs before decompression. `swf::decompress_swf` caps its
+/// decompression reader at `uncompressed_len - 8` (`Read::take`), so bounding the header's
+/// uncompressed length also bounds the decompressed output.
+fn check_swf_size(swf_data: &[u8]) -> Result<(), String> {
+    if swf_data.len() > MAX_SWF_BYTES {
+        return Err(format!("SWF too large ({} bytes)", swf_data.len()));
+    }
+    if swf_data.len() >= 8 && matches!(&swf_data[..3], b"FWS" | b"CWS" | b"ZWS") {
+        let uncompressed = u32::from_le_bytes([swf_data[4], swf_data[5], swf_data[6], swf_data[7]]) as usize;
+        if uncompressed > MAX_SWF_BYTES {
+            return Err(format!("SWF too large ({uncompressed} bytes uncompressed)"));
+        }
+    }
+    Ok(())
+}
+
 /// The SWF's tags in order, without those that can't be parsed. Fails when the file is cut off.
 pub fn read_tags(swf: &SwfBuf) -> Result<Vec<Tag<'_>>, String> {
     let version = swf.header.version();
@@ -32,22 +51,34 @@ pub fn read_tags(swf: &SwfBuf) -> Result<Vec<Tag<'_>>, String> {
     }
 }
 
-/// The AS3 bytecode files of a map SWF, without those that can't be parsed.
-pub(crate) fn read_abcs(swf_data: &[u8]) -> Result<Vec<AbcFile>, String> {
+/// Visits each AS3 bytecode file of a map SWF, one at a time, skipping those that can't be parsed.
+pub(crate) fn visit_abcs(swf_data: &[u8], mut visit: impl FnMut(AbcFile)) -> Result<(), String> {
+    check_swf_size(swf_data)?;
     let buf = swf::decompress_swf(swf_data).map_err(|e| format!("not a SWF: {e}"))?;
-    let abcs = read_tags(&buf)?.into_iter().filter_map(|tag| match tag {
-        Tag::DoAbc(data) => Some(data),
-        Tag::DoAbc2(do_abc) => Some(do_abc.data),
-        _ => None,
-    });
-    Ok(abcs
-        .filter_map(|abc| swf::avm2::read::Reader::new(abc).read().ok())
-        .collect())
+    for tag in read_tags(&buf)? {
+        let data = match tag {
+            Tag::DoAbc(data) => data,
+            Tag::DoAbc2(do_abc) => do_abc.data,
+            _ => continue,
+        };
+        if let Ok(abc) = swf::avm2::read::Reader::new(data).read() {
+            visit(abc);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_oversized_swf_header() {
+        let mut fake = b"CWS\x0a".to_vec();
+        fake.extend_from_slice(&(MAX_SWF_BYTES as u32 + 1).to_le_bytes());
+        let err = visit_abcs(&fake, |_| {}).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+    }
 
     #[test]
     fn reads_past_a_tag_that_cant_be_parsed() {

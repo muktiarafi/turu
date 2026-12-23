@@ -8,15 +8,23 @@
 use crate::Bot;
 use crate::error::{BotError, BotResult};
 use crate::models::MapItem;
+use parking_lot::Mutex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
 /// Where the game's map files are (VibeSkua `DownloadMapSWF`).
 pub const MAPS_URL: &str = "https://game.aq.com/game/gamefiles/maps/";
+
+/// Maximum map SWF download size we accept (64 MiB).
+const MAX_SWF_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Serializes read-modify-write updates to map cache files within this process.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Finds the map items in a map SWF: each item's ID and its quest (0 when none).
 pub type Scanner = dyn Fn(&[u8]) -> Result<Vec<(i64, i64)>, String> + Send + Sync;
@@ -29,6 +37,28 @@ pub(crate) fn read_saved<T: DeserializeOwned>(path: &Path) -> Saved<T> {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// Re-reads `path` under an in-process and cross-process lock, merges `(key, value)`, and
+/// atomically replaces `path` so concurrent tabs/requests don't drop each other's cached maps.
+pub(crate) fn save_entry<T: Serialize + DeserializeOwned>(path: &Path, key: String, value: Vec<T>) {
+    let _in_proc = SAVE_LOCK.lock();
+    let _file_lock = path.parent().and_then(|dir| {
+        fs::create_dir_all(dir).ok()?;
+        let lock_path = path.with_extension("lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(lock_path)
+            .ok()?;
+        file.lock().ok()?;
+        Some(file)
+    });
+    let mut saved = read_saved::<T>(path);
+    saved.insert(key, value);
+    save(path, &saved);
 }
 
 pub(crate) fn save<T: Serialize>(path: &Path, saved: &Saved<T>) {
@@ -63,13 +93,23 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .user_agent(crate::GAME_USER_AGENT)
         .build()
         .map_err(|e| e.to_string())?;
-    client
+    let response = client
         .get(url)
         .send()
         .and_then(|r| r.error_for_status())
-        .and_then(|r| r.bytes())
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("{url}: {e}"))
+        .map_err(|e| format!("{url}: {e}"))?;
+    if response.content_length().is_some_and(|n| n > MAX_SWF_BYTES) {
+        return Err(format!("{url}: SWF too large (> 64 MiB)"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_SWF_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{url}: {e}"))?;
+    if bytes.len() as u64 > MAX_SWF_BYTES {
+        return Err(format!("{url}: SWF too large (> 64 MiB)"));
+    }
+    Ok(bytes)
 }
 
 /// The current map's items (VibeSkua `FindMapItems`): the saved result for its file, unless
@@ -125,9 +165,8 @@ pub fn find_at(
     let file = current_file(bot)?;
     let name = current_name(bot);
     let saved_path = bot.paths.map_items_file();
-    let mut saved = read_saved(&saved_path);
-    if !refresh && let Some(items) = saved.get(&file) {
-        return Ok(items.clone());
+    if !refresh && let Some(items) = read_saved::<MapItem>(&saved_path).remove(&file) {
+        return Ok(items);
     }
     let swf = map_swf_at(bot, base_url, &file)?;
     let found = scan(&swf).map_err(|e| BotError::Other(format!("Couldn't read {file}: {e}")))?;
@@ -142,8 +181,7 @@ pub fn find_at(
         .collect();
     items.sort_by_key(|i| i.id);
     if !items.is_empty() {
-        saved.insert(file, items.clone());
-        save(&saved_path, &saved);
+        save_entry(&saved_path, file, items.clone());
     }
     Ok(items)
 }

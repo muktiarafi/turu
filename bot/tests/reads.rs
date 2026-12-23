@@ -404,8 +404,56 @@ fn map_groups_monsters_by_cell_and_reads_items_on_request() {
     assert!(m.map_shops_error.is_some());
     *bot.read_hooks.map_shop_scanner.write() = Some(&|_| Ok(vec![250, 2455]));
     let m: turu_api_types::MapInfo = typed(get(&base, "/map?shops=1"));
-    let ids: Vec<i64> = m.map_shops.unwrap().iter().map(|s| s.id).collect();
-    assert_eq!(ids, [250, 2455]);
+    let shops = m.map_shops.unwrap();
+    assert_eq!(
+        shops,
+        [
+            turu_api_types::MapShopRow {
+                id: 250,
+                name: String::new()
+            },
+            turu_api_types::MapShopRow {
+                id: 2455,
+                name: String::new()
+            },
+        ]
+    );
+    // Once a shop is loaded in this client, `/map?shops=1` carries its name.
+    let packet = json!({ "params": { "type": "json", "dataObj": { "cmd": "loadShop", "shopinfo": {
+        "ShopID": "250", "sName": "Blacksmith", "items": [] } } } });
+    bot.on_flash_call("pext", vec![Value::String(packet.to_string())]);
+    let m: turu_api_types::MapInfo = typed(get(&base, "/map?shops=1"));
+    assert_eq!(m.map_shops.unwrap()[0].name, "Blacksmith");
+
+    // Invalid boolean query returns 400.
+    assert_eq!(get(&base, "/map?shops=maybe").0, 400);
+
+    // An empty map is remembered per-bot so it isn't scanned a second time, without leaking to
+    // another bot with its own scanner hook.
+    static EMPTY_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    EMPTY_SCANS.store(0, std::sync::atomic::Ordering::SeqCst);
+    bot.state.lock().map_file_path = Some("Empty/town-Empty-reads.swf".into());
+    *bot.read_hooks.map_shop_scanner.write() = Some(&|_| {
+        EMPTY_SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    });
+    let m1: turu_api_types::MapInfo = typed(get(&base, "/map?shops=1"));
+    let m2: turu_api_types::MapInfo = typed(get(&base, "/map?shops=1"));
+    assert_eq!(m1.map_shops.unwrap(), []);
+    assert_eq!(m2.map_shops.unwrap(), []);
+    assert_eq!(EMPTY_SCANS.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let (other_bot, _other_game, other_base) = start();
+    other_bot.state.lock().map_file_path = Some("Empty/town-Empty-reads.swf".into());
+    *other_bot.read_hooks.map_shop_scanner.write() = Some(&|_| Ok(vec![777]));
+    let other_m: turu_api_types::MapInfo = typed(get(&other_base, "/map?shops=1"));
+    assert_eq!(
+        other_m.map_shops.unwrap(),
+        [turu_api_types::MapShopRow {
+            id: 777,
+            name: String::new()
+        }]
+    );
 }
 
 fn quest(id: i64, name: &str) -> Value {

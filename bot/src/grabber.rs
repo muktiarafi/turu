@@ -639,9 +639,18 @@ pub fn open_shop(bot: &Bot, row: &Grabbed) -> BotResult<Option<OpenShop>> {
             .find(|s| s.id == row.id())
             .cloned()
     };
+    let items = shops::items(bot)?;
+    let shop = match loaded {
+        Some(info) => Grabbed::ShopInfo(info),
+        None => Grabbed::ShopInfo(ShopInfo {
+            id: row.id(),
+            name: shops::name(bot)?.trim().to_owned(),
+            items: items.clone(),
+        }),
+    };
     Ok(Some(OpenShop {
-        shop: loaded.map_or_else(|| row.clone(), Grabbed::ShopInfo),
-        items: grab_open_shop(bot)?,
+        shop,
+        items: items.into_iter().map(Grabbed::Shop).collect(),
     }))
 }
 
@@ -799,7 +808,13 @@ pub fn run(
                 // Turu: VibeSkua says "loaded" without looking; a map's file can name a shop
                 // that's closed, or not open to the character.
                 if shops::load(bot, id)? {
-                    progress(format!("Shop {} [{id}] loaded.", shops::name(bot)?.trim()));
+                    let name = shops::name(bot)?;
+                    let name = name.trim();
+                    if name.is_empty() {
+                        progress(format!("Shop [{id}] loaded."));
+                    } else {
+                        progress(format!("Shop {name} [{id}] loaded."));
+                    }
                 } else {
                     progress(format!("Shop {id} didn't load."));
                 }

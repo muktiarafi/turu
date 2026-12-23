@@ -184,7 +184,8 @@ fn reply(path: &str) -> (u16, Value) {
                 "map": "battleon", "room": "battleon-4242", "cell": "Enter", "pad": "Spawn",
                 "cells": ["Enter", "r2"], "playerCount": 2,
                 "monsters": [{ "cell": "r2", "monsters": [{ "id": 7, "mapId": 1, "name": "Frogzard",
-                    "level": 5, "hp": 500, "maxHp": 500, "alive": true }] }]
+                    "level": 5, "hp": 500, "maxHp": 500, "alive": true }] }],
+                "mapShops": [{ "id": 250, "name": "Blacksmith" }, { "id": 2455, "name": "" }]
             }),
         ),
         "/quests" => (
@@ -864,9 +865,14 @@ fn every_tool_and_resource_answers_summary_first() {
     );
     let (map, _) = client.tool("map_info", json!({ "players": true, "shops": true }));
     assert!(
-        map["summary"].as_str().unwrap().contains("r2: Frogzard"),
+        map["summary"]
+            .as_str()
+            .unwrap()
+            .contains("r2: Frogzard; 2 shops."),
         "{map}"
     );
+    assert_eq!(map["mapShops"][0]["id"], 250);
+    assert_eq!(map["mapShops"][0]["name"], "Blacksmith");
     let (quest, _) = client.tool("quest", json!({ "ids": [2566] }));
     assert_eq!(quest["game"]["quests"][0]["requirements"][0]["have"], 3);
     assert_eq!(quest["data"]["total"], 3);
