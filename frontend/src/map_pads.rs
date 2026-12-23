@@ -95,12 +95,12 @@ struct Exit {
 /// The map's [`MapCells`].
 pub fn scan(swf_data: &[u8]) -> Result<MapCells, String> {
     let buf = swf::decompress_swf(swf_data).map_err(|e| format!("not a SWF: {e}"))?;
-    let parsed = swf::parse_swf(&buf).map_err(|e| format!("not a SWF: {e}"))?;
+    let tags = crate::map_swf::read_tags(&buf)?;
     let mut pad_symbols = Vec::new();
     let mut exits: HashMap<String, Exit> = HashMap::new();
     // 0-based frame index -> labels from DefineSceneAndFrameLabelData (tag 86).
     let mut scene_labels: HashMap<u32, Vec<String>> = HashMap::new();
-    for tag in &parsed.tags {
+    for tag in &tags {
         match tag {
             swf::Tag::SymbolClass(links) => pad_symbols.extend(
                 links
@@ -133,7 +133,7 @@ pub fn scan(swf_data: &[u8]) -> Result<MapCells, String> {
     let mut frame_num: u32 = 0;
     let mut pending_labels: Vec<String> = Vec::new();
     let mut active_cells: Vec<usize> = Vec::new();
-    for tag in &parsed.tags {
+    for tag in &tags {
         match tag {
             swf::Tag::FrameLabel(label) => {
                 let text = label.label.to_string_lossy(swf::UTF_8);

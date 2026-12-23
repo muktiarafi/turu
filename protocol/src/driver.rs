@@ -6,7 +6,7 @@ use crate::auth::{self, DEFAULT_BASE_URL};
 use crate::bridge::{PacketSink, ProtocolHost};
 use crate::socket::{AggroPoll, AggroProvider, PacketHook, Session, SessionConfig, SessionEvent};
 use crate::swf_meta::{
-    DEFAULT_MAP_WAIT_TIMEOUT, DEFAULT_MAPS_BASE_URL, HookTrigger, MapHook, MapHookTable,
+    DEFAULT_MAP_WAIT_TIMEOUT, DEFAULT_MAPS_BASE_URL, HookTrigger, HpDrop, MapHook, MapHookTable,
     MapMetaLoader, SwfFetcher, default_fetcher,
 };
 use crate::wire::{self, Packet};
@@ -14,7 +14,7 @@ use crate::world::{WorldEvent, WorldState, inv_cat};
 use crate::{Clock, ProtocolError, SystemClock};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,6 +103,8 @@ const INITIAL_MOVE_DELAY: Duration = Duration::from_millis(100);
 const INITIAL_BOOTSTRAP_STEP_DELAY: Duration = Duration::from_millis(150);
 /// Delay between `moveToCell` and `retrieveUserData` on subsequent map joins.
 const SUBSEQUENT_USER_DATA_DELAY: Duration = Duration::from_millis(50);
+/// The cooldown of the game's own `getMapItem`.
+const MAP_ITEM_COOLDOWN_MS: i64 = 1000;
 
 struct LiveDriverInner {
     bot: Arc<Bot>,
@@ -122,6 +124,10 @@ struct LiveDriverInner {
     area_join_gen: AtomicU64,
     respawn_gen: AtomicU64,
     bank_fetch_gen: AtomicU64,
+    /// Locked after `world`, never the other way around.
+    hook_state: Mutex<HookState>,
+    /// The turn-ins of map hooks whose delay isn't over: session and quest.
+    turn_ins: Mutex<BTreeSet<(u64, i64)>>,
 }
 
 impl LiveDriver {
@@ -161,6 +167,8 @@ impl LiveDriver {
             area_join_gen: AtomicU64::new(0),
             respawn_gen: AtomicU64::new(0),
             bank_fetch_gen: AtomicU64::new(0),
+            hook_state: Mutex::new(HookState::default()),
+            turn_ins: Mutex::new(BTreeSet::new()),
         });
         Ok(Arc::new(Self {
             rt: Some(rt),
@@ -219,18 +227,33 @@ impl LiveDriverInner {
                 .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
                 .unwrap_or(1);
             let prev_room = w.cur_room;
-            let alive = living_monsters(&w);
+            let before = if changes_monster_hp(pkt) {
+                monster_hp(&w)
+            } else {
+                BTreeMap::new()
+            };
             let events = w.on_packet(pkt, now);
             let mut side_effects = collect_packet_side_effects(&w, pkt, &prev_frame, prev_hp);
-            if w.cur_room == prev_room {
-                let still_alive = living_monsters(&w);
-                let map_name = w.str_map_name.clone();
-                side_effects
-                    .hook_triggers
-                    .extend(alive.difference(&still_alive).map(|&mon_map_id| {
-                        let trigger = HookTrigger::MonsterDeath { mon_map_id };
-                        (map_name.clone(), trigger, prev_room)
-                    }));
+            if !before.is_empty() && w.cur_room == prev_room {
+                let after = monster_hp(&w);
+                for (&mon_map_id, &(hp, max)) in before.iter().filter(|(_, (hp, _))| *hp > 0) {
+                    let now_hp = after.get(&mon_map_id).map_or(0, |&(hp, _)| hp);
+                    if now_hp < hp {
+                        side_effects.hp_drops.push(HpDrop {
+                            mon_map_id,
+                            after: now_hp.max(0),
+                            max,
+                        });
+                    }
+                    if now_hp <= 0 {
+                        side_effects.hook_triggers.push((
+                            w.str_map_name.clone(),
+                            HookTrigger::MonsterDeath { mon_map_id },
+                            prev_room,
+                        ));
+                    }
+                }
+                side_effects.map_name = w.str_map_name.clone();
             }
             (events, side_effects)
         };
@@ -249,6 +272,11 @@ impl LiveDriverInner {
         if let Some((map_name, map_file)) = side_effects.load_map {
             self.map_meta
                 .load_map(&self.rt_handle, self.world.clone(), &map_name, &map_file);
+        }
+
+        // Counted from joining the map, as its own ActionScript would.
+        if side_effects.area_join.is_some() {
+            *self.hook_state.lock() = HookState::default();
         }
 
         // Complete AQW's post-`moveToArea` client bootstrap (`moveToCell` + `retrieveUserData(s)`
@@ -295,8 +323,30 @@ impl LiveDriverInner {
             }
         }
 
+        for drop in side_effects.hp_drops {
+            let hooks = self
+                .map_meta
+                .hooks_for_hp_drop(&side_effects.map_name, drop);
+            for hook in &hooks {
+                let HookTrigger::MonsterHp { below_percent, .. } = hook.trigger else {
+                    continue;
+                };
+                let key = (drop.mon_map_id, below_percent);
+                if !self.hook_state.lock().hp_done.contains(&key)
+                    && self.run_map_hook(hook, side_effects.room)
+                {
+                    self.hook_state.lock().hp_done.insert(key);
+                }
+            }
+        }
+
         // Execute data-driven map hooks for cell enter / player death / custom events.
         for (map_name, trigger, room) in side_effects.hook_triggers {
+            if let HookTrigger::MonsterDeath { mon_map_id } = trigger {
+                let mut state = self.hook_state.lock();
+                *state.kills.entry(mon_map_id).or_default() += 1;
+                state.hp_done.retain(|&(id, _)| id != mon_map_id);
+            }
             let hooks = self.map_meta.hooks_for_trigger(&map_name, &trigger);
             if hooks.is_empty()
                 && let HookTrigger::Event { ref name } = trigger
@@ -524,7 +574,7 @@ impl LiveDriverInner {
     /// The game's `moveToCellByIDb`: `moveToCell(tCell, tPad, clientOnly = true)`. The server has
     /// already moved the player and is sent nothing; a `moveToCell` of our own would be a cell
     /// jump, which PvP maps don't take. Does nothing once the player has left `room`.
-    fn execute_mtcid_move(&self, map_name: &str, cell: &str, pad: &str, room: i64) {
+    fn execute_mtcid_move(self: &Arc<Self>, map_name: &str, cell: &str, pad: &str, room: i64) {
         let changed = {
             let mut w = self.world.write();
             if w.cur_room != room || !w.str_map_name.eq_ignore_ascii_case(map_name) {
@@ -548,44 +598,113 @@ impl LiveDriverInner {
         }
     }
 
-    fn run_map_hooks(&self, hooks: &[MapHook], room: i64) {
+    fn run_map_hooks(self: &Arc<Self>, hooks: &[MapHook], room: i64) {
         for hook in hooks {
-            if let Some(qid) = hook.quest_id
-                && !self.world.read().is_quest_in_progress(qid)
+            self.run_map_hook(hook, room);
+        }
+    }
+
+    /// Does what the hook says; false when its conditions don't hold.
+    fn run_map_hook(self: &Arc<Self>, hook: &MapHook, room: i64) -> bool {
+        let now = self.clock.now_ms();
+        let mut packets = Vec::new();
+        {
+            let mut w = self.world.write();
+            // A cell entered from a script can be handled after the next map was joined.
+            if w.cur_room != room
+                || !hook_quest_holds(&w, hook)
+                || hook
+                    .unless_temp_item
+                    .is_some_and(|item_id| has_temp_item(&w, item_id))
             {
-                continue;
+                return false;
             }
-            if let Some((slot, value)) = hook.quest_value
-                && self.world.read().quest_value(slot) != value
-            {
-                continue;
-            }
-            if let Some(item_id) = hook.unless_temp_item
-                && has_temp_item(&self.world.read(), item_id)
-            {
-                continue;
-            }
-            if let Some(item_id) = hook.map_item_id {
-                let id_s = item_id.to_string();
-                let pkt = wire::xt("getMapItem", &[id_s.as_str()], room);
-                let asked = {
-                    let now = self.clock.now_ms();
-                    let mut w = self.world.write();
-                    let asked = w.link.request(&pkt, now);
-                    if asked {
-                        w.on_outgoing(&pkt, now);
-                    }
-                    asked
-                };
-                if asked {
-                    self.send_raw(&pkt);
+            let mut state = self.hook_state.lock();
+            if let Some((ref monsters, kills)) = hook.min_kills {
+                let killed: u32 = monsters.iter().filter_map(|id| state.kills.get(id)).sum();
+                if killed < kills {
+                    return false;
                 }
             }
-            if let Some((ref cell, ref pad)) = hook.move_to {
-                let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
-                self.world.write().on_outgoing(&pkt, self.clock.now_ms());
-                self.send_raw(&pkt);
+            if let Some(item_id) = hook.map_item_id {
+                // Two monsters can die at once, each with a hook for the same item.
+                let just_asked = state
+                    .asked
+                    .get(&item_id)
+                    .is_some_and(|&at| (at..at + MAP_ITEM_COOLDOWN_MS).contains(&now));
+                let id_s = item_id.to_string();
+                let pkt = wire::xt("getMapItem", &[id_s.as_str()], room);
+                if !just_asked && w.link.request(&pkt, now) {
+                    w.on_outgoing(&pkt, now);
+                    state.asked.insert(item_id, now);
+                    packets.push(pkt);
+                }
             }
+        }
+        for pkt in packets {
+            self.send_raw(&pkt);
+        }
+        if let Some(quest_id) = hook.complete_quest {
+            self.schedule_turn_in(hook, quest_id);
+        }
+        if let Some((ref cell, ref pad)) = hook.move_to {
+            let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
+            self.world.write().on_outgoing(&pkt, now);
+            self.send_raw(&pkt);
+        }
+        true
+    }
+
+    /// Turns a hook's quest in once its delay is over. As in the game, leaving the map meanwhile
+    /// doesn't stop it; a lost session does.
+    fn schedule_turn_in(self: &Arc<Self>, hook: &MapHook, quest_id: i64) {
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        if hook.complete_after_ms == 0 {
+            self.turn_in(hook, quest_id, generation);
+            return;
+        }
+        // One at a time: the cell can be entered again before the first is due.
+        if !self.turn_ins.lock().insert((generation, quest_id)) {
+            return;
+        }
+        let inner = Arc::clone(self);
+        let hook = hook.clone();
+        self.rt_handle.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(hook.complete_after_ms)).await;
+            inner.turn_ins.lock().remove(&(generation, quest_id));
+            inner.turn_in(&hook, quest_id, generation);
+        });
+    }
+
+    /// Sends the turn-in, unless the session `generation` is over, a script has turned the quest
+    /// in by now, or its items are known to be missing (the server refused the map's item).
+    fn turn_in(&self, hook: &MapHook, quest_id: i64, generation: u64) {
+        let pkt = {
+            let mut w = self.world.write();
+            if self.session_gen.load(Ordering::SeqCst) != generation
+                || !w.connected
+                || !hook_quest_holds(&w, hook)
+                || w.quest_lacks_items(quest_id)
+            {
+                return;
+            }
+            let id_s = quest_id.to_string();
+            let item_s = hook.complete_item_id.unwrap_or(-1).to_string();
+            let pkt = wire::xt(
+                "tryQuestComplete",
+                &[id_s.as_str(), item_s.as_str(), "false", "1", "wvz"],
+                w.cur_room,
+            );
+            w.on_outgoing(&pkt, self.clock.now_ms());
+            pkt
+        };
+        // The session can have been replaced since: checked where it is.
+        let session = self.session.lock();
+        if self.session_gen.load(Ordering::SeqCst) == generation
+            && let Some(session) = session.as_ref()
+            && let Err(e) = session.send(&pkt)
+        {
+            tracing::debug!("protocol: failed to send packet: {e}");
         }
     }
 
@@ -618,12 +737,41 @@ impl LiveDriverInner {
     }
 }
 
-/// The map's monsters that are alive, by `MonMapID`.
-fn living_monsters(w: &WorldState) -> BTreeSet<i64> {
+/// What the hooks of the map we are on remember, since joining it.
+#[derive(Default)]
+struct HookState {
+    /// How many times each monster (`MonMapID`) has died.
+    kills: BTreeMap<i64, u32>,
+    /// The `monster_hp` hooks that ran since their monster last died: its `MonMapID` and percentage.
+    hp_done: BTreeSet<(i64, i64)>,
+    /// When each map item was last asked for.
+    asked: BTreeMap<i64, i64>,
+}
+
+/// Whether the hook's quest is accepted and its quest slot has the value it asks for.
+fn hook_quest_holds(w: &WorldState, hook: &MapHook) -> bool {
+    hook.quest_id.is_none_or(|qid| w.is_quest_in_progress(qid))
+        && hook
+            .quest_value
+            .is_none_or(|(slot, value)| w.quest_value(slot) == value)
+}
+
+/// Whether the packet is about monsters being hit. Joining a map and a monster turning into another
+/// one (`spcs`) set their HP too, but nothing died.
+fn changes_monster_hp(pkt: &Packet) -> bool {
+    match pkt {
+        Packet::Json { cmd: Some(cmd), .. } => matches!(cmd.as_str(), "ct" | "cb" | "mtls"),
+        Packet::Xt { cmd, .. } => cmd == "mtls",
+        _ => false,
+    }
+}
+
+/// The HP and maximum HP of the map's monsters, by `MonMapID`.
+fn monster_hp(w: &WorldState) -> BTreeMap<i64, (i64, i64)> {
+    let hp = |leaf: &Value, field| inv_cat::val_i64(leaf.get(field));
     w.mon_tree
         .iter()
-        .filter(|(_, leaf)| inv_cat::val_i64(leaf.get("intHP")) > 0)
-        .map(|(&id, _)| id)
+        .map(|(&id, leaf)| (id, (hp(leaf, "intHP"), hp(leaf, "intHPMax"))))
         .collect()
 }
 
@@ -649,6 +797,10 @@ struct PacketSideEffects {
     load_bank: bool,
     mtcid: Option<(String, String, i64, i64)>,
     hook_triggers: Vec<(String, HookTrigger, i64)>,
+    /// The monsters of `map_name` (in `room`) that lost HP.
+    hp_drops: Vec<HpDrop>,
+    map_name: String,
+    room: i64,
     unhandled_map_events: Vec<(String, String, String)>,
 }
 
@@ -658,7 +810,10 @@ fn collect_packet_side_effects(
     prev_frame: &str,
     prev_hp: i64,
 ) -> PacketSideEffects {
-    let mut out = PacketSideEffects::default();
+    let mut out = PacketSideEffects {
+        room: w.cur_room,
+        ..Default::default()
+    };
     let map_name = w.str_map_name.clone();
     let map_file = w.str_map_file_name.clone();
     let room = w.cur_room;
@@ -744,9 +899,29 @@ fn collect_packet_side_effects(
                                 .unwrap_or(0)
                         };
                         out.player_died = Some((room, uid));
-                        out.hook_triggers
-                            .push((map_name, HookTrigger::PlayerDeath, room));
+                        out.hook_triggers.push((
+                            map_name,
+                            HookTrigger::PlayerDeath { mon_map_id: None },
+                            room,
+                        ));
                     }
+                }
+            }
+            // `userID` is the account's ID, not the `entID` that `w.uid` holds.
+            "playerDeath" => {
+                let me = inv_cat::val_i64(w.my_obj_data.get("UserID"));
+                let killer = inv_cat::val_i64(data.get("monPad"));
+                if me > 0
+                    && killer > 0
+                    && inv_cat::val_i64(data.get("userID")) == me
+                    && !map_name.is_empty()
+                {
+                    let mon_map_id = Some(killer);
+                    out.hook_triggers.push((
+                        map_name,
+                        HookTrigger::PlayerDeath { mon_map_id },
+                        room,
+                    ));
                 }
             }
             "event" => {
@@ -829,8 +1004,11 @@ fn collect_packet_side_effects(
                             .unwrap_or(0)
                     };
                     out.player_died = Some((room, uid));
-                    out.hook_triggers
-                        .push((map_name, HookTrigger::PlayerDeath, room));
+                    out.hook_triggers.push((
+                        map_name,
+                        HookTrigger::PlayerDeath { mon_map_id: None },
+                        room,
+                    ));
                 }
             }
         }

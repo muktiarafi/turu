@@ -1,5 +1,119 @@
 {
   "maps": {
+    "battleontown": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "bs1",
+          "quest_id": 2426,
+          "quest_value": [93, 5],
+          "unless_temp_item": 13992,
+          "map_item_id": 1484,
+          "complete_quest": 2426,
+          "complete_after_ms": 4000
+        }
+      ]
+    },
+    "celestialpast": {
+      "hooks": [
+        {
+          "trigger": "player_death",
+          "mon_map_id": 23,
+          "quest_id": 7681,
+          "unless_temp_item": 56077,
+          "map_item_id": 7590,
+          "complete_quest": 7681,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "cruxship": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "Cut1",
+          "quest_value": [97, 2],
+          "complete_quest": 4600,
+          "complete_item_id": 1
+        },
+        {
+          "trigger": "cell_enter",
+          "cell": "Cut3",
+          "quest_value": [97, 7],
+          "complete_quest": 4605,
+          "complete_item_id": 1
+        },
+        {
+          "trigger": "cell_enter",
+          "cell": "Cut4",
+          "quest_value": [97, 12],
+          "complete_quest": 4612,
+          "complete_item_id": 1
+        },
+        {
+          "trigger": "cell_enter",
+          "cell": "Cut5",
+          "quest_value": [97, 14],
+          "complete_quest": 4614,
+          "complete_item_id": 1
+        }
+      ]
+    },
+    "deathpit": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "r10",
+          "quest_value": [204, 8],
+          "unless_temp_item": 35315,
+          "map_item_id": 4492,
+          "complete_quest": 5141,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "digitalmaintown": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "bs1",
+          "quest_id": 2426,
+          "quest_value": [93, 5],
+          "unless_temp_item": 13992,
+          "map_item_id": 1484,
+          "complete_quest": 2426,
+          "complete_after_ms": 4000
+        }
+      ]
+    },
+    "doomwood": {
+      "hooks": [
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 10,
+          "quest_id": 1066,
+          "unless_temp_item": 7734,
+          "min_kills": [[10, 11, 12], 5],
+          "map_item_id": 433
+        },
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 11,
+          "quest_id": 1066,
+          "unless_temp_item": 7734,
+          "min_kills": [[10, 11, 12], 5],
+          "map_item_id": 433
+        },
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 12,
+          "quest_id": 1066,
+          "unless_temp_item": 7734,
+          "min_kills": [[10, 11, 12], 5],
+          "map_item_id": 433
+        }
+      ]
+    },
     "dragonkoi": {
       "hooks": [
         {
@@ -11,6 +125,99 @@
         }
       ]
     },
+    "ebonslate": {
+      "hooks": [
+        {
+          "trigger": "player_death",
+          "mon_map_id": 24,
+          "quest_id": 6381,
+          "unless_temp_item": 44124,
+          "map_item_id": 5900,
+          "complete_quest": 6381,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "fireforge": {
+      "hooks": [
+        {
+          "trigger": "player_death",
+          "mon_map_id": 23,
+          "quest_id": 4230,
+          "unless_temp_item": 29646,
+          "map_item_id": 3325,
+          "complete_quest": 4230,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "firewar": {
+      "hooks": [
+        {
+          "trigger": "player_death",
+          "mon_map_id": 23,
+          "quest_id": 6299,
+          "unless_temp_item": 43572,
+          "map_item_id": 5799,
+          "complete_quest": 6299,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "guardiantower": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "Cut4",
+          "quest_value": [272, 12],
+          "unless_temp_item": 44034,
+          "map_item_id": 5874,
+          "complete_quest": 6368,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "laken": {
+      "hooks": [
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 17,
+          "quest_id": 5656,
+          "quest_value": [228, 8],
+          "complete_quest": 5656,
+          "complete_after_ms": 3000
+        },
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 18,
+          "quest_id": 5657,
+          "quest_value": [228, 9],
+          "complete_quest": 5657,
+          "complete_after_ms": 3000
+        },
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 19,
+          "quest_id": 5658,
+          "quest_value": [228, 10],
+          "complete_quest": 5658,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "malgor": {
+      "hooks": [
+        {
+          "trigger": "monster_hp",
+          "mon_map_id": 19,
+          "below_percent": 75,
+          "quest_id": 6852,
+          "quest_value": [304, 6],
+          "unless_temp_item": 48274,
+          "map_item_id": 6371
+        }
+      ]
+    },
     "overworld": {
       "hooks": [
         {
@@ -19,6 +226,32 @@
           "quest_value": [122, 9],
           "unless_temp_item": 17480,
           "map_item_id": 1804
+        }
+      ]
+    },
+    "shadowfortress": {
+      "hooks": [
+        {
+          "trigger": "monster_death",
+          "mon_map_id": 31,
+          "quest_id": 6494,
+          "quest_value": [278, 9],
+          "complete_quest": 6494,
+          "complete_after_ms": 3000
+        }
+      ]
+    },
+    "trainers": {
+      "hooks": [
+        {
+          "trigger": "cell_enter",
+          "cell": "Enter",
+          "quest_id": 2426,
+          "quest_value": [93, 5],
+          "unless_temp_item": 13992,
+          "map_item_id": 1484,
+          "complete_quest": 2426,
+          "complete_after_ms": 4000
         }
       ]
     },

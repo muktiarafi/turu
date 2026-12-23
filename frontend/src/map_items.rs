@@ -21,9 +21,8 @@ use swf::extensions::ReadSwfExt;
 /// The `turu_bot::map_items::Scanner`: each map item's ID and quest (0 when none), by ID.
 pub fn scan(swf_data: &[u8]) -> Result<Vec<(i64, i64)>, String> {
     let buf = swf::decompress_swf(swf_data).map_err(|e| format!("not a SWF: {e}"))?;
-    let parsed = swf::parse_swf(&buf).map_err(|e| format!("not a SWF: {e}"))?;
     let mut found: Vec<(i64, i64)> = Vec::new();
-    for tag in &parsed.tags {
+    for tag in &crate::map_swf::read_tags(&buf)? {
         let abc = match tag {
             swf::Tag::DoAbc(data) => *data,
             swf::Tag::DoAbc2(do_abc) => do_abc.data,

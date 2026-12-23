@@ -1090,6 +1090,13 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
 
 ## Known gaps
 
+- **Flashless host: the maps' own ActionScript** (2026-12-23, `protocol/src/map_hooks_default.json`):
+  hooks ask for the items and turn in the quests that story maps handle themselves, such as dying to
+  Akriloth in `/firewar`, 5 kills in `/doomwood`, or the acts of `/cruxship`. Tested on a fake
+  server; **none of these has fired in game yet**. The maps' cutscenes and moves aren't copied, so a
+  script that waits for one goes on only when its wait ends (`/laken`'s `Cut4`, back to
+  `/shadowwar` after Malgor). `DeathsRealm.ts` doesn't get quest 2426 done in `/trainers`: it accepts
+  the quest after joining, and the map (and its hook) looks at it only on entering.
 - **Character page badges are cached in the scripts, not the engine** (2026-12-06):
   `player.webBadges` (`web_badges`, `bot/src/api/player.rs`) is one uncached GET to
   `account.aq.com/CharPage/Badges` per call, and AllBadges makes dozens in a row (the site answers

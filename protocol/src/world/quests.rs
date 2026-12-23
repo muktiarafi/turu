@@ -199,6 +199,13 @@ impl WorldState {
         )
     }
 
+    /// Whether the quest is loaded and accepted, and items it takes are missing.
+    pub(crate) fn quest_lacks_items(&self, id: i64) -> bool {
+        self.quest_tree
+            .get(&id.to_string())
+            .is_some_and(|q| val_str(q.get("status")) == "p")
+    }
+
     /// Recomputes `questTree[id].status` (`"c"` when all turn-in requirements are met, else `"p"`)
     /// for every accepted/in-progress quest, matching AQW's `World.checkQuestComplete`.
     pub(super) fn refresh_quest_statuses(&mut self) {

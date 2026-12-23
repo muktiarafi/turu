@@ -49,10 +49,21 @@ pub enum HookTrigger {
     CellEnter {
         cell: String,
     },
-    PlayerDeath,
+    /// You died. With `mon_map_id`, only to that monster: the map's own
+    /// `eventTrigger({cmd: "playerDeath", monPad, userID})`.
+    PlayerDeath {
+        #[serde(default)]
+        mon_map_id: Option<i64>,
+    },
     /// A monster died: the map's own `eventTrigger({cmd: "monDeath", args: MonMapID})`.
     MonsterDeath {
         mon_map_id: i64,
+    },
+    /// A monster was hit and is below this percentage of its maximum HP (a map's
+    /// `responseEvent`). Runs once until the monster dies.
+    MonsterHp {
+        mon_map_id: i64,
+        below_percent: i64,
     },
     Event {
         name: String,
@@ -73,10 +84,40 @@ pub struct MapHook {
     /// Skips the hook while the player has this temporary item (the maps' `checkTempItem`).
     #[serde(default)]
     pub unless_temp_item: Option<i64>,
+    /// Runs the hook only once this many of these monsters (`[[MonMapID, ...], kills]`) have died
+    /// since you joined the map.
+    #[serde(default)]
+    pub min_kills: Option<(Vec<i64>, u32)>,
     #[serde(default)]
     pub map_item_id: Option<i64>,
+    /// Turns this quest in, `complete_after_ms` later (the maps' `mapInfo.delayedTurnin` waits
+    /// 3000). By then `quest_id` and `quest_value` must still hold, and the quest to turn in
+    /// must not be known to lack items.
+    // Turu: some maps turn in without that check; the server would only refuse it.
+    #[serde(default)]
+    pub complete_quest: Option<i64>,
+    /// The reward `tryQuestComplete` names; -1, the game's default, when it isn't given.
+    #[serde(default)]
+    pub complete_item_id: Option<i64>,
+    #[serde(default)]
+    pub complete_after_ms: u64,
     #[serde(default)]
     pub move_to: Option<(String, String)>,
+}
+
+/// A monster that lost HP, and what it has left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HpDrop {
+    pub mon_map_id: i64,
+    pub after: i64,
+    pub max: i64,
+}
+
+impl HpDrop {
+    /// Whether this drop left the monster below `percent` of its maximum.
+    fn is_below(&self, percent: i64) -> bool {
+        self.max > 0 && self.after.saturating_mul(100) < self.max.saturating_mul(percent)
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -489,16 +530,28 @@ impl MapMetaLoader {
 
     /// Returns hooks matching `trigger` for `map_name`.
     pub fn hooks_for_trigger(&self, map_name: &str, trigger: &HookTrigger) -> Vec<MapHook> {
-        let source: Vec<MapHook> = if let Some(meta) = self.current()
-            && meta.map_name.eq_ignore_ascii_case(map_name)
-        {
-            meta.hooks.clone()
-        } else {
-            self.hooks.hooks_for(map_name).to_vec()
-        };
+        self.hooks_where(map_name, |t| triggers_match(t, trigger))
+    }
+
+    /// Returns the `monster_hp` hooks of `map_name` that `drop` sets off.
+    pub fn hooks_for_hp_drop(&self, map_name: &str, drop: HpDrop) -> Vec<MapHook> {
+        self.hooks_where(map_name, |t| {
+            matches!(t, HookTrigger::MonsterHp { mon_map_id, below_percent }
+                if *mon_map_id == drop.mon_map_id && drop.is_below(*below_percent))
+        })
+    }
+
+    fn hooks_where(&self, map_name: &str, matches: impl Fn(&HookTrigger) -> bool) -> Vec<MapHook> {
+        let current = self
+            .current()
+            .filter(|meta| meta.map_name.eq_ignore_ascii_case(map_name));
+        let source = current
+            .as_ref()
+            .map_or_else(|| self.hooks.hooks_for(map_name), |meta| &meta.hooks);
         source
-            .into_iter()
-            .filter(|h| triggers_match(&h.trigger, trigger))
+            .iter()
+            .filter(|h| matches(&h.trigger))
+            .cloned()
             .collect()
     }
 
@@ -552,7 +605,10 @@ fn triggers_match(a: &HookTrigger, b: &HookTrigger) -> bool {
         (HookTrigger::CellEnter { cell: x }, HookTrigger::CellEnter { cell: y }) => {
             x.eq_ignore_ascii_case(y)
         }
-        (HookTrigger::PlayerDeath, HookTrigger::PlayerDeath) => true,
+        (
+            HookTrigger::PlayerDeath { mon_map_id: x },
+            HookTrigger::PlayerDeath { mon_map_id: y },
+        ) => x == y,
         (
             HookTrigger::MonsterDeath { mon_map_id: x },
             HookTrigger::MonsterDeath { mon_map_id: y },
@@ -597,12 +653,12 @@ pub fn scan_mtcid_targets(swf_data: &[u8]) -> HashMap<i64, (String, String)> {
     let Ok(buf) = swf::decompress_swf(swf_data) else {
         return HashMap::new();
     };
-    let Ok(parsed) = swf::parse_swf(&buf) else {
-        return HashMap::new();
-    };
     let mut targets = HashMap::new();
     let mut doors = HashMap::new();
-    for tag in &parsed.tags {
+    let Ok(tags) = turu_frontend::map_swf::read_tags(&buf) else {
+        return HashMap::new();
+    };
+    for tag in &tags {
         let abc = match tag {
             swf::Tag::DoAbc(data) => *data,
             swf::Tag::DoAbc2(do_abc) => do_abc.data,
@@ -1144,7 +1200,11 @@ mod tests {
                     quest_id: Some(quest),
                     quest_value: None,
                     unless_temp_item: Some(temp_item),
+                    min_kills: None,
                     map_item_id: Some(map_item),
+                    complete_quest: None,
+                    complete_item_id: None,
+                    complete_after_ms: 0,
                     move_to: None,
                 }],
                 "{map}"
@@ -1160,9 +1220,37 @@ mod tests {
                 quest_id: None,
                 quest_value: Some((122, 9)),
                 unless_temp_item: Some(17480),
+                min_kills: None,
                 map_item_id: Some(1804),
+                complete_quest: None,
+                complete_item_id: None,
+                complete_after_ms: 0,
                 move_to: None,
             }]
         );
+    }
+
+    /// Every hook does something, only at its quest's step, and turns in the quest it checks.
+    #[test]
+    fn embedded_hooks_are_complete() {
+        // `load` only logs a table that doesn't parse.
+        let table = MapHookTable::from_json(include_str!("map_hooks_default.json")).unwrap();
+        for (map, entry) in &table.maps {
+            for hook in &entry.hooks {
+                assert!(
+                    hook.map_item_id.is_some()
+                        || hook.complete_quest.is_some()
+                        || hook.move_to.is_some(),
+                    "{map}: {hook:?}"
+                );
+                assert!(
+                    hook.quest_id.is_some() || hook.quest_value.is_some(),
+                    "{map}: {hook:?}"
+                );
+                if let (Some(checked), Some(turned_in)) = (hook.quest_id, hook.complete_quest) {
+                    assert_eq!(checked, turned_in, "{map}");
+                }
+            }
+        }
     }
 }

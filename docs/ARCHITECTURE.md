@@ -106,6 +106,7 @@ frontend/                crate `turu_frontend`: what any Turu frontend shares (n
                          app installs its own (`app/src/desktop_host.rs`, rfd)
   src/capture.rs         wraps Ruffle's navigator so the game socket goes through `bot.capture`
   src/map_items.rs, map_pads.rs   the map SWF's AS3 bytecode readers (Grabber, Jump's pads)
+  src/map_swf.rs         a map SWF's tags, past the ones that can't be parsed
   src/grid.rs            Grid View's tiles
   src/engine.rs          the windowless player loop (a tab's client, `--headless`, Android's slots):
                          executor, no-dialog navigator, tick loop

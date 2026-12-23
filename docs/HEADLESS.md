@@ -56,7 +56,7 @@ You can switch backends either on the main binary or by running the standalone `
 docker build --target protocol -t turu-headless .
 ```
 
-All flags (`--user`, `--server`, `--run-script`, `--run-playlist`, `--api`, `--monitor`, `--report-to`, `--record-tape`, `--exit-on-script-stop`), Butler, and `turu-mcp` work the same on both backends. Maps that rely on custom ActionScript hooks can be extended in `<data>/map-hooks.json`. Skills on the `protocol` backend reach any monster in your cell, so Infinite Range makes no difference there: it doesn't know where monsters stand. Note that `turu-headless` (and the slim `protocol` Docker image) refuses in-place `POST /update` — update by rebuilding or replacing the binary.
+All flags (`--user`, `--server`, `--run-script`, `--run-playlist`, `--api`, `--monitor`, `--report-to`, `--record-tape`, `--exit-on-script-stop`), Butler, and `turu-mcp` work the same on both backends. Maps that rely on custom ActionScript hooks can be extended in `<data>/map-hooks.json` (the format: `docs/PROTOCOL_HOST_HANDOVER.md`). Skills on the `protocol` backend reach any monster in your cell, so Infinite Range makes no difference there: it doesn't know where monsters stand. Note that `turu-headless` (and the slim `protocol` Docker image) refuses in-place `POST /update` — update by rebuilding or replacing the binary.
 
 **When the connection drops**, both backends carry the session on as the game does, if the server allows it: Turu connects again, each side sends what the other didn't get, and scripts keep running with no relogin. The server sets how long that may take (two minutes at most); if it doesn't give the session back, auto-relogin takes over as after any disconnect. On `protocol`:
 

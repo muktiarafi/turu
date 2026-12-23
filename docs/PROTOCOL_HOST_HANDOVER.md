@@ -112,6 +112,23 @@ server (`Twig`).
      walk reaches the door) and took the second; `Core.pvpMove` asks again by itself.
      An `mtcid` in `map-hooks.json` overrides the scan, so list one only for a door the scan
      misses, read from that map's SWF.
+   - **Maps whose own ActionScript asks the server for something** need a hook in
+     `map_hooks_default.json` (`MapHook` in `swf_meta.rs`; `<data>/map-hooks.json` adds more).
+     A sweep of the 606 maps in `scripts/story/` (2026-12-23) found the ones there. What a hook needs
+     is in the map's `eventTrigger` / `responseEvent` and in the frame scripts of its cells:
+     - `trigger`: `cell_enter` (`cell`), `monster_death` (`mon_map_id`), `player_death` (with
+       `mon_map_id`, only to that monster), `monster_hp` (`mon_map_id`, `below_percent`: once until
+       it dies), `event` (`name`).
+     - Conditions: `quest_id` (accepted), `quest_value` `[slot, value]`, `unless_temp_item`,
+       `min_kills` `[[MonMapID, ...], kills]` since joining the map.
+     - Actions: `map_item_id`, `complete_quest` with `complete_after_ms` (the maps'
+       `mapInfo.delayedTurnin` waits 3000) and `complete_item_id` (-1 by default), `move_to`
+       `[cell, pad]`.
+     `playerDeath` names you by `UserID` (the account's), not by the `entID` that `WorldState::uid`
+     holds; its `monPad` is the killer's `MonMapID`. The maps' cutscenes and moves aren't copied,
+     nor their turn-ins of quests the scripts turn in themselves (`/firewar`'s 6298).
+     The hooks' monsters and cells were checked against the live maps, but **none of the hooks added
+     in that sweep has fired against the live server yet.**
    - **Requests that mustn't be made twice** (`LinkState::request`, AQW's `World.pend`): a purchase
      or a map item isn't asked for again until the server has the last one or answered it, for at
      most 15 s, and never while the connection is down or in the 3 s after for one asked before.

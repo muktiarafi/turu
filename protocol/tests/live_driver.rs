@@ -859,3 +859,198 @@ fn initial_area_join_bootstrap_completes_within_relogin_window() {
     bot.set_host(None);
     drop(host);
 }
+
+/// The maps' own `eventTrigger`: items for dying to a monster, for its falling HP and for enough
+/// kills, and the quests a map turns in itself.
+#[test]
+fn hooks_follow_deaths_hp_and_kills_and_turn_quests_in() {
+    /// The account's ID, which `playerDeath` names you by; 777 is only this session's.
+    const ACCOUNT: i64 = 70_000_001;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+    let addr = listener.local_addr().unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let json_frame =
+            |o: serde_json::Value| json!({ "t": "xt", "b": { "r": -1, "o": o } }).to_string();
+
+        assert!(
+            read_frame(&mut stream, &mut buf)
+                .unwrap()
+                .contains("verChk")
+        );
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
+        );
+        assert!(read_frame(&mut stream, &mut buf).unwrap().contains("login"));
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='logOK' r='0'><login n='Questwalker' id='777' mod='0'/></body></msg>",
+        );
+        send_frame(&mut stream, "%xt%loginResponse%-1%true%777%Questwalker%ok%");
+        assert!(
+            read_frame(&mut stream, &mut buf)
+                .unwrap()
+                .contains("firstJoin")
+        );
+
+        let me = json!({
+            "uoName": "questwalker", "strUsername": "Questwalker", "entID": 777,
+            "strFrame": "Enter", "strPad": "Spawn",
+            "intHP": 2000, "intHPMax": 2000, "intMP": 100, "intMPMax": 100, "intState": 1
+        });
+        let monmap = |ids: &[i64]| {
+            ids.iter()
+                .map(|id| json!({ "MonMapID": id, "MonID": 1, "strFrame": "r3" }))
+                .collect::<Vec<_>>()
+        };
+        let monster = |id: i64| json!({ "MonMapID": id, "MonID": 1, "intHP": 100, "intHPMax": 100, "intState": 1 });
+        for o in [
+            json!({
+                "cmd": "moveToArea", "areaId": 1001, "areaName": "testmap-1",
+                "strMapName": "testmap", "strMapFileName": "Test/town-TestMap.swf",
+                "uoBranch": [me],
+                "monBranch": [monster(6), monster(7), monster(8)],
+                "mondef": [],
+                "monmap": monmap(&[6, 7, 8])
+            }),
+            json!({ "cmd": "initUserData", "uid": 777, "data": {
+                "strUsername": "Questwalker", "UserID": ACCOUNT
+            } }),
+            json!({ "cmd": "getQuests", "quests": {
+                "42": { "QuestID": 42, "turnin": [{ "ItemID": 78, "iQty": 1 }] },
+                "44": { "QuestID": 44, "turnin": [{ "ItemID": 77, "iQty": 1 }] }
+            } }),
+            json!({ "cmd": "acceptQuest", "QuestID": 42, "bSuccess": 1 }),
+            json!({ "cmd": "acceptQuest", "QuestID": 44, "bSuccess": 1 }),
+            json!({ "cmd": "acceptQuest", "QuestID": 45, "bSuccess": 1 }),
+        ] {
+            send_frame(&mut stream, &json_frame(o));
+        }
+        while let Some(pkt) = read_frame(&mut stream, &mut buf) {
+            if pkt.contains("%retrieveInventory%") {
+                break;
+            }
+        }
+
+        let hp = |id: &str, hp: i64| json!({ "cmd": "ct", "m": { id: { "intHP": hp } } });
+        let death = |user: i64, mon: i64| json!({ "cmd": "playerDeath", "userID": user, "monPad": mon, "entType": "m" });
+        for o in [
+            // Somebody else's death, though their account has our session's number.
+            death(777, 7),
+            death(ACCOUNT, 6),
+            // The answer to `getMapItem` 901: what 42 takes.
+            json!({ "cmd": "addItems", "items": { "78": { "ItemID": 78, "bTemp": true, "iQty": 1 } } }),
+            // Someone turned 45 in before its hook's delay is over.
+            json!({ "cmd": "ccqr", "QuestID": 45, "bSuccess": 1 }),
+            // 75% isn't below 75% (the death in between marks the time), and below it the hook
+            // runs once.
+            hp("6", 75),
+            death(ACCOUNT, 9),
+            hp("6", 74),
+            hp("6", 10),
+            hp("7", 0),
+            // The map is joined again: the kill of 7 no longer counts, and 8, which isn't there
+            // any more, didn't die.
+            json!({
+                "cmd": "moveToArea", "areaId": 1001, "areaName": "testmap-1",
+                "strMapName": "testmap", "strMapFileName": "Test/town-TestMap.swf",
+                "uoBranch": [me], "monBranch": [monster(6), monster(7)], "mondef": [],
+                "monmap": monmap(&[6, 7])
+            }),
+        ] {
+            send_frame(&mut stream, &json_frame(o));
+        }
+        // Nor did a monster that turns into another one.
+        send_frame(&mut stream, "%xt%spcs%-1%7%1%");
+        for o in [
+            hp("7", 100),
+            hp("6", 0),
+            death(ACCOUNT, 10),
+            hp("6", 100),
+            // Both at once, for the same item.
+            json!({ "cmd": "ct", "m": { "6": { "intHP": 0 }, "7": { "intHP": 0 } } }),
+        ] {
+            send_frame(&mut stream, &json_frame(o));
+        }
+
+        let mut asked = Vec::new();
+        while let Some(pkt) = read_frame(&mut stream, &mut buf) {
+            let parts: Vec<&str> = pkt.split('%').collect();
+            if matches!(parts.get(3), Some(&("getMapItem" | "tryQuestComplete"))) {
+                asked.push(format!("{} {}", parts[3], parts[5..].join("%")));
+            }
+            // The last one due.
+            if pkt.contains("%tryQuestComplete%1001%42%") {
+                break;
+            }
+        }
+        asked
+    });
+
+    let swf_bytes = make_test_map_swf();
+    let cfg = LiveConfig {
+        auth_base_url: "http://127.0.0.1:1".into(),
+        maps_base_url: "http://127.0.0.1:1/maps/".into(),
+        swf_fetcher: Arc::new(move |_url| Ok(swf_bytes.clone())),
+        map_hooks: MapHookTable::from_json(
+            r#"{"maps":{"testmap":{"hooks":[
+                {"trigger":"player_death","mon_map_id":6,"quest_id":42,"map_item_id":901,"complete_quest":42,"complete_after_ms":600},
+                {"trigger":"player_death","mon_map_id":7,"map_item_id":902},
+                {"trigger":"player_death","mon_map_id":6,"complete_quest":43,"complete_item_id":1},
+                {"trigger":"player_death","mon_map_id":6,"quest_id":44,"complete_quest":44,"complete_after_ms":300},
+                {"trigger":"player_death","mon_map_id":6,"quest_id":45,"complete_quest":45,"complete_after_ms":300},
+                {"trigger":"monster_hp","mon_map_id":6,"below_percent":75,"map_item_id":903,"complete_quest":46},
+                {"trigger":"monster_death","mon_map_id":6,"min_kills":[[6,7],2],"map_item_id":904},
+                {"trigger":"monster_death","mon_map_id":7,"min_kills":[[6,7],2],"map_item_id":904},
+                {"trigger":"monster_death","mon_map_id":8,"map_item_id":905},
+                {"trigger":"player_death","mon_map_id":9,"map_item_id":906},
+                {"trigger":"player_death","mon_map_id":10,"map_item_id":907}
+            ]}}}"#,
+        )
+        .unwrap(),
+        data_dir: None,
+        vparam_override: Some("R9999".into()),
+        first_join_delay: Duration::from_millis(20),
+    };
+
+    let bot = Bot::new();
+    let host =
+        ProtocolHost::live_with_config(bot.clone(), cfg, Arc::new(SystemClock)).expect("live host");
+    bot.set_host(Some(host.clone()));
+    host.start();
+    host.world().write().set_login(
+        "Questwalker",
+        "secret",
+        json!({ "unm": "Questwalker", "sToken": "tok_test" }),
+        vec![json!({ "sName": "Twig", "sIP": addr.ip().to_string(), "iPort": addr.port() })],
+    );
+    host.call("clickServer", vec![FlashArg::String("Twig".into())])
+        .unwrap();
+
+    assert_eq!(
+        server.join().expect("server thread finished"),
+        [
+            "getMapItem 901%",
+            "tryQuestComplete 43%1%false%1%wvz%",
+            "getMapItem 906%",
+            "getMapItem 903%",
+            "tryQuestComplete 46%-1%false%1%wvz%",
+            // After joining again.
+            "getMapItem 903%",
+            "tryQuestComplete 46%-1%false%1%wvz%",
+            "getMapItem 907%",
+            // It died, so its hook runs again; item 903 was only just asked for.
+            "tryQuestComplete 46%-1%false%1%wvz%",
+            "getMapItem 904%",
+            "tryQuestComplete 42%-1%false%1%wvz%",
+        ]
+    );
+    bot.set_host(None);
+}
