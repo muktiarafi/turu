@@ -131,9 +131,28 @@ impl LogBuffer {
     pub fn since(&self, from: u64) -> (Vec<LogLine>, u64) {
         let lines = self.lines.lock();
         let next = self.pushed.load(Ordering::Relaxed);
-        let first = next - lines.len() as u64;
+        let first = next.saturating_sub(lines.len() as u64);
         let skip = usize::try_from(from.saturating_sub(first)).unwrap_or(usize::MAX);
         (lines.iter().skip(skip).cloned().collect(), next)
+    }
+
+    /// Up to `limit` newest lines paired with their 0-based sequence numbers, and the next
+    /// sequence number, under one lock without cloning the entire ring buffer.
+    pub fn tail(&self, limit: usize) -> (Vec<(u64, LogLine)>, u64) {
+        let lines = self.lines.lock();
+        let next = self.pushed.load(Ordering::Relaxed);
+        if limit == 0 || lines.is_empty() {
+            return (Vec::new(), next);
+        }
+        let first = next.saturating_sub(lines.len() as u64);
+        let skip = lines.len().saturating_sub(limit);
+        let out = lines
+            .iter()
+            .skip(skip)
+            .enumerate()
+            .map(|(offset, line)| (first + (skip + offset) as u64, line.clone()))
+            .collect();
+        (out, next)
     }
 
     pub fn len(&self) -> usize {
@@ -247,6 +266,53 @@ mod tests {
         let (lines, next) = buffer.since(1);
         assert_eq!(next, 4);
         assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn tail_returns_newest_lines_with_sequence_numbers() {
+        let buffer = LogBuffer::new("script", 4);
+        assert_eq!(buffer.tail(5).0.len(), 0);
+        assert_eq!(buffer.tail(5).1, 0);
+
+        for i in 0..6 {
+            buffer.push(format!("line {i}"));
+        }
+        let (tail, next) = buffer.tail(2);
+        assert_eq!(next, 6);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].0, 4);
+        assert_eq!(tail[0].1.text, "line 4");
+        assert_eq!(tail[1].0, 5);
+        assert_eq!(tail[1].1.text, "line 5");
+
+        // limit > len returns all buffered lines with accurate sequence numbers.
+        let (all, next) = buffer.tail(20);
+        assert_eq!(next, 6);
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].0, 2);
+        assert_eq!(all[3].0, 5);
+
+        let (empty, next) = buffer.tail(0);
+        assert!(empty.is_empty());
+        assert_eq!(next, 6);
+
+        // Post-clear and post-restore behavior stays monotonic and never underflows.
+        let taken = buffer.take();
+        assert!(buffer.tail(5).0.is_empty());
+        assert_eq!(buffer.tail(5).1, 6);
+        buffer.push("after-clear");
+        let (post_clear, next) = buffer.tail(5);
+        assert_eq!(next, 7);
+        assert_eq!(post_clear.len(), 1);
+        assert_eq!(post_clear[0].0, 6);
+        assert_eq!(post_clear[0].1.text, "after-clear");
+
+        buffer.restore(taken);
+        let (restored, next) = buffer.tail(10);
+        assert_eq!(next, 7);
+        assert_eq!(restored.len(), 4);
+        assert_eq!(restored[3].0, 6);
+        assert_eq!(restored[3].1.text, "after-clear");
     }
 
     #[test]

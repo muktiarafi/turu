@@ -34,6 +34,7 @@ pub mod fast_travel;
 pub mod form;
 pub mod game_options;
 pub mod grabber;
+pub mod headless_cockpit;
 pub mod hotkeys;
 pub mod jump;
 pub mod junk;
@@ -156,10 +157,11 @@ pub enum Model {
     Loadouts,
     Skills,
     GameOptions,
+    HeadlessCockpit,
 }
 
 impl Model {
-    pub const ALL: [Model; 37] = [
+    pub const ALL: [Model; 38] = [
         Model::Scripts,
         Model::Logs,
         Model::Crashes,
@@ -197,6 +199,7 @@ impl Model {
         Model::Loadouts,
         Model::Skills,
         Model::GameOptions,
+        Model::HeadlessCockpit,
     ];
 
     /// Its name on the control API.
@@ -239,6 +242,7 @@ impl Model {
             Model::Loadouts => "loadouts",
             Model::Skills => "skills",
             Model::GameOptions => "game-options",
+            Model::HeadlessCockpit => "headless-cockpit",
         }
     }
 }
@@ -305,6 +309,7 @@ model_types! {
     Loadouts: loadouts::LoadoutsView, loadouts::LoadoutsAct;
     Skills: skills::SkillsView, skills::SkillsAct;
     GameOptions: game_options::GameOptionsView, game_options::GameOptionsAct;
+    HeadlessCockpit: headless_cockpit::HeadlessCockpitView, headless_cockpit::HeadlessCockpitAct;
 }
 
 /// Army Control's clients have no view of their own: their gear answers an action.
@@ -436,6 +441,8 @@ pub fn register() {
     acts(|bot, act| skills::act(bot, act).and_then(|()| done()));
     view(|bot| game_options::view(bot));
     acts(|bot, act| game_options::act(bot, act).and_then(|()| done()));
+    view(headless_cockpit::view);
+    acts(|bot, act| headless_cockpit::act(bot, act).and_then(|()| done()));
 }
 
 /// An action's answer as JSON.

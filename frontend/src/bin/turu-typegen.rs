@@ -33,6 +33,7 @@ use turu_frontend::models::{
     fast_travel::{FastTravelAct, FastTravelView},
     game_options::{GameOptionsAct, GameOptionsView},
     grabber::{GrabberAct, GrabberView},
+    headless_cockpit::{HeadlessCockpitAct, HeadlessCockpitView},
     hotkeys::{HotKeysAct, HotKeysView, KeyMoved},
     jump::{JumpAct, JumpView},
     junk::{JunkAct, JunkView},
@@ -235,6 +236,7 @@ fn main() -> Result<()> {
     .model::<NotificationsView, NotificationsAct>()?
     .model::<StatsView, StatsAct>()?
     .model::<DropsView, DropsAct>()?
+    .model::<HeadlessCockpitView, HeadlessCockpitAct>()?
     // What actions answer.
     .add::<ArmyGearView>()?
     .add::<ClientLog>()?
