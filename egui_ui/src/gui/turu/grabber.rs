@@ -225,6 +225,9 @@ impl GrabberWindow {
                     grab.on_hover_text("List the shops the current map opens, then the others you've loaded")
                 }
                 GrabKind::ShopItems => grab.on_hover_text("List the items of the shop that's open"),
+                GrabKind::Quests => grab.on_hover_text(
+                    "List the quests your equipped pet and current map open, then the others you've loaded",
+                ),
                 _ => grab,
             };
             if grab.clicked() {

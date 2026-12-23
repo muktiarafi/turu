@@ -366,7 +366,7 @@ fn stub_scanner(_swf: &[u8]) -> Result<Vec<(i64, i64)>, String> {
 
 #[test]
 fn map_groups_monsters_by_cell_and_reads_items_on_request() {
-    let (bot, _game, base) = start();
+    let (bot, game, base) = start();
     let m: turu_api_types::MapInfo = typed(get(&base, "/map"));
     assert_eq!(
         (m.map.as_str(), m.room.as_str(), m.cell.as_str()),
@@ -451,6 +451,64 @@ fn map_groups_monsters_by_cell_and_reads_items_on_request() {
         other_m.map_shops.unwrap(),
         [turu_api_types::MapShopRow {
             id: 777,
+            name: String::new()
+        }]
+    );
+
+    // `/map?quests=1`: errors without a scanner, returns map quests with names from questTree,
+    // rejects invalid boolean values, and negative-caches empty maps per bot.
+    assert!(m.map_quests.is_none() && m.map_quests_error.is_none());
+    let m: turu_api_types::MapInfo = typed(get(&base, "/map?quests=1"));
+    assert!(m.map_quests.is_none() && m.map_quests_error.is_some());
+    bot.state.lock().map_file_path = Some("Battleon/town-Battleon-7Nov23.swf".into());
+    *bot.read_hooks.map_quest_scanner.write() = Some(&|_| Ok(vec![2566, 9999]));
+    let m: turu_api_types::MapInfo = typed(get(&base, "/map?quests=1"));
+    assert_eq!(
+        m.map_quests.unwrap(),
+        [
+            turu_api_types::MapQuestRow {
+                id: 2566,
+                name: String::new()
+            },
+            turu_api_types::MapQuestRow {
+                id: 9999,
+                name: String::new()
+            },
+        ]
+    );
+    // Once a quest is loaded in `world.questTree`, `/map?quests=1` carries its name.
+    game.server_quests
+        .lock()
+        .insert(2566, quest(2566, "Scales for the Smith"));
+    let _loaded: turu_api_types::Quests = typed(get(&base, "/quests?id=2566"));
+    let m: turu_api_types::MapInfo = typed(get(&base, "/map?quests=1"));
+    assert_eq!(m.map_quests.unwrap()[0].name, "Scales for the Smith");
+    assert_eq!(get(&base, "/map?quests=maybe").0, 400);
+
+    static EMPTY_QUEST_SCANS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    EMPTY_QUEST_SCANS.store(0, std::sync::atomic::Ordering::SeqCst);
+    bot.state.lock().map_file_path = Some("Empty/town-Empty-quests.swf".into());
+    *bot.read_hooks.map_quest_scanner.write() = Some(&|_| {
+        EMPTY_QUEST_SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    });
+    let m1: turu_api_types::MapInfo = typed(get(&base, "/map?quests=1"));
+    let m2: turu_api_types::MapInfo = typed(get(&base, "/map?quests=1"));
+    assert_eq!(m1.map_quests.unwrap(), []);
+    assert_eq!(m2.map_quests.unwrap(), []);
+    assert_eq!(
+        EMPTY_QUEST_SCANS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    other_bot.state.lock().map_file_path = Some("Empty/town-Empty-quests.swf".into());
+    *other_bot.read_hooks.map_quest_scanner.write() = Some(&|_| Ok(vec![8154]));
+    let other_m: turu_api_types::MapInfo = typed(get(&other_base, "/map?quests=1"));
+    assert_eq!(
+        other_m.map_quests.unwrap(),
+        [turu_api_types::MapQuestRow {
+            id: 8154,
             name: String::new()
         }]
     );

@@ -165,6 +165,15 @@ pub fn map(map: &MapInfo) -> String {
     } else if let Some(err) = &map.map_shops_error {
         summary.push_str(&format!("; shops error: {err}"));
     }
+    if let Some(quests) = &map.map_quests {
+        if quests.is_empty() {
+            summary.push_str("; no quests");
+        } else {
+            summary.push_str(&format!("; {}", plural(quests.len(), "quest", "quests")));
+        }
+    } else if let Some(err) = &map.map_quests_error {
+        summary.push_str(&format!("; quests error: {err}"));
+    }
     summary.push('.');
     summary
 }

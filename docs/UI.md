@@ -791,7 +791,12 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   (`frontend/src/map_shops.rs`): a constant passed to `sendLoadShopRequest`, and the `intID` of a
   button whose `strAction` is "Item Shop" there; the IDs are kept in `map-shops.json`. The status
   says when the map has none ("This map's file has no shops.") or can't be read; the loaded shops
-  show either way.
+  show either way. Quests merges the equipped pet's quests (`turu_bot::map_quests`, from real
+  inventory's `pe` item SWF, kept in `pet-quests.json`), the current map's quests (kept in
+  `map-quests.json`), and the other quests in `world.questTree`, each once (`frontend/src/map_quests.rs`);
+  unloaded quests carry their name from local `QuestData.json` when present (else "Not loaded yet")
+  with `[Pet]`/`[Map]`, and Open / Accept / Fake Complete upgrade them to full `Quest` rows once
+  loaded.
 * **Current Drops** (`current_drops.rs`): search, AC count, AC only, checkable list, Pick up all
   (`drops.pickupAll`) and Pick up selected (`drops.pickup` with the item IDs), through `spawn_action`.
 * **Junk Items** (`junk_items.rs`, 700x500, VibeSkua `JunkItemsView`): search (ID, name or

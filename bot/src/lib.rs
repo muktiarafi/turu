@@ -31,6 +31,7 @@ pub mod junk;
 pub mod loadouts;
 pub mod log;
 pub mod map_items;
+pub mod map_quests;
 pub mod map_scripts;
 pub mod map_shops;
 pub mod models;

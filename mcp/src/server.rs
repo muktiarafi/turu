@@ -133,6 +133,9 @@ pub struct MapArgs {
     /// Also the shops the map opens (`shop`'s `load` IDs), read from the map's file: one may be
     /// closed since, or not open to this character.
     pub shops: Option<bool>,
+    /// Also the quests the map opens, read from the map's file (names from `world.questTree` or
+    /// `QuestData.json` when available).
+    pub quests: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -491,7 +494,7 @@ impl TuruMcp {
 
     /// The map you're in: its room, your cell and pad, the cells, the monsters in each cell, how
     /// many players are there; with `players` their names, with `items` the map's items, with
-    /// `shops` the shops it opens.
+    /// `shops` the shops it opens, with `quests` the quests it opens.
     #[tool]
     async fn map_info(
         &self,
@@ -508,6 +511,7 @@ impl TuruMcp {
                 ("players", flag(args.players)),
                 ("items", flag(args.items)),
                 ("shops", flag(args.shops)),
+                ("quests", flag(args.quests)),
             ];
             match self.api.get::<MapInfo>(bot, "/map", &query).await {
                 Ok(map) => answer(summary::map(&map), map),

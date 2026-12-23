@@ -47,16 +47,38 @@ struct FakeGame {
     client_packets: Mutex<Vec<String>>,
     /// A SWF the game has loaded: its URL path and data.
     loaded_swf: Mutex<Option<(String, Vec<u8>)>>,
+    /// Additional SWFs the game has loaded (e.g. an equipped pet alongside the current map).
+    extra_swfs: Mutex<Vec<(String, Vec<u8>)>>,
+    /// Optional equipped pet item appended to `world.myAvatar.items`.
+    pet: Mutex<Option<Value>>,
     /// `world.shopinfo`: the shop on show, and the IDs asked for.
     shop: Mutex<Option<(i64, &'static str)>>,
     shops_asked: Mutex<Vec<i64>>,
+    accepted: Mutex<Vec<i64>>,
+}
+
+impl FakeGame {
+    fn inventory(&self) -> String {
+        let mut items: Vec<Value> = serde_json::from_str(&inventory_json()).unwrap();
+        if let Some(pet) = self.pet.lock().clone() {
+            items.push(pet);
+        }
+        Value::Array(items).to_string()
+    }
 }
 
 impl FlashHost for FakeGame {
     fn loaded_swf(&self, path: &str) -> Option<Vec<u8>> {
-        let loaded = self.loaded_swf.lock();
-        let (url, data) = loaded.as_ref()?;
-        url.ends_with(path).then(|| data.clone())
+        if let Some((url, data)) = self.loaded_swf.lock().as_ref()
+            && url.ends_with(path)
+        {
+            return Some(data.clone());
+        }
+        self.extra_swfs
+            .lock()
+            .iter()
+            .find(|(url, _)| url.ends_with(path))
+            .map(|(_, data)| data.clone())
     }
 
     fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
@@ -75,7 +97,7 @@ impl FlashHost for FakeGame {
                 "world.questTree",
                 Value::Object(self.tree.lock().clone()).to_string(),
             ),
-            ("world.myAvatar.items", inventory_json()),
+            ("world.myAvatar.items", self.inventory()),
         ];
         if name == "getGameObject"
             && let Some(value) = common::sub_path(&arg(0), &whole)
@@ -96,7 +118,7 @@ impl FlashHost for FakeGame {
                 Value::Object(self.tree.lock().clone()).to_string()
             }
             ("getGameObject", "world.myAvatar.objData.intGold") => "1000".into(),
-            ("getGameObject", "world.myAvatar.items") => inventory_json(),
+            ("getGameObject", "world.myAvatar.items") => self.inventory(),
             ("getGameObject", "world.myAvatar.tempitems") => {
                 json!([{ "ItemID": 9, "sName": "Bone", "iQty": 3, "sType": "Item" }]).to_string()
             }
@@ -117,6 +139,27 @@ impl FlashHost for FakeGame {
                     tree.insert(id.to_string(), raw_quest(id));
                 }
                 "null".into()
+            }
+            ("callGameFunction", "world.acceptQuest") => {
+                if let Ok(id) = arg(1).parse::<i64>() {
+                    self.accepted.lock().push(id);
+                    if let Some(q) = self.tree.lock().get_mut(&id.to_string())
+                        && let Some(obj) = q.as_object_mut()
+                    {
+                        obj.insert("status".into(), Value::String("p".into()));
+                    }
+                }
+                "null".into()
+            }
+            ("callGameFunction", "world.isQuestInProgress") => {
+                let id = arg(1);
+                let active = self
+                    .tree
+                    .lock()
+                    .get(&id)
+                    .and_then(|q| q.get("status"))
+                    .is_some();
+                active.to_string()
             }
             ("callGameFunction", "world.sendLoadShopRequest") => {
                 self.shops_asked.lock().push(arg(1).parse().unwrap());
@@ -157,8 +200,11 @@ fn setup(dir: &str) -> (Arc<Bot>, Arc<FakeGame>) {
         loads: Mutex::new(Vec::new()),
         client_packets: Mutex::new(Vec::new()),
         loaded_swf: Mutex::new(None),
+        extra_swfs: Mutex::new(Vec::new()),
+        pet: Mutex::new(None),
         shop: Mutex::new(None),
         shops_asked: Mutex::new(Vec::new()),
+        accepted: Mutex::new(Vec::new()),
     });
     bot.set_host(Some(game.clone()));
     // Each test gets its own cache file.
@@ -835,6 +881,7 @@ fn http_source_gets_gzip_and_honours_the_etag() {
 const NO_SCAN: MapScanners = MapScanners {
     items: &|_| Err("no scanner".into()),
     shops: &|_| Err("no scanner".into()),
+    quests: &|_| Err("no scanner".into()),
 };
 
 /// Serves `body` for `requests` requests; returns the base URL and the paths asked for.
@@ -1075,4 +1122,231 @@ fn quest_loads_skip_ids_asked_for_within_a_second() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     load(&[5, 6]);
     assert_eq!(*game.loads.lock(), ["5", "6", "5,6"]);
+}
+
+#[test]
+fn finds_the_maps_and_equipped_pets_quests_and_loads_them() {
+    let (base_bot, game) = setup("map-pet-quests");
+    let isolated = base_bot.paths.root.join("map-pet-quests");
+    std::fs::create_dir_all(&isolated).unwrap();
+    let bot = Bot::with_paths(turu_bot::paths::Paths { root: isolated });
+    bot.set_host(Some(game.clone()));
+
+    let scan = |swf: &[u8]| -> Result<Vec<i64>, String> {
+        match swf {
+            b"FWS map" => Ok(vec![20, 30, 40]),
+            b"FWS pet" => Ok(vec![10, 20]),
+            b"FWS empty-pet" => Ok(Vec::new()),
+            _ => Err("not a SWF".into()),
+        }
+    };
+    const NOWHERE: &str = "http://127.0.0.1:9/";
+
+    // Seed local QuestData.json with a blank entry followed by a named entry for quest 30
+    // (blank earlier entry must not mask the later populated name; 10 and 40 stay unnamed).
+    let cache_path = bot.paths.quest_data_file();
+    quest_cache::write(
+        &cache_path,
+        &[
+            QuestData {
+                id: 30,
+                name: "   ".into(),
+                ..QuestData::default()
+            },
+            QuestData {
+                id: 30,
+                name: "Cached Map Quest".into(),
+                ..QuestData::default()
+            },
+        ],
+    )
+    .unwrap();
+
+    // Map quests: fetched once from HTTP, then read from map-quests.json.
+    {
+        let mut state = bot.state.lock();
+        state.map_file_path = Some("Chrono/town-ultraengineer.swf".into());
+        state.map_name = Some("ultraengineer".into());
+    }
+    let (url, server) = serve_bytes(b"FWS map", 1);
+    let map_quests = turu_bot::map_quests::find_map_at(&bot, &url, &scan).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        ["/maps/Chrono/town-ultraengineer.swf"]
+    );
+    assert_eq!(
+        map_quests.iter().map(|q| q.id).collect::<Vec<_>>(),
+        [20, 30, 40]
+    );
+    assert_eq!(
+        turu_bot::map_quests::find_map_at(&bot, NOWHERE, &scan).unwrap(),
+        map_quests
+    );
+
+    // Equip a quest pet whose SWF is already loaded in Flash.
+    *game.pet.lock() = Some(json!({
+        "ItemID": 777, "CharItemID": 778, "sName": "Crag & Bamboozle",
+        "iQty": 1, "sType": "Pet", "sES": "pe", "bEquip": "1",
+        "sFile": "items/pets/CragBamboozle.swf"
+    }));
+    game.extra_swfs
+        .lock()
+        .push(("items/pets/CragBamboozle.swf".into(), b"FWS pet".to_vec()));
+
+    // Loaded world.questTree has quest 20 (shared by pet & map) and an unrelated quest 55.
+    game.tree.lock().insert("20".into(), raw_quest(20));
+    game.tree.lock().insert("55".into(), raw_quest(55));
+
+    // Merged order: Pet (10 unloaded, 20 loaded) -> Map (30 cached name, 40 unloaded; 20 deduped) -> Other loaded (55).
+    let (rows, note) = grabber::quests(&bot, &scan).unwrap();
+    assert_eq!(note, None);
+    let texts: Vec<String> = rows.iter().map(Grabbed::summary).collect();
+    assert_eq!(
+        texts,
+        [
+            "[10] Not loaded yet [Pet]",
+            "[20] Quest 20 (Slot: 3)",
+            "[30] Cached Map Quest [Map]",
+            "[40] Not loaded yet [Map]",
+            "[55] Quest 55 (Slot: 3)",
+        ]
+    );
+
+    // Details and detailed export work on unloaded MapQuest rows.
+    let details = rows[2].details();
+    assert!(
+        details.iter().any(|(k, v)| k == "source" && v == "map")
+            && details
+                .iter()
+                .any(|(k, v)| k == "sourceName" && v == "ultraengineer"),
+        "{details:?}"
+    );
+    let exported = grabber::detailed_export_text("Quests", &[&rows[0], &rows[2]]);
+    assert!(exported.contains("[10] Not loaded yet [Pet]"), "{exported}");
+    assert!(exported.contains("source: pet"), "{exported}");
+    assert!(
+        exported.contains("[30] Cached Map Quest [Map]"),
+        "{exported}"
+    );
+
+    // Open on an unloaded MapQuest row requests it from the game and waits for it to load.
+    let cancel = AtomicBool::new(false);
+    grabber::run(&bot, GrabAction::Open, &[&rows[0]], None, &|_| {}, &cancel).unwrap();
+    let loaded = grabber::loaded_quests_from_tree(&bot, &[10]).unwrap();
+    assert_eq!(loaded.iter().map(|q| q.id).collect::<Vec<_>>(), [10]);
+
+    // Accept on an unloaded MapQuest row loads it into world.questTree BEFORE calling acceptQuest.
+    grabber::run(
+        &bot,
+        GrabAction::Accept,
+        &[&rows[2]],
+        None,
+        &|_| {},
+        &cancel,
+    )
+    .unwrap();
+    assert!(game.tree.lock().contains_key("30"));
+    assert!(game.accepted.lock().contains(&30));
+    let loaded = grabber::loaded_quests_from_tree(&bot, &[30]).unwrap();
+    assert_eq!(loaded.iter().map(|q| q.id).collect::<Vec<_>>(), [30]);
+
+    // Fake Complete works on an unloaded MapQuest row too (loads it via update_quest_cancellable),
+    // and reports "Task cancelled." when cancelled mid-load.
+    let messages = Mutex::new(Vec::new());
+    grabber::run(
+        &bot,
+        GrabAction::FakeComplete,
+        &[&rows[3]],
+        None,
+        &|m| messages.lock().push(m),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        *messages.lock(),
+        ["Fake completing quest 40...", "Fake completed quest 40."]
+    );
+
+    let pre_cancelled = AtomicBool::new(true);
+    let cancel_msgs = Mutex::new(Vec::new());
+    let missing_quest = Grabbed::MapQuest(turu_bot::models::MapQuest {
+        id: LAST_QUEST + 5,
+        ..turu_bot::models::MapQuest::default()
+    });
+    grabber::run(
+        &bot,
+        GrabAction::FakeComplete,
+        &[&missing_quest],
+        None,
+        &|m| cancel_msgs.lock().push(m),
+        &pre_cancelled,
+    )
+    .unwrap();
+    assert_eq!(
+        *cancel_msgs.lock(),
+        [
+            format!("Fake completing quest {}...", LAST_QUEST + 5),
+            "Task cancelled.".to_owned()
+        ]
+    );
+    // loaded_quests honours cancellation before touching Flash.
+    assert!(
+        grabber::loaded_quests(&bot, &[10], &pre_cancelled)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Cosmetic pet with no quests is cached for this session (scanned only once).
+    static PET_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    PET_SCANS.store(0, Ordering::SeqCst);
+    *game.pet.lock() = Some(json!({
+        "ItemID": 888, "CharItemID": 889, "sName": "Plain Fox",
+        "iQty": 1, "sType": "Pet", "sES": "pe", "bEquip": "1",
+        "sFile": "items/pets/PlainFox.swf"
+    }));
+    game.extra_swfs
+        .lock()
+        .push(("items/pets/PlainFox.swf".into(), b"FWS empty-pet".to_vec()));
+    let counting_scan = move |swf: &[u8]| -> Result<Vec<i64>, String> {
+        PET_SCANS.fetch_add(1, Ordering::SeqCst);
+        scan(swf)
+    };
+    let (_, found1) = turu_bot::map_quests::find_equipped_pet(&bot, &counting_scan)
+        .unwrap()
+        .unwrap();
+    let (_, found2) = turu_bot::map_quests::find_equipped_pet(&bot, &counting_scan)
+        .unwrap()
+        .unwrap();
+    assert!(found1.is_empty() && found2.is_empty());
+    assert_eq!(PET_SCANS.load(Ordering::SeqCst), 1);
+
+    // Empty map + cosmetic pet still lists loaded quests and reports a clear note.
+    bot.state.lock().map_file_path = Some("Empty/town-EmptyQuests.swf".into());
+    *game.loaded_swf.lock() = Some(("Empty/town-EmptyQuests.swf".into(), b"empty".to_vec()));
+    let (rows, note) = grabber::quests(&bot, &|_: &[u8]| Ok(Vec::new())).unwrap();
+    assert!(!rows.is_empty());
+    assert_eq!(
+        note.as_deref(),
+        Some("This map and equipped pet have no quests.")
+    );
+
+    // When both map and pet fail to read while loaded quests exist, both notes are surfaced.
+    bot.state.lock().map_file_path = Some("Broken/town-Broken.swf".into());
+    *game.loaded_swf.lock() = Some(("Broken/town-Broken.swf".into(), b"bad".to_vec()));
+    *game.pet.lock() = Some(json!({
+        "ItemID": 889, "CharItemID": 890, "sName": "Broken Pet",
+        "iQty": 1, "sType": "Pet", "sES": "pe", "bEquip": "1",
+        "sFile": "items/pets/BrokenPet.swf"
+    }));
+    game.extra_swfs
+        .lock()
+        .push(("items/pets/BrokenPet.swf".into(), b"bad".to_vec()));
+    let (rows, note) = grabber::quests(&bot, &|_: &[u8]| Err("bad swf".into())).unwrap();
+    assert!(!rows.is_empty());
+    let note = note.unwrap();
+    assert!(
+        note.contains("This map's quests are missing:")
+            && note.contains("Equipped pet's quests are missing:"),
+        "{note}"
+    );
 }

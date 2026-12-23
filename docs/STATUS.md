@@ -876,6 +876,12 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   shops, and on the maps the merge scripts use it has 35 of their 41 shops (`/shadowrealm`'s file
   names none of its four). On six maps it finds what Omniscope's FFDec scan does, less three IDs of
   which the two looked up are quest and page buttons'. Loading one is unverified in game.
+  Quests' (`frontend/src/map_quests.rs`) scans the equipped pet's SWF and the current map's SWF
+  for `showQuests`/`showQuestList`/`loadQuests`/`getQuests` calls, `strQuests`/`strTurnins`/`strQuestIDs`/`strTurninIDs`
+  writes, and `strAction = "Show Quests"` + `strString` buttons (skipping unreferenced `*_apop`
+  template classes left in map FLA libraries). Checked against 152 cached maps (105 open quests,
+  1,717 IDs; dead template apops skipped so `/ultraengineer` returns only `[8154]`) and 490 cached
+  pets (58 open quests, 219 IDs). Live UI/game loading is unverified.
   The Jump popup reads each cell's pads from the map SWF too (`frontend/src/map_pads.rs`: frame labels
   and the named `Pad_<n>` instances on the root timeline, once per map file): picking a
   cell jumps to a pad it has (Spawn for Enter, else the chosen pad, else Left, else its first,
@@ -1378,6 +1384,13 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Grabber > Quests also scans the equipped pet and current map SWFs** (2026-12-24,
+  `bot/src/map_quests.rs`, `frontend/src/map_quests.rs`): VibeSkua's Quests list only shows
+  `world.questTree`. Turu merges equipped-pet quests (from real inventory's `sES == "pe"` so
+  Cosmetics overrides don't replace it), current-map quests, and the other loaded quests into one
+  Quests list; unloaded IDs show their name from local `QuestData.json` when available (else
+  "Not loaded yet") with `[Pet]`/`[Map]`, and Open / Accept / Fake Complete upgrade them in place
+  once loaded.
 - **Grabber has one list of shops** (2026-12-23, `bot/src/grabber.rs`): Shops, the current map's
   and then the others loaded in this client, where VibeSkua has "Shop IDs" (those loaded) and its
   Omniscope plugin the map's. "Shop Items" is Open Shop Items, and Load Shop fills it. The old names

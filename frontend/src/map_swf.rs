@@ -15,7 +15,7 @@ pub(crate) const MAX_SWF_BYTES: usize = 64 * 1024 * 1024;
 /// Rejects oversized SWF inputs before decompression. `swf::decompress_swf` caps its
 /// decompression reader at `uncompressed_len - 8` (`Read::take`), so bounding the header's
 /// uncompressed length also bounds the decompressed output.
-fn check_swf_size(swf_data: &[u8]) -> Result<(), String> {
+pub(crate) fn check_swf_size(swf_data: &[u8]) -> Result<(), String> {
     if swf_data.len() > MAX_SWF_BYTES {
         return Err(format!("SWF too large ({} bytes)", swf_data.len()));
     }

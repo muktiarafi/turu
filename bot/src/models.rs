@@ -610,6 +610,29 @@ pub struct MapShop {
     pub map_name: String,
 }
 
+/// Where an unloaded quest discovered by SWF scanning came from (`map_quests`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MapQuestSource {
+    #[default]
+    Map,
+    Pet,
+}
+
+/// A quest the current map or equipped pet opens, found in its SWF (`map_quests`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapQuest {
+    pub id: i64,
+    /// Its name from local `QuestData.json` when available, else empty.
+    pub name: String,
+    pub source: MapQuestSource,
+    /// `strMapFileName` (for map quests) or the pet's `sFile` (for pet quests).
+    pub file_path: String,
+    /// Map name (for map quests) or pet name (for pet quests).
+    pub source_name: String,
+}
+
 /// A shop loaded this session (VibeSkua `ShopInfo`, kept in `Shops.LoadedCache`), from its
 /// `loadShop` packet.
 #[derive(Debug, Clone, Default, Serialize)]

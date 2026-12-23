@@ -7,9 +7,13 @@ use crate::api::inventory::{self, Container};
 use crate::api::{NameOrId, combat, map, monsters, player, quests, shops, wait};
 use crate::error::BotResult;
 use crate::map_items;
+use crate::map_quests;
 use crate::map_shops;
-use crate::models::{ItemBase, MapItem, MapShop, Monster, Quest, ShopInfo, ShopItem};
+use crate::models::{
+    ItemBase, MapItem, MapQuest, MapQuestSource, MapShop, Monster, Quest, ShopInfo, ShopItem,
+};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,6 +28,7 @@ pub enum GrabKind {
     Shops,
     /// The items of the shop that's open.
     ShopItems,
+    /// The quests you can open: equipped pet's, this map's, then the others loaded in this client.
     Quests,
     MapItems,
     Inventory,
@@ -168,6 +173,8 @@ pub enum Grabbed {
     /// A shop of the map this client hasn't loaded: only its ID is known.
     MapShop(MapShop),
     Quest(Quest),
+    /// A quest of the map or equipped pet this client hasn't loaded yet.
+    MapQuest(MapQuest),
     /// An inventory, bank or house item (VibeSkua `InventoryItem`).
     Item(ItemBase),
     /// A temp inventory item (VibeSkua `ItemBase`: no category in its text).
@@ -210,6 +217,7 @@ impl Grabbed {
             Self::Shop(s) => s.item.id,
             Self::ShopInfo(s) => s.id,
             Self::Quest(q) => q.id,
+            Self::MapQuest(q) => q.id,
             Self::Item(i) | Self::TempItem(i) => i.id,
             Self::Monster(m) => m.id,
             Self::MapItem(m) => m.id,
@@ -223,6 +231,13 @@ impl Grabbed {
             Self::Shop(s) => &s.item.name,
             Self::ShopInfo(s) => &s.name,
             Self::Quest(q) => &q.name,
+            Self::MapQuest(q) => {
+                if q.name.is_empty() {
+                    "Quest"
+                } else {
+                    &q.name
+                }
+            }
             Self::Item(i) | Self::TempItem(i) => &i.name,
             Self::Monster(m) => &m.name,
             Self::MapItem(_) => "Map Item",
@@ -279,6 +294,17 @@ impl Grabbed {
             ),
             Self::ShopInfo(s) => format!("[{}] {}", s.id, s.name),
             Self::MapShop(s) => format!("[{}] Not loaded yet", s.id),
+            Self::MapQuest(q) => {
+                let tag = match q.source {
+                    MapQuestSource::Pet => " [Pet]",
+                    MapQuestSource::Map => " [Map]",
+                };
+                if q.name.is_empty() {
+                    format!("[{}] Not loaded yet{tag}", q.id)
+                } else {
+                    format!("[{}] {}{tag}", q.id, q.name.trim())
+                }
+            }
             Self::MapItem(m) => format!("[{}] Map Item (Quest: {})", m.id, m.quest_id),
             Self::TempItem(i) => format!(
                 "[{}] {} x{}{}",
@@ -309,6 +335,7 @@ impl Grabbed {
             Self::Shop(s) => serde_json::to_value(s),
             Self::ShopInfo(s) => serde_json::to_value(s),
             Self::Quest(q) => serde_json::to_value(q),
+            Self::MapQuest(q) => serde_json::to_value(q),
             Self::Item(i) | Self::TempItem(i) => serde_json::to_value(i),
             Self::Monster(m) => serde_json::to_value(m),
             Self::MapItem(m) => serde_json::to_value(m),
@@ -434,6 +461,85 @@ pub fn detailed_export_text(title: &str, items: &[&Grabbed]) -> String {
 pub struct MapScanners<'a> {
     pub items: &'a map_items::Scanner,
     pub shops: &'a map_shops::Scanner,
+    pub quests: &'a map_quests::Scanner,
+}
+
+/// The Quests list (equipped pet's, current map's, then other quests loaded in `world.questTree`),
+/// and an optional status note when the map/pet SWFs added nothing or failed to read.
+pub fn quests(bot: &Bot, scan: &map_quests::Scanner) -> BotResult<(Vec<Grabbed>, Option<String>)> {
+    let mut loaded = quests::tree(bot)?;
+    let mut pet_equipped = false;
+    let mut pet_note: Option<String> = None;
+    let pet_quests = match map_quests::find_equipped_pet(bot, scan) {
+        Ok(Some((_, found))) => {
+            pet_equipped = true;
+            found
+        }
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            tracing::warn!("Couldn't read equipped pet's quests: {e}");
+            pet_note = Some(format!("Equipped pet's quests are missing: {e}"));
+            Vec::new()
+        }
+    };
+    let (map_quests_found, map_note) = match map_quests::find_map(bot, scan) {
+        Ok(found) => (found, None),
+        // Pet quests or already-loaded quests are still worth showing.
+        Err(e) if !pet_quests.is_empty() || !loaded.is_empty() => (
+            Vec::new(),
+            Some(format!("This map's quests are missing: {e}")),
+        ),
+        Err(e) => return Err(e),
+    };
+
+    let mut seen = HashSet::new();
+    let mut ordered: Vec<Result<Quest, MapQuest>> = Vec::new();
+    let mut unloaded_indices = Vec::new();
+    for mq in pet_quests.into_iter().chain(map_quests_found) {
+        if !seen.insert(mq.id) {
+            continue;
+        }
+        match loaded.iter().position(|q| q.id == mq.id) {
+            Some(at) => ordered.push(Ok(loaded.remove(at))),
+            None => {
+                unloaded_indices.push(ordered.len());
+                ordered.push(Err(mq));
+            }
+        }
+    }
+    if !unloaded_indices.is_empty() {
+        let mut unloaded: Vec<MapQuest> = unloaded_indices
+            .iter()
+            .filter_map(|&i| ordered[i].as_ref().err().cloned())
+            .collect();
+        map_quests::fill_names_from_cache(bot, &mut unloaded);
+        for (idx, mq) in unloaded_indices.into_iter().zip(unloaded) {
+            ordered[idx] = Err(mq);
+        }
+    }
+    let mut rows: Vec<Grabbed> = ordered
+        .into_iter()
+        .map(|entry| match entry {
+            Ok(q) => Grabbed::Quest(q),
+            Err(mq) => Grabbed::MapQuest(mq),
+        })
+        .collect();
+    let swf_found = !rows.is_empty();
+    rows.extend(loaded.into_iter().map(Grabbed::Quest));
+
+    let note = match (map_note, pet_note) {
+        (Some(m), Some(p)) => Some(format!("{m} {p}")),
+        (Some(m), None) => Some(m),
+        (None, Some(p)) => Some(p),
+        (None, None) => (!swf_found).then(|| {
+            if pet_equipped {
+                "This map and equipped pet have no quests.".to_owned()
+            } else {
+                "This map's file has no quests.".to_owned()
+            }
+        }),
+    };
+    Ok((rows, note))
 }
 
 /// The Shops list, and what to say when the map's file added nothing to it.
@@ -463,13 +569,13 @@ pub fn shops(bot: &Bot, scan: &map_shops::Scanner) -> BotResult<(Vec<Grabbed>, O
     Ok((rows, note))
 }
 
-/// VibeSkua `Grab(type)`: reads the list from the game. GetMap Item IDs and Shops scan the map's
-/// SWF with `scan` ([`map_items::find`], [`shops`]).
+/// VibeSkua `Grab(type)`: reads the list from the game. GetMap Item IDs, Shops and Quests scan
+/// the map's (and equipped pet's) SWF with `scan` ([`map_items::find`], [`shops`], [`quests`]).
 pub fn grab(bot: &Bot, kind: GrabKind, scan: MapScanners) -> BotResult<Vec<Grabbed>> {
     Ok(match kind {
         GrabKind::Shops => shops(bot, scan.shops)?.0,
         GrabKind::ShopItems => grab_open_shop(bot)?,
-        GrabKind::Quests => quests::tree(bot)?.into_iter().map(Grabbed::Quest).collect(),
+        GrabKind::Quests => quests(bot, scan.quests)?.0,
         GrabKind::MapItems => map_items::find(bot, scan.items, false)?
             .into_iter()
             .map(Grabbed::MapItem)
@@ -654,6 +760,36 @@ pub fn open_shop(bot: &Bot, row: &Grabbed) -> BotResult<Option<OpenShop>> {
     }))
 }
 
+/// Waits briefly for quests requested by [`GrabAction::Open`] or [`GrabAction::Accept`] to
+/// appear in `world.questTree`, returning the ones that loaded.
+pub fn loaded_quests(bot: &Bot, ids: &[i64], cancel: &AtomicBool) -> BotResult<Vec<Quest>> {
+    if ids.is_empty() || cancel.load(Ordering::Acquire) {
+        return Ok(Vec::new());
+    }
+    for attempt in 0..20 {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
+        let found = loaded_quests_from_tree(bot, ids)?;
+        if found.len() >= ids.len() || attempt == 19 {
+            return Ok(found);
+        }
+        if !nap(bot, 100, cancel)? {
+            return Ok(found);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Reads the quests matching `ids` that are already present in `world.questTree` without polling.
+pub fn loaded_quests_from_tree(bot: &Bot, ids: &[i64]) -> BotResult<Vec<Quest>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tree = quests::tree(bot)?;
+    Ok(tree.into_iter().filter(|q| ids.contains(&q.id)).collect())
+}
+
 fn grab_open_shop(bot: &Bot) -> BotResult<Vec<Grabbed>> {
     Ok(shops::items(bot)?.into_iter().map(Grabbed::Shop).collect())
 }
@@ -703,6 +839,7 @@ fn quest_ids(selected: &[&Grabbed]) -> Vec<i64> {
         .iter()
         .filter_map(|g| match g {
             Grabbed::Quest(q) => Some(q.id),
+            Grabbed::MapQuest(q) => Some(q.id),
             Grabbed::MapItem(m) if m.quest_id > 0 => Some(m.quest_id),
             _ => None,
         })
@@ -822,6 +959,13 @@ pub fn run(
         }
         GrabAction::Open | GrabAction::Accept | GrabAction::Register => {
             let ids = quest_ids(selected);
+            let unloaded_ids: Vec<i64> = selected
+                .iter()
+                .filter_map(|g| match g {
+                    Grabbed::MapQuest(q) => Some(q.id),
+                    _ => None,
+                })
+                .collect();
             let identifier = match action {
                 GrabAction::Open => "Showing",
                 GrabAction::Accept => "Accepting",
@@ -829,10 +973,33 @@ pub fn run(
             };
             progress(format!("{identifier} {} quests...", ids.len()));
             match action {
-                GrabAction::Open => quests::load(bot, &ids)?,
+                GrabAction::Open => {
+                    quests::load(bot, &ids)?;
+                    if !unloaded_ids.is_empty() {
+                        let _ = loaded_quests(bot, &unloaded_ids, cancel)?;
+                        if cancel.load(Ordering::Acquire) {
+                            progress("Task cancelled.".into());
+                            return Ok(None);
+                        }
+                    }
+                }
                 // VibeSkua `EnsureAccept(params int[])`: each, `ActionDelay` apart.
+                // Load any unloaded SWF quests first so `world.acceptQuest` succeeds and
+                // `world.questTree` receives their full quest data.
                 GrabAction::Accept => {
+                    if !unloaded_ids.is_empty() {
+                        quests::load(bot, &unloaded_ids)?;
+                        let _ = loaded_quests(bot, &unloaded_ids, cancel)?;
+                        if cancel.load(Ordering::Acquire) {
+                            progress("Task cancelled.".into());
+                            return Ok(None);
+                        }
+                    }
                     for id in &ids {
+                        if cancel.load(Ordering::Acquire) {
+                            progress("Task cancelled.".into());
+                            return Ok(None);
+                        }
                         quests::ensure_accept(bot, *id)?;
                         if !nap(bot, bot.opts().action_delay.max(0) as u64, cancel)? {
                             progress("Task cancelled.".into());
@@ -848,10 +1015,17 @@ pub fn run(
             progress("Finished.".into());
         }
         GrabAction::FakeComplete => {
-            if let Some(Grabbed::Quest(quest)) = selected.first() {
-                progress(format!("Fake completing {}...", quest.name));
-                if quests::update_quest(bot, quest.id)? {
-                    progress(format!("Fake completed {}.", quest.name));
+            if let Some(row @ (Grabbed::Quest(_) | Grabbed::MapQuest(_))) = selected.first() {
+                let label = match row {
+                    Grabbed::Quest(q) => q.name.clone(),
+                    Grabbed::MapQuest(q) if !q.name.is_empty() => q.name.clone(),
+                    _ => format!("quest {}", row.id()),
+                };
+                progress(format!("Fake completing {label}..."));
+                if quests::update_quest_cancellable(bot, row.id(), cancel)? {
+                    progress(format!("Fake completed {label}."));
+                } else if cancel.load(Ordering::Acquire) {
+                    progress("Task cancelled.".into());
                 } else {
                     progress("Failed to complete quest.".into());
                 }

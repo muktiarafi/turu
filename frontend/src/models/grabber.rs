@@ -112,6 +112,25 @@ impl State {
         }
         self.set_items(GrabKind::ShopItems, open.items);
     }
+
+    /// After Open / Accept / Fake Complete on unloaded SWF quests: upgrade each matching row in
+    /// place to a full `Grabbed::Quest`, keeping revision and selection intact.
+    fn show_loaded_quests(&mut self, loaded: Vec<turu_bot::models::Quest>) {
+        if loaded.is_empty() {
+            return;
+        }
+        let quests = self.list(GrabKind::Quests);
+        let mut changed = false;
+        for quest in loaded {
+            if let Some(at) = quests.items.iter().position(|row| row.id() == quest.id) {
+                Arc::make_mut(&mut quests.items)[at] = Grabbed::Quest(quest);
+                changed = true;
+            }
+        }
+        if changed {
+            self.native.made = None;
+        }
+    }
 }
 
 /// A list's key, as the views and actions name it: its title.
@@ -397,9 +416,11 @@ pub fn grab(bot: &Arc<Bot>, kind: GrabKind) {
         let scan = MapScanners {
             items: &crate::map_items::scan,
             shops: &crate::map_shops::scan,
+            quests: &crate::map_quests::scan,
         };
         let grabbed = match kind {
             GrabKind::Shops => grabber::shops(bot, scan.shops),
+            GrabKind::Quests => grabber::quests(bot, scan.quests),
             _ => grabber::grab(bot, kind, scan).map(|items| (items, None)),
         };
         match grabbed {
@@ -505,6 +526,21 @@ fn run(bot: &Arc<Bot>, kind: GrabKind, action: GrabAction, selected: Vec<Grabbed
                 };
                 progress(format!("{label} is open: see Open Shop Items."));
                 lock(&state).show_open_shop(open);
+            } else if !cancel.load(Ordering::Acquire)
+                && kind == GrabKind::Quests
+                && matches!(action, GrabAction::Open | GrabAction::Accept | GrabAction::FakeComplete)
+            {
+                let unloaded_ids: Vec<i64> = selected
+                    .iter()
+                    .filter_map(|row| match row {
+                        Grabbed::MapQuest(q) => Some(q.id),
+                        _ => None,
+                    })
+                    .collect();
+                if !unloaded_ids.is_empty() {
+                    let loaded = grabber::loaded_quests_from_tree(bot, &unloaded_ids)?;
+                    lock(&state).show_loaded_quests(loaded);
+                }
             }
             Ok(notice)
         });
@@ -671,7 +707,7 @@ pub fn act(bot: &Arc<Bot>, act: GrabberAct) -> Result<Json, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turu_bot::models::{MapShop, ShopInfo, ShopItem};
+    use turu_bot::models::{MapQuest, MapQuestSource, MapShop, Quest, ShopInfo, ShopItem};
 
     #[test]
     fn every_list_and_action_has_a_key() {
@@ -796,5 +832,50 @@ mod tests {
         assert_eq!(shops.revision, revision);
         let items = state.list(GrabKind::ShopItems);
         assert_eq!((items.items.len(), items.revision), (1, 1));
+    }
+
+    /// Opening an unloaded SWF quest upgrades its row in place without resetting selection,
+    /// and clears the native search filter cache so the new name matches active searches.
+    #[test]
+    fn a_loaded_quest_upgrades_in_place() {
+        let mut state = State::default();
+        state.native.kind = GrabKind::Quests;
+        state.native.search = "crag".into();
+        state.set_items(
+            GrabKind::Quests,
+            vec![
+                Grabbed::MapQuest(MapQuest {
+                    id: 5814,
+                    source: MapQuestSource::Pet,
+                    ..MapQuest::default()
+                }),
+                Grabbed::MapQuest(MapQuest {
+                    id: 8154,
+                    name: "Ultra Engineer".into(),
+                    source: MapQuestSource::Map,
+                    ..MapQuest::default()
+                }),
+            ],
+        );
+        let revision = state.list(GrabKind::Quests).revision;
+        state.native.made = Some((GrabKind::Quests, "crag".into(), revision));
+        state.show_loaded_quests(vec![Quest {
+            id: 5814,
+            name: "Assisting Crag and Bamboozle".into(),
+            slot: 12,
+            ..Quest::default()
+        }]);
+        assert!(state.native.made.is_none());
+        let quests = state.list(GrabKind::Quests);
+        let texts: Vec<String> = quests.items.iter().map(Grabbed::summary).collect();
+        assert_eq!(
+            texts,
+            [
+                "[5814] Assisting Crag and Bamboozle (Slot: 12)",
+                "[8154] Ultra Engineer [Map]",
+            ]
+        );
+        assert_eq!(quests.revision, revision);
+        assert_eq!(filter(&quests.items, "crag"), [0]);
     }
 }

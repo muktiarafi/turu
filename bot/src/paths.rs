@@ -345,6 +345,16 @@ impl Paths {
         self.root.join("map-shops.json")
     }
 
+    /// The quests found in each map's SWF, by map file (`map_quests`).
+    pub fn map_quests_file(&self) -> PathBuf {
+        self.root.join("map-quests.json")
+    }
+
+    /// The quests found in each pet's SWF, by `sFile` (`map_quests`).
+    pub fn pet_quests_file(&self) -> PathBuf {
+        self.root.join("pet-quests.json")
+    }
+
     /// Butler's sync files, one per account (`butler::sync`).
     pub fn butler_dir(&self) -> PathBuf {
         self.root.join("butler")
