@@ -21,7 +21,9 @@ Milestones **M0–M4** from `docs/PROTOCOL_HOST_PROPOSAL.md` are built and merge
 - **`turu_protocol` library (`protocol/src/`)**: HTTP auth + dynamic `Game*.swf` `vParam` extraction
   (`auth.rs`), SmartFox NUL-framed XML/XT/JSON codec (`wire.rs`), paced TCP session + reconnect/aggro
   actor (`socket.rs`, `driver.rs`), headless `WorldState` + `InvCat` + dotted-path router
-  (`world/mod.rs`, `world/inv_cat.rs`, `world/path.rs`), static map SWF label/pad/walkable parser
+  (`world/mod.rs`: the state and the packet handlers; its methods by area in `world/area.rs`,
+  `auras.rs`, `inventory.rs`, `monsters.rs`, `quests.rs`, `skills.rs`; `world/inv_cat.rs`,
+  `world/path.rs`), static map SWF label/pad/walkable parser
   on `ruffle/swf` (`swf_meta.rs`, `map_hooks_default.json`), and the 68-callback `FlashHost`
   implementation (`bridge.rs`).
 - **Entry points**:
@@ -71,7 +73,7 @@ server (`Twig`).
      `chute_quest`, `core_story`, `enhance_equipped`, `kill_farm`, `merge_buy`, `relogin`).
    - **False-positive trap — `%xt%zm%gar%1%...%` and `%xt%zm%cmd%1%...%`**: `Game*.swf` really does
      send hardcoded room `1` (not `curRoom`) in `gar`, `afk`, and `cmd` packets even when `curRoom`
-     is e.g. `106740`. Do **not** "fix" `useSkill`'s room ID `1` in `world/mod.rs`.
+     is e.g. `106740`. Do **not** "fix" `useSkill`'s room ID `1` in `world/skills.rs`.
    - **False-positive trap — `cmd: "aura+p"`**: In `Game4000r10.swf`, `aura+p` (class passives)
      writes to `leaf.passives`, never `leaf.auras` or `leaf.hudAuras`, and `Auras.as` ignores
      `passives`. `WorldState::apply_aura_event` intentionally ignores `aura+p`.
