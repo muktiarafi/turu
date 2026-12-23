@@ -322,8 +322,10 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
             send_frame(&mut stream, &pkt.to_string());
         }
 
-        // Read outbound packets until we see both mtcid moveToCell and hook getMapItem.
+        // Read outbound packets until we see mtcid moveToCell, all hook getMapItems, and the
+        // final bootstrap packet (`retrieveInventory`).
         let mut asked = Vec::new();
+        let mut got_inv = false;
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             let Some(pkt) = read_frame(&mut stream, &mut buf) else {
@@ -339,7 +341,9 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
                 asked.push(pkt.split('%').nth(5).unwrap_or_default().to_owned());
             }
             if pkt.contains("%retrieveInventory%") {
-                // The bootstrap's last packet, over a second after the deaths.
+                got_inv = true;
+            }
+            if got_inv && got_mtcid_srv.load(Ordering::SeqCst) && asked.len() >= 3 {
                 break;
             }
         }
@@ -665,6 +669,178 @@ fn reset_connection_invalidates_inflight_login_and_disconnects_session() {
 
     http_thread.join().expect("http thread finished");
     sfs_thread.join().expect("sfs thread finished");
+    bot.set_host(None);
+    drop(host);
+}
+
+#[test]
+fn initial_area_join_bootstrap_completes_within_relogin_window() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (boot_tx, boot_rx) = std::sync::mpsc::channel::<(Vec<String>, Duration)>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+
+        let _ = read_frame(&mut stream, &mut buf).unwrap();
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
+        );
+
+        let _ = read_frame(&mut stream, &mut buf).unwrap();
+        send_frame(&mut stream, "%xt%loginResponse%-1%true%777%Questwalker%");
+
+        let _ = read_frame(&mut stream, &mut buf).unwrap(); // firstJoin
+        let join_sent = Instant::now();
+        let move_to_area = json!({
+            "t": "xt",
+            "b": {
+                "r": -1,
+                "o": {
+                    "cmd": "moveToArea",
+                    "areaId": 2001,
+                    "areaName": "battleon-2",
+                    "strMapName": "battleon",
+                    "strMapFileName": "town-Battleon.swf",
+                    "uoBranch": [{
+                        "uoName": "questwalker",
+                        "strUsername": "Questwalker",
+                        "entID": 777,
+                        "strFrame": "Enter",
+                        "strPad": "Spawn",
+                        "intHP": 2000,
+                        "intHPMax": 2000,
+                        "intMP": 100,
+                        "intMPMax": 100,
+                        "intState": 1
+                    }],
+                    "monBranch": [],
+                    "mondef": [],
+                    "monmap": []
+                }
+            }
+        });
+        send_frame(&mut stream, &move_to_area.to_string());
+
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let Some(pkt) = read_frame(&mut stream, &mut buf) else {
+                break;
+            };
+            if let Some(cmd) = pkt.split('%').nth(3)
+                && matches!(
+                    cmd,
+                    "moveToCell" | "retrieveUserDatas" | "retrieveUserData" | "retrieveInventory"
+                )
+            {
+                seen.push(cmd.to_owned());
+                if cmd == "retrieveUserData" {
+                    let init_user = json!({
+                        "t": "xt",
+                        "b": {
+                            "r": -1,
+                            "o": {
+                                "cmd": "initUserData",
+                                "uid": 777,
+                                "data": { "strUsername": "Questwalker", "CharID": 10 }
+                            }
+                        }
+                    });
+                    send_frame(&mut stream, &init_user.to_string());
+                } else if cmd == "retrieveInventory" {
+                    let elapsed = join_sent.elapsed();
+                    let inv = json!({
+                        "t": "xt",
+                        "b": {
+                            "r": -1,
+                            "o": {
+                                "cmd": "loadInventoryBig",
+                                "items": [{ "ItemID": 1, "sName": "Default Sword", "iQty": 1 }],
+                                "hitems": []
+                            }
+                        }
+                    });
+                    send_frame(&mut stream, &inv.to_string());
+                    let _ = boot_tx.send((seen, elapsed));
+                    // Keep socket open until the test finishes checking `player::loaded`.
+                    let _ = done_rx.recv_timeout(Duration::from_secs(5));
+                    break;
+                }
+            }
+        }
+    });
+
+    let cfg = LiveConfig {
+        auth_base_url: "http://127.0.0.1:1".into(),
+        maps_base_url: "http://127.0.0.1:1/maps/".into(),
+        swf_fetcher: Arc::new(|_| Err("no map swf needed".into())),
+        map_hooks: MapHookTable::default(),
+        data_dir: None,
+        vparam_override: Some("R9999".into()),
+        first_join_delay: Duration::from_millis(20),
+    };
+    let bot = Bot::new();
+    let host =
+        ProtocolHost::live_with_config(Arc::clone(&bot), cfg, Arc::new(SystemClock)).unwrap();
+    bot.set_host(Some(Arc::clone(&host) as Arc<dyn FlashHost>));
+
+    host.world().write().set_login(
+        "Questwalker",
+        "secret",
+        json!({ "unm": "Questwalker", "sToken": "tok_boot" }),
+        vec![json!({ "sName": "Gravelyn", "sIP": addr.ip().to_string(), "iPort": addr.port() })],
+    );
+    assert_eq!(
+        host.call("clickServer", vec![FlashArg::String("Gravelyn".into())])
+            .unwrap(),
+        "true"
+    );
+
+    let (seen, elapsed) = boot_rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("bootstrap should send retrieveInventory");
+    assert_eq!(
+        seen,
+        vec![
+            "moveToCell",
+            "retrieveUserDatas",
+            "retrieveUserData",
+            "retrieveInventory",
+        ],
+        "initial bootstrap packet order"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(400),
+        "retrieveInventory arrived too fast ({:?}); bootstrap packets must stay paced",
+        elapsed
+    );
+    assert!(
+        elapsed < Duration::from_millis(1200),
+        "retrieveInventory took {:?}; must stay well under CoreBots' 2 s player.loaded wait",
+        elapsed
+    );
+
+    let wait_loaded = Instant::now();
+    while !turu_bot::api::player::loaded(&bot).unwrap_or(false)
+        && wait_loaded.elapsed() < Duration::from_secs(2)
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        turu_bot::api::player::loaded(&bot).unwrap_or(false),
+        "player.loaded must become true after bootstrap completes"
+    );
+
+    let _ = done_tx.send(());
+    server.join().unwrap();
     bot.set_host(None);
     drop(host);
 }

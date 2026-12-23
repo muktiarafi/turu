@@ -1354,18 +1354,18 @@ pub fn cancel_relogin(bot: &Bot) {
 /// VibeSkua `BeginLogout`: unless auto-relogin is off, one is already running or the logout
 /// was intentional, stops the script, waits, logs back in and restarts the script if it was
 /// running. The work runs on a "Relogin" thread, so this can be called from anywhere (also
-/// from `Bot::on_flash_call`).
-pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) {
+/// from `Bot::on_flash_call`). Returns `true` if a relogin thread was spawned.
+pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) -> bool {
     // A script holding the options lock only delays the check to the relogin thread.
     if bot.options.try_read().is_some_and(|o| !o.auto_relogin) || {
         let state = bot.state.lock();
         // Turu: a login from the server list that didn't get in is the user's to retry.
         state.intentional_logout || (state.hand_login && !state.in_game)
     } {
-        return;
+        return false;
     }
     if bot.servers.waiting_for_login.swap(true, Ordering::SeqCst) {
-        return;
+        return false;
     }
     // A Stop from an earlier relogin is forgotten now, before a Stop can come for this one.
     bot.runs.forget_abandoned();
@@ -1417,7 +1417,9 @@ pub fn begin_logout(bot: &Arc<Bot>, logout_notified: bool) {
         });
     if spawned.is_err() {
         finish_auto_relogin(bot, &cancel);
+        return false;
     }
+    true
 }
 
 /// Another round of relogin attempts is wanted: Retry Relogin is on and nobody logged out on

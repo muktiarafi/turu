@@ -95,6 +95,15 @@ impl Drop for LiveDriver {
     }
 }
 
+/// Spacing before `moveToCell` and between subsequent initial post-`moveToArea` bootstrap
+/// packets (`retrieveUserDatas`, `retrieveUserData`, `retrieveInventory`). Keeps total initial
+/// bootstrap well under `CoreBots.relogin()`'s 2 s `player.loaded` wait (Sentry TURU-ANDROID-1B)
+/// while avoiding an unpaced burst.
+const INITIAL_MOVE_DELAY: Duration = Duration::from_millis(100);
+const INITIAL_BOOTSTRAP_STEP_DELAY: Duration = Duration::from_millis(150);
+/// Delay between `moveToCell` and `retrieveUserData` on subsequent map joins.
+const SUBSEQUENT_USER_DATA_DELAY: Duration = Duration::from_millis(50);
+
 struct LiveDriverInner {
     bot: Arc<Bot>,
     world: Arc<RwLock<WorldState>>,
@@ -327,13 +336,13 @@ impl LiveDriverInner {
                     let pkt = wire::xt("moveToCell", &[frame.as_str(), pad.as_str()], join.room);
                     inner.send_raw(&pkt);
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(SUBSEQUENT_USER_DATA_DELAY).await;
                 if still_here(&inner) && join.uid > 0 {
                     let uid_s = join.uid.to_string();
                     inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
                 }
             } else {
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                tokio::time::sleep(INITIAL_MOVE_DELAY).await;
                 if !still_here(&inner) {
                     return;
                 }
@@ -347,33 +356,36 @@ impl LiveDriverInner {
                     join.room,
                 ));
 
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if !still_here(&inner) {
-                    return;
-                }
                 if !join.uo_ids.is_empty() {
+                    tokio::time::sleep(INITIAL_BOOTSTRAP_STEP_DELAY).await;
+                    if !still_here(&inner) {
+                        return;
+                    }
                     let id_strings: Vec<String> =
                         join.uo_ids.iter().map(ToString::to_string).collect();
                     let id_refs: Vec<&str> = id_strings.iter().map(String::as_str).collect();
                     inner.send_raw(&wire::xt("retrieveUserDatas", &id_refs, join.room));
                 }
 
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                if !still_here(&inner) {
-                    return;
-                }
                 if join.uid > 0 {
+                    tokio::time::sleep(INITIAL_BOOTSTRAP_STEP_DELAY).await;
+                    if !still_here(&inner) {
+                        return;
+                    }
                     let uid_s = join.uid.to_string();
                     inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
-                }
 
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if !still_here(&inner) {
-                    return;
-                }
-                if join.uid > 0 && !inner.world.read().inv_loaded {
-                    let uid_s = join.uid.to_string();
-                    inner.send_raw(&wire::xt("retrieveInventory", &[uid_s.as_str()], join.room));
+                    tokio::time::sleep(INITIAL_BOOTSTRAP_STEP_DELAY).await;
+                    if !still_here(&inner) {
+                        return;
+                    }
+                    if !inner.world.read().inv_loaded {
+                        inner.send_raw(&wire::xt(
+                            "retrieveInventory",
+                            &[uid_s.as_str()],
+                            join.room,
+                        ));
+                    }
                 }
             }
         });

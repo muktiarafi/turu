@@ -464,6 +464,55 @@ fn intentional_logout_doesnt_relogin() {
     assert!(bot.state.lock().intentional_logout);
 }
 
+#[test]
+fn server_logout_log_reflects_auto_relogin_setting() {
+    let game = FakeGame::new();
+    let bot = new_bot(&game);
+    bot.options.write().auto_relogin = false;
+
+    server_logout(&bot, &game);
+    assert!(!bot.servers.is_relogging());
+    let debug: Vec<String> = bot
+        .logs
+        .debug
+        .snapshot()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        debug
+            .iter()
+            .any(|l| l == "Server logout command detected. Auto re-login skipped."),
+        "expected skipped log when auto_relogin is off; got: {debug:?}"
+    );
+    assert!(
+        !debug
+            .iter()
+            .any(|l| l.contains("Triggering auto re-login.")),
+        "must not claim auto re-login was triggered when off; got: {debug:?}"
+    );
+
+    // With auto_relogin enabled, the server logout log reports triggering auto re-login.
+    let game2 = FakeGame::new();
+    let bot2 = new_bot(&game2);
+    bot2.options.write().auto_relogin = true;
+    server_logout(&bot2, &game2);
+    let debug2: Vec<String> = bot2
+        .logs
+        .debug
+        .snapshot()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        debug2
+            .iter()
+            .any(|l| l == "Server logout command detected. Triggering auto re-login."),
+        "expected triggering log when auto_relogin is on; got: {debug2:?}"
+    );
+    servers::cancel_relogin(&bot2);
+}
+
 /// Clicking Logout in the game: the click arrives while the world is still up, the connection
 /// closes a moment later.
 #[test]

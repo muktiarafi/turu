@@ -653,11 +653,14 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
                     .debug
                     .push("Intentional logout confirmed. Auto re-login skipped.");
                 crate::api::servers::cancel_relogin(bot);
-            } else {
+            } else if crate::api::servers::begin_logout(bot, true) {
                 bot.logs
                     .debug
                     .push("Server logout command detected. Triggering auto re-login.");
-                crate::api::servers::begin_logout(bot, true);
+            } else {
+                bot.logs
+                    .debug
+                    .push("Server logout command detected. Auto re-login skipped.");
             }
             crate::events::forget_shared_reads(bot);
             bot.control.fire(Topics::SESSION);
