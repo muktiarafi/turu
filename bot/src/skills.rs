@@ -1406,6 +1406,19 @@ pub fn can_use_skill(bot: &Bot, index: i64) -> BotResult<bool> {
     bot.flash.call_bool("canUseSkill", vec![index.into()])
 }
 
+/// Whether the game refuses the skill for longer than a cooldown: a monster's "Skill Locked" aura
+/// names it (`skillLock`; Binky's lasts 45 s), or the class rank doesn't enable it (`isOK`). Not
+/// the skill's `lock`, which only lasts from a cast until the server answers it.
+fn skill_locked(bot: &Bot, index: i64) -> BotResult<bool> {
+    let skill = format!("world.actions.active.{index}");
+    let flags = bot.flash.get_many(&[
+        ("skillLock", &format!("{skill}.skillLock")),
+        ("isOK", &format!("{skill}.isOK")),
+    ])?;
+    Ok(flags.get("skillLock") == Some(&Value::Bool(true))
+        || flags.get("isOK") == Some(&Value::Bool(false)))
+}
+
 /// `useSkill(index)`: uses it if it's off cooldown; true when it was used (VibeSkua `UseSkill`).
 pub fn use_skill(bot: &Bot, index: i64) -> BotResult<bool> {
     bot.flash.call_bool("useSkill", vec![index.into()])
@@ -1824,7 +1837,7 @@ fn poll(
 }
 
 /// VibeSkua `Wait.ForTrue(() => CanUseSkill(skill), SkillTimeout, SkillInterval)`; also ends
-/// when the timer is stopped.
+/// when the timer is stopped, or the skill turns out to be locked ([`skill_locked`]).
 fn wait_for_cooldown(
     bot: &Bot,
     shared: &SkillShared,
@@ -1836,6 +1849,12 @@ fn wait_for_cooldown(
     loop {
         if crate::api::wait::safe(can_use_skill(bot, slot))? {
             return Ok(true);
+        }
+        // Turu: VibeSkua waits its whole timeout for a skill a monster locked, so a locked skill
+        // held the rotation up for its 45 s. Looked at on every try: the lock lands after the wait
+        // for the cooldown has begun.
+        if crate::api::wait::safe(skill_locked(bot, slot))? {
+            return Ok(false);
         }
         if timeout > 0 && tries >= timeout {
             return Ok(false);

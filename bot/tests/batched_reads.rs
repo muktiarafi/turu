@@ -19,6 +19,10 @@ struct FakeGame {
     target_map_id: AtomicI64,
     /// Skill slots passed to `useSkill`.
     used_skills: Mutex<Vec<i64>>,
+    /// A skill slot a monster has locked (0: none).
+    locked_skill: AtomicI64,
+    /// A skill slot on a cooldown that doesn't end (0: none).
+    cooling_skill: AtomicI64,
     /// Whether quest 555 is currently in progress.
     quest_in_progress: AtomicBool,
     /// Packets sent via `sfc.sendString`.
@@ -53,8 +57,23 @@ impl FakeGame {
             Some(FlashArg::String(s)) => s.as_str(),
             _ => "",
         };
+        let locked = self.locked_skill.load(Ordering::SeqCst);
+        if name == "canUseSkill"
+            && let Some(FlashArg::Number(slot)) = args.first()
+        {
+            let slot = *slot as i64;
+            let cooling = self.cooling_skill.load(Ordering::SeqCst);
+            return (slot != locked && slot != cooling).to_string();
+        }
+        if name == "getGameObject"
+            && let Some(slot) = path
+                .strip_prefix("world.actions.active.")
+                .and_then(|p| p.strip_suffix(".skillLock"))
+        {
+            return (slot == locked.to_string()).to_string();
+        }
         match (name, path) {
-            ("isLoggedIn", _) | ("canUseSkill", _) => "true".into(),
+            ("isLoggedIn", _) => "true".into(),
             ("isNull", _) => "false".into(),
             ("getTargetMonster", _) => {
                 let hp = if self.target_dead.load(Ordering::SeqCst) {
@@ -177,6 +196,54 @@ fn the_skill_timer_reads_one_snapshot_a_tick() {
     ] {
         assert!(!calls.iter().any(|c| c == single), "{single} in {calls:?}");
     }
+}
+
+/// The slots a "Wait for Cooldown" rotation of `1 | 1 | 2` uses in a second, set up by `with`.
+fn waiting_rotation(with: impl Fn(&FakeGame)) -> Vec<i64> {
+    let (bot, game) = bot();
+    with(&game);
+    call(
+        &bot,
+        "skills.startSkills",
+        json!(["1 | 1 | 2", 100, "WaitForCooldown"]),
+    );
+    std::thread::sleep(Duration::from_millis(1000));
+    call(&bot, "skills.stop", json!([]));
+    game.used_skills.lock().clone()
+}
+
+/// Binky's "Skill Locked" (45 s) held the rotation up for the skill's whole timeout.
+#[test]
+fn a_waiting_rotation_skips_a_locked_skill() {
+    let used = waiting_rotation(|game| game.locked_skill.store(1, Ordering::SeqCst));
+    assert!(!used.is_empty(), "the rotation waited for the locked skill");
+    assert!(used.iter().all(|slot| *slot == 2), "{used:?}");
+}
+
+/// The lock lands while the rotation already waits for that skill's cooldown.
+#[test]
+fn a_skill_locked_during_the_wait_ends_it() {
+    let (bot, game) = bot();
+    game.cooling_skill.store(1, Ordering::SeqCst);
+    call(
+        &bot,
+        "skills.startSkills",
+        json!(["1 | 2", 100, "WaitForCooldown"]),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let before = game.used_skills.lock().clone();
+    game.locked_skill.store(1, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(600));
+    call(&bot, "skills.stop", json!([]));
+    assert_eq!(before, Vec::<i64>::new());
+    assert!(game.used_skills.lock().contains(&2));
+}
+
+/// A skill that is only on cooldown is still waited for: the rotation keeps its order.
+#[test]
+fn a_waiting_rotation_waits_for_a_cooldown() {
+    let used = waiting_rotation(|game| game.cooling_skill.store(1, Ordering::SeqCst));
+    assert_eq!(used, Vec::<i64>::new());
 }
 
 /// Starts the skill timer on `skills` for half a second; how many skills it used.
