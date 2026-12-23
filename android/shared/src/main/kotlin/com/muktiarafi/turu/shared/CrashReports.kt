@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -50,13 +51,40 @@ object CrashReports {
     @Volatile
     private var app = CrashApp("Turu", "", "turu", null, "")
 
+    /** Floor for plausible epoch-ms timestamps (2020-01-01 UTC, before Android 11). */
+    internal const val MIN_VALID_EPOCH_MS = 1_577_836_800_000L
+
+    /** Bounded retries when a freshly-forked `:cN` slot hasn't finished writing its start stamp yet. */
+    private const val START_RETRY_ATTEMPTS = 3
+    private const val START_RETRY_DELAY_MS = 50L
+
+    private fun crashDir(context: Context): File =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "crash")
+
+    private fun ensureDir(dir: File) {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+            throw IOException("Couldn't make $dir")
+        }
+    }
+
+    /** Android's monotonic reboot counter (API 24+), or -1 if unavailable. */
+    private fun bootCount(context: Context): Int = try {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    } catch (_: Throwable) {
+        -1
+    }
+
     /**
      * Writes reports for the exits of `app` since the last call (in an earlier process). Runs on a
      * background thread so `TuruActivity.onCreate` and `SlotService.onCreate` never block Android's
      * main thread on cross-process file locks, exit-trace I/O, or `SharedPreferences.commit()`
      * (Sentry TURU-ANDROID-1A).
+     *
+     * When [recordSlotStart] is true (called from `SlotService.onCreate`), records this slot's
+     * start timestamp (`crash/slot-<pid>.started`) on the same background thread *before* taking
+     * `collect.lock` or collecting exits, avoiding both main-thread I/O and intra-process races.
      */
-    fun collect(context: Context, app: CrashApp) {
+    fun collect(context: Context, app: CrashApp, recordSlotStart: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return
         }
@@ -65,8 +93,17 @@ object CrashReports {
         }
         this.app = app
         val appContext = context.applicationContext ?: context
+        val slotPid = if (recordSlotStart) android.os.Process.myPid() else -1
+        val slotStartedAt = if (recordSlotStart) System.currentTimeMillis() else -1L
         Thread(
             {
+                if (recordSlotStart) {
+                    try {
+                        writeSlotStart(crashDir(appContext), slotPid, slotStartedAt, bootCount(appContext))
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Couldn't record slot start time", e)
+                    }
+                }
                 try {
                     Api30.collectNow(appContext)
                 } catch (e: Throwable) {
@@ -78,6 +115,179 @@ object CrashReports {
     }
 
     private val PROCESS_LOG = Regex("""(memory|tabs)-(\d+)\.log""")
+    private val SLOT_START_FILE = Regex("""(?:\.tmp-)?slot-(\d+)\.started""")
+
+    /**
+     * Writes `slot-<pid>.started` atomically (`"<epochMs> <bootCount>\n"`, or `"<epochMs>\n"` when
+     * `bootCount < 0`), overwriting any stale file from a reused PID.
+     */
+    internal fun writeSlotStart(dir: File, pid: Int, startedAt: Long, bootCount: Int = -1) {
+        ensureDir(dir)
+        val target = File(dir, "slot-$pid.started")
+        val tmp = File(dir, ".tmp-slot-$pid.started")
+        val content = if (bootCount >= 0) "$startedAt $bootCount\n" else "$startedAt\n"
+        var renamed = false
+        try {
+            tmp.writeText(content)
+            renamed = tmp.renameTo(target)
+            if (!renamed) {
+                target.writeText(content)
+            }
+        } finally {
+            if (!renamed) {
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Reads `slot-<pid>.started` (epoch ms), or null when missing, incomplete (no trailing
+     * newline), below [MIN_VALID_EPOCH_MS], malformed, or from an earlier boot ([currentBootCount]).
+     */
+    internal fun readSlotStart(dir: File, pid: Int, currentBootCount: Int = -1): Long? {
+        val file = File(dir, "slot-$pid.started")
+        if (!file.isFile) return null
+        return try {
+            val raw = file.readText()
+            if (!raw.endsWith('\n')) return null
+            val parts = raw.trim().split(' ')
+            if (parts.isEmpty() || parts.size > 2) return null
+            val started = parts[0].toLongOrNull()?.takeIf { it >= MIN_VALID_EPOCH_MS } ?: return null
+            if (parts.size == 2) {
+                val fileBoot = parts[1].toIntOrNull() ?: return null
+                if (currentBootCount >= 0 && fileBoot != currentBootCount) return null
+            }
+            started
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /**
+     * A log file's first line. Its process rewrites the file whole on update (truncate, then
+     * write), so a read can find it empty for a moment: read again a few times before giving up.
+     */
+    internal fun header(file: File): String {
+        repeat(3) { attempt ->
+            val line = file.bufferedReader().use { it.readLine() }
+            if (!line.isNullOrEmpty()) return line
+            if (attempt < 2) Thread.sleep(20)
+        }
+        return ""
+    }
+
+    /**
+     * Whether running tab process `pid` started before `exitTimestamp` (epoch ms), or null if its
+     * start time could not be determined unambiguously. Checks `slot-<pid>.started` (millisecond
+     * precision, written by `SlotService.onCreate` with boot-count check), then `tabs-<pid>.log`
+     * and `memory-<pid>.log` headers (whole-second precision, taking the earliest log timestamp so
+     * a later-initialized log cannot contradict an earlier ambiguous one), then falls back to
+     * [procStartedAt] (`/proc/<pid>/stat`).
+     */
+    internal fun startedBeforeExit(
+        dir: File,
+        pid: Int,
+        exitTimestamp: Long,
+        currentBootCount: Int = -1,
+        procStartedAt: (Int) -> Long? = { null },
+    ): Boolean? {
+        readSlotStart(dir, pid, currentBootCount)?.let { return it < exitTimestamp }
+        var earliestLogStart: Long? = null
+        for (name in listOf("tabs-$pid.log", "memory-$pid.log")) {
+            val file = File(dir, name)
+            if (!file.isFile) continue
+            val started = try {
+                logStarted(header(file))
+            } catch (_: IOException) {
+                null
+            } ?: continue
+            if (started + 1_000 <= exitTimestamp) return true
+            if (earliestLogStart == null || started < earliestLogStart) {
+                earliestLogStart = started
+            }
+        }
+        // Whole-second truncation means trueStart >= earliestLogStart; only if every log is at or
+        // after exitTimestamp is the start unambiguously not before the exit.
+        if (earliestLogStart != null && earliestLogStart >= exitTimestamp) return false
+        procStartedAt(pid)?.let { return it < exitTimestamp }
+        return null
+    }
+
+    /**
+     * Resolves [startedBeforeExit] for all running tab processes, retrying briefly as a batch if
+     * any freshly-forked slot hasn't finished writing its `slot-<pid>.started` stamp yet.
+     */
+    internal fun resolveTabProcesses(
+        runningTabs: List<Pair<String, Int>>,
+        dir: File,
+        exitTimestamp: Long,
+        currentBootCount: Int = -1,
+        procStartedAt: (Int) -> Long? = { null },
+        retryAttempts: Int = START_RETRY_ATTEMPTS,
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+    ): List<TabProcess> {
+        val resolved = runningTabs.map { (slot, pid) ->
+            pid to TabProcess(slot, startedBeforeExit(dir, pid, exitTimestamp, currentBootCount, procStartedAt))
+        }.toMutableList()
+        var attempt = 1
+        while (attempt < retryAttempts && resolved.any { it.second.startedBeforeExit == null }) {
+            sleepMs(START_RETRY_DELAY_MS)
+            for (i in resolved.indices) {
+                val (pid, current) = resolved[i]
+                if (current.startedBeforeExit == null) {
+                    val updated = startedBeforeExit(dir, pid, exitTimestamp, currentBootCount, procStartedAt)
+                    if (updated != null) {
+                        resolved[i] = pid to current.copy(startedBeforeExit = updated)
+                    }
+                }
+            }
+            attempt++
+        }
+        return resolved.map { it.second }.sortedBy { it.slot }
+    }
+
+    /**
+     * The tabs' processes that played on after the window's exit, by their `memory-<pid>.log` and
+     * `tabs-<pid>.log` files (the window's process writes neither): started before the exit and
+     * updated more than a minute after it. Deduplicated per PID (keeping the latest modification
+     * time). Not through Android's list of running processes, so a tab that played on and ended
+     * before the exits were read still counts, as long as its log is kept (until a collection
+     * after its own exit).
+     */
+    internal fun tabLogsAcross(dir: File, exitPid: Int, exitTimestamp: Long): List<TabLog> {
+        val byPid = mutableMapOf<Int, Long>()
+        for (file in dir.listFiles().orEmpty()) {
+            val match = PROCESS_LOG.matchEntire(file.name) ?: continue
+            val pid = match.groupValues[2].toIntOrNull() ?: continue
+            if (pid == exitPid) continue
+            // Each file on its own: one unreadable log doesn't hide the others.
+            try {
+                val started = logStarted(header(file))
+                val lastReading = file.lastModified()
+                if (started != null && playedOn(started, lastReading, exitTimestamp)) {
+                    val prev = byPid[pid]
+                    if (prev == null || lastReading > prev) {
+                        byPid[pid] = lastReading
+                    }
+                }
+            } catch (e: IOException) {
+                Log.w(TAG, "Couldn't read ${file.name}", e)
+            }
+        }
+        return byPid.entries.sortedBy { it.key }.map { (pid, lastReading) -> TabLog(pid, lastReading) }
+    }
+
+    /**
+     * Deletes `memory-<pid>.log`, `tabs-<pid>.log`, and `slot-<pid>.started` (plus `.tmp-` files)
+     * belonging to processes not in [runningPids].
+     */
+    internal fun deleteStaleProcessFiles(dir: File, runningPids: Set<Int>) {
+        dir.listFiles { file ->
+            val pid = PROCESS_LOG.matchEntire(file.name)?.groupValues?.get(2)?.toIntOrNull()
+                ?: SLOT_START_FILE.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+            pid != null && pid !in runningPids
+        }?.forEach { it.delete() }
+    }
 
     /**
      * The tabs open at the end and the most this run, from the tabs log's last line
@@ -123,16 +333,16 @@ object CrashReports {
         return Api30.lastExit(context, processName)
     }
 
-    /** What says whether the window's tabs outlived it: their processes now, their memory logs. */
+    /** What says whether the window's tabs outlived it: their running processes and their logs. */
     internal data class WindowTabs(val processes: List<TabProcess>, val logs: List<TabLog>) {
         /** A log played on, or a process running now started before the exit or at a time unread. */
         fun mayHavePlayedOn(): Boolean = logs.isNotEmpty() || processes.any { it.startedBeforeExit != false }
     }
 
-    /** A tab's process whose memory log ran across the exit: its pid, its last reading (ms). */
+    /** A tab's process whose log (`memory-<pid>.log` or `tabs-<pid>.log`) ran across the exit: its pid and last update (ms). */
     internal data class TabLog(val pid: Int, val lastReading: Long)
 
-    /** When a memory log's process started, from its header ("..., started 2026-11-30 13:26:47 +0700"). */
+    /** When a process log's process started, from its header ("..., started 2026-11-30 13:26:47 +0700"). */
     internal fun logStarted(header: String): Long? {
         val text = LOG_STARTED.find(header)?.groupValues?.get(1) ?: return null
         return try {
@@ -153,7 +363,7 @@ object CrashReports {
     internal fun playedOn(started: Long, lastReading: Long, exitAt: Long): Boolean =
         started + 1_000 <= exitAt && lastReading > exitAt + 60_000
 
-    /** The report's line of the tabs' memory logs: "pid 20630 (last reading 2026-11-30 22:24:15)". */
+    /** The report's line of the tabs' logs: "pid 20630 (last reading 2026-11-30 22:24:15)". */
     internal fun describeTabLogs(logs: List<TabLog>): String =
         if (logs.isEmpty()) {
             "none"
@@ -288,10 +498,8 @@ object CrashReports {
     private object Api30 {
         @DoNotInline
         fun collectNow(context: Context) {
-            val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "crash")
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                throw IOException("Couldn't make $dir")
-            }
+            val dir = crashDir(context)
+            ensureDir(dir)
             // The app's other processes (process tabs' slots) may be collecting at the same moment.
             RandomAccessFile(File(dir, "collect.lock"), "rw").use { file ->
                 file.channel.lock().use { collectLocked(context, dir) }
@@ -337,16 +545,15 @@ object CrashReports {
         }
 
         /**
-         * The memory and tabs logs of earlier processes, once their reports have them (or they ended
-         * well). Not those of the app's processes still running (other process tabs).
+         * The memory logs, tabs logs, and slot start stamps of earlier processes, once their
+         * reports have them (or they ended well). Not those of the app's processes still running
+         * (other process tabs). Skips cleanup if `runningAppProcesses` returns null, so live
+         * one-shot `slot-<pid>.started` stamps are never wiped.
          */
         private fun deleteMemoryLogs(dir: File, activities: ActivityManager) {
-            val running = activities.runningAppProcesses.orEmpty().map { it.pid }.toSet() +
-                android.os.Process.myPid()
-            dir.listFiles { file ->
-                val pid = PROCESS_LOG.matchEntire(file.name)?.groupValues?.get(2)?.toIntOrNull()
-                pid != null && pid !in running
-            }?.forEach { it.delete() }
+            val processes = activities.runningAppProcesses ?: return
+            val running = processes.map { it.pid }.toSet() + android.os.Process.myPid()
+            deleteStaleProcessFiles(dir, running)
         }
 
         /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
@@ -365,9 +572,7 @@ object CrashReports {
         }
 
         private fun write(context: Context, activities: ActivityManager, dir: File, exit: ApplicationExitInfo) {
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                throw IOException("Couldn't make $dir")
-            }
+            ensureDir(dir)
             val reason = exit.reason
             val `when` = exit.timestamp
             val time = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(`when`))
@@ -382,10 +587,10 @@ object CrashReports {
             val tabsText = if (tabsLog.isFile) tabsLog.readText() else null
             val tabs = tabsText?.let(::tabCounts)
             // The window's process: whether its tabs' processes outlived it, from those running now
-            // and from their memory logs.
+            // and from their logs.
             val window = app.processTabs && exit.processName == context.packageName
             val windowTabs = if (window) {
-                WindowTabs(tabProcesses(context, activities, exit), tabLogsAcross(dir, exit))
+                WindowTabs(tabProcesses(context, activities, dir, exit), tabLogsAcross(dir, exit.pid, exit.timestamp))
             } else {
                 null
             }
@@ -431,7 +636,7 @@ object CrashReports {
                 val minutes = ((System.currentTimeMillis() - `when`) / 60_000).coerceAtLeast(0)
                 report.append("Read: ").append(minutes).append(" min after the exit\n")
                 report.append("Tab processes now: ").append(describeTabProcesses(windowTabs.processes)).append('\n')
-                report.append("Tab memory logs across the exit: ").append(describeTabLogs(windowTabs.logs)).append('\n')
+                report.append("Tab logs across the exit: ").append(describeTabLogs(windowTabs.logs)).append('\n')
             }
             appendDevice(context, activities, report)
             if (tabsText != null) {
@@ -509,43 +714,6 @@ object CrashReports {
         }
 
         /**
-         * The tabs' processes that played on after the window's exit, by their memory logs
-         * (`crash/memory-<pid>.log`, `android/src/memory.rs`: a reading a minute, the process's start in
-         * the header; the window's process writes none): started before the exit and written more than
-         * a minute after it. Not through Android's list of running processes, so a tab that played on
-         * and ended before the exits were read still counts, as long as its log is kept (until a
-         * collection after its own exit).
-         */
-        private fun tabLogsAcross(dir: File, exit: ApplicationExitInfo): List<TabLog> =
-            dir.listFiles().orEmpty().mapNotNull { file ->
-                val match = PROCESS_LOG.matchEntire(file.name) ?: return@mapNotNull null
-                val pid = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
-                if (match.groupValues[1] != "memory" || pid == exit.pid) return@mapNotNull null
-                // Each file on its own: one unreadable log doesn't hide the others.
-                try {
-                    val started = logStarted(header(file))
-                    val lastReading = file.lastModified()
-                    TabLog(pid, lastReading).takeIf { started != null && playedOn(started, lastReading, exit.timestamp) }
-                } catch (e: IOException) {
-                    Log.w(TAG, "Couldn't read ${file.name}", e)
-                    null
-                }
-            }.sortedBy { it.pid }
-
-        /**
-         * A memory log's first line. Its process rewrites the file whole each minute (truncate, then
-         * write), so a read can find it empty for a moment: read again a few times before giving up.
-         */
-        private fun header(file: File): String {
-            repeat(3) { attempt ->
-                val line = file.bufferedReader().use { it.readLine() }
-                if (!line.isNullOrEmpty()) return line
-                if (attempt < 2) Thread.sleep(20)
-            }
-            return ""
-        }
-
-        /**
          * The tabs' processes running now (process tabs, `:c1` ... `:c9`), against `exit`'s time. In
          * every window exit's report and in Sentry (tag `tab_processes`): on 0.4.0-beta.4 no window
          * exit was found alone, ~95 of them, and this with [tabLogsAcross] tells "no tab ran" from
@@ -554,17 +722,16 @@ object CrashReports {
         private fun tabProcesses(
             context: Context,
             activities: ActivityManager,
+            dir: File,
             exit: ApplicationExitInfo,
         ): List<TabProcess> {
             val tab = "${context.packageName}:c"
+            val currentBoot = bootCount(context)
             return try {
-                activities.runningAppProcesses.orEmpty()
+                val runningTabs = activities.runningAppProcesses.orEmpty()
                     .filter { it.processName.startsWith(tab) }
-                    .map { process ->
-                        val before = startedAt(process.pid)?.let { it < exit.timestamp }
-                        TabProcess(process.processName.substringAfter(':'), before)
-                    }
-                    .sortedBy { it.slot }
+                    .map { it.processName.substringAfter(':') to it.pid }
+                resolveTabProcesses(runningTabs, dir, exit.timestamp, currentBoot, ::startedAt)
             } catch (e: Exception) {
                 Log.w(TAG, "Couldn't list the tabs' processes", e)
                 emptyList()

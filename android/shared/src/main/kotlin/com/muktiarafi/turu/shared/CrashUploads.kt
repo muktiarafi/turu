@@ -226,7 +226,7 @@ object CrashUploads {
      * `process`: the process that ended (Turu's process tabs: `com.muktiarafi.turu:c1` for slot 1);
      * `kind`: whether something ran in it ([CrashReports.ExitKind]); `tabProcesses`: for the
      * window's process, the tabs' processes running as the exit was read, by count ("2 before");
-     * `tabLogs`: for the window's process, how many tabs' memory logs ran on past its exit.
+     * `tabLogs`: for the window's process, how many tabs' logs (`memory`/`tabs`) ran on past its exit.
      */
     fun exit(
         reason: String,

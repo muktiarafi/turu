@@ -591,10 +591,14 @@ ColorOS's), but none of its ~95 shell exits was found alone: all "cached in the 
 90 MB, with no tab's process killed beside them for most. Either no tab ran or the check missed
 them, and the report couldn't say which. Now every shell exit's report says how long after the exit
 it was read and gives two independent signs: "Tab processes now:" (each running `:cN`, and whether
-it started before the exit or its start couldn't be read; Sentry's tag `tab_processes`: "none", "2
-before", "1 unreadable"), and "Tab memory logs across the exit:" (the tabs' `memory-<pid>.log` that
-started before it and have a reading over a minute after it, so a tab that played on and ended
-before the report was read still shows; tag `tab_logs`). Either makes the exit the window's alone.
+it started before the exit or its start couldn't be read — read from `crash/slot-<pid>.started`
+written by `SlotService.onCreate`, falling back to `tabs-<pid>.log` / `memory-<pid>.log` headers
+and `/proc/<pid>/stat`; Sentry's tag `tab_processes`: "none", "2 before", "1 unreadable"), and
+"Tab logs across the exit:" (the tabs' `memory-<pid>.log` or `tabs-<pid>.log` that
+started before it and have an update over a minute after it, so a tab that played on and ended
+before the report was read still shows; `tabs-<pid>.log` only updates on tab state changes, so a
+steady-state Headless Lite tab that also dies before the next open isn't shown there; tag
+`tab_logs`). Either makes the exit the window's alone.
 And in Turu (not Turu Mas, whose one process would read as idle should its foreground service fail
 to start) an exit of a process with nothing running in it is reported as idle
 (`CrashReports.idle`): cached in the background (a process playing has its foreground service, the

@@ -10,6 +10,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 /**
  * How exit reports tell a process that ran something from one that sat idle ([CrashReports.idle]),
@@ -197,5 +199,221 @@ class CrashReportsTest {
                 brand = "itel",
             ),
         )
+    }
+
+    @Test
+    fun slotStartStampIdentifiesRunningTabsWithoutProc() {
+        val base = Files.createTempDirectory("crash-reports-slot-start").toFile()
+        val dir = File(base, "nested/crash") // nonexistent initially
+        try {
+            val exitAt = 1_798_000_000_500L
+            // Creates missing parent dir and records millisecond precision + boot count.
+            CrashReports.writeSlotStart(dir, 1001, exitAt - 1, bootCount = 7)
+            assertEquals(true, CrashReports.startedBeforeExit(dir, 1001, exitAt, currentBootCount = 7))
+
+            // Stale stamp from an earlier boot (PID reuse after reboot) is rejected.
+            assertNull(CrashReports.readSlotStart(dir, 1001, currentBootCount = 8))
+            assertNull(CrashReports.startedBeforeExit(dir, 1001, exitAt, currentBootCount = 8))
+
+            // Started at or after the exit: not before.
+            CrashReports.writeSlotStart(dir, 1002, exitAt, bootCount = 7)
+            assertEquals(false, CrashReports.startedBeforeExit(dir, 1002, exitAt, currentBootCount = 7))
+            CrashReports.writeSlotStart(dir, 1003, exitAt + 50, bootCount = 7)
+            assertEquals(false, CrashReports.startedBeforeExit(dir, 1003, exitAt, currentBootCount = 7))
+
+            // PID reuse overwrites an older stamp.
+            CrashReports.writeSlotStart(dir, 1001, exitAt + 5_000, bootCount = 7)
+            assertEquals(false, CrashReports.startedBeforeExit(dir, 1001, exitAt, currentBootCount = 7))
+
+            // Stamp takes precedence over same-second log header and /proc fallback.
+            val startedSec = 1_796_020_007_000L
+            File(dir, "tabs-1006.log").writeText(
+                "Turu 0.5.0-beta.1 tabs, process 1006, started 2026-11-30 13:26:47 +0700\n",
+            )
+            CrashReports.writeSlotStart(dir, 1006, startedSec + 200, bootCount = 7)
+            assertEquals(
+                true,
+                CrashReports.startedBeforeExit(dir, 1006, startedSec + 500, currentBootCount = 7) {
+                    startedSec + 900
+                },
+            )
+
+            // Malformed, truncated (no trailing newline), negative, or pre-2020 stamps are rejected.
+            File(dir, "slot-1004.started").writeText("not-a-number\n")
+            assertNull(CrashReports.startedBeforeExit(dir, 1004, exitAt))
+            assertEquals(true, CrashReports.startedBeforeExit(dir, 1004, exitAt) { exitAt - 10 })
+            File(dir, "slot-1005.started").writeText("1798000000000") // missing trailing newline
+            assertNull(CrashReports.readSlotStart(dir, 1005))
+            File(dir, "slot-1007.started").writeText("1798\n") // truncated prefix below MIN_VALID_EPOCH_MS
+            assertNull(CrashReports.readSlotStart(dir, 1007))
+            File(dir, "slot-1008.started").writeText("-5\n")
+            assertNull(CrashReports.readSlotStart(dir, 1008))
+            File(dir, "slot-1009.started").writeText("${exitAt - 1} badboot\n")
+            assertNull(CrashReports.readSlotStart(dir, 1009, currentBootCount = 7))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tabLogHeaderFallbackRespectsWholeSecondPrecision() {
+        val dir = Files.createTempDirectory("crash-reports-log-fallback").toFile()
+        try {
+            // 2026-11-30 13:26:47 +0700 == 1_796_020_007_000L
+            val startedSec = 1_796_020_007_000L
+            File(dir, "tabs-2001.log").writeText(
+                "Turu 0.5.0-beta.1 tabs, process 2001, started 2026-11-30 13:26:47 +0700\n" +
+                    "13:26:47 1 tab, at most 1 this run: tab 1 in game\n",
+            )
+            // Exit in a later second -> unambiguously started before.
+            assertEquals(true, CrashReports.startedBeforeExit(dir, 2001, startedSec + 1_000))
+            // Exit in the same second -> ambiguous (header truncated to seconds), falls through.
+            assertNull(CrashReports.startedBeforeExit(dir, 2001, startedSec + 500))
+            assertEquals(false, CrashReports.startedBeforeExit(dir, 2001, startedSec + 500) { startedSec + 800 })
+            // Exit at exact start second or earlier -> unambiguously not before (trueStart >= startedSec).
+            assertEquals(false, CrashReports.startedBeforeExit(dir, 2001, startedSec))
+            assertEquals(false, CrashReports.startedBeforeExit(dir, 2001, startedSec - 1))
+
+            // Memory log initialized in a later second must NOT contradict an earlier same-second tabs log.
+            File(dir, "memory-2001.log").writeText(
+                "Turu 0.5.0-beta.1 memory, process 2001, started 2026-11-30 13:26:48 +0700\n",
+            )
+            assertNull(CrashReports.startedBeforeExit(dir, 2001, startedSec + 500))
+            assertEquals(true, CrashReports.startedBeforeExit(dir, 2001, startedSec + 500) { startedSec + 100 })
+
+            // Empty/malformed tabs log falls through to memory log and /proc.
+            File(dir, "tabs-2002.log").writeText("")
+            File(dir, "memory-2002.log").writeText(
+                "Turu 0.5.0-beta.1 memory, process 2002, started 2026-11-30 13:26:47 +0700\n",
+            )
+            assertEquals(true, CrashReports.startedBeforeExit(dir, 2002, startedSec + 2_000))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolveTabProcessesRetriesBrieflyForFreshlyForkedSlot() {
+        val dir = Files.createTempDirectory("crash-reports-retry").toFile()
+        try {
+            val exitAt = 1_798_000_000_500L
+            CrashReports.writeSlotStart(dir, 4001, exitAt - 10_000, bootCount = 3)
+            var sleeps = 0
+            val result = CrashReports.resolveTabProcesses(
+                runningTabs = listOf("c2" to 4002, "c1" to 4001),
+                dir = dir,
+                exitTimestamp = exitAt,
+                currentBootCount = 3,
+                sleepMs = {
+                    sleeps++
+                    // Simulate :c2 finishing writeSlotStart after the first retry sleep.
+                    if (sleeps == 1) {
+                        CrashReports.writeSlotStart(dir, 4002, exitAt + 500, bootCount = 3)
+                    }
+                },
+            )
+            assertEquals(1, sleeps)
+            assertEquals(listOf(TabProcess("c1", true), TabProcess("c2", false)), result)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tabLogsAcrossReadsBothMemoryAndTabsLogsAndDeduplicatesByPid() {
+        val dir = Files.createTempDirectory("crash-reports-tab-logs").toFile()
+        try {
+            val startedSec = 1_796_020_007_000L
+            val exitAt = startedSec + 10_000L
+
+            // Headless Lite slot: only tabs-<pid>.log, updated > 60s past exit.
+            val liteTabs = File(dir, "tabs-3001.log")
+            liteTabs.writeText(
+                "Turu 0.5.0-beta.1 tabs, process 3001, started 2026-11-30 13:26:47 +0700\n" +
+                    "13:28:00 1 tab, at most 1 this run: tab 1 in game, script running\n",
+            )
+            liteTabs.setLastModified(exitAt + 90_000L)
+
+            // Ruffle slot: both memory-<pid>.log and tabs-<pid>.log; keeps latest (memory newer).
+            val ruffleTabs = File(dir, "tabs-3002.log")
+            ruffleTabs.writeText(
+                "Turu 0.5.0-beta.1 tabs, process 3002, started 2026-11-30 13:26:47 +0700\n",
+            )
+            ruffleTabs.setLastModified(exitAt + 70_000L)
+            val ruffleMem = File(dir, "memory-3002.log")
+            ruffleMem.writeText(
+                "Turu 0.5.0-beta.1 memory, process 3002, started 2026-11-30 13:26:47 +0700\n",
+            )
+            ruffleMem.setLastModified(exitAt + 120_000L)
+
+            // Ruffle slot where tabs log is newer than memory log.
+            val newerTabs = File(dir, "tabs-3004.log")
+            newerTabs.writeText(
+                "Turu 0.5.0-beta.1 tabs, process 3004, started 2026-11-30 13:26:47 +0700\n",
+            )
+            newerTabs.setLastModified(exitAt + 150_000L)
+            val olderMem = File(dir, "memory-3004.log")
+            olderMem.writeText(
+                "Turu 0.5.0-beta.1 memory, process 3004, started 2026-11-30 13:26:47 +0700\n",
+            )
+            olderMem.setLastModified(exitAt + 80_000L)
+
+            // Excluded: exited process's own log, <= 60s past exit, same-second start, malformed file.
+            val ownTabs = File(dir, "tabs-3003.log")
+            ownTabs.writeText("Turu 0.5.0-beta.1 tabs, process 3003, started 2026-11-30 13:26:47 +0700\n")
+            ownTabs.setLastModified(exitAt + 120_000L)
+
+            val tooEarly = File(dir, "tabs-3005.log")
+            tooEarly.writeText("Turu 0.5.0-beta.1 tabs, process 3005, started 2026-11-30 13:26:47 +0700\n")
+            tooEarly.setLastModified(exitAt + 60_000L)
+
+            val sameSecond = File(dir, "tabs-3006.log")
+            sameSecond.writeText("Turu 0.5.0-beta.1 tabs, process 3006, started 2026-11-30 13:26:57 +0700\n")
+            sameSecond.setLastModified(exitAt + 120_000L)
+
+            File(dir, "tabs-3007.log").writeText("")
+
+            val logs = CrashReports.tabLogsAcross(dir, exitPid = 3003, exitTimestamp = exitAt)
+            assertEquals(
+                listOf(
+                    TabLog(3001, exitAt + 90_000L),
+                    TabLog(3002, exitAt + 120_000L),
+                    TabLog(3004, exitAt + 150_000L),
+                ),
+                logs,
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteStaleProcessFilesCleansLogsAndSlotStartStamps() {
+        val dir = Files.createTempDirectory("crash-reports-cleanup").toFile()
+        try {
+            val keep = listOf(
+                File(dir, "memory-100.log"),
+                File(dir, "tabs-100.log"),
+                File(dir, "slot-100.started"),
+                File(dir, ".tmp-slot-100.started"),
+                File(dir, "collect.lock"),
+                File(dir, ".seen"),
+                File(dir, "exit-2026-12-23_11-17-00-low_memory.txt"),
+            )
+            val stale = listOf(
+                File(dir, "memory-200.log"),
+                File(dir, "tabs-200.log"),
+                File(dir, "slot-200.started"),
+                File(dir, ".tmp-slot-200.started"),
+            )
+            (keep + stale).forEach { it.writeText("x") }
+
+            CrashReports.deleteStaleProcessFiles(dir, runningPids = setOf(100))
+
+            keep.forEach { assertTrue("${it.name} should remain", it.exists()) }
+            stale.forEach { assertFalse("${it.name} should be deleted", it.exists()) }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }
