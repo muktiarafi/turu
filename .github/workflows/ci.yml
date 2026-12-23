@@ -72,6 +72,10 @@ jobs:
       - name: Check the MCP server's formatting
         run: cargo fmt -p turu_api_types -p turu_mcp --check
 
+      # The wire-protocol host (docs/PROTOCOL_HOST_HANDOVER.md).
+      - name: Check the protocol host's formatting
+        run: cargo fmt -p turu_protocol --check
+
       # turu_shell has its own rustfmt.toml (max_width = 120).
       - name: Check the shell library's formatting
         run: cargo fmt -p turu_shell --check
@@ -213,7 +217,7 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --locked -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu \
-            -p turu_api_types -p turu_mcp --all-targets \
+            -p turu_api_types -p turu_mcp -p turu_protocol --all-targets \
             --no-default-features --features "$FEATURES" -- -D warnings -A clippy::redundant_clone
 
       # wgpu's DX12 backend (Ruffle's patched wgpu-hal) builds only for Windows, which nothing
@@ -383,16 +387,16 @@ jobs:
 
       # cargo-nextest runs each test in its own process and every binary's tests at once
       # (.config/nextest.toml). There are no doctests for it
-      # to miss. One command for all three crates: tested apart, the engine's dependencies
+      # to miss. One command for all the crates: tested apart, the engine's dependencies
       # resolved other features, and oxc, rquickjs and turu_bot compiled twice.
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
 
-      - name: Test the bot engine, the app and the frontend
+      - name: Test the bot engine, the app, the frontend and the protocol host
         run: |
           cargo nextest run --locked --profile ci -p turu_bot -p turu -p turu_frontend -p turu_egui -p turu_shell \
-            -p turu_api_types -p turu_mcp \
+            -p turu_api_types -p turu_mcp -p turu_protocol \
             --no-default-features --features "$FEATURES"
 
       - uses: actions/setup-node@v5
