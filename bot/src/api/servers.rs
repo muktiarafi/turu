@@ -357,6 +357,11 @@ pub fn disconnect_for_relogin(bot: &Bot) {
     disconnect_to_login(bot);
 }
 
+/// Back to the login screen, leaving `intentional_logout` as it is.
+///
+/// Turu: a login under way disconnects with this, not VibeSkua's `DisconnectForRelogin`: a Logout
+/// clicked while it waited on the game was cleared by the disconnect that followed, and the
+/// watchdog relogged a player who had logged out on purpose.
 fn disconnect_to_login(bot: &Bot) {
     let flash = &bot.flash;
     let reset = flash.call("resetConnectionState", vec![]).is_ok();
@@ -958,7 +963,11 @@ pub fn ensure_relogin(ctx: &Ctx, name: Option<&str>) -> BotResult<bool> {
     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
         *bot.servers.requested.lock() = name.to_owned();
     }
-    set_intentional(bot, false);
+    // Turu: VibeSkua clears it here for an auto-relogin too. That one only starts with it clear:
+    // set since, it's a Logout clicked meanwhile.
+    if ctx.cancel.is_none() {
+        set_intentional(bot, false);
+    }
     get_servers(bot, true);
     ctx.check()?;
     let server = name
@@ -1095,7 +1104,7 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
         let mut disconnected = false;
         // Tear the last session down, and give the server time to drop it.
         if is_connected(bot).unwrap_or(false) || tries > 1 {
-            disconnect_for_relogin(bot);
+            disconnect_to_login(bot);
             disconnected = true;
             let (safe, delay) = {
                 let o = bot.opts();
@@ -1122,7 +1131,7 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
         // is still up (e.g. session-restore failure or direct `ensure_relogin`).
         if !login_screen_shown(bot) || (!disconnected && conn_detail(bot) != "null") {
             if !disconnected {
-                disconnect_for_relogin(bot);
+                disconnect_to_login(bot);
             }
             ctx.wait_for(|| Ok(login_screen_shown(bot)), 50)?;
         }
@@ -1227,7 +1236,7 @@ fn ensure_login(ctx: &Ctx, preferred: &str) -> BotResult<bool> {
                 describe(player::world_loaded(bot)),
             ),
         );
-        disconnect_for_relogin(bot);
+        disconnect_to_login(bot);
         if tries < max {
             relogin_delay(ctx)?;
         }
@@ -1503,6 +1512,8 @@ fn auto_relogin(
     stopped?;
 
     let kicked = kicked(bot).unwrap_or(false);
+    // Cancelled during that call: disconnect nothing.
+    ctx.check()?;
     bot.events
         .emit(BotEvent::ReloginTriggered { was_kicked: kicked });
     let (safe, delay) = {
@@ -1514,7 +1525,7 @@ fn auto_relogin(
         (true, false) => delay.max(10000),
         (false, _) => delay.max(800),
     };
-    disconnect_for_relogin(bot);
+    disconnect_to_login(bot);
     bot.log(format!("Waiting {delay}ms for re-login."));
     ctx.sleep(delay as u64)?;
 

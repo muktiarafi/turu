@@ -1448,6 +1448,11 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   headless, at 2 frames a second); a `login` before it was lost, the server list never came and the
   relogin timed out (in game: every scripted relogin from the world failed, and CoreBots' `relogin`
   then fell back to Twilly). Turu waits up to 5 s for `mcLogin` to show.
+- **A Logout clicked during a relogin stays one** (2026-12-23, `servers::disconnect_to_login`):
+  VibeSkua's `DisconnectForRelogin` clears the intentional logout at each disconnect. Clicked while
+  the relogin waited on the game just before one, the Logout was forgotten and the watchdog logged
+  you back in. In Turu an auto-relogin never clears it; other logins clear it when they start, not
+  again at each retry.
 - **A startup script waits for the player to load** (2026-11-27, `startup::auto_login`):
   VibeSkua starts `--run-script` (and Turu's `--run-playlist`) a second after the player is alive,
   while its inventory and avatar may still be loading, and `map.join` does nothing until they

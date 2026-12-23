@@ -162,6 +162,11 @@ struct FakeGame {
     lost_logins: std::sync::atomic::AtomicUsize,
     /// When true, `"holdStopping"` blocks until released (for testing in-flight `scriptStopping`).
     hold_stopping: AtomicBool,
+    /// The relogin thread's next call to this blocks, as while the player's thread is busy, until
+    /// it's cleared: a call's name, or the path `isNull` asks about.
+    hold_relogin: Mutex<Option<&'static str>>,
+    /// The relogin thread waits in the `hold_relogin` call.
+    relogin_held: AtomicBool,
 }
 
 const LOGIN_FRAME: Duration = Duration::from_millis(300);
@@ -236,6 +241,16 @@ impl FlashHost for FakeGame {
     fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
         if std::thread::current().name() != Some("Turu Monitor") {
             self.calls.lock().push((name.to_owned(), args.clone()));
+        }
+        if std::thread::current().name() == Some("Relogin") {
+            while self
+                .hold_relogin
+                .lock()
+                .is_some_and(|held| held == name || (name == "isNull" && held == arg(&args, 0)))
+            {
+                self.relogin_held.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         if let Some(answer) =
             turu_bot::testing::batched(name, &args, |n, a| self.answer(n, a).unwrap_or_default())
@@ -538,6 +553,11 @@ fn logout_clicked_in_game_isnt_relogged_by_the_watchdog() {
 
     game.leave_world();
     bot.on_flash_call("connectionLost", vec![]);
+    // The watchdog sees the world gone (only a login after that is a new one), and leaves it.
+    assert!(wait_until(Duration::from_secs(5), || !bot
+        .state
+        .lock()
+        .in_game));
     std::thread::sleep(Duration::from_millis(300));
     assert!(!bot.servers.is_relogging());
     assert!(!game.game_functions().contains(&"login".to_owned()));
@@ -548,6 +568,59 @@ fn logout_clicked_in_game_isnt_relogged_by_the_watchdog() {
         .state
         .lock()
         .intentional_logout));
+}
+
+/// Clicking Logout while an auto-relogin is in the middle of a call to the game: the relogin, about
+/// to disconnect, mustn't take the click back (the watchdog would then relog you).
+#[test]
+fn a_logout_clicked_during_a_relogins_call_stays_intentional() {
+    // Its last look at the game before it logs out, and before an attempt's own logout.
+    for (held, after_disconnect) in [("isKicked", false), ("sfc", true)] {
+        let game = FakeGame::new();
+        game.set("sfc", "{}");
+        game.set("sfc.isConnected", "true");
+        let bot = new_bot(&game);
+        bot.options.write().auto_relogin = true;
+        if !after_disconnect {
+            *game.hold_relogin.lock() = Some(held);
+        }
+
+        server_logout(&bot, &game);
+        assert!(bot.servers.is_relogging());
+        if after_disconnect {
+            // In the wait between the disconnect and the first attempt.
+            assert!(wait_until(Duration::from_secs(5), || bot
+                .logs
+                .script
+                .text()
+                .contains("for re-login.")));
+            *game.hold_relogin.lock() = Some(held);
+        }
+        assert!(
+            wait_until(Duration::from_secs(10), || game
+                .relogin_held
+                .load(Ordering::SeqCst)),
+            "the relogin never got to {held}"
+        );
+        bot.on_flash_call("userIntentionalAction", vec![json!("logout")]);
+        *game.hold_relogin.lock() = None;
+
+        assert!(
+            wait_until(Duration::from_secs(10), || bot
+                .logs
+                .script
+                .text()
+                .contains("Auto re-login cancelled.")),
+            "{held}: {}",
+            bot.logs.script.text()
+        );
+        assert!(bot.state.lock().intentional_logout, "{held}");
+        assert!(!bot.servers.is_relogging(), "{held}");
+        assert!(
+            !game.game_functions().contains(&"login".to_owned()),
+            "{held}"
+        );
+    }
 }
 
 #[test]
