@@ -12,6 +12,11 @@
         "ext": ".kt",
         "engine": "text"
       }
-    ]
+    ],
+    "ignoreRules": [],
+    "ignoreFiles": [
+      "bot/tests/wiki/**"
+    ],
+    "ignoreValues": []
   }
 }
