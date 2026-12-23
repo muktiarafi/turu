@@ -20,18 +20,9 @@ use swf::extensions::ReadSwfExt;
 
 /// The `turu_bot::map_items::Scanner`: each map item's ID and quest (0 when none), by ID.
 pub fn scan(swf_data: &[u8]) -> Result<Vec<(i64, i64)>, String> {
-    let buf = swf::decompress_swf(swf_data).map_err(|e| format!("not a SWF: {e}"))?;
     let mut found: Vec<(i64, i64)> = Vec::new();
-    for tag in &crate::map_swf::read_tags(&buf)? {
-        let abc = match tag {
-            swf::Tag::DoAbc(data) => *data,
-            swf::Tag::DoAbc2(do_abc) => do_abc.data,
-            _ => continue,
-        };
-        let Ok(file) = Reader::new(abc).read() else {
-            continue;
-        };
-        scan_abc(&file, &mut found);
+    for file in &crate::map_swf::read_abcs(swf_data)? {
+        scan_abc(file, &mut found);
     }
     found.sort_by_key(|(id, _)| *id);
     Ok(found)
@@ -72,7 +63,7 @@ pub(crate) fn decode(code: &[u8]) -> Vec<Op> {
 
 /// A multiname's local name, in lower case ("" for runtime names).
 pub(crate) fn name(pool: &ConstantPool, index: u32) -> String {
-    let string = match pool.multinames.get((index as usize).wrapping_sub(1)) {
+    let name = match pool.multinames.get((index as usize).wrapping_sub(1)) {
         Some(
             Multiname::QName { name, .. }
             | Multiname::QNameA { name, .. }
@@ -83,14 +74,19 @@ pub(crate) fn name(pool: &ConstantPool, index: u32) -> String {
         ) => name.0,
         _ => return String::new(),
     };
+    string(pool, name)
+}
+
+/// A string of the pool, in lower case ("" when there is none).
+pub(crate) fn string(pool: &ConstantPool, index: u32) -> String {
     pool.strings
-        .get((string as usize).wrapping_sub(1))
+        .get((index as usize).wrapping_sub(1))
         .map(|s| String::from_utf8_lossy(s).to_lowercase())
         .unwrap_or_default()
 }
 
 /// The integer an instruction pushes, when it pushes a constant one.
-fn constant(pool: &ConstantPool, op: &Op) -> Option<i64> {
+pub(crate) fn constant(pool: &ConstantPool, op: &Op) -> Option<i64> {
     let value = match op {
         Op::PushByte { value } => *value as i8 as i64,
         Op::PushShort { value } => *value as i64,
@@ -110,7 +106,7 @@ fn constant(pool: &ConstantPool, op: &Op) -> Option<i64> {
 
 /// What a property is set on: the instruction that pushed the object (its debug text, which
 /// names the local, the lexical name or the property read).
-fn receiver(ops: &[Op], value_at: usize) -> Option<String> {
+pub(crate) fn receiver(ops: &[Op], value_at: usize) -> Option<String> {
     value_at.checked_sub(1).map(|i| format!("{:?}", ops[i]))
 }
 
@@ -192,7 +188,7 @@ fn scan_ops(pool: &ConstantPool, ops: &[Op], found: &mut Vec<(i64, i64)>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use swf::avm2::types::{
         AbcFile, ConstantPool, Index, Method, MethodBody, MethodFlags, Multiname, Namespace, Script,
@@ -201,7 +197,7 @@ mod tests {
 
     /// Builds a SWF whose ABC has one function per `bodies` entry, written with `names` as its
     /// multinames (index 1 = `names[0]`).
-    fn swf_with(names: &[&str], bodies: Vec<Vec<Op>>) -> Vec<u8> {
+    pub(crate) fn swf_with(names: &[&str], bodies: Vec<Vec<Op>>) -> Vec<u8> {
         let mut strings: Vec<Vec<u8>> = vec![b"".to_vec()];
         strings.extend(names.iter().map(|n| n.as_bytes().to_vec()));
         let pool = ConstantPool {
@@ -270,13 +266,13 @@ mod tests {
         out
     }
 
-    fn lex(i: u32) -> Op {
+    pub(crate) fn lex(i: u32) -> Op {
         Op::GetLex { index: Index::new(i) }
     }
-    fn set(i: u32) -> Op {
+    pub(crate) fn set(i: u32) -> Op {
         Op::SetProperty { index: Index::new(i) }
     }
-    fn short(v: i16) -> Op {
+    pub(crate) fn short(v: i16) -> Op {
         Op::PushShort { value: v }
     }
 

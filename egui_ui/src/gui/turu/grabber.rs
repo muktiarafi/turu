@@ -58,6 +58,10 @@ impl List {
             self.revision = snapshot.revision;
             self.selection.clear();
             self.shown_for = None;
+        } else if !Arc::ptr_eq(&snapshot.items, &self.items) {
+            // The same rows, one renamed (Load Shop): what's selected stays.
+            self.items = snapshot.items.clone();
+            self.shown_for = None;
         }
         if self.shown_for.as_deref() != Some(self.search.as_str()) {
             self.shown = model::filter(&self.items, &self.search);
@@ -100,7 +104,7 @@ pub struct GrabberWindow {
 impl Default for GrabberWindow {
     fn default() -> Self {
         Self {
-            tab: GrabKind::ShopItems,
+            tab: GrabKind::Shops,
             lists: GrabKind::ALL.into_iter().map(|k| (k, List::new(k))).collect(),
             quantity: String::new(),
             export: None,
@@ -213,10 +217,15 @@ impl GrabberWindow {
                 vec2(112.0, widgets::target(CONTROL_HEIGHT, 40.0)),
                 "Busy",
             );
-            let grab = if list.kind == GrabKind::MapItems {
-                grab.on_hover_text("Download the current map's SWF and read its map items (kept per map file)")
-            } else {
-                grab
+            let grab = match list.kind {
+                GrabKind::MapItems => {
+                    grab.on_hover_text("Download the current map's SWF and read its map items (kept per map file)")
+                }
+                GrabKind::Shops => {
+                    grab.on_hover_text("List the shops the current map opens, then the others you've loaded")
+                }
+                GrabKind::ShopItems => grab.on_hover_text("List the items of the shop that's open"),
+                _ => grab,
             };
             if grab.clicked() {
                 model::grab(bot, list.kind);

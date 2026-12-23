@@ -105,7 +105,8 @@ frontend/                crate `turu_frontend`: what any Turu frontend shares (n
   src/host.rs            `Host`: file dialogs, browser, file manager for the bot windows; the
                          app installs its own (`app/src/desktop_host.rs`, rfd)
   src/capture.rs         wraps Ruffle's navigator so the game socket goes through `bot.capture`
-  src/map_items.rs, map_pads.rs   the map SWF's AS3 bytecode readers (Grabber, Jump's pads)
+  src/map_items.rs, map_shops.rs, map_pads.rs   the map SWF's AS3 bytecode readers (Grabber,
+                         Jump's pads)
   src/map_swf.rs         a map SWF's tags, past the ones that can't be parsed
   src/grid.rs            Grid View's tiles
   src/engine.rs          the windowless player loop (a tab's client, `--headless`, Android's slots):
@@ -320,6 +321,7 @@ the game. Colours, corner radii and fonts come from Mugetsu's menu style
 | `settings.json` | application settings (Options > Application, `bot/src/settings.rs`), saved on every change |
 | `QuestData.json` | Tools > Loader's quest cache, VibeSkua's format (`bot/src/quest_cache.rs`); not shipped: downloaded from `auqw/Scripts` when the Loader first opens (and by its Download button), its ETag in `QuestData.json.etag` |
 | `map-items.json` | Grabber > GetMap Item IDs: the map items found in each map's SWF, by map file (`bot/src/map_items.rs`) |
+| `map-shops.json` | Grabber > Shops: the IDs of the shops each map opens, by map file (`bot/src/map_shops.rs`) |
 | `map-hooks.json` | optional custom ActionScript hook overrides for `turu_protocol` / `turu-headless` maps (`protocol/src/map_hooks_default.json`) |
 | `butler.json` | Butler's options, shared by every client (re-read when another client changes it) |
 | `butler_logs/` | Butler's saved debug logs (`export_<account>_<time>.log`) and, with Auto-save logs on, `debug_<account>.log` |

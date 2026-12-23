@@ -1402,10 +1402,11 @@ fn repo_path(scripts: &Path, given: &str) -> Option<String> {
 pub fn start_api() {
     // The view models a native shell's screens read (`crate::models`).
     crate::models::register();
-    // What the reads (`/scripts/*`, `/map?items=1`) need from here: Search Scripts' repository and
-    // the map SWF reader. Without `--api` too: the web monitor asks for them in process.
+    // What the reads (`/scripts/*`, `/map?items=1`, `shops=1`) need from here: Search Scripts' repository and
+    // the map SWF readers. Without `--api` too: the web monitor asks for them in process.
     turu_bot::reads::set_script_repo(|| script_repo().clone());
     turu_bot::reads::set_map_item_scanner(&crate::map_items::scan);
+    turu_bot::reads::set_map_shop_scanner(&crate::map_shops::scan);
     if let Some((addr, token)) = api_settings() {
         let started =
             token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, with_agent_token(token)));

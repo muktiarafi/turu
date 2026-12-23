@@ -107,7 +107,7 @@ Each answers JSON whose first field, `summary`, is the gist.
 |---|---|
 | `status` | Where and who: level, class and rank, HP, gold, map and cell, equipped items, factions, boosts, what runs and whose. |
 | `inventory` | `container` (`inventory`, `temp`, `house`, `bank`, `all`), `q`: slots used and the items. The bank shows once it was loaded this session. |
-| `map_info` | The map's cells and monsters, the player count; `players` for names, `items` for the map's items. |
+| `map_info` | The map's cells and monsters, the player count; `players` for names, `items` for the map's items, `shops` for the shops it opens. |
 | `quest` | `ids`: their state for you (in progress, ready, unlocked, done today, available) and what you have of each requirement, plus the game's quest data. `q`: the quest data by name. Neither: the quests in progress. `wiki`: a wiki quest page (an NPC's, as "Lorentz's Quests") each quest is checked against: `disagrees` true or false, `null` where the page hasn't that quest; the game is right. |
 | `find_scripts` | `q`, `tag`, `map`, `category`, `limit`: scripts that farm what you're after. |
 | `script_info` | `path`, `download`: a script's description, maps, imports and options. |
@@ -122,7 +122,7 @@ Each answers JSON whose first field, `summary`, is the gist.
 | `get_map_item` | `id`, `quantity`: pick up a map item (`map_info` with `items` lists them). |
 | `equip` | `item`: an item or class, from the bank if needed, out of combat first. |
 | `bank` | `action`: `load`, `deposit` or `withdraw` an `item`, `deposit_ac_misc` (bank unused AC notes, items, resources and quest items, 20 at most). |
-| `shop` | `action`: `view`, `load` (`id`), `buy` (`item`, `quantity`, `shop_item_id`). |
+| `shop` | `action`: `view`, `load` (`id`; `map_info` with `shops` lists the map's), `buy` (`item`, `quantity`, `shop_item_id`). |
 | `skills` | `action`: `list` the skill sets, `start` (`class`, `mode`; `equip` puts the class on first), `stop`. |
 | `boosts` | `action`: `status`, `use` (`kind`: Gold, Experience, Reputation, Class; from the inventory: withdraw one from the bank first). |
 | `settings` | `action`: `game`, `set_game`, `cbo`, `set_cbo` (`values`). |

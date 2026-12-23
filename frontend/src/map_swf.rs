@@ -4,6 +4,7 @@
 //! in a format that doesn't exist, `/frostvale` a bad text). `swf::parse_swf` gives up on the
 //! whole file there, which would leave the map without cells, pads and items.
 
+use swf::avm2::types::AbcFile;
 use swf::extensions::ReadSwfExt;
 use swf::read::Reader;
 use swf::{SwfBuf, Tag};
@@ -29,6 +30,19 @@ pub fn read_tags(swf: &SwfBuf) -> Result<Vec<Tag<'_>>, String> {
         }
         rest = next;
     }
+}
+
+/// The AS3 bytecode files of a map SWF, without those that can't be parsed.
+pub(crate) fn read_abcs(swf_data: &[u8]) -> Result<Vec<AbcFile>, String> {
+    let buf = swf::decompress_swf(swf_data).map_err(|e| format!("not a SWF: {e}"))?;
+    let abcs = read_tags(&buf)?.into_iter().filter_map(|tag| match tag {
+        Tag::DoAbc(data) => Some(data),
+        Tag::DoAbc2(do_abc) => Some(do_abc.data),
+        _ => None,
+    });
+    Ok(abcs
+        .filter_map(|abc| swf::avm2::read::Reader::new(abc).read().ok())
+        .collect())
 }
 
 #[cfg(test)]

@@ -318,8 +318,8 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   (M7's agent badge). A desktop shell
   forwards the agent's requests to a tab with that tab's own agent token. Aggregated reads
   (`bot/src/reads.rs`, typed in the `turu_api_types` crate, as `/status` and `/log` now are):
-  `/character` (two game calls), `/inventory` (never loads the bank), `/map` (map items through
-  the frontend's SWF reader), `/quests` (loads the quests first), `/quests/data` (the quest data
+  `/character` (two game calls), `/inventory` (never loads the bank), `/map` (map items and shops
+  through the frontend's SWF readers), `/quests` (loads the quests first), `/quests/data` (the quest data
   as a compact index, downloaded once when missing), `/scripts/search` and `/scripts/info` (the
   repository the frontend registers; the index is fetched when over a day old, also headless) and
   `GET`/`POST /cbo`, and `/shop` and `/skills` (the skill sets file's classes and modes).
@@ -872,6 +872,10 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   (`frontend/src/map_items.rs`) is tested on built SWFs and was checked on Mobius
   (`TURU_MAP_SWF=<file> cargo test -p turu ... real_map -- --nocapture`), where it agrees with the
   story scripts' map items and quests; other maps may need more patterns.
+  Shops' (`frontend/src/map_shops.rs`) was run on 200 maps of the game file cache: 138 open
+  shops, and on the maps the merge scripts use it has 35 of their 41 shops (`/shadowrealm`'s file
+  names none of its four). On six maps it finds what Omniscope's FFDec scan does, less three IDs of
+  which the two looked up are quest and page buttons'. Loading one is unverified in game.
   The Jump popup reads each cell's pads from the map SWF too (`frontend/src/map_pads.rs`: frame labels
   and the named `Pad_<n>` instances on the root timeline, once per map file): picking a
   cell jumps to a pad it has (Spawn for Enter, else the chosen pad, else Left, else its first,
@@ -1374,6 +1378,16 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **Grabber has one list of shops** (2026-12-23, `bot/src/grabber.rs`): Shops, the current map's
+  and then the others loaded in this client, where VibeSkua has "Shop IDs" (those loaded) and its
+  Omniscope plugin the map's. "Shop Items" is Open Shop Items, and Load Shop fills it. The old names
+  said where the rows come from, which nobody could tell apart.
+- **Shops reads what each button in the map does** (2026-12-23, `frontend/src/map_shops.rs`). VibeSkua's
+  Omniscope takes a button's `intID` as a shop when a button of that name opens one anywhere in the
+  file, which lists quest and page buttons' numbers too (131 in `/arcangrove`, 86 in
+  `/shadowfallwar`), and the server disconnects a client that asks for a shop there isn't. Turu
+  looks at the same button in the same function. Grabber's Load Shop also says when a shop didn't
+  load, where VibeSkua always says it did.
 - **Counter attacks are followed per monster** (2026-12-23, `bot/src/counter_attack.rs`, from
   recordings of Undead Raxgore in `/doomvaultb`). VibeSkua stops at any "prepares a counter
   attack!" and resumes at any "Counter Attack" aura's end, or after 10 s. In Turu only a monster in

@@ -231,7 +231,7 @@ pub enum ShopAction {
 pub struct ShopArgs {
     pub tab: Option<String>,
     pub action: ShopAction,
-    /// `load`: the shop ID.
+    /// `load`: the shop ID (`map_info` with `shops` lists the map's: load only the one you need).
     pub id: Option<i64>,
     /// `buy`: the item, by name or ID.
     pub item: Option<NameOrId>,

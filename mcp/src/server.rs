@@ -130,6 +130,9 @@ pub struct MapArgs {
     pub players: Option<bool>,
     /// Also the map's items (`getMapItem` IDs and their quests), read from the map's file.
     pub items: Option<bool>,
+    /// Also the shops the map opens (`shop`'s `load` IDs), read from the map's file: one may be
+    /// closed since, or not open to this character.
+    pub shops: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -487,7 +490,8 @@ impl TuruMcp {
     }
 
     /// The map you're in: its room, your cell and pad, the cells, the monsters in each cell, how
-    /// many players are there; with `players` their names, with `items` the map's items.
+    /// many players are there; with `players` their names, with `items` the map's items, with
+    /// `shops` the shops it opens.
     #[tool]
     async fn map_info(
         &self,
@@ -500,7 +504,11 @@ impl TuruMcp {
                 Err(e) => return bad_request(e),
             };
             let bot = &bot;
-            let query = [("players", flag(args.players)), ("items", flag(args.items))];
+            let query = [
+                ("players", flag(args.players)),
+                ("items", flag(args.items)),
+                ("shops", flag(args.shops)),
+            ];
             match self.api.get::<MapInfo>(bot, "/map", &query).await {
                 Ok(map) => answer(summary::map(&map), map),
                 Err(e) => failed(&e),

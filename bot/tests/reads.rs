@@ -397,6 +397,15 @@ fn map_groups_monsters_by_cell_and_reads_items_on_request() {
             quest_id: 2566
         }]
     );
+    assert!(m.map_shops.is_none() && m.map_shops_error.is_none());
+
+    let m: turu_api_types::MapInfo = typed(get(&base, "/map?shops=1"));
+    assert!(m.map_items.is_none() && m.map_shops.is_none());
+    assert!(m.map_shops_error.is_some());
+    *bot.read_hooks.map_shop_scanner.write() = Some(&|_| Ok(vec![250, 2455]));
+    let m: turu_api_types::MapInfo = typed(get(&base, "/map?shops=1"));
+    let ids: Vec<i64> = m.map_shops.unwrap().iter().map(|s| s.id).collect();
+    assert_eq!(ids, [250, 2455]);
 }
 
 fn quest(id: i64, name: &str) -> Value {

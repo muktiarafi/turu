@@ -6,17 +6,24 @@ use crate::Bot;
 use crate::api::inventory::{self, Container};
 use crate::api::{NameOrId, combat, map, monsters, player, quests, shops, wait};
 use crate::error::BotResult;
-use crate::map_items::{self, Scanner};
-use crate::models::{ItemBase, MapItem, Monster, Quest, ShopInfo, ShopItem};
+use crate::map_items;
+use crate::map_shops;
+use crate::models::{ItemBase, MapItem, MapShop, Monster, Quest, ShopInfo, ShopItem};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A Grabber list (VibeSkua `GrabberTypes`), in the sidebar's order.
+///
+/// Turu: VibeSkua's "Shop IDs" (the shops loaded in this client) and its Omniscope's map shops are
+/// one list, Shops, and "Shop Items" is Open Shop Items: what a list is for, not where its rows
+/// come from. A shop picked in the first shows its items in the second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrabKind {
+    /// The shops you can load: this map's, then the others loaded in this client.
+    Shops,
+    /// The items of the shop that's open.
     ShopItems,
-    ShopIds,
     Quests,
     MapItems,
     Inventory,
@@ -29,8 +36,8 @@ pub enum GrabKind {
 
 impl GrabKind {
     pub const ALL: [Self; 10] = [
+        Self::Shops,
         Self::ShopItems,
-        Self::ShopIds,
         Self::Quests,
         Self::MapItems,
         Self::Inventory,
@@ -43,8 +50,8 @@ impl GrabKind {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::ShopItems => "Shop Items",
-            Self::ShopIds => "Shop IDs",
+            Self::Shops => "Shops",
+            Self::ShopItems => "Open Shop Items",
             Self::Quests => "Quests",
             Self::MapItems => "GetMap Item IDs",
             Self::Inventory => "Inventory",
@@ -59,7 +66,7 @@ impl GrabKind {
     /// The sidebar group the list sits under.
     pub fn group(self) -> &'static str {
         match self {
-            Self::ShopItems | Self::ShopIds => "SHOPS",
+            Self::Shops | Self::ShopItems => "SHOPS",
             Self::Quests | Self::MapItems => "QUESTS",
             Self::Inventory | Self::House | Self::TempInventory | Self::Bank => "ITEMS",
             Self::CellMonsters | Self::MapMonsters => "MONSTERS",
@@ -68,14 +75,14 @@ impl GrabKind {
 
     /// Whether the list offers Multi-select.
     pub fn select_multiple(self) -> bool {
-        !matches!(self, Self::ShopIds | Self::TempInventory)
+        !matches!(self, Self::Shops | Self::TempInventory)
     }
 
     /// The list's action buttons, left to right.
     pub fn actions(self) -> &'static [GrabAction] {
         match self {
+            Self::Shops => &[GrabAction::LoadShop],
             Self::ShopItems => &[GrabAction::Buy],
-            Self::ShopIds => &[GrabAction::LoadShop],
             Self::Quests => &[
                 GrabAction::Open,
                 GrabAction::Accept,
@@ -156,7 +163,10 @@ impl GrabAction {
 #[derive(Debug, Clone)]
 pub enum Grabbed {
     Shop(ShopItem),
+    /// A shop loaded in this client.
     ShopInfo(ShopInfo),
+    /// A shop of the map this client hasn't loaded: only its ID is known.
+    MapShop(MapShop),
     Quest(Quest),
     /// An inventory, bank or house item (VibeSkua `InventoryItem`).
     Item(ItemBase),
@@ -203,6 +213,7 @@ impl Grabbed {
             Self::Item(i) | Self::TempItem(i) => i.id,
             Self::Monster(m) => m.id,
             Self::MapItem(m) => m.id,
+            Self::MapShop(s) => s.id,
         }
     }
 
@@ -215,6 +226,7 @@ impl Grabbed {
             Self::Item(i) | Self::TempItem(i) => &i.name,
             Self::Monster(m) => &m.name,
             Self::MapItem(_) => "Map Item",
+            Self::MapShop(_) => "Shop",
         }
     }
 
@@ -266,6 +278,7 @@ impl Grabbed {
                 m.id, m.name, m.cell, m.hp, m.max_hp
             ),
             Self::ShopInfo(s) => format!("[{}] {}", s.id, s.name),
+            Self::MapShop(s) => format!("[{}] Not loaded yet", s.id),
             Self::MapItem(m) => format!("[{}] Map Item (Quest: {})", m.id, m.quest_id),
             Self::TempItem(i) => format!(
                 "[{}] {} x{}{}",
@@ -299,6 +312,7 @@ impl Grabbed {
             Self::Item(i) | Self::TempItem(i) => serde_json::to_value(i),
             Self::Monster(m) => serde_json::to_value(m),
             Self::MapItem(m) => serde_json::to_value(m),
+            Self::MapShop(s) => serde_json::to_value(s),
         };
         value.unwrap_or(Value::Null)
     }
@@ -415,21 +429,48 @@ pub fn detailed_export_text(title: &str, items: &[&Grabbed]) -> String {
     text
 }
 
-/// VibeSkua `Grab(type)`: reads the list from the game. GetMap Item IDs scans the map's SWF
-/// with `scan` ([`map_items::find`]).
-pub fn grab(bot: &Bot, kind: GrabKind, scan: &Scanner) -> BotResult<Vec<Grabbed>> {
+/// The map SWF readers [`grab`] needs (the frontend's, over Ruffle's SWF crate).
+#[derive(Clone, Copy)]
+pub struct MapScanners<'a> {
+    pub items: &'a map_items::Scanner,
+    pub shops: &'a map_shops::Scanner,
+}
+
+/// The Shops list, and what to say when the map's file added nothing to it.
+pub fn shops(bot: &Bot, scan: &map_shops::Scanner) -> BotResult<(Vec<Grabbed>, Option<String>)> {
+    let found = map_shops::find(bot, scan);
+    let mut loaded = bot.state.lock().loaded_shops.clone();
+    let (of_map, note) = match found {
+        Ok(of_map) if of_map.is_empty() => {
+            (of_map, Some("This map's file has no shops.".to_owned()))
+        }
+        Ok(of_map) => (of_map, None),
+        // The shops loaded before are still worth showing.
+        Err(e) if !loaded.is_empty() => (
+            Vec::new(),
+            Some(format!("This map's shops are missing: {e}")),
+        ),
+        Err(e) => return Err(e),
+    };
+    let mut rows: Vec<Grabbed> = of_map
+        .into_iter()
+        .map(|shop| match loaded.iter().position(|l| l.id == shop.id) {
+            Some(at) => Grabbed::ShopInfo(loaded.remove(at)),
+            None => Grabbed::MapShop(shop),
+        })
+        .collect();
+    rows.extend(loaded.into_iter().map(Grabbed::ShopInfo));
+    Ok((rows, note))
+}
+
+/// VibeSkua `Grab(type)`: reads the list from the game. GetMap Item IDs and Shops scan the map's
+/// SWF with `scan` ([`map_items::find`], [`shops`]).
+pub fn grab(bot: &Bot, kind: GrabKind, scan: MapScanners) -> BotResult<Vec<Grabbed>> {
     Ok(match kind {
-        GrabKind::ShopItems => shops::items(bot)?.into_iter().map(Grabbed::Shop).collect(),
-        GrabKind::ShopIds => bot
-            .state
-            .lock()
-            .loaded_shops
-            .iter()
-            .cloned()
-            .map(Grabbed::ShopInfo)
-            .collect(),
+        GrabKind::Shops => shops(bot, scan.shops)?.0,
+        GrabKind::ShopItems => grab_open_shop(bot)?,
         GrabKind::Quests => quests::tree(bot)?.into_iter().map(Grabbed::Quest).collect(),
-        GrabKind::MapItems => map_items::find(bot, scan, false)?
+        GrabKind::MapItems => map_items::find(bot, scan.items, false)?
             .into_iter()
             .map(Grabbed::MapItem)
             .collect(),
@@ -510,6 +551,7 @@ pub fn prepare(action: GrabAction, selected: &[&Grabbed]) -> Prepared {
             | GrabAction::Register
             | GrabAction::FakeComplete => none("quests"),
             GrabAction::GetMapItem => none("map items"),
+            GrabAction::LoadShop => none("shops"),
             GrabAction::Kill | GrabAction::TeleportTo => none("monsters"),
             _ => none("items"),
         },
@@ -574,6 +616,37 @@ pub fn prepare(action: GrabAction, selected: &[&Grabbed]) -> Prepared {
         },
         _ => Prepared::Run,
     }
+}
+
+/// What Load Shop brought: for Shops the shop's row, now with its name, and for Open Shop Items
+/// its items.
+pub struct OpenShop {
+    pub shop: Grabbed,
+    pub items: Vec<Grabbed>,
+}
+
+/// The shop of `row`, when it's the one that's open.
+pub fn open_shop(bot: &Bot, row: &Grabbed) -> BotResult<Option<OpenShop>> {
+    let is_shop = matches!(row, Grabbed::ShopInfo(_) | Grabbed::MapShop(_));
+    if !is_shop || !shops::is_loaded(bot)? || shops::id(bot)? != row.id() {
+        return Ok(None);
+    }
+    let loaded = {
+        let state = bot.state.lock();
+        state
+            .loaded_shops
+            .iter()
+            .find(|s| s.id == row.id())
+            .cloned()
+    };
+    Ok(Some(OpenShop {
+        shop: loaded.map_or_else(|| row.clone(), Grabbed::ShopInfo),
+        items: grab_open_shop(bot)?,
+    }))
+}
+
+fn grab_open_shop(bot: &Bot) -> BotResult<Vec<Grabbed>> {
+    Ok(shops::items(bot)?.into_iter().map(Grabbed::Shop).collect())
 }
 
 /// A message box an action asks the UI to show (title, message).
@@ -720,9 +793,16 @@ pub fn run(
             }
         }
         GrabAction::LoadShop => {
-            if let Some(Grabbed::ShopInfo(shop)) = selected.first() {
-                shops::load(bot, shop.id)?;
-                progress(format!("Shop {} [{}] loaded.", shop.name, shop.id));
+            if let Some(row @ (Grabbed::ShopInfo(_) | Grabbed::MapShop(_))) = selected.first() {
+                let id = row.id();
+                progress(format!("Loading shop {id}..."));
+                // Turu: VibeSkua says "loaded" without looking; a map's file can name a shop
+                // that's closed, or not open to the character.
+                if shops::load(bot, id)? {
+                    progress(format!("Shop {} [{id}] loaded.", shops::name(bot)?.trim()));
+                } else {
+                    progress(format!("Shop {id} didn't load."));
+                }
             }
         }
         GrabAction::Open | GrabAction::Accept | GrabAction::Register => {

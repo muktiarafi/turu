@@ -41,7 +41,7 @@
 //! | `GET /gear` | The account's gear file (`crate::gear`), read from the game now. |
 //! | `GET /character` | The character in two game calls (`crate::reads`): `username`, `level`, `xp`, `xpToLevel`, `gold`, `health`, `maxHealth`, `mana`, `maxMana`, `member`, `map`, `cell`, `class` (`name`, `rank`, `points`, `pointsToRank`), `equipped` (items), `factions` (`id`, `name`, `rank`, `rep`, `remainingRep`), `boosts` on (`gold`, `xp`, `rep`, `class`) and `runs`. Items here and below are `id`, `name`, `quantity`, `maxStack`, `category`, `equipped`, `member`, `ac`, `temp`, `enhancementLevel`. |
 //! | `GET /inventory[?container=][&q=][&full=1]` | `inventory`, `temp`, `house` and `bank` (or the one `container` names), each with `slots` (none for temp), `used`, `items` (those whose name contains `q`, or with ID `q`; at most 300, or every one with `full=1`) and `matched`. The bank's `loaded` says whether it was loaded this session: its items are empty until then, and this never loads it; its `asOf` says when (ms). An item that can be worn has its `slot`. |
-//! | `GET /map[?players=1][&items=1]` | `map`, `room`, `cell`, `pad`, `cells`, `monsters` by cell (`id`, `mapId`, `name`, `level`, `hp`, `maxHp`, `alive`), `playerCount`; the players' names with `players=1`; with `items=1` the map's items (`id`, `questId`) read from its SWF, which may be downloaded once, or `mapItemsError`. |
+//! | `GET /map[?players=1][&items=1][&shops=1]` | `map`, `room`, `cell`, `pad`, `cells`, `monsters` by cell (`id`, `mapId`, `name`, `level`, `hp`, `maxHp`, `alive`), `playerCount`; the players' names with `players=1`; with `items=1` the map's items (`id`, `questId`) read from its SWF, which may be downloaded once, or `mapItemsError`; with `shops=1` the shops the map opens, `mapShops` (`id`, `name` once this client has loaded it), read the same way, or `mapShopsError`. |
 //! | `GET /quests[?id=1,2]` | Those quests (at most 10), loaded into the client first when nothing runs (one request, waiting up to 10 s), else the quests in progress: `quests` (`id`, `name`, `level`, `member`, `once`, `inProgress`, `completable`, `unlocked`, `completedBefore`, `dailyDone`, `available`, `requirements` and `acceptRequirements` with what you `have` of each, `rewards` with their drop `rate`), `missing` (IDs the game didn't load) `registered` (those turned in in the background) and `note` (why some weren't loaded: something runs). |
 //! | `POST /quests/accept?id=`, `/quests/complete?id=[&reward=]`, `/quests/abandon?id=` | Accept a quest (one the game's quest data has: the server disconnects a client that asks for another), turn in or give up one in progress. Answers `id`, `name`, `done`, and when it isn't a `reason` (`no_quest`, `in_progress`, `not_in_progress`, `not_loaded`, `done_today`, `locked`, `not_allowed`, `not_ready`, `refused`) and a `message`. |
 //! | `GET /quests/data?id=\|q=` | Quests of the game's quest data (`QuestData.json`, downloaded the first time it's missing, one bot at a time) by ID or by name: `quests` (at most 25: `id`, `name`, `level`, `member`, `once`, `gold`, `xp`, the class and faction needed, `requirements`, `acceptRequirements`, `rewards` with their `rate`), `matched`, `total`, `downloaded`. |
@@ -104,7 +104,7 @@
 //! `/auto/*` with `auto` (the mode running now, or `null`; `/auto/stop` adds the mode it
 //! `stopping`), the `/scheduler/*` and `/butler/*` commands with `/scheduler` and `/butler`.
 //!
-//! The yes/no parameters (`stop`, `confined`, `details`, `configure`, `reset`, `slow`, `players`, `items`, `download`, `temp`, `full`, `known`, `replace`,
+//! The yes/no parameters (`stop`, `confined`, `details`, `configure`, `reset`, `slow`, `players`, `items`, `shops`, `download`, `temp`, `full`, `known`, `replace`,
 //! `fight`, and `/events`' `chat`) take `1` or `true`, `0` or `false`; anything else, like a number
 //! parameter that isn't one, answers 400.
 //!
@@ -1379,7 +1379,7 @@ impl Req<'_> {
 type Handler = fn(&Req) -> Reply;
 
 /// The yes/no parameters: `1` or `true`, `0` or `false` (the module's doc lists them).
-const FLAGS: [&str; 14] = [
+const FLAGS: [&str; 15] = [
     "stop",
     "confined",
     "details",
@@ -1388,6 +1388,7 @@ const FLAGS: [&str; 14] = [
     "slow",
     "players",
     "items",
+    "shops",
     "download",
     "temp",
     "fight",
@@ -1681,7 +1682,12 @@ static ROUTES: &[Route] = &[
         ))
     }),
     Route::get("/map", |r| {
-        read(reads::map(r.bot, r.flag("players"), r.flag("items")))
+        read(reads::map(
+            r.bot,
+            r.flag("players"),
+            r.flag("items"),
+            r.flag("shops"),
+        ))
     }),
     Route::get("/quests", |r| match ids(r) {
         Ok(ids) => read(reads::quests(r.bot, &ids)),

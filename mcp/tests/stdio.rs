@@ -862,7 +862,7 @@ fn every_tool_and_resource_answers_summary_first() {
         inv["summary"].as_str().unwrap().contains("bank not loaded"),
         "{inv}"
     );
-    let (map, _) = client.tool("map_info", json!({ "players": true }));
+    let (map, _) = client.tool("map_info", json!({ "players": true, "shops": true }));
     assert!(
         map["summary"].as_str().unwrap().contains("r2: Frogzard"),
         "{map}"
@@ -898,7 +898,7 @@ fn every_tool_and_resource_answers_summary_first() {
     let asked = api.asked.lock().unwrap().clone();
     for want in [
         "/inventory?container=bank&q=scale",
-        "/map?players=1",
+        "/map?players=1&shops=1",
         "/quests?id=2566",
         "/quests/data?id=2566",
         "/quests/data?q=smith",

@@ -25,6 +25,7 @@ pub mod grid;
 pub mod layout;
 pub mod map_items;
 pub mod map_pads;
+pub mod map_shops;
 pub mod map_swf;
 pub mod memory_kills;
 pub mod models;

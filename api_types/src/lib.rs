@@ -342,7 +342,15 @@ pub struct MapItemRow {
     pub quest_id: i64,
 }
 
-/// `GET /map[?players=1][&items=1]`.
+/// A shop the map opens, and its name when this client has loaded it (else empty).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MapShopRow {
+    pub id: i64,
+    pub name: String,
+}
+
+/// `GET /map[?players=1][&items=1][&shops=1]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MapInfo {
@@ -364,6 +372,12 @@ pub struct MapInfo {
     /// Why the map items couldn't be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub map_items_error: Option<String>,
+    /// With `shops=1`: the shops the map opens, read from its SWF (one may be closed since).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_shops: Option<Vec<MapShopRow>>,
+    /// Why the map's shops couldn't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_shops_error: Option<String>,
 }
 
 /// An item a quest needs, and how many of it the character has.

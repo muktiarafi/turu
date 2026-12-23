@@ -16,14 +16,15 @@
 //!   tried at most every 10 minutes, never alongside Search Scripts' tasks or another tab's
 //!   update), `/scripts/refresh` fetches it now, and `/scripts/info?download=1` downloads a script
 //!   with what it imports; those two wait their turn.
-//! * `/map?items=1` may download the map's SWF to read its items (kept per map file afterwards;
-//!   a map without any, for the session).
+//! * `/map?items=1` and `/map?shops=1` may download the map's SWF to read its items or shops
+//!   (kept per map file afterwards; a map without any, for the session).
 
 use crate::api::inventory::{self, Container as Bag};
 use crate::api::{monsters, player, quests};
-use crate::error::BotError;
+use crate::error::{BotError, BotResult};
 use crate::map_items::{self, Scanner};
-use crate::models::{Faction, ItemBase, Monster, Quest, QuestItem};
+use crate::map_shops;
+use crate::models::{Faction, ItemBase, MapItem, MapShop, Monster, Quest, QuestItem};
 use crate::paths::Paths;
 use crate::quest_cache::{self, QuestData, QuestDataItem, QuestSource};
 use crate::repo::{self, ScriptRepo, Status as RepoStatus};
@@ -37,17 +38,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use turu_api_types::{
     CellMonsters, ClassRank, Container, FactionRank, IndexItem, IndexedQuest, Inventory, ItemRow,
-    MapInfo, MapItemRow, MonsterRow, QuestIndex, QuestState, Quests, Requirement, Reward, RunInfo,
-    ScriptDetails, ScriptRow, ScriptSearch, Shop, ShopRow, SkillSet, Skills,
+    MapInfo, MapItemRow, MapShopRow, MonsterRow, QuestIndex, QuestState, Quests, Requirement,
+    Reward, RunInfo, ScriptDetails, ScriptRow, ScriptSearch, Shop, ShopRow, SkillSet, Skills,
 };
 
-/// What the reads need from the app: the Search Scripts repository and the map SWF reader, which
+/// What the reads need from the app: the Search Scripts repository and the map SWF readers, which
 /// live in the frontend. A bot's own (set in tests) win over the process's ([`set_script_repo`],
-/// [`set_map_item_scanner`]).
+/// [`set_map_item_scanner`], [`set_map_shop_scanner`]).
 #[derive(Default)]
 pub struct Hooks {
     pub script_repo: RwLock<Option<Arc<ScriptRepo>>>,
     pub map_item_scanner: RwLock<Option<&'static Scanner>>,
+    pub map_shop_scanner: RwLock<Option<&'static map_shops::Scanner>>,
 }
 
 /// Gives the process's repository, making it the first time.
@@ -55,6 +57,7 @@ pub type RepoSource = fn() -> Arc<ScriptRepo>;
 
 static SCRIPT_REPO: RwLock<Option<RepoSource>> = RwLock::new(None);
 static MAP_ITEM_SCANNER: RwLock<Option<&'static Scanner>> = RwLock::new(None);
+static MAP_SHOP_SCANNER: RwLock<Option<&'static map_shops::Scanner>> = RwLock::new(None);
 
 /// Where the repository `/scripts/search` and `/scripts/info` read comes from: the process's,
 /// shared by its tabs, asked for at the first read (making it reads the whole scripts folder).
@@ -65,6 +68,11 @@ pub fn set_script_repo(repo: RepoSource) {
 /// The map SWF reader `/map?items=1` uses (the frontend's, over Ruffle's SWF crate).
 pub fn set_map_item_scanner(scan: &'static Scanner) {
     *MAP_ITEM_SCANNER.write() = Some(scan);
+}
+
+/// The one `/map?shops=1` uses.
+pub fn set_map_shop_scanner(scan: &'static map_shops::Scanner) {
+    *MAP_SHOP_SCANNER.write() = Some(scan);
 }
 
 /// Whether [`set_script_repo`] was called: without it every `/scripts/*` read answers 501.
@@ -83,6 +91,11 @@ fn script_repo(bot: &Bot) -> Option<Arc<ScriptRepo>> {
 fn map_item_scanner(bot: &Bot) -> Option<&'static Scanner> {
     let own = *bot.read_hooks.map_item_scanner.read();
     own.or_else(|| *MAP_ITEM_SCANNER.read())
+}
+
+fn map_shop_scanner(bot: &Bot) -> Option<&'static map_shops::Scanner> {
+    let own = *bot.read_hooks.map_shop_scanner.read();
+    own.or_else(|| *MAP_SHOP_SCANNER.read())
 }
 
 /// Why a read failed, for the control API to answer.
@@ -419,8 +432,29 @@ const MAP: [(&str, &str); 5] = [
 ];
 
 /// The map files found to have no items, this session.
-static EMPTY_MAPS: Mutex<std::collections::BTreeSet<String>> =
-    Mutex::new(std::collections::BTreeSet::new());
+static MAPS_WITHOUT_ITEMS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The map files found to open no shops, this session.
+static MAPS_WITHOUT_SHOPS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// What `find` reads from the current map's SWF. It keeps only results that found something, so a
+/// map without any is remembered in `empty`: it isn't downloaded and read again each time.
+fn from_map_file<T>(
+    bot: &Bot,
+    empty: &Mutex<BTreeSet<String>>,
+    find: impl FnOnce() -> BotResult<Vec<T>>,
+) -> BotResult<Vec<T>> {
+    let current = || bot.state.lock().map_file_path.clone().unwrap_or_default();
+    let file = current();
+    if !file.is_empty() && empty.lock().contains(&file) {
+        return Ok(Vec::new());
+    }
+    let found = find()?;
+    // Only when the map didn't change meanwhile: `find` read the current one.
+    if found.is_empty() && !file.is_empty() && current() == file {
+        empty.lock().insert(file);
+    }
+    Ok(found)
+}
 
 pub(crate) fn monster_row(m: &Monster) -> MonsterRow {
     MonsterRow {
@@ -435,8 +469,8 @@ pub(crate) fn monster_row(m: &Monster) -> MonsterRow {
 }
 
 /// `GET /map`: the map, its cells and monsters, how many players are in it (their names with
-/// `players`), and its items with `items` (read from its SWF).
-pub fn map(bot: &Bot, players: bool, items: bool) -> Result<MapInfo, ReadError> {
+/// `players`), its items with `items` and the shops it opens with `shops` (read from its SWF).
+pub fn map(bot: &Bot, players: bool, items: bool, shops: bool) -> Result<MapInfo, ReadError> {
     in_world(bot)?;
     let values = bot.flash.get_many(&MAP)?;
     let users: Vec<String> = match values.get("users") {
@@ -471,35 +505,45 @@ pub fn map(bot: &Bot, players: bool, items: bool) -> Result<MapInfo, ReadError> 
         players: players.then_some(users),
         map_items: None,
         map_items_error: None,
+        map_shops: None,
+        map_shops_error: None,
     };
     if items {
-        let file = bot.state.lock().map_file_path.clone().unwrap_or_default();
-        match map_item_scanner(bot) {
-            None => info.map_items_error = Some("this client can't read map items".into()),
-            // `map_items` keeps only results with items; a map without any isn't downloaded and
-            // read again each time it's asked.
-            Some(_) if !file.is_empty() && EMPTY_MAPS.lock().contains(&file) => {
-                info.map_items = Some(Vec::new());
+        let found = map_item_scanner(bot)
+            .ok_or_else(|| "this client can't read map items".to_owned())
+            .and_then(|scan| {
+                from_map_file(bot, &MAPS_WITHOUT_ITEMS, || {
+                    map_items::find(bot, scan, false)
+                })
+                .map_err(|e| e.to_string())
+            });
+        match found {
+            Ok(found) => {
+                let row = |i: MapItem| MapItemRow {
+                    id: i.id,
+                    quest_id: i.quest_id,
+                };
+                info.map_items = Some(found.into_iter().map(row).collect());
             }
-            Some(scan) => match map_items::find(bot, scan, false) {
-                Ok(found) => {
-                    // Only when the map didn't change meanwhile: the scan read the current one.
-                    let still = bot.state.lock().map_file_path.clone().unwrap_or_default();
-                    if found.is_empty() && !file.is_empty() && still == file {
-                        EMPTY_MAPS.lock().insert(file);
-                    }
-                    info.map_items = Some(
-                        found
-                            .into_iter()
-                            .map(|i| MapItemRow {
-                                id: i.id,
-                                quest_id: i.quest_id,
-                            })
-                            .collect(),
-                    );
-                }
-                Err(e) => info.map_items_error = Some(e.to_string()),
-            },
+            Err(e) => info.map_items_error = Some(e),
+        }
+    }
+    if shops {
+        let found = map_shop_scanner(bot)
+            .ok_or_else(|| "this client can't read map shops".to_owned())
+            .and_then(|scan| {
+                from_map_file(bot, &MAPS_WITHOUT_SHOPS, || map_shops::find(bot, scan))
+                    .map_err(|e| e.to_string())
+            });
+        match found {
+            Ok(found) => {
+                let row = |s: MapShop| MapShopRow {
+                    id: s.id,
+                    name: s.name,
+                };
+                info.map_shops = Some(found.into_iter().map(row).collect());
+            }
+            Err(e) => info.map_shops_error = Some(e),
         }
     }
     Ok(info)

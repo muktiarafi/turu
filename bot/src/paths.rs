@@ -339,6 +339,12 @@ impl Paths {
         self.root.join("map-items.json")
     }
 
+    /// The shops found in each map's SWF, by map file (`map_shops`; VibeSkua
+    /// `cache/0SavedMapShops.json`).
+    pub fn map_shops_file(&self) -> PathBuf {
+        self.root.join("map-shops.json")
+    }
+
     /// Butler's sync files, one per account (`butler::sync`).
     pub fn butler_dir(&self) -> PathBuf {
         self.root.join("butler")

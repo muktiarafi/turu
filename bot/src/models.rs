@@ -598,6 +598,18 @@ pub struct MapItem {
     pub map_name: String,
 }
 
+/// A shop the current map opens, found in its SWF (`map_shops`): the ID `bot.shops.load(id)` takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapShop {
+    pub id: i64,
+    /// Its name when this client has loaded it, else empty: the map's file doesn't name it.
+    pub name: String,
+    /// `strMapFileName` of the map it was found in.
+    pub map_file_path: String,
+    pub map_name: String,
+}
+
 /// A shop loaded this session (VibeSkua `ShopInfo`, kept in `Shops.LoadedCache`), from its
 /// `loadShop` packet.
 #[derive(Debug, Clone, Default, Serialize)]

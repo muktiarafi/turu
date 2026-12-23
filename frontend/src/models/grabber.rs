@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
-use turu_bot::grabber::{self, GrabAction, GrabKind, Grabbed, Prepared};
+use turu_bot::grabber::{self, GrabAction, GrabKind, Grabbed, MapScanners, OpenShop, Prepared};
 
 /// A native page's rows per page.
 pub const PAGE_SIZE: usize = 100;
@@ -74,7 +74,7 @@ struct Native {
 impl Default for Native {
     fn default() -> Self {
         Self {
-            kind: GrabKind::ShopItems,
+            kind: GrabKind::Shops,
             search: String::new(),
             page: 0,
             made: None,
@@ -89,6 +89,28 @@ pub static STATE: PerTab<State> = PerTab::new();
 impl State {
     fn list(&mut self, kind: GrabKind) -> &mut List {
         self.lists.entry(kind).or_default()
+    }
+
+    /// Fresh rows for `kind`.
+    fn set_items(&mut self, kind: GrabKind, items: Vec<Grabbed>) {
+        let list = self.list(kind);
+        list.items = Arc::new(items);
+        list.revision += 1;
+        if self.native.kind == kind {
+            self.native.detail = None;
+        }
+    }
+
+    /// After Load Shop: the shop's row gets its name, in its place (so the revision, and what's
+    /// checked, stay), and its items are Open Shop Items' rows.
+    fn show_open_shop(&mut self, open: OpenShop) {
+        let shops = self.list(GrabKind::Shops);
+        if let Some(at) = shops.items.iter().position(|row| row.id() == open.shop.id()) {
+            Arc::make_mut(&mut shops.items)[at] = open.shop;
+            // The search may match the name.
+            self.native.made = None;
+        }
+        self.set_items(GrabKind::ShopItems, open.items);
     }
 }
 
@@ -159,7 +181,7 @@ pub struct GrabberView {
     pub lists: Vec<GrabListView>,
     /// The list on show (its title).
     pub kind: String,
-    /// Several rows may be checked (not Shop IDs, Temp Inventory).
+    /// Several rows may be checked (not Shops, Temp Inventory).
     pub multiple: bool,
     pub actions: Vec<GrabActionView>,
     pub busy: bool,
@@ -370,18 +392,21 @@ pub fn grab(bot: &Arc<Bot>, kind: GrabKind) {
         list.message = Some(("Working...".into(), None));
     }
     crate::turu::spawn_action_for(bot.clone(), "Grab", move |bot| {
-        match grabber::grab(bot, kind, &crate::map_items::scan) {
-            Ok(items) => {
-                {
-                    let mut s = lock(&state);
-                    let list = s.list(kind);
-                    list.items = Arc::new(items);
-                    list.revision += 1;
-                    if s.native.kind == kind {
-                        s.native.detail = None;
-                    }
+        let scan = MapScanners {
+            items: &crate::map_items::scan,
+            shops: &crate::map_shops::scan,
+        };
+        let grabbed = match kind {
+            GrabKind::Shops => grabber::shops(bot, scan.shops),
+            _ => grabber::grab(bot, kind, scan).map(|items| (items, None)),
+        };
+        match grabbed {
+            Ok((items, note)) => {
+                lock(&state).set_items(kind, items);
+                match note {
+                    Some(note) => report_in(&state, kind, note, 4),
+                    None => report_in(&state, kind, "Finished.", 1),
                 }
-                report_in(&state, kind, "Finished.", 1);
             }
             Err(e) => report_in(&state, kind, format!("Grab failed: {e}"), 4),
         }
@@ -465,7 +490,17 @@ fn run(bot: &Arc<Bot>, kind: GrabKind, action: GrabAction, selected: Vec<Grabbed
     crate::turu::spawn_action_for(bot.clone(), action.label(), move |bot| {
         let refs: Vec<&Grabbed> = selected.iter().collect();
         let progress = |text: String| report_in(&state, kind, text, 0);
-        match grabber::run(bot, action, &refs, quantity, &progress, &cancel) {
+        let done = grabber::run(bot, action, &refs, quantity, &progress, &cancel).and_then(|notice| {
+            if action == GrabAction::LoadShop
+                && let Some(row) = selected.first()
+                && let Some(open) = grabber::open_shop(bot, row)?
+            {
+                progress(format!("{} is open: see Open Shop Items.", open.shop.name().trim()));
+                lock(&state).show_open_shop(open);
+            }
+            Ok(notice)
+        });
+        match done {
             Ok(notice) => lock(&state).list(kind).notice = notice,
             Err(_) if cancel.load(Ordering::Acquire) => progress("Task cancelled.".into()),
             Err(e) => progress(format!("Operation failed: {e}")),
@@ -473,9 +508,11 @@ fn run(bot: &Arc<Bot>, kind: GrabKind, action: GrabAction, selected: Vec<Grabbed
         let mut s = lock(&state);
         let list = s.list(kind);
         list.busy = false;
-        // VibeSkua clears the status a second after the task.
+        // VibeSkua clears the status a second after the task. Load Shop's says where to look, or
+        // that the shop didn't load: longer to read.
+        let seconds = if action == GrabAction::LoadShop { 4 } else { 1 };
         if let Some((_, until)) = list.message.as_mut() {
-            *until = Some(Instant::now() + Duration::from_secs(1));
+            *until = Some(Instant::now() + Duration::from_secs(seconds));
         }
         Ok(())
     });
@@ -626,6 +663,7 @@ pub fn act(bot: &Arc<Bot>, act: GrabberAct) -> Result<Json, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turu_bot::models::{MapShop, ShopInfo, ShopItem};
 
     #[test]
     fn every_list_and_action_has_a_key() {
@@ -686,7 +724,7 @@ mod tests {
         let v = view(&bot);
         assert_eq!(
             (v.kind.as_str(), v.grabbed, v.lists.len()),
-            ("Shop Items", 0, GrabKind::ALL.len())
+            ("Shops", 0, GrabKind::ALL.len())
         );
         assert_eq!(v.actions.len(), 1);
         act(
@@ -721,5 +759,34 @@ mod tests {
         // Nothing checked: VibeSkua's "No items found/selected."
         act(&bot, run(vec![], 0)).unwrap();
         assert_eq!(view(&bot).message.as_deref(), Some("No items found/selected."));
+    }
+
+    /// Load Shop names the shop's row where it is and shows its items in the other list.
+    #[test]
+    fn a_loaded_shop_gets_its_name_and_shows_its_items() {
+        let row = |id| {
+            Grabbed::MapShop(MapShop {
+                id,
+                ..MapShop::default()
+            })
+        };
+        let mut state = State::default();
+        state.set_items(GrabKind::Shops, vec![row(250), row(2455)]);
+        let revision = state.list(GrabKind::Shops).revision;
+        state.show_open_shop(OpenShop {
+            shop: Grabbed::ShopInfo(ShopInfo {
+                id: 2455,
+                name: "Blacksmith".into(),
+                ..ShopInfo::default()
+            }),
+            items: vec![Grabbed::Shop(ShopItem::default())],
+        });
+        let shops = state.list(GrabKind::Shops);
+        let texts: Vec<String> = shops.items.iter().map(Grabbed::summary).collect();
+        assert_eq!(texts, ["[250] Not loaded yet", "[2455] Blacksmith"]);
+        // The checked row stays checked.
+        assert_eq!(shops.revision, revision);
+        let items = state.list(GrabKind::ShopItems);
+        assert_eq!((items.items.len(), items.revision), (1, 1));
     }
 }

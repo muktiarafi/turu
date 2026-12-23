@@ -8,6 +8,8 @@
 use crate::Bot;
 use crate::error::{BotError, BotResult};
 use crate::models::MapItem;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -19,17 +21,17 @@ pub const MAPS_URL: &str = "https://game.aq.com/game/gamefiles/maps/";
 /// Finds the map items in a map SWF: each item's ID and its quest (0 when none).
 pub type Scanner = dyn Fn(&[u8]) -> Result<Vec<(i64, i64)>, String> + Send + Sync;
 
-/// The saved results, by map file path.
-type Saved = HashMap<String, Vec<MapItem>>;
+/// What was found in each map (its items, or its shops' IDs), by map file path.
+pub(crate) type Saved<T> = HashMap<String, Vec<T>>;
 
-fn read_saved(path: &Path) -> Saved {
+pub(crate) fn read_saved<T: DeserializeOwned>(path: &Path) -> Saved<T> {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
-fn save(path: &Path, saved: &Saved) {
+pub(crate) fn save<T: Serialize>(path: &Path, saved: &Saved<T>) {
     let written = serde_json::to_string_pretty(saved)
         .map_err(std::io::Error::other)
         .and_then(|text| {
@@ -87,6 +89,13 @@ pub fn current_file(bot: &Bot) -> BotResult<String> {
         .ok_or_else(|| BotError::Other("Join a map first: its file isn't known yet.".into()))
 }
 
+/// The current map's name ("" when none is known).
+pub(crate) fn current_name(bot: &Bot) -> String {
+    let state = bot.state.lock();
+    let name = state.map_name.clone().or_else(|| state.last_map.clone());
+    name.unwrap_or_default()
+}
+
 /// A map file's SWF (a [`current_file`] path): the copy the game loaded when it's still
 /// loaded ([`FlashHost::loaded_swf`](crate::FlashHost::loaded_swf)), else downloaded from
 /// [`MAPS_URL`].
@@ -94,7 +103,7 @@ pub fn map_swf(bot: &Bot, file: &str) -> BotResult<Vec<u8>> {
     map_swf_at(bot, MAPS_URL, file)
 }
 
-fn map_swf_at(bot: &Bot, base_url: &str, file: &str) -> BotResult<Vec<u8>> {
+pub(crate) fn map_swf_at(bot: &Bot, base_url: &str, file: &str) -> BotResult<Vec<u8>> {
     match bot.flash.loaded_swf(file) {
         Some(swf) => Ok(swf),
         None => download_at(base_url, file),
@@ -114,11 +123,7 @@ pub fn find_at(
     refresh: bool,
 ) -> BotResult<Vec<MapItem>> {
     let file = current_file(bot)?;
-    let name = {
-        let state = bot.state.lock();
-        let name = state.map_name.clone().or_else(|| state.last_map.clone());
-        name.unwrap_or_default()
-    };
+    let name = current_name(bot);
     let saved_path = bot.paths.map_items_file();
     let mut saved = read_saved(&saved_path);
     if !refresh && let Some(items) = saved.get(&file) {

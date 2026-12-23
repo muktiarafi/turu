@@ -756,20 +756,21 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   unchanged file is a 304; a body that isn't a quest list leaves the cache alone. Unlike
   VibeSkua, the list keeps showing while the cache updates.
 * **Grabber** (`grabber.rs`, 800x560, VibeSkua `GrabberView`, one per tab, each list keeping its
-  rows, search and selection): a 164 px sidebar of boxed entries under SHOPS (Shop Items, Shop
-  IDs), QUESTS (Quests, GetMap Item IDs),
+  rows, search and selection): a 164 px sidebar of boxed entries under SHOPS (Shops, Open
+  Shop Items), QUESTS (Quests, GetMap Item IDs),
   ITEMS (Inventory, House Inventory, Temp Inventory, Bank Items) and MONSTERS (Cell Monsters,
   Map Monsters). Each list: ⟳ Grab (reads it through `spawn_action`), Search (the row's summary
-  contains it), Multi-select (not for Shop IDs and Temp Inventory); ITEMS with its count, the
+  contains it), Multi-select (not for Shops and Temp Inventory); ITEMS with its count, the
   status ("Working...", "Finished.", the action's progress) and Cancel while busy, the selected
   count, Unselect, Copy (VibeSkua's one-line summaries under "=== Title (n items) ===", of the
   selection or of every shown row) and Export (every field, nested lists expanded, to a .txt
   through the save dialog); the rows (ID column, VibeSkua's summary such as "Blade | Cost: 25,000
   Gold [Member]"); DETAILS, the picked row's fields as scripts see them (`turu.ts` names; VibeSkua
-  shows C# property names). The actions, right-aligned: Shop Items Buy (one item asks the
-  quantity; AC items that cost AC are refused; not enough gold shows VibeSkua's box), Shop IDs
-  Load Shop (the shops loaded in this client, from their `loadShop` packets; a shop loaded again
-  replaces its row, VibeSkua lists it twice), Quests Open / Accept / Register / Fake Complete
+  shows C# property names). The actions, right-aligned: Shops
+  Load Shop (one at a time; it names the row and fills Open Shop Items, "Blacksmith is open: see
+  Open Shop Items."; the map's file can name a shop that has closed, which "Shop 2455 didn't
+  load." says), Open Shop Items Buy (one item asks the quantity; AC items that cost AC are
+  refused; not enough gold shows VibeSkua's box), Quests Open / Accept / Register / Fake Complete
   (exactly one) / Unregister All, GetMap Item IDs Open / Accept (the items' quests) / Get Map
   Item (asks the quantity, picks each item up that many times), Inventory Equip / Sell / Sell All (one item, not equipped; Sell
   asks the quantity) / To Bank, House To Bank, Bank To Inventory, Cell Monsters Kill, Map
@@ -783,6 +784,14 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   quest the `isQuestInProgress` check before it. Rows read "[1465] Map Item (Quest: 2365)"; an
   item the map ties to no quest shows Quest 0 (VibeSkua drops it). The result is kept per map
   file in `map-items.json` (map files are versioned by name), so a second Grab doesn't download.
+  Shops lists the current map's shops, then the others loaded in this client (from their
+  `loadShop` packets; one loaded again replaces its row, VibeSkua lists it twice), each once. A
+  row has the shop's name, or "Not loaded yet". The map's (`turu_bot::map_shops`, VibeSkua's
+  Omniscope plugin, "Scan Current Map Shops") are read from the same file
+  (`frontend/src/map_shops.rs`): a constant passed to `sendLoadShopRequest`, and the `intID` of a
+  button whose `strAction` is "Item Shop" there; the IDs are kept in `map-shops.json`. The status
+  says when the map has none ("This map's file has no shops.") or can't be read; the loaded shops
+  show either way.
 * **Current Drops** (`current_drops.rs`): search, AC count, AC only, checkable list, Pick up all
   (`drops.pickupAll`) and Pick up selected (`drops.pickup` with the item IDs), through `spawn_action`.
 * **Junk Items** (`junk_items.rs`, 700x500, VibeSkua `JunkItemsView`): search (ID, name or
@@ -1462,7 +1471,7 @@ above, and why:
   however the slot opens it. List (a drop-down of the ten, "Inventory - 166 grabbed") and Grab
   (spanning the field's box at any font size), then the search (once something is grabbed) and the rows a page of 100 at a time: the row's
   text, its ID and an info button showing its fields (a dialog titled by the item's name). A tap
-  checks a row; Shop IDs and Temp Inventory keep one. The foot: what runs with a spinner and
+  checks a row; Shops and Temp Inventory keep one. The foot: what runs with a spinner and
   Cancel, or the status ("Copied 1 item(s) to clipboard.", "3 checked", or with none checked
   "Check quests in the list to use these"), then the list's actions in an even grid on the
   page's edges, as few rows as fit (four in one row, five as 3 + 2), Sell and Sell All in red.

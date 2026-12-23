@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use turu_bot::grabber::{self, GrabAction, GrabKind, Grabbed, Prepared};
+use turu_bot::grabber::{self, GrabAction, GrabKind, Grabbed, MapScanners, Prepared};
 use turu_bot::models::{ItemBase, ShopItem};
 use turu_bot::quest_cache::{self, QuestData, QuestSummary, UpdateMode};
 use turu_bot::{Bot, FlashArg, FlashHost, HostError};
@@ -47,6 +47,9 @@ struct FakeGame {
     client_packets: Mutex<Vec<String>>,
     /// A SWF the game has loaded: its URL path and data.
     loaded_swf: Mutex<Option<(String, Vec<u8>)>>,
+    /// `world.shopinfo`: the shop on show, and the IDs asked for.
+    shop: Mutex<Option<(i64, &'static str)>>,
+    shops_asked: Mutex<Vec<i64>>,
 }
 
 impl FlashHost for FakeGame {
@@ -81,7 +84,6 @@ impl FlashHost for FakeGame {
         }
         let answer = match (name, arg(0).as_str()) {
             ("isLoggedIn", _) => self.logged_in.load(Ordering::SeqCst).to_string(),
-            ("isNull", _) => "false".into(),
             ("getGameObject", "world.myAvatar.dataLeaf.intState") => {
                 if self.nothing_found.load(Ordering::SeqCst) {
                     "0"
@@ -116,10 +118,22 @@ impl FlashHost for FakeGame {
                 }
                 "null".into()
             }
+            ("callGameFunction", "world.sendLoadShopRequest") => {
+                self.shops_asked.lock().push(arg(1).parse().unwrap());
+                "null".into()
+            }
+            ("isNull", "world.shopinfo") => self.shop.lock().is_none().to_string(),
+            ("getGameObject", "world.shopinfo.ShopID") => {
+                self.shop.lock().map_or(0, |(id, _)| id).to_string()
+            }
+            ("getGameObject", "world.shopinfo.sName") => {
+                json!(self.shop.lock().map(|(_, name)| name)).to_string()
+            }
             ("sendClientPacket", _) => {
                 self.client_packets.lock().push(arg(0));
                 "null".into()
             }
+            ("isNull", _) => "false".into(),
             _ => "null".into(),
         };
         Ok(answer)
@@ -136,6 +150,8 @@ fn setup(dir: &str) -> (Arc<Bot>, Arc<FakeGame>) {
         loads: Mutex::new(Vec::new()),
         client_packets: Mutex::new(Vec::new()),
         loaded_swf: Mutex::new(None),
+        shop: Mutex::new(None),
+        shops_asked: Mutex::new(Vec::new()),
     });
     bot.set_host(Some(game.clone()));
     // Each test gets its own cache file.
@@ -491,26 +507,23 @@ fn formats_grabbed_rows_like_vibeskua() {
 #[test]
 fn grabs_from_the_game() {
     let (bot, _) = setup("grab");
-    let inventory = grabber::grab(&bot, GrabKind::Inventory, &no_scan).unwrap();
+    let inventory = grabber::grab(&bot, GrabKind::Inventory, NO_SCAN).unwrap();
     assert_eq!(inventory.len(), 2);
     assert_eq!(
         inventory[1].summary(),
         "[2] Void Highlord x1 | Category: Class [Member]"
     );
-    let temp = grabber::grab(&bot, GrabKind::TempInventory, &no_scan).unwrap();
+    let temp = grabber::grab(&bot, GrabKind::TempInventory, NO_SCAN).unwrap();
     assert_eq!(temp[0].summary(), "[9] Bone x3");
-    assert!(
-        grabber::grab(&bot, GrabKind::ShopIds, &no_scan)
-            .unwrap()
-            .is_empty()
-    );
-    // A loadShop packet records the shop for Shop IDs; loading it again replaces it.
+    // No map yet and nothing loaded: there is nothing to list.
+    assert!(grabber::grab(&bot, GrabKind::Shops, NO_SCAN).is_err());
+    // A loadShop packet records the shop for Shops; loading it again replaces it.
     for name in ["Old Name", "Blacksmith"] {
         let packet = json!({ "params": { "type": "json", "dataObj": { "cmd": "loadShop", "shopinfo": {
             "ShopID": "250", "sName": name, "items": [ { "ItemID": 7, "sName": "Blade", "iCost": 5 } ] } } } });
         bot.on_flash_call("pext", vec![Value::String(packet.to_string())]);
     }
-    let shops = grabber::grab(&bot, GrabKind::ShopIds, &no_scan).unwrap();
+    let shops = grabber::grab(&bot, GrabKind::Shops, NO_SCAN).unwrap();
     assert_eq!(shops.len(), 1);
     assert_eq!(shops[0].summary(), "[250] Blacksmith");
     assert!(
@@ -519,7 +532,7 @@ fn grabs_from_the_game() {
             .iter()
             .any(|(k, v)| k == "items" && v.contains("[7] Blade"))
     );
-    assert!(!GrabKind::ShopIds.select_multiple());
+    assert!(!GrabKind::Shops.select_multiple());
     assert_eq!(GrabKind::Quests.actions().len(), 5);
 }
 
@@ -623,7 +636,7 @@ fn buy_without_enough_gold_shows_vibeskuas_message() {
 fn fake_complete_sends_the_update_quest_packet() {
     let (bot, game) = setup("fake-complete");
     game.tree.lock().insert("12".into(), raw_quest(12));
-    let grabbed = grabber::grab(&bot, GrabKind::Quests, &no_scan).unwrap();
+    let grabbed = grabber::grab(&bot, GrabKind::Quests, NO_SCAN).unwrap();
     assert_eq!(grabbed[0].summary(), "[12] Quest 12 (Slot: 3)");
     let messages = Mutex::new(Vec::new());
     let progress = |m: String| messages.lock().push(m);
@@ -653,7 +666,7 @@ fn fake_complete_sends_the_update_quest_packet() {
 fn register_and_unregister_all_change_the_registered_quests() {
     let (bot, game) = setup("register");
     game.tree.lock().insert("12".into(), raw_quest(12));
-    let grabbed = grabber::grab(&bot, GrabKind::Quests, &no_scan).unwrap();
+    let grabbed = grabber::grab(&bot, GrabKind::Quests, NO_SCAN).unwrap();
     let cancel = AtomicBool::new(false);
     grabber::run(
         &bot,
@@ -811,10 +824,11 @@ fn http_source_gets_gzip_and_honours_the_etag() {
     assert_eq!(quest_cache::read(&path).unwrap(), [quest(5, "five")]);
 }
 
-/// A scanner for tests that don't grab map items.
-fn no_scan(_: &[u8]) -> Result<Vec<(i64, i64)>, String> {
-    Err("no scanner".into())
-}
+/// The scanners for tests that don't read the map's file.
+const NO_SCAN: MapScanners = MapScanners {
+    items: &|_| Err("no scanner".into()),
+    shops: &|_| Err("no scanner".into()),
+};
 
 /// Serves `body` for `requests` requests; returns the base URL and the paths asked for.
 fn serve_bytes(
@@ -916,6 +930,88 @@ fn finds_map_items_in_the_downloaded_map_and_keeps_them() {
             prompt: "Quantity:".into()
         }
     );
+}
+
+#[test]
+fn finds_the_maps_shops_and_loads_the_picked_one() {
+    let (bot, game) = setup("map-shops");
+    let _ = std::fs::remove_file(bot.paths.map_shops_file());
+    let scan = |swf: &[u8]| -> Result<Vec<i64>, String> {
+        match swf {
+            b"FWS map" => Ok(vec![250, 2455]),
+            _ => Err("not a SWF".into()),
+        }
+    };
+    let find = |base: &str| turu_bot::map_shops::find_at(&bot, base, &scan);
+    const NOWHERE: &str = "http://127.0.0.1:9/";
+    let error = find(NOWHERE).unwrap_err();
+    assert!(error.to_string().contains("Join a map first"), "{error}");
+
+    {
+        let mut state = bot.state.lock();
+        state.map_file_path = Some("Battleon/town-Battleon-7Nov23.swf".into());
+        state.map_name = Some("battleon".into());
+    }
+    // One request: the second find reads the saved result.
+    let (url, server) = serve_bytes(b"FWS map", 1);
+    let shops = find(&url).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        ["/maps/Battleon/town-Battleon-7Nov23.swf"]
+    );
+    assert_eq!(find(NOWHERE).unwrap(), shops);
+    assert_eq!(shops[1].map_name, "battleon");
+
+    // Shops: the map's, by name once loaded in this client, then the others loaded.
+    for (id, name) in [("77", "Pet Shop"), ("250", "Blacksmith")] {
+        let packet = json!({ "params": { "type": "json", "dataObj": { "cmd": "loadShop", "shopinfo": {
+            "ShopID": id, "sName": name, "items": [] } } } });
+        bot.on_flash_call("pext", vec![Value::String(packet.to_string())]);
+    }
+    let scan = MapScanners {
+        shops: &scan,
+        ..NO_SCAN
+    };
+    let (rows, note) = grabber::shops(&bot, scan.shops).unwrap();
+    assert_eq!(note, None);
+    let texts: Vec<String> = rows.iter().map(Grabbed::summary).collect();
+    assert_eq!(
+        texts,
+        ["[250] Blacksmith", "[2455] Not loaded yet", "[77] Pet Shop"]
+    );
+
+    // One at a time, and a shop that doesn't come up isn't reported as loaded.
+    assert!(!GrabKind::Shops.select_multiple());
+    assert_eq!(
+        grabber::prepare(GrabAction::LoadShop, &[]),
+        Prepared::Report("No shops found/selected.".into())
+    );
+    let load = |row: &Grabbed| {
+        let messages = Mutex::new(Vec::new());
+        let progress = |m: String| messages.lock().push(m);
+        let cancel = AtomicBool::new(false);
+        grabber::run(&bot, GrabAction::LoadShop, &[row], None, &progress, &cancel).unwrap();
+        messages.into_inner().pop().unwrap()
+    };
+    *game.shop.lock() = Some((250, "Blacksmith"));
+    assert_eq!(load(&rows[0]), "Shop Blacksmith [250] loaded.");
+    assert_eq!(load(&rows[1]), "Shop 2455 didn't load.");
+    assert_eq!(*game.shops_asked.lock(), [250, 2455]);
+    // Only the shop that's open has items to show.
+    let open = grabber::open_shop(&bot, &rows[0]).unwrap().unwrap();
+    assert_eq!(open.shop.summary(), "[250] Blacksmith");
+    assert!(grabber::open_shop(&bot, &rows[1]).unwrap().is_none());
+
+    // A map without shops, or one that can't be read, still lists what was loaded, and says so.
+    bot.state.lock().map_file_path = Some("Empty/town-Empty.swf".into());
+    *game.loaded_swf.lock() = Some(("Empty/town-Empty.swf".into(), b"empty".to_vec()));
+    let (rows, note) = grabber::shops(&bot, &|_: &[u8]| Ok(Vec::new())).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(note.as_deref(), Some("This map's file has no shops."));
+    let (rows, note) = grabber::shops(&bot, &|_: &[u8]| Err("not a SWF".into())).unwrap();
+    assert_eq!(rows.len(), 2);
+    let note = note.unwrap();
+    assert!(note.starts_with("This map's shops are missing: "), "{note}");
 }
 
 #[test]
