@@ -1289,6 +1289,93 @@ fn turn_in_bumps_only_the_bags_it_deducts_from() {
     assert!(w.rev_items > items);
 }
 
+#[test]
+fn a_turn_in_reply_refreshes_only_what_it_changed() {
+    let mut w = WorldState::new();
+    w.temp_items
+        .push(json!({ "ItemID": 500, "sName": "Temp Essence", "bTemp": 1, "iQty": 5 }));
+    w.items
+        .push(json!({ "ItemID": 501, "sName": "Bag Token", "sType": "Resource", "iQty": 4 }));
+    w.accepted_quests.insert(7);
+    w.quest_tree.insert(
+        "7".into(),
+        json!({ "QuestID": 7, "status": "c", "turnin": [{ "ItemID": 500, "iQty": 3 }] }),
+    );
+    let revs = |w: &WorldState| (w.rev_items, w.rev_temp, w.rev_quests);
+    let turn_in = |items: &str| json_packet(json!({ "cmd": "turnIn", "sItems": items }));
+
+    // Still enough left for another turn-in: only the temp items changed.
+    let (items, temp, quests) = revs(&w);
+    w.on_packet(&turn_in("500:2"), 1_000);
+    assert_eq!(w.temp_items[0]["iQty"], 3);
+    assert_eq!(revs(&w), (items, temp + 1, quests));
+
+    // Too few left: the quest goes back to in progress.
+    w.on_packet(&turn_in("500:1"), 2_000);
+    assert_eq!(w.quest_tree["7"]["status"], "p");
+    assert_eq!(revs(&w), (items, temp + 2, quests + 1));
+
+    w.on_packet(&turn_in("501:1"), 3_000);
+    assert_eq!(revs(&w), (items + 1, temp + 2, quests + 1));
+
+    // Nothing you own was taken.
+    w.on_packet(&turn_in("999:1"), 4_000);
+    assert_eq!(revs(&w), (items + 1, temp + 2, quests + 1));
+}
+
+#[test]
+fn a_drop_is_pending_until_it_is_taken() {
+    let mut w = WorldState::new();
+    w.on_packet(
+        &json_packet(json!({ "cmd": "dropItem", "items": {
+            "600": { "ItemID": 600, "sName": "Rusty Coin", "sType": "Item", "iQty": 1, "iStk": 99 },
+            "601": { "ItemID": 601, "sName": "Old Map", "sType": "Item", "iQty": 1, "iStk": 1 },
+        } })),
+        1_000,
+    );
+    let take = |ok: i64, now: i64| {
+        json_packet(
+            json!({ "cmd": "getDrop", "bSuccess": ok, "ItemID": 600, "iQty": 1, "iQtyNow": now }),
+        )
+    };
+
+    // A refused pickup leaves it on offer.
+    w.on_packet(&take(0, 0), 2_000);
+    assert!(w.pending_drops.contains_key(&600));
+    assert!(w.items.is_empty());
+
+    w.on_packet(&take(1, 1), 3_000);
+    assert_eq!(w.pending_drops.keys().copied().collect::<Vec<_>>(), [601]);
+    assert_eq!(w.items[0]["sName"], "Rusty Coin");
+
+    // A second one taken after it still adds to the stack.
+    w.on_packet(&take(1, 2), 4_000);
+    assert_eq!(w.items.len(), 1);
+    assert_eq!(w.items[0]["iQty"], 2);
+    assert_eq!(w.items[0]["sName"], "Rusty Coin");
+}
+
+/// The reply doesn't say it is a house item, so a further one must find the stack.
+#[test]
+fn a_further_reply_for_a_house_drop_adds_to_the_house_stack() {
+    let mut w = WorldState::new();
+    w.on_packet(
+        &json_packet(json!({ "cmd": "dropItem", "items": {
+            "610": { "ItemID": 610, "sName": "Spooky Chair", "sType": "Floor Item", "bHouse": 1, "iQty": 1, "iStk": 10 },
+        } })),
+        1_000,
+    );
+    for now in [1, 2] {
+        w.on_packet(
+            &json_packet(json!({ "cmd": "getDrop", "bSuccess": 1, "ItemID": 610, "iQty": 1, "iQtyNow": now })),
+            2_000,
+        );
+        assert!(w.items.is_empty());
+        assert_eq!(w.house_items.len(), 1);
+        assert_eq!(w.house_items[0]["iQty"], now);
+    }
+}
+
 /// Packet shapes and order as in `merge_buy.tape.jsonl.gz`: the server's `turnIn` takes the
 /// materials, and the `buyItem` reply has no price.
 #[test]

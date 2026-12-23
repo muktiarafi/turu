@@ -120,12 +120,11 @@ impl WorldState {
         if val_i64(data.get("bSuccess")) != 0 {
             let item_id = val_i64(data.get("ItemID"));
             if item_id > 0 {
-                let mut merged = self
-                    .pending_drops
-                    .get(&item_id)
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
+                // The reply doesn't say what the item is; the `dropItem` did.
+                let mut merged = match self.pending_drops.remove(&item_id) {
+                    Some(Value::Object(drop)) => drop,
+                    _ => Map::new(),
+                };
                 if let Some(obj) = data.as_object() {
                     for (k, v) in obj {
                         if !matches!(k.as_str(), "cmd" | "bSuccess" | "sMsg") {
@@ -429,7 +428,10 @@ impl WorldState {
                 .iter()
                 .any(|x| val_i64(x.get("ItemID")) == item_id);
         let is_bank = !is_temp && val_i64(item.get("bBank")) == 1;
-        let is_house = !is_temp && !is_bank && inv_cat::is_house(item);
+        // A reply may name only the item's ID.
+        let is_house = !is_temp
+            && !is_bank
+            && (inv_cat::is_house(item) || inv_cat::owned(&self.house_items, item_id).is_some());
         let target_vec = if is_temp {
             self.rev_temp += 1;
             &mut self.temp_items

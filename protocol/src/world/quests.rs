@@ -91,9 +91,6 @@ impl WorldState {
         if let Some(items) = data.get("sItems").and_then(Value::as_str) {
             self.apply_turnin_deductions(items);
         }
-        self.rev_items += 1;
-        self.rev_temp += 1;
-        self.rev_quests += 1;
         self.refresh_quest_statuses();
     }
 
