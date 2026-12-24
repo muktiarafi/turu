@@ -1,5 +1,6 @@
 package com.muktiarafi.turu
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -21,6 +22,8 @@ import android.os.Messenger
 import android.os.PowerManager
 import android.util.Log
 import android.view.Surface
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import androidx.core.os.BundleCompat
 import com.muktiarafi.turu.shared.Alerts
 import com.muktiarafi.turu.shared.CrashReports
@@ -36,8 +39,11 @@ import kotlin.concurrent.thread
  * a killed slot again by itself (`START_STICKY`), with or without the shell.
  */
 abstract class SlotService(private val slot: Int) : Service() {
-    private lateinit var wakeLock: PowerManager.WakeLock
+    private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    /** True if Android blocked `startForeground` during a background restart; stops cleanly instead of crash-looping. */
+    private var foregroundDenied = false
+    private var startedEngine = false
     private var title = "Turu"
     private var text = "Starting"
     private var running = false
@@ -63,17 +69,24 @@ abstract class SlotService(private val slot: Int) : Service() {
         Alerts.init(applicationContext, R.drawable.ic_notification, ALERT_IDS * slot)
         Alerts.onScreen = { appOnScreen }
         Log.i(TAG, "Slot $slot: service created in process ${android.os.Process.myPid()}")
-        instance = this
-        // A slot starting is Turu opened again after a Quit Turu.
-        quitting().delete()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Turu tabs", NotificationManager.IMPORTANCE_LOW),
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION + slot, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION + slot, build())
+        if (!startForegroundSafe(NOTIFICATION + slot, build())) {
+            foregroundDenied = true
+            stopSelf()
+            return
         }
+        completeStartup()
+    }
+
+    /** Completes slot initialization once `startForeground` has succeeded. */
+    private fun completeStartup() {
+        if (startedEngine) return
+        startedEngine = true
+        // A slot starting is Turu opened again after a Quit Turu.
+        quitting().delete()
+        instance = this
         postSummary()
         // Wake lock stays held while the tab has active background work or relogin (`status`:
         // script, Auto, snippet, Scheduler, Butler follow, or relogin). On Android 10+,
@@ -81,7 +94,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         // is only held while both `awake` and `appOnScreen` are true ([updateLocks]).
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "turu:slot$slot")
-        wakeLock.setReferenceCounted(false)
+            .apply { setReferenceCounted(false) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             wifiLock = runCatching {
                 applicationContext.getSystemService(WifiManager::class.java)
@@ -99,6 +112,18 @@ abstract class SlotService(private val slot: Int) : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (foregroundDenied) {
+            // An explicit foreground start arrived (e.g. Turu came back to the foreground before
+            // this denied instance was destroyed): promote to foreground now so we honor the
+            // startForegroundService contract instead of triggering ForegroundServiceDidNotStartInTimeException.
+            if (intent != null && startForegroundSafe(NOTIFICATION + slot, build())) {
+                foregroundDenied = false
+                completeStartup()
+            } else {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
         // The notification's buttons, for this slot's tab.
         when (intent?.action) {
             ACTION_START -> nativeAction("start")
@@ -157,18 +182,22 @@ abstract class SlotService(private val slot: Int) : Service() {
     override fun onDestroy() {
         Log.i(TAG, "Slot $slot: service destroyed")
         handler.removeCallbacks(stopConfirming)
-        // Its notification goes with the service: the summary loses its line, or goes with the last.
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.cancel(NOTIFICATION + slot)
-        if (quitting().exists()) {
-            // Quit Turu ends every slot at once, each in its own process: one that posted the
-            // summary again from a notification another was taking down would leave it up for good.
-            manager.cancel(NOTIFICATION)
-        } else {
-            postSummary(without = NOTIFICATION + slot)
+        if (!foregroundDenied) {
+            // Its notification goes with the service: the summary loses its line, or goes with the last.
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.cancel(NOTIFICATION + slot)
+            if (quitting().exists()) {
+                // Quit Turu ends every slot at once, each in its own process: one that posted the
+                // summary again from a notification another was taking down would leave it up for good.
+                manager.cancel(NOTIFICATION)
+            } else {
+                postSummary(without = NOTIFICATION + slot)
+            }
         }
         if (instance === this) instance = null
-        if (wakeLock.isHeld) wakeLock.release()
+        wakeLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
         wifiLock?.let { lock ->
             runCatching { if (lock.isHeld) lock.release() }
         }
@@ -182,7 +211,24 @@ abstract class SlotService(private val slot: Int) : Service() {
         Runtime.getRuntime().halt(0)
     }
 
-    override fun onBind(intent: Intent?): IBinder = messenger.binder
+    override fun onBind(intent: Intent?): IBinder? =
+        if (foregroundDenied) null else messenger.binder
+
+    private fun startForegroundSafe(id: Int, notification: Notification): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Api31.startForegroundSafe(this, id, notification, slot)
+        } else {
+            try {
+                startForeground(id, notification)
+                true
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Slot $slot: startForeground failed: $e")
+                false
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Slot $slot: startForeground refused: $e")
+                false
+            }
+        }
 
     /**
      * Android's memory levels for this slot's process (each process gets its own): the engine frees
@@ -316,10 +362,12 @@ abstract class SlotService(private val slot: Int) : Service() {
      */
     private fun updateLocks() {
         if (instance !== this) return
-        if (awake && !wakeLock.isHeld) {
-            wakeLock.acquire()
-        } else if (!awake && wakeLock.isHeld) {
-            wakeLock.release()
+        wakeLock?.let { lock ->
+            if (awake && !lock.isHeld) {
+                lock.acquire()
+            } else if (!awake && lock.isHeld) {
+                lock.release()
+            }
         }
         val wantWifi = awake && appOnScreen
         wifiLock?.let { lock ->
@@ -437,6 +485,28 @@ abstract class SlotService(private val slot: Int) : Service() {
             answer(msg.what, msg.arg2, msg.replyTo, answer)
         }
     })
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object Api31 {
+        @DoNotInline
+        fun startForegroundSafe(service: Service, id: Int, notification: Notification, slot: Int): Boolean = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                service.startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                service.startForeground(id, notification)
+            }
+            true
+        } catch (e: ForegroundServiceStartNotAllowedException) {
+            Log.w(TAG, "Slot $slot: Android blocked foreground restart in background: $e")
+            false
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Slot $slot: startForeground failed: $e")
+            false
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Slot $slot: startForeground refused: $e")
+            false
+        }
+    }
 
     companion object {
         const val TAG = "turu-slots"

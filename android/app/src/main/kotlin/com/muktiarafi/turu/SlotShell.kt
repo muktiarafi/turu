@@ -1,10 +1,12 @@
 package com.muktiarafi.turu
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -24,6 +26,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import com.muktiarafi.turu.models.ActivityMessage
 import com.muktiarafi.turu.models.Answered
 import com.muktiarafi.turu.models.FieldId
@@ -65,6 +69,21 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private val main = Handler(Looper.getMainLooper())
     private val messengers = ConcurrentHashMap<Int, Messenger>()
     private val bound = mutableSetOf<Int>()
+    /** The slot currently holding [important] (`0` when none). */
+    private var importantBound = 0
+    /** Tracks disconnected-slot recovery and bounded surface-attach retries. */
+    private val recovery = SlotRecovery()
+    private val recoveryRunnables = mutableMapOf<Int, Runnable>()
+    private var attachRetrySlot = 0
+    private val attachRetryRunnable = Runnable {
+        val slot = attachRetrySlot
+        attachRetrySlot = 0
+        if (stopped || !activityStarted || !surfaceValid || renewingSurface) return@Runnable
+        if (slot == 0 || slot != current || slot != target || attached != null || handingToken != 0) return@Runnable
+        if (!messengers.containsKey(slot)) return@Runnable
+        Log.i(SlotService.TAG, "Shell: retrying surface attach to slot $slot")
+        attach(slot, timeoutMs = ATTACH_RETRY_TIMEOUT_MS)
+    }
     /** Whether the activity is started (between [TuruActivity.onStart] and [TuruActivity.onStop]). */
     private var activityStarted = false
     private var surfaceValid = false
@@ -150,8 +169,17 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private val connections = (1..SLOTS).associateWith { slot ->
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                if (stopped || !recovery.isOpen(slot)) {
+                    if (bound.remove(slot)) runCatching { context.unbindService(this) }
+                    return
+                }
+                cancelRecovery(slot)
+                recovery.onConnected(slot)
                 val messenger = Messenger(binder)
                 messengers[slot] = messenger
+                if (current == slot && importantBound != slot) {
+                    bindImportant(slot)
+                }
                 Log.i(SlotService.TAG, "Shell: slot $slot bound")
                 // It answers with its hello (a message to the shell).
                 send(slot, SlotService.MSG_HELLO)
@@ -159,30 +187,31 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
-                messengers.remove(slot)
-                ready.remove(slot)
-                timedOutDetaches.values.removeAll { it == slot }
-                Log.w(SlotService.TAG, "Shell: slot $slot disconnected (its process died)")
-                if (slot == current) closeFields()
-                if (attached == slot) {
-                    attached = null
-                    renewSurface()
-                }
-                // A slot asked to let go that died instead: let go all the same.
-                if (handingToken != 0 && handingSlot == slot) handingToken = 0
-                if (!stopped) {
-                    run(nativeSlotGone(slot))
-                    handOver()
-                }
+                handleSlotDisconnected(slot, bindingDead = false, reason = "disconnected (its process died)")
+            }
+
+            override fun onBindingDied(name: ComponentName) {
+                handleSlotDisconnected(slot, bindingDead = true, reason = "binding died")
+            }
+
+            override fun onNullBinding(name: ComponentName) {
+                handleSlotDisconnected(slot, bindingDead = true, reason = "returned null binding")
             }
         }
     }
 
     /** The binding that marks the slot on screen as important to the shell. */
-    private val important = (1..SLOTS).associateWith {
+    private val important = (1..SLOTS).associateWith { slot ->
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {}
             override fun onServiceDisconnected(name: ComponentName) {}
+            override fun onBindingDied(name: ComponentName) {
+                if (importantBound == slot) unbindImportant()
+            }
+
+            override fun onNullBinding(name: ComponentName) {
+                if (importantBound == slot) unbindImportant()
+            }
         }
     }
 
@@ -206,6 +235,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceValid = false
+                cancelAttachRetry()
                 detach()
             }
         })
@@ -217,19 +247,26 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         stopped = true
         activityStarted = false
         timedOutDetaches.clear()
+        cancelAllRecoveries()
+        cancelAttachRetry()
+        recovery.onStopAll()
         main.removeCallbacks(hideForRenew)
         main.removeCallbacks(showRenewedSurface)
         stopThermal()
         for (slot in bound.toList()) {
+            bound.remove(slot)
             runCatching { context.unbindService(connections.getValue(slot)) }
         }
-        if (current != 0) runCatching { context.unbindService(important.getValue(current)) }
+        unbindImportant()
         replies.quitSafely()
     }
 
     /** Asks the shell as if the slot on screen had (the tab list's, the adb controls). */
     fun asShown(request: TabRequest) {
         run(nativeFromSlot(current, SHELL_JSON.encodeToString(TabRequest.JsonSerializer, request)))
+        if (request is TabRequest.select_tab) {
+            nudgeTab(request.id.toInt())
+        }
     }
 
     /** Asks every slot up for its process reading; each answers as a [ShellAction.usage]. */
@@ -302,34 +339,50 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     private fun startSlot(slot: Int) {
         if (slot !in 1..SLOTS) return
-        context.startForegroundService(intent(slot))
+        val now = SystemClock.elapsedRealtime()
+        recovery.onStartSlot(slot, now)
+        cancelRecovery(slot)
+        val started = startForegroundServiceSafe(slot)
         // Waiving priority: this binding doesn't lift the slot to the activity's importance, so a
         // hidden slot stays at its foreground service's and Android stops it before the one on
-        // screen, which `important` lifts.
-        if (bound.add(slot)) {
-            context.bindService(
-                intent(slot),
-                connections.getValue(slot),
-                Context.BIND_AUTO_CREATE or Context.BIND_WAIVE_PRIORITY,
-            )
+        // screen, which `important` lifts. Never bind with BIND_AUTO_CREATE when starting the
+        // foreground service failed, or Android creates a doomed background instance.
+        var boundOk = false
+        if (started) {
+            if (bound.add(slot)) {
+                boundOk = bindConnection(slot)
+                if (!boundOk) bound.remove(slot)
+            } else {
+                boundOk = true
+            }
+        }
+        if (!started || !boundOk) {
+            recovery.onInitialBindFailed(slot, foreground = activityStarted)?.let { delay ->
+                scheduleRecovery(slot, delay)
+            }
+        } else {
+            recovery.initialWatchdogDelay(slot, foreground = activityStarted, nowMs = now)?.let { delay ->
+                scheduleRecovery(slot, delay)
+            }
         }
     }
 
     private fun stopSlot(slot: Int) {
         if (slot !in 1..SLOTS) return
+        cancelRecovery(slot)
+        if (attachRetrySlot == slot) cancelAttachRetry()
+        recovery.onStopSlot(slot)
         if (attached == slot && !detach()) {
             // Stopped while it still had the surface: the next slot needs a new one.
             attached = null
-            renewSurface()
+            if (surfaceValid) renewSurface()
         }
         if (handingToken != 0 && handingSlot == slot) handingToken = 0
         timedOutDetaches.values.removeAll { it == slot }
         ready.remove(slot)
         // Unbound first: a bound service isn't destroyed by stopService.
-        if (current == slot) {
-            runCatching { context.unbindService(important.getValue(slot)) }
-            current = 0
-        }
+        if (importantBound == slot) unbindImportant()
+        if (current == slot) current = 0
         if (bound.remove(slot)) runCatching { context.unbindService(connections.getValue(slot)) }
         messengers.remove(slot)
         context.stopService(intent(slot))
@@ -340,12 +393,18 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     /** Shows `slot`: the surface moves there once the slot on screen has let go of it ([handOver]). */
     private fun show(slot: Int) {
         if (slot !in 1..SLOTS) return
-        if (slot != target) {
+        val switched = slot != target
+        if (switched) {
             closeFields()
             activity.screens.close()
+            cancelAttachRetry()
+            if (target != 0) recovery.clearAttachAttempts(target)
         }
         target = slot
         updateOverlay()
+        if (switched && activityStarted && !messengers.containsKey(slot)) {
+            nudgeTab(slot)
+        }
         handOver()
     }
 
@@ -353,17 +412,203 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private fun hide() {
         closeFields()
         activity.screens.close()
+        cancelAttachRetry()
         target = 0
         if (attached != null && !detach()) {
             attached = null
-            renewSurface()
+            if (surfaceValid) renewSurface()
         }
-        if (current != 0) {
-            runCatching { context.unbindService(important.getValue(current)) }
-            current = 0
-        }
+        unbindImportant()
+        current = 0
         activity.screens.noCooling()
         updateOverlay()
+    }
+
+    private fun handleSlotDisconnected(slot: Int, bindingDead: Boolean, reason: String) {
+        if (bindingDead && bound.remove(slot)) {
+            runCatching { context.unbindService(connections.getValue(slot)) }
+        }
+        if (bindingDead && importantBound == slot) {
+            unbindImportant()
+        }
+        val wasConnected = messengers.remove(slot) != null
+        ready.remove(slot)
+        timedOutDetaches.values.removeAll { it == slot }
+        if (attachRetrySlot == slot || current == slot) cancelAttachRetry()
+        Log.w(SlotService.TAG, "Shell: slot $slot $reason")
+        if (slot == current) closeFields()
+        if (attached == slot) {
+            attached = null
+            if (surfaceValid) renewSurface()
+        }
+        // A slot asked to let go that died instead: let go all the same.
+        if (handingToken != 0 && handingSlot == slot) handingToken = 0
+        if (stopped) return
+        if (wasConnected || !bindingDead) {
+            run(nativeSlotGone(slot))
+        }
+        recovery.onDisconnected(slot, bindingDead = bindingDead, foreground = activityStarted)?.let { delay ->
+            scheduleRecovery(slot, delay)
+        }
+        handOver()
+    }
+
+    private fun bindConnection(slot: Int): Boolean =
+        runCatching {
+            context.bindService(
+                intent(slot),
+                connections.getValue(slot),
+                Context.BIND_AUTO_CREATE or Context.BIND_WAIVE_PRIORITY,
+            )
+        }.onFailure {
+            Log.w(SlotService.TAG, "Shell: bindService failed for slot $slot: $it")
+        }.getOrDefault(false)
+
+    private fun bindImportant(slot: Int) {
+        if (slot !in 1..SLOTS) return
+        if (importantBound == slot) return
+        unbindImportant()
+        val ok = runCatching {
+            context.bindService(
+                intent(slot),
+                important.getValue(slot),
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+            )
+        }.onFailure {
+            Log.w(SlotService.TAG, "Shell: important bindService failed for slot $slot: $it")
+        }.getOrDefault(false)
+        if (ok) importantBound = slot
+    }
+
+    private fun unbindImportant() {
+        val prev = importantBound
+        if (prev != 0) {
+            importantBound = 0
+            runCatching { context.unbindService(important.getValue(prev)) }
+        }
+    }
+
+    private fun startForegroundServiceSafe(slot: Int): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Api31.startForegroundServiceSafe(context, intent(slot), slot)
+        } else {
+            try {
+                context.startForegroundService(intent(slot))
+                true
+            } catch (e: IllegalStateException) {
+                Log.w(SlotService.TAG, "Shell: couldn't start slot $slot service: $e")
+                false
+            } catch (e: SecurityException) {
+                Log.w(SlotService.TAG, "Shell: startForegroundService refused for slot $slot: $e")
+                false
+            }
+        }
+
+    /**
+     * Re-starts [slot]'s foreground service and establishes a fresh [connections] binding.
+     * Unbinds both [connections] and [important] first so any previously `foregroundDenied`
+     * (`stopSelf`'d) instance drops to 0 bindings and exits cleanly (a healthy `START_STICKY`
+     * started service is unaffected), then only binds if `startForegroundService` succeeded.
+     */
+    private fun rebindAndStart(slot: Int): Boolean {
+        if (stopped || slot !in 1..SLOTS || !recovery.isOpen(slot)) return false
+        cancelRecovery(slot)
+        if (bound.remove(slot)) {
+            runCatching { context.unbindService(connections.getValue(slot)) }
+        }
+        if (importantBound == slot) {
+            unbindImportant()
+        }
+        val started = startForegroundServiceSafe(slot)
+        val boundOk = if (started) {
+            bindConnection(slot).also { ok -> if (ok) bound.add(slot) }
+        } else {
+            false
+        }
+        if (started && boundOk && current == slot) {
+            bindImportant(slot)
+        }
+        Log.i(SlotService.TAG, "Shell: recovering slot $slot (started=$started, bound=$boundOk)")
+        return started && boundOk
+    }
+
+    private fun recoverSlotNow(slot: Int) {
+        if (stopped || !activityStarted || messengers.containsKey(slot)) return
+        val now = SystemClock.elapsedRealtime()
+        if (!recovery.takeRecoveryAttempt(slot, now)) return
+        if (rebindAndStart(slot)) {
+            recovery.watchdogDelayAfterAttempt(slot, foreground = activityStarted)?.let { delay ->
+                scheduleRecovery(slot, delay)
+            }
+        } else {
+            recovery.onDisconnected(slot, bindingDead = true, foreground = activityStarted)?.let { delay ->
+                scheduleRecovery(slot, delay)
+            }
+        }
+    }
+
+    private fun recoverDisconnected(prioritize: Int) {
+        val plan = recovery.onForeground(prioritize = prioritize, nowMs = SystemClock.elapsedRealtime())
+        for (slot in plan.recoverNow) {
+            recoverSlotNow(slot)
+        }
+        for ((slot, delayMs) in plan.watchdogs) {
+            if (!messengers.containsKey(slot)) {
+                scheduleRecovery(slot, delayMs)
+            }
+        }
+    }
+
+    private fun scheduleRecovery(slot: Int, delayMs: Long) {
+        cancelRecovery(slot)
+        val task = Runnable {
+            recoveryRunnables.remove(slot)
+            recoverSlotNow(slot)
+        }
+        recoveryRunnables[slot] = task
+        Log.i(SlotService.TAG, "Shell: scheduling recovery for slot $slot in $delayMs ms")
+        main.postDelayed(task, delayMs)
+    }
+
+    private fun cancelRecovery(slot: Int) {
+        recoveryRunnables.remove(slot)?.let { main.removeCallbacks(it) }
+    }
+
+    private fun cancelAllRecoveries() {
+        for (task in recoveryRunnables.values) main.removeCallbacks(task)
+        recoveryRunnables.clear()
+    }
+
+    /**
+     * Tapping a tab (even the one already shown) nudges recovery if its process is disconnected, or
+     * retries attaching the surface if a previous attach failed.
+     */
+    private fun nudgeTab(slot: Int) {
+        if (stopped || !activityStarted || slot !in 1..SLOTS) return
+        if (recovery.onTabSelected(slot, foreground = activityStarted, nowMs = SystemClock.elapsedRealtime())) {
+            recoverSlotNow(slot)
+            return
+        }
+        if (slot == target && attached != slot && messengers.containsKey(slot)) {
+            cancelAttachRetry()
+            handOver()
+        }
+    }
+
+    private fun scheduleAttachRetry(slot: Int, answer: Int) {
+        cancelAttachRetry()
+        val delayMs = recovery.onAttachFailed(slot, timedOut = answer == -2, foreground = activityStarted) ?: run {
+            Log.w(SlotService.TAG, "Shell: giving up automatic attach retry for slot $slot (last answer=$answer)")
+            return
+        }
+        attachRetrySlot = slot
+        Log.i(SlotService.TAG, "Shell: scheduling surface attach retry for slot $slot in $delayMs ms (answer=$answer)")
+        main.postDelayed(attachRetryRunnable, delayMs)
+    }
+
+    private fun cancelAttachRetry() {
+        attachRetrySlot = 0
+        main.removeCallbacks(attachRetryRunnable)
     }
 
     /** The slot waiting for a file picker's answer (0: none), and its request's ID. */
@@ -531,14 +776,12 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             attached = null
         }
         if (current != target) {
-            if (current != 0) runCatching { context.unbindService(important.getValue(current)) }
+            unbindImportant()
             current = target
-            context.bindService(
-                intent(current),
-                important.getValue(current),
-                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
-            )
             Log.i(SlotService.TAG, "Shell: showing slot $current")
+        }
+        if (current != 0 && importantBound != current && (messengers.containsKey(current) || (current in bound && !recovery.isDisconnected(current)))) {
+            bindImportant(current)
         }
         if (activityStarted && surfaceValid && !renewingSurface && attached != current) attach(current)
     }
@@ -633,17 +876,25 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         send(current, SlotService.MSG_TOUCH, data = data)
     }
 
-    private fun attach(slot: Int) {
+    private fun attach(slot: Int, timeoutMs: Long = REQUEST_TIMEOUT_MS) {
+        if (messengers[slot] == null) return
         val surface = view.holder.surface
-        if (!surface.isValid || messengers[slot] == null) return
+        if (!surface.isValid) {
+            scheduleAttachRetry(slot, 0)
+            return
+        }
         val data = Bundle().apply {
             putParcelable("surface", surface)
             putFloat("density", density)
         }
-        val answer = request(slot, SlotService.MSG_ATTACH, data = data)
+        val answer = request(slot, SlotService.MSG_ATTACH, data = data, timeoutMs = timeoutMs)
         if (answer == 1) {
             attached = slot
             timedOutDetaches.values.removeAll { it == slot }
+            cancelAttachRetry()
+            recovery.onAttachSucceeded(slot)
+        } else {
+            scheduleAttachRetry(slot, answer)
         }
         Log.i(SlotService.TAG, "Shell: surface to slot $slot: ${if (answer == 1) "taken" else "not taken ($answer)"}")
         // The tab coming on screen draws at the cooling level at once, not at the next poll.
@@ -676,8 +927,14 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         return attached == null
     }
 
-    /** Sends and waits for the answer (at most 3 s); -2 on timeout, -3 when unreachable. */
-    private fun request(slot: Int, what: Int, data: Bundle? = null, token: Int = tokens.incrementAndGet()): Int {
+    /** Sends and waits for the answer (at most [timeoutMs]); -2 on timeout, -3 when unreachable. */
+    private fun request(
+        slot: Int,
+        what: Int,
+        data: Bundle? = null,
+        token: Int = tokens.incrementAndGet(),
+        timeoutMs: Long = REQUEST_TIMEOUT_MS,
+    ): Int {
         val messenger = messengers[slot] ?: return -3
         val latch = CountDownLatch(1)
         val answer = intArrayOf(-2)
@@ -693,7 +950,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             Log.w(SlotService.TAG, "Shell: couldn't reach slot $slot: $e")
             return -3
         }
-        val completed = latch.await(3, TimeUnit.SECONDS)
+        val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         if (!completed && waiting.remove(token) == null) {
             // `replyTo` already claimed the entry and is about to write `answer[0]` and countDown().
             latch.await()
@@ -720,8 +977,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         if (stopped || activityStarted == on) return
         activityStarted = on
         if (on) {
+            recoverDisconnected(prioritize = target)
             handOver()
         } else {
+            cancelAllRecoveries()
+            cancelAttachRetry()
             detach()
         }
     }
@@ -801,12 +1061,36 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     private fun intent(slot: Int) = Intent(context, CLASSES[slot - 1])
 
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object Api31 {
+        @DoNotInline
+        fun startForegroundServiceSafe(context: Context, intent: Intent, slot: Int): Boolean = try {
+            context.startForegroundService(intent)
+            true
+        } catch (e: ForegroundServiceStartNotAllowedException) {
+            Log.w(SlotService.TAG, "Shell: Android blocked starting slot $slot in background: $e")
+            false
+        } catch (e: IllegalStateException) {
+            Log.w(SlotService.TAG, "Shell: couldn't start slot $slot service: $e")
+            false
+        } catch (e: SecurityException) {
+            Log.w(SlotService.TAG, "Shell: startForegroundService refused for slot $slot: $e")
+            false
+        }
+    }
+
     companion object {
         /** The slots in the manifest (`slots::POOL`). */
         const val SLOTS = 9
 
         /** How often the shell reads the phone's thermal readings while it's on screen. */
         const val THERMAL_POLL_MS = 5000L
+
+        /** Default synchronous wait for `MSG_ATTACH` / `MSG_DETACH`. */
+        private const val REQUEST_TIMEOUT_MS = 3_000L
+
+        /** Shorter synchronous wait for automatic `MSG_ATTACH` retries to stay well below ANR thresholds. */
+        private const val ATTACH_RETRY_TIMEOUT_MS = 1_500L
 
         /** The text fields above the keyboard. */
         val GAME = FieldId.GAME

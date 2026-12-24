@@ -22,6 +22,7 @@ class MinSdkVerificationTest {
         "android/view/WindowInsetsController",
         "ApplicationExitInfo",
         "android/view/DisplayCutout",
+        "ForegroundServiceStartNotAllowedException",
     )
 
     private val apiHelper = Regex("""\${'$'}Api\d+(\${'$'}|\.class$)""")
@@ -29,7 +30,7 @@ class MinSdkVerificationTest {
     @Test
     fun outerClassesHaveNoPostMinSdkFrameworkTypes() {
         val packagePath = "com/muktiarafi/turu"
-        for (outer in listOf("Thermal", "SlotShell", "TuruActivity", "SurfaceField")) {
+        for (outer in listOf("Thermal", "SlotShell", "SlotService", "TuruActivity", "SurfaceField")) {
             val classes = loadNonApiClasses(packagePath, outer)
             assertTrue("Expected compiled class for $outer", classes.containsKey("$outer.class"))
             for ((name, bytes) in classes) {
