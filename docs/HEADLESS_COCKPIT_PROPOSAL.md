@@ -1,7 +1,9 @@
 # Proposal: Headless Live Cockpit (Ruffle & Headless Lite Overlay)
 
-Status: **Implemented (M0–M3)** — shared typed model (`M0`), desktop egui & Grid View (`M1`),
-Android Compose (`M2`), and parity/zero-wakeup hardening & docs (`M3`) landed (2026-12-24).
+Status: **Implemented (M0–M3); M4 shaped (2026-12-24)** — shared typed model (`M0`), desktop egui
+& Grid View (`M1`), Android Compose (`M2`), and parity/zero-wakeup hardening & docs (`M3`) landed;
+**M4** (Vault Bag, Bank, Equip, Save Loadout & Enhancements) design brief confirmed and ready to
+build.
 
 When a tab runs in **Headless Ruffle** (`Headless · Standard`) or **Headless Lite**
 (`Headless · Lite`, Flashless `turu_protocol`), the game viewport is replaced by a live single-bot
@@ -50,14 +52,16 @@ and Protocol hosts.
 
 ## What does not change
 
-* **Existing windows and rail pages remain the deep editors.** Full Bank/Inventory browsing,
-  Search Scripts, Skills sequence editing, full Game/Application/CoreBots Options, Scheduler
-  editing, Army Control, and Raw Packets stay in their existing desktop windows and Android native
-  pages. The cockpit links out to them when deeper work is needed.
+* **Existing windows and rail pages remain the deep editors.** Full Loadout management
+  (rename/delete), Search Scripts, Skills sequence editing, full Game/Application/CoreBots Options,
+  Scheduler editing, Army Control (including its fleet/windowless/offline Gear window), and Raw
+  Packets stay in their existing desktop windows and Android native pages. The cockpit links out to
+  them when deeper work is needed.
 * **Single-tab scope.** The cockpit is strictly for the active tab; fleet views remain in Army
   Control, the desktop tab strip / Grid View, Android's Tabs panel, and Turu Monitor & Control.
-* **Desktop nav bar, Android rail, `TabPanel`, `EmptyShell`, and Turu Monitor & Control
-  (`bot/assets/monitor/`, `DESIGN.md`) are untouched.**
+* **Desktop nav bar, Android rail, `TabPanel`, `EmptyShell`, and Turu Monitor & Control's
+  `DESIGN.md` layout are untouched** (M4 only surfaces item enhancement names in Monitor's existing
+  Bag/Bank rows via `ItemRow`).
 * **UI thread safety & headless thrift.** Neither desktop nor Android ever calls `Flash::call` on
   the UI thread, and background/hidden tabs never pay cockpit polling costs.
 
@@ -235,3 +239,68 @@ Per `AGENTS.md` and `docs/NATIVE_UI_PROPOSAL.md`:
   * Confirm zero extra CPU/Flash wakeups on background headless tabs and minimized windows.
   * Format all touched crates (`cargo fmt` per `AGENTS.md`), clear every clippy/build warning, and
     update `docs/UI.md` (and `docs/STATUS.md` if user-facing behavior changed).
+
+### M4 — Vault Bag, Bank, Equip, Save Loadout & Enhancements (`api_types/`, `bot/`, `frontend/`, `egui_ui/`, `android/`)
+* **Why:** `Loadouts Manager` saves currently worn gear, and **Headless Lite** has no Flash stage
+  for AQW's inventory/bank UI (while Headless Ruffle would otherwise force waking Flash via
+  `Show game`). Exposing Bag/Bank browsing, single-item Equip, Bank moves, and inline Save Loadout
+  inside the cockpit closes that loop natively on both desktop and Android, while surfacing item
+  enhancement names (`Lv 100 Dauntless`, `Lv 100 Vainglory`, `Lv 100 Lucky`, …) in both the
+  cockpit and Turu Monitor & Control.
+* **Design brief (confirmed 2026-12-24):**
+  * **Shared enhancement data (`api_types/`, `bot/`):**
+    * Add `enhancement: String` to `turu_api_types::ItemRow` and populate it in `reads::item_row`
+      via `turu_bot::loadouts::enhancement_name(item.enhancement_pattern_id, item.proc_id)`
+      whenever enhanced (omitting `"Unknown"`). Carry it on cached gear entries (`gear.rs`) so
+      unloaded bank previews and Army Control's Gear picker can show enhancement names too.
+    * Match `enhancement` names in `reads::inventory` search (`q`) alongside item name and ID so
+      server-side searches over large banks (`> 300` items) find gear by enhancement.
+  * **Turu Monitor & Control (`bot/assets/monitor/vault.js`):**
+    * Display enhancement name + level in Bag and Bank rows (e.g. `Sword · Lv 100 Dauntless · AC`;
+      falls back to `Lv 100` when no pattern/proc name is known, omitted when unenhanced) and
+      include `enhancement` in Bag/Bank search. Keep Monitor's `DESIGN.md` layout untouched.
+  * **Cockpit navigation & layout (Desktop egui wide/narrow + Android Compose):**
+    * Desktop wide (`>= 860 × 420`): right-hand top switcher stays 4 chips (`Log` | `Chat` |
+      `Vault` | `Options`, renaming `Drops & Quests` -> `Vault` with the pending drops + ready
+      quests badge); inside `Vault`, a compact 3-way sub-switch selects **`Drops & Quests`**
+      (default) | **`Bag` (`used/slots`)** | **`Bank` (`used/slots` or `Not loaded`)**.
+    * Desktop narrow & Android landscape: top-level switcher stays 5 segments (`Overview` |
+      `Combat` | `Log` | `Chat` | `Vault & Opts`); inside `Vault & Opts`, a compact 4-way
+      sub-switch selects **`Drops & Quests` | `Bag` | `Bank` | `Opts`** so daily switches and
+      loadouts stay 1 tap away without scrolling past long item lists on 390 dp screens.
+  * **Bag & Bank features:**
+    * Search input (name, numeric ID, or enhancement; Android collapses `PinnedHeader` + top
+      switcher via `imePadding` while typing) + category chips (`All`, `Wearable`, `Class`,
+      `Weapon`, `Gear`, `AC`, plus `Equipped` in Bag).
+    * Item rows show name (ellipsized; full on hover on desktop), category, enhancement tag
+      (`Lv 100 Dauntless`), stack `qty/max`, `AC` / `Member` / `Equipped` pills, **Equip** on
+      wearable items in Bag *or* Bank (`gear::equip` auto-withdraws from bank and invalidates the
+      1–5 skill bar), and **To Bank** / **To Bag** (`vault::move_item`, disabled with reason on
+      equipped or non-bankable classes).
+    * Utility bar: explicit on-demand **Load bank** / **Reload bank** (never auto-loaded; shows
+      calm "Bank not loaded" prompt or cached bank wearables until loaded) and one-tap **Bank AC
+      misc** (`vault::deposit_ac_misc`).
+    * Compact **Equipped** strip + inline **Save loadout…** form (`vault::save_loadout`: name,
+      `This account` / `Army` scope toggle, inline overwrite confirmation if name exists, zero
+      blocking modals).
+  * **Explicit anti-goals & safety:**
+    * No **Sell** or **Discard**, no **Temp** / **House** containers, no quest accept/abandon by
+      ID, and no Loadout delete/rename in the cockpit.
+    * **On-demand thrift (zero background polling):** Bag and Bank read only when the user opens
+      the `Bag` or `Bank` sub-view, after a mutation, or on manual **Refresh**. Cap serialized rows
+      at `Container::MAX_ITEMS` (300) per container with server-side `SetVaultSearch` fallback when
+      `total > shown` (banks with 1,000–3,000+ AC items).
+    * **Running-script guard:** Equip, To Bank/Bag, Load bank, and Bank AC misc reuse the inline
+      danger confirmation strip (350–400 ms tap guard) when a script or Scheduler playlist runs.
+    * **Streamer Mode:** scrubs character names/rooms from vault/loadout outcomes and clears
+      unsaved loadout-name drafts on enable.
+    * **Turu Mas (`air` feature):** desktop egui changes honor `widgets::target(...)` and compile
+      cleanly under `--no-default-features --features air`.
+* **Verification:**
+  * Unit tests across `turu_api_types`, `turu_bot`, `turu_frontend` (`models_stay_typed`, on-demand
+    gating, large-bank search, enhancement labels, running-script guards, Streamer Mode),
+    `turu_egui` (wide/narrow Vault sub-views, Equipped + Save Loadout overwrite flow), and Android
+    `HeadlessCockpitTest.kt` + `turuTypes` + `compose-design-check.py`.
+  * Visual verification on desktop and Android emulator (`turu_api36`, including IME collapse while
+    searching Bag/Bank or naming a loadout) and Monitor `vault.js` check.
+  * Independent read-only Gemini 4 Neon (High) review loop until `VERDICT: CLEAN`.
