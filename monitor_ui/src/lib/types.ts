@@ -29,6 +29,180 @@ export interface Capabilities {
   readonly hasArmyQueue?: boolean;
 }
 
+export interface Pair {
+  readonly cur: number;
+  readonly max: number;
+}
+
+export interface Target {
+  readonly name: string;
+  readonly hp: number;
+  readonly maxHp: number;
+}
+
+export interface ScriptInfo {
+  readonly name?: string | null;
+  readonly path?: string | null;
+  readonly status: string;
+  readonly running: boolean;
+  readonly scheduler?: boolean;
+}
+
+export interface InventorySlots {
+  readonly used: number;
+  readonly slots: number;
+}
+
+export interface BotStats {
+  readonly kills: number;
+  readonly drops: number;
+  readonly questsCompleted: number;
+  readonly deaths: number;
+  readonly relogins: number;
+  readonly runSeconds?: number | null;
+}
+
+export interface SessionGain {
+  readonly gold: number;
+  readonly xp: number;
+  readonly seconds: number;
+}
+
+export interface Snapshot {
+  readonly name: string;
+  readonly state:
+    | "playing"
+    | "dead"
+    | "loading"
+    | "loggedOut"
+    | "notLoaded"
+    | (string & {});
+  readonly relogging?: boolean;
+  readonly manualHold?: boolean;
+  readonly auto?: string | null;
+  readonly server?: string | null;
+  readonly map: string;
+  readonly roomId?: number;
+  readonly cell: string;
+  readonly pad: string;
+  readonly level: number;
+  readonly class?: string | null;
+  readonly hp: Pair;
+  readonly mp: Pair;
+  readonly gold: number;
+  readonly coins: number;
+  readonly xp: number;
+  readonly target?: Target | null;
+  readonly equipment?: readonly string[];
+  readonly quests?: readonly string[];
+  readonly inventory: InventorySlots;
+  readonly stats: BotStats;
+  readonly session?: SessionGain | null;
+  readonly script: ScriptInfo;
+  readonly sampledAt: number;
+  readonly inCombat?: boolean;
+  readonly pendingDrops?: number;
+}
+
+export interface ContainerUsage {
+  readonly used: number;
+  readonly limit: number;
+}
+
+export interface ProcessUsage {
+  readonly id?: string | null;
+  readonly machine?: string | null;
+  readonly label?: string | null;
+  readonly cpuPercent?: number | null;
+  readonly rss: number;
+  readonly footprint?: number | null;
+  readonly peakRss: number;
+  readonly peakFootprint?: number | null;
+  readonly container?: ContainerUsage | null;
+}
+
+export interface MachineSnapshot {
+  readonly host: string;
+  readonly os: string;
+  readonly osVersion?: string | null;
+  readonly cores: number;
+  readonly cpuPercent?: number | null;
+  readonly cpuBusySince?: number | null;
+  readonly memoryAvailable: number;
+  readonly memoryTotal: number;
+  readonly at: number;
+  readonly turu: readonly ProcessUsage[];
+}
+
+export interface MachineHistory {
+  readonly points: readonly (readonly [number, number, number])[];
+  readonly turu: readonly {
+    readonly id: string | null;
+    readonly points: readonly (readonly [number, number])[];
+  }[];
+}
+
+export interface BotEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: "tab" | "army" | "remote" | "offline" | (string & {});
+  readonly machine?: string | null;
+  readonly online: boolean;
+  readonly lastSeen?: number | null;
+  readonly stalledSince?: number | null;
+  readonly hour?: readonly (number | null)[];
+  readonly recent?: readonly BotEvent[];
+  readonly snapshot?: Snapshot | null;
+  readonly process?: ProcessUsage | null;
+  readonly capabilities?: Capabilities | null;
+}
+
+export interface UpdateInstallState {
+  readonly state: "idle" | "busy" | "failed" | (string & {});
+  readonly message?: string | null;
+}
+
+export interface UpdateInfo {
+  readonly version: string;
+  readonly url: string;
+  readonly canInstall?: boolean;
+  readonly install?: UpdateInstallState | null;
+}
+
+export interface MonitorState {
+  now: number;
+  uptimeSeconds: number;
+  readonly version: string;
+  readonly allowControl: boolean;
+  readonly capabilities?: Capabilities | null;
+  readonly update?: UpdateInfo | null;
+  readonly bots: readonly BotEntry[];
+  readonly machines?: readonly MachineSnapshot[];
+}
+
+export interface HistoryPoint {
+  readonly at: number;
+  readonly kills: number;
+  readonly gold: number;
+  readonly xp: number;
+  readonly drops: number;
+}
+
+export interface BotDetail {
+  readonly events: readonly BotEvent[];
+  readonly history: readonly HistoryPoint[];
+}
+
+export interface LogLine {
+  readonly time: number;
+  readonly text: string;
+}
+
+export interface LogStreamPayload {
+  readonly lines: readonly LogLine[];
+  readonly next: number;
+}
+
 export interface BotSnapshotSummary {
   readonly name?: string;
   readonly sampledAt?: number;
@@ -48,11 +222,49 @@ export interface MonitorNewsState {
   readonly bots: readonly BotNewsSource[];
 }
 
+export type StateTone = "ok" | "warn" | "bad" | "off";
+
 export interface MachineTrouble {
   readonly host: string;
   readonly who: string;
-  readonly about: string;
+  readonly kind: "bad" | "warn";
+  readonly about: "memory" | "container" | "cpu" | "growth";
   readonly why: string;
-  readonly id?: string;
+  readonly id?: string | null;
   readonly secret?: boolean;
+}
+
+export type LinkState = "connecting" | "live" | "lost" | "key";
+export type JournalKind = "cmd" | "err" | "conn";
+
+export interface JournalEntry {
+  readonly at: number;
+  readonly text: string;
+  readonly name: string;
+  readonly kind: JournalKind;
+}
+
+export type FleetPage = "bots" | "launch" | "queue" | "butler" | "machines";
+export type BotSection =
+  | "overview"
+  | "control"
+  | "vault"
+  | "scripts"
+  | "chat"
+  | "log";
+export type FleetView = "status" | "accounts" | "totals";
+
+export type Place =
+  | { readonly page: FleetPage }
+  | { readonly page: "bot"; readonly id: string; readonly section: BotSection };
+
+export interface CommandReply {
+  readonly options?: string;
+  readonly optionsWindow?: boolean;
+  readonly map?: string;
+  readonly updating?: string;
+  readonly error?: string;
+  readonly code?: string;
+  readonly runningScripts?: number;
+  readonly [key: string]: unknown;
 }

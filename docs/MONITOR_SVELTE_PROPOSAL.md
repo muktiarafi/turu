@@ -1,6 +1,6 @@
 # Proposal: Rewriting Turu Monitor & Control in Svelte 5
 
-Status: **approved (2026-12-24); Phase 0 built** (targeting the `0.5.0` beta cycle).
+Status: **approved (2026-12-24); Phases 0–1 built** (targeting the `0.5.0` beta cycle).
 Builds on `docs/MONITOR_CONTROL_PROPOSAL.md` (M0–M6 built), `docs/MONITOR_CONTROL_DESIGN.md`
 ("The Official Guide"), `DESIGN.md`, and `docs/HOST_SWF_PROPOSAL.md` (the prebuilt embedded-asset
 pattern used by `host/` → `bot/assets/turu.swf`).
@@ -237,9 +237,9 @@ export default defineConfig({
 Key properties of this output:
 
 1. **Fixed `ASSETS` list in `bot/src/monitor/server.rs` (at Phase 5 cutover).** Instead of 29
-   entries (21 `.js` files + CSS + font + icons + `sw.js`), `server.rs` embeds 11 fixed entries
-   (`dist/assets/app.js`, `dist/assets/style.css`, plus the 9 static files in `bot/assets/monitor/`),
-   alongside `dist/index.html` and `manifest.webmanifest`.
+   entries (21 `.js` files + CSS + font + icons + `sw.js`), `server.rs` embeds 10 fixed entries
+   (`dist/assets/app.js`, `dist/assets/style.css`, plus the 8 static entries in `bot/assets/monitor/`),
+   alongside `dist/index.html` (`PAGE`) and `manifest.webmanifest` (`MANIFEST`).
 2. **Strict CSP guaranteed.**
    - `index.html` contains only `<link rel="stylesheet" ... href="/assets/style.css">` and
      `<script type="module" ... src="/assets/app.js"></script>` (plus the inline SVG `<symbol>`

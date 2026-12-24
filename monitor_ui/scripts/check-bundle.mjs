@@ -151,7 +151,7 @@ function assertHtmlCspClean(page) {
   for (const [full, attrs, body] of scriptTags) {
     assert.equal(body.trim(), "", `index.html contains inline script body: ${full}`);
     assert.ok(
-      /\bsrc=["']\/assets\/[^"']+["']/i.test(attrs),
+      /(?:^|\s)src=["']\/assets\/[^"']+["']/i.test(attrs),
       `index.html <script> must reference a local /assets/ file: ${full}`,
     );
   }

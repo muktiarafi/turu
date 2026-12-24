@@ -163,6 +163,7 @@ describe("news watcher & notification preferences", () => {
       {
         host: "vps-1",
         who: "vps-1",
+        kind: "bad",
         about: "memory",
         why: "Almost out of memory",
       },
