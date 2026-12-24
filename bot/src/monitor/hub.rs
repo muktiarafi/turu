@@ -2164,6 +2164,96 @@ mod tests {
         assert_eq!(page_list(model, "BEFORE"), FEATURES_BEFORE);
     }
 
+    /// `contracts.json`, the shared source of truth for the Svelte Monitor & Control UI
+    /// (`docs/MONITOR_SVELTE_PROPOSAL.md`), agrees with the hub's option and feature tables.
+    #[test]
+    fn contracts_agree_with_the_hub() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Contracts {
+            option_switches: OptionSwitches,
+            option_numbers: Vec<NumberOption>,
+            features: Vec<String>,
+            features_before: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OptionSwitches {
+            daily: Vec<DailySwitch>,
+            more: Vec<MoreSwitch>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DailySwitch {
+            name: String,
+            label: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct MoreSwitch {
+            name: String,
+            label: String,
+            description: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct NumberOption {
+            name: String,
+            label: String,
+            description: String,
+            min: i64,
+            max: i64,
+        }
+
+        let contracts: Contracts = serde_json::from_str(include_str!("contracts.json"))
+            .expect("contracts.json must be valid JSON matching the schema");
+
+        for sw in &contracts.option_switches.daily {
+            assert!(!sw.label.trim().is_empty(), "empty label for {}", sw.name);
+        }
+        for sw in &contracts.option_switches.more {
+            assert!(!sw.label.trim().is_empty(), "empty label for {}", sw.name);
+            assert!(
+                !sw.description.trim().is_empty(),
+                "empty description for {}",
+                sw.name
+            );
+        }
+        let switches: Vec<&str> = contracts
+            .option_switches
+            .daily
+            .iter()
+            .map(|sw| sw.name.as_str())
+            .chain(
+                contracts
+                    .option_switches
+                    .more
+                    .iter()
+                    .map(|sw| sw.name.as_str()),
+            )
+            .collect();
+        assert_eq!(switches, OPTION_SWITCHES);
+
+        let numbers: Vec<(&str, std::ops::RangeInclusive<i64>)> = contracts
+            .option_numbers
+            .iter()
+            .map(|opt| {
+                assert!(!opt.label.trim().is_empty(), "empty label for {}", opt.name);
+                assert!(
+                    !opt.description.trim().is_empty(),
+                    "empty description for {}",
+                    opt.name
+                );
+                assert!(opt.min <= opt.max, "invalid range for {}", opt.name);
+                (opt.name.as_str(), opt.min..=opt.max)
+            })
+            .collect();
+        assert_eq!(numbers, OPTION_NUMBERS);
+
+        assert_eq!(contracts.features, FEATURES);
+        assert_eq!(contracts.features_before, FEATURES_BEFORE);
+    }
+
     fn playing(name: &str, gold: i64) -> Snapshot {
         Snapshot {
             name: name.into(),

@@ -358,6 +358,35 @@ jobs:
       - name: Check turu.swf is built from host/as3
         run: cargo run --locked -p turu_host -- --check
 
+  # Svelte 5 + TypeScript frontend for Turu Monitor & Control (docs/MONITOR_SVELTE_PROPOSAL.md).
+  monitor-ui:
+    name: Monitor UI
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: monitor_ui/package-lock.json
+
+      - name: Install dependencies
+        working-directory: monitor_ui
+        run: npm ci
+
+      - name: Type-check and Svelte check
+        working-directory: monitor_ui
+        run: npm run check
+
+      - name: Run unit tests
+        working-directory: monitor_ui
+        run: npm test
+
+      - name: Verify deterministic CSP-clean bundle
+        working-directory: monitor_ui
+        run: npm run check:bundle
+
   test:
     name: Test
     runs-on: ubuntu-24.04

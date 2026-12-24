@@ -1,0 +1,58 @@
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  height: 100dvh;
+  background: var(--desk);
+  color: var(--ink);
+  font: 400 13px/1.4 var(--font);
+  font-variant-numeric: tabular-nums;
+  accent-color: var(--fleet);
+  caret-color: var(--act);
+  scrollbar-color: var(--line3) transparent;
+}
+
+::selection {
+  background: var(--fleet);
+  color: #fff;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+h1,
+h2,
+h3 {
+  font-stretch: 112%;
+  font-weight: 750;
+  line-height: 1.2;
+  text-wrap: balance;
+}

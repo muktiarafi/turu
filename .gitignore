@@ -11,3 +11,7 @@
 
 # Docker accounts (compose.yaml): they hold passwords.
 /docker/*.env
+
+# Svelte Monitor & Control frontend dependencies and staging build output.
+/monitor_ui/node_modules/
+/monitor_ui/dist/

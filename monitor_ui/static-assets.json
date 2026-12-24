@@ -1,0 +1,38 @@
+{
+  "/sw.js": {
+    "file": "sw.js",
+    "type": "text/javascript; charset=utf-8"
+  },
+  "/manifest.webmanifest": {
+    "file": "manifest.webmanifest",
+    "type": "application/manifest+json"
+  },
+  "/assets/archivo.woff2": {
+    "file": "archivo.woff2",
+    "type": "font/woff2"
+  },
+  "/assets/archivo-OFL.txt": {
+    "file": "archivo-OFL.txt",
+    "type": "text/plain; charset=utf-8"
+  },
+  "/assets/icon.svg": {
+    "file": "icon.svg",
+    "type": "image/svg+xml"
+  },
+  "/assets/icon-192.png": {
+    "file": "icon-192.png",
+    "type": "image/png"
+  },
+  "/assets/icon-512.png": {
+    "file": "icon-512.png",
+    "type": "image/png"
+  },
+  "/assets/icon-maskable-512.png": {
+    "file": "icon-maskable-512.png",
+    "type": "image/png"
+  },
+  "/assets/icon-apple-180.png": {
+    "file": "icon-apple-180.png",
+    "type": "image/png"
+  }
+}

@@ -1,0 +1,139 @@
+/* Turu Monitor & Control: "The Official Guide" (docs/MONITOR_CONTROL_DESIGN.md).
+   A section's colour says where you are, a state's colour says how a bot is, and they never mix. */
+
+/* Archivo font license banner is prepended to emitted assets/style.css by vite.config.ts
+   (`preserveFontLicensePlugin`) because LightningCSS strips CSS comments during minification. */
+@font-face {
+  font-family: Archivo;
+  src: url(/assets/archivo.woff2) format("woff2");
+  font-weight: 400 800;
+  font-stretch: 75% 125%;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --font: Archivo, system-ui, sans-serif;
+  --desk: #eef0f6;
+  --paper: #fff;
+  --well: #fff;
+  --ink: #141b34;
+  --ink2: #555d7a;
+  --line: #e1e4ee;
+  --line2: #c3c8da;
+  --line3: #7f87a3;
+  --chosen: #e3e7f3;
+  --fleet: #2350d8;
+  --act: #2350d8;
+  --ok: #1a7648;
+  --warn: #8a5000;
+  --bad: #c6281c;
+  --band: #141b34;
+  --sec: #141b34;
+  --tint: #e3e7f3;
+  --fill: #141b34;
+  --on-fill: #fff;
+  --r: 4px;
+  --h: 32px;
+  --index: 92px;
+  --shadow: 0 8px 28px rgb(13 18 38 / 22%), 0 2px 6px rgb(13 18 38 / 12%);
+}
+
+[data-section="control"] {
+  --band: #b3238a;
+  --sec: #b3238a;
+  --fill: #b3238a;
+  --tint: #f9e6f3;
+}
+[data-section="vault"] {
+  --band: #0b7f8c;
+  --sec: #08717d;
+  --fill: #0b7f8c;
+  --tint: #dff1f3;
+}
+[data-section="scripts"] {
+  --band: #5b3cc4;
+  --sec: #5b3cc4;
+  --fill: #5b3cc4;
+  --tint: #ebe6fa;
+}
+[data-section="chat"] {
+  --band: #3d4a73;
+  --sec: #3d4a73;
+  --fill: #3d4a73;
+  --tint: #e6e9f4;
+}
+[data-section="fleet"] {
+  --band: #2350d8;
+  --sec: #2350d8;
+  --fill: #2350d8;
+  --tint: #e4eafb;
+}
+[data-section="log"] {
+  --band: #666e86;
+  --sec: #555d7a;
+  --fill: #555d7a;
+  --tint: #e6e8ef;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #0f1322;
+    --paper: #181d31;
+    --well: #11162a;
+    --ink: #eceffa;
+    --ink2: #a9b1cc;
+    --line: #272e48;
+    --line2: #3d4668;
+    --line3: #7a84a8;
+    --chosen: #262e4c;
+    --act: #8ea8ff;
+    --ok: #5ccb91;
+    --warn: #f2b54a;
+    --bad: #ff8177;
+    --band: #2a3252;
+    --sec: #eceffa;
+    --tint: #262e4c;
+    --fill: #eceffa;
+    --on-fill: #141b34;
+    --shadow: 0 10px 32px rgb(0 0 0 / 55%), 0 2px 8px rgb(0 0 0 / 35%);
+  }
+  [data-section="control"] {
+    --sec: #f08fd0;
+    --fill: #b3238a;
+    --on-fill: #fff;
+    --tint: #3a1f3d;
+  }
+  [data-section="vault"] {
+    --sec: #5cc7d2;
+    --fill: #0b7f8c;
+    --on-fill: #fff;
+    --tint: #12343e;
+  }
+  [data-section="scripts"] {
+    --sec: #b7a3ff;
+    --fill: #5b3cc4;
+    --on-fill: #fff;
+    --tint: #2b2650;
+  }
+  [data-section="chat"] {
+    --sec: #b3bfe6;
+    --fill: #52629a;
+    --on-fill: #fff;
+    --tint: #272f4f;
+    --band: #3d4a73;
+  }
+  [data-section="fleet"] {
+    --band: #2350d8;
+    --sec: #8ea8ff;
+    --fill: #2350d8;
+    --on-fill: #fff;
+    --tint: #202b52;
+  }
+  [data-section="log"] {
+    --sec: #c3c8da;
+    --fill: #666e86;
+    --on-fill: #fff;
+    --tint: #2b3044;
+  }
+}

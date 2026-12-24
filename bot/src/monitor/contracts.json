@@ -1,0 +1,92 @@
+{
+  "optionSwitches": {
+    "daily": [
+      { "name": "lagKiller", "label": "Lag Killer" },
+      { "name": "autoRelogin", "label": "Auto Relogin" },
+      { "name": "infiniteRange", "label": "Infinite Range" },
+      { "name": "headlessMode", "label": "Headless Mode" },
+      { "name": "streamerMode", "label": "Streamer Mode" }
+    ],
+    "more": [
+      {
+        "name": "skipCutscenes",
+        "label": "Skip Cutscenes",
+        "description": "Skips cutscenes as they start"
+      },
+      {
+        "name": "disableFx",
+        "label": "Disable FX",
+        "description": "Turns off combat animations for a higher frame rate"
+      },
+      {
+        "name": "hidePlayers",
+        "label": "Hide Players",
+        "description": "Hides player characters"
+      },
+      {
+        "name": "magnetise",
+        "label": "Magnetise",
+        "description": "Pulls targeted monsters to you"
+      },
+      {
+        "name": "attackWithoutTarget",
+        "label": "Attack Without Target",
+        "description": "Uses skills even with nothing targeted. Use with caution"
+      },
+      {
+        "name": "disableCollisions",
+        "label": "Disable Collisions",
+        "description": "Turns off the map's walls and barriers"
+      },
+      {
+        "name": "restPackets",
+        "label": "Rest Packets",
+        "description": "Rests about once a second out of combat, so you heal between fights"
+      },
+      {
+        "name": "aggroMonsters",
+        "label": "Aggro Monsters",
+        "description": "Makes every monster in your room attack you. It can keep you in combat, so quests won't turn in"
+      }
+    ]
+  },
+  "optionNumbers": [
+    {
+      "name": "walkSpeed",
+      "label": "Walk Speed",
+      "description": "1 to 100; the game's normal speed is 8",
+      "min": 1,
+      "max": 100
+    },
+    {
+      "name": "setFps",
+      "label": "Set FPS",
+      "description": "Frame rate to force in game, up to 240; 0 leaves it to the game",
+      "min": 0,
+      "max": 240
+    }
+  ],
+  "features": [
+    "script",
+    "scriptOptions",
+    "scriptLoad",
+    "move",
+    "goto",
+    "auto",
+    "fight",
+    "gameOptions",
+    "log",
+    "vault",
+    "chat",
+    "scheduler",
+    "butler",
+    "manualHold"
+  ],
+  "featuresBefore": [
+    "script",
+    "scriptOptions",
+    "move",
+    "auto",
+    "log"
+  ]
+}
