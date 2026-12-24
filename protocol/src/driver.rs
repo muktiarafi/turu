@@ -4,10 +4,11 @@
 
 use crate::auth::{self, DEFAULT_BASE_URL};
 use crate::bridge::{PacketSink, ProtocolHost};
+use crate::proxy::ProxyConfig;
 use crate::socket::{AggroPoll, AggroProvider, PacketHook, Session, SessionConfig, SessionEvent};
 use crate::swf_meta::{
     DEFAULT_MAP_WAIT_TIMEOUT, DEFAULT_MAPS_BASE_URL, HookTrigger, HpDrop, MapHook, MapHookTable,
-    MapMetaLoader, SwfFetcher, default_fetcher,
+    MapMetaLoader, SwfFetcher, default_fetcher_with_proxy,
 };
 use crate::wire::{self, Packet};
 use crate::world::{WorldEvent, WorldState, inv_cat};
@@ -26,13 +27,19 @@ use turu_bot::Bot;
 pub struct LiveConfig {
     pub auth_base_url: String,
     pub maps_base_url: String,
-    pub swf_fetcher: SwfFetcher,
+    /// Optional custom map SWF fetcher. When `None`, `LiveDriver::new` uses
+    /// `default_fetcher_with_proxy(config.proxy.clone())` so SWF downloads always follow
+    /// `config.proxy`.
+    pub swf_fetcher: Option<SwfFetcher>,
     pub map_hooks: MapHookTable,
     pub data_dir: Option<PathBuf>,
     /// Optional fixed `vParam` override (skips `gameversion` + `Game*.swf` discovery in tests).
     pub vparam_override: Option<String>,
     /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%%` (default 700 ms).
     pub first_join_delay: Duration,
+    /// Optional outbound proxy URL (`socks5://`, `socks5h://`, or `http://`).
+    /// Fails closed: never falls back to a direct connection.
+    pub proxy: Option<String>,
 }
 
 impl std::fmt::Debug for LiveConfig {
@@ -44,6 +51,7 @@ impl std::fmt::Debug for LiveConfig {
             .field("data_dir", &self.data_dir)
             .field("vparam_override", &self.vparam_override)
             .field("first_join_delay", &self.first_join_delay)
+            .field("proxy", &self.proxy.as_deref().map(|_| "<configured>"))
             .finish_non_exhaustive()
     }
 }
@@ -55,11 +63,12 @@ impl Default for LiveConfig {
         Self {
             auth_base_url: DEFAULT_BASE_URL.to_owned(),
             maps_base_url: DEFAULT_MAPS_BASE_URL.to_owned(),
-            swf_fetcher: default_fetcher(),
+            swf_fetcher: None,
             map_hooks: MapHookTable::load(Some(&hooks_override)),
             data_dir: Some(data_dir),
             vparam_override: None,
             first_join_delay: Duration::from_millis(700),
+            proxy: turu_frontend::turu::proxy_url(),
         }
     }
 }
@@ -112,6 +121,7 @@ struct LiveDriverInner {
     clock: Arc<dyn Clock>,
     rt_handle: tokio::runtime::Handle,
     http: reqwest::Client,
+    proxy: Option<ProxyConfig>,
     auth_base_url: String,
     data_dir: Option<PathBuf>,
     vparam_override: Option<String>,
@@ -137,16 +147,30 @@ impl LiveDriver {
         config: LiveConfig,
         clock: Arc<dyn Clock>,
     ) -> Result<Arc<Self>, ProtocolError> {
+        let proxy = match config.proxy.as_deref() {
+            Some(raw) => {
+                let parsed = ProxyConfig::parse(raw)?;
+                tracing::info!(
+                    "turu_protocol: using outbound proxy {}",
+                    parsed.redacted_url()
+                );
+                Some(parsed)
+            }
+            None => None,
+        };
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .thread_name("turu-protocol")
             .build()
             .map_err(ProtocolError::Io)?;
-        let http = auth::http_client()?;
+        let http = auth::http_client_with_proxy(proxy.as_ref())?;
+        let swf_fetcher = config
+            .swf_fetcher
+            .unwrap_or_else(|| default_fetcher_with_proxy(config.proxy.clone()));
         let map_meta = Arc::new(MapMetaLoader::with_config(
             config.maps_base_url,
-            config.swf_fetcher,
+            swf_fetcher,
             config.map_hooks,
         ));
         let inner = Arc::new(LiveDriverInner {
@@ -155,6 +179,7 @@ impl LiveDriver {
             clock,
             rt_handle: rt.handle().clone(),
             http,
+            proxy,
             auth_base_url: config.auth_base_url,
             data_dir: config.data_dir,
             vparam_override: config.vparam_override,
@@ -1183,6 +1208,7 @@ impl PacketSink for Arc<LiveDriver> {
 
             let mut cfg = SessionConfig::new(host, port, username, token, vparam);
             cfg.first_join_delay = inner.first_join_delay;
+            cfg.proxy = inner.proxy.clone();
             {
                 let mut w = inner.world.write();
                 if inner.session_gen.load(Ordering::SeqCst) != generation {

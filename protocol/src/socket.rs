@@ -81,6 +81,8 @@ pub struct SessionConfig {
     pub resume_tick: Duration,
     /// Where the session says how its connection is.
     pub link: Arc<LinkState>,
+    /// Optional fail-closed outbound proxy for SmartFoxServer TCP connections.
+    pub proxy: Option<crate::proxy::ProxyConfig>,
 }
 
 impl std::fmt::Debug for SessionConfig {
@@ -99,6 +101,7 @@ impl std::fmt::Debug for SessionConfig {
             .field("liveness_await_ms", &self.liveness_await_ms)
             .field("liveness_probe_ms", &self.liveness_probe_ms)
             .field("resume_tick", &self.resume_tick)
+            .field("proxy", &self.proxy)
             .finish_non_exhaustive()
     }
 }
@@ -126,6 +129,7 @@ impl SessionConfig {
             liveness_probe_ms: DEFAULT_LIVENESS_PROBE_MS,
             resume_tick: Duration::from_millis(RESUME_TICK_MS),
             link: Arc::default(),
+            proxy: None,
         }
     }
 }
@@ -737,9 +741,15 @@ impl ActorState {
     fn start_dial(&mut self) -> Result<(), Closed> {
         self.redial = None;
         let timeout = self.resume.dial(self.clock.now_ms())?;
-        let addr = format!("{}:{}", self.config.host, self.config.port);
+        let host = self.config.host.clone();
+        let port = self.config.port;
+        let proxy = self.config.proxy.clone();
         self.dial = Some(Box::pin(async move {
-            tokio::time::timeout(Duration::from_millis(timeout), TcpStream::connect(addr)).await?
+            tokio::time::timeout(
+                Duration::from_millis(timeout),
+                crate::proxy::connect_tcp(&host, port, proxy.as_ref()),
+            )
+            .await?
         }));
         Ok(())
     }
@@ -953,8 +963,12 @@ async fn run_actor(
     aggro_provider: Option<AggroProvider>,
 ) {
     let connect_deadline = tokio::time::Instant::now() + config.connect_timeout;
-    let addr = format!("{}:{}", config.host, config.port);
-    let stream = match tokio::time::timeout_at(connect_deadline, TcpStream::connect(&addr)).await {
+    let stream = match tokio::time::timeout_at(
+        connect_deadline,
+        crate::proxy::connect_tcp(&config.host, config.port, config.proxy.as_ref()),
+    )
+    .await
+    {
         Ok(Ok(stream)) => stream,
         Ok(Err(e)) => {
             let _ = ready_tx.send(Err(ProtocolError::Io(e)));

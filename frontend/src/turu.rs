@@ -78,6 +78,23 @@ static MONITOR: Mutex<Monitor> = Mutex::new(Monitor {
 /// Options > Application > Monitor for this run.
 static MONITOR_FLAG: Mutex<Option<String>> = Mutex::new(None);
 static REPORT_FLAG: Mutex<Option<String>> = Mutex::new(None);
+/// `--proxy <URL>` or `TURU_PROXY`: outbound proxy URL for game traffic in `turu_protocol` /
+/// `game_files`.
+static PROXY_FLAG: Mutex<Option<String>> = Mutex::new(None);
+static PROXY_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// The configured outbound proxy URL (`--proxy` or `TURU_PROXY`), if any.
+#[must_use]
+pub fn proxy_url() -> Option<String> {
+    PROXY_FLAG.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Returns any startup error produced while parsing `--proxy` / `TURU_PROXY` (e.g. missing value,
+/// empty string, or invalid URL). Callers should abort startup before binding ports or connecting.
+#[must_use]
+pub fn startup_proxy_error() -> Option<String> {
+    PROXY_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// Ruffle's SharedObjects folder (`--save-directory`): what "Clear Flash Cache" empties.
 static SAVE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
@@ -1233,6 +1250,7 @@ pub fn take_startup_args(args: &mut Vec<OsString>) {
         api,
         monitor,
         report_to,
+        proxy,
         record_tape,
     } = parse_startup_args(args);
     // A window's shell passes it on to its first tab's client and doesn't record itself (the app
@@ -1276,6 +1294,41 @@ pub fn take_startup_args(args: &mut Vec<OsString>) {
     }
     *MONITOR_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = monitor;
     *REPORT_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = report_to;
+    let (resolved_proxy, proxy_err) = match proxy {
+        Some(raw) if raw.trim().is_empty() => (
+            // Keep Some("") so ProxyConfig::parse / game_files::fetch fail closed even if a
+            // caller does not check startup_proxy_error().
+            Some(String::new()),
+            Some("--proxy was given with an empty or missing URL".to_owned()),
+        ),
+        Some(raw) => (Some(raw), None),
+        None => match std::env::var("TURU_PROXY") {
+            Ok(raw) if raw.trim().is_empty() => (Some(String::new()), Some("TURU_PROXY is set but empty".to_owned())),
+            Ok(raw) => (Some(raw), None),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                (Some(String::new()), Some("TURU_PROXY is not valid UTF-8".to_owned()))
+            }
+            Err(std::env::VarError::NotPresent) => (None, None),
+        },
+    };
+    if let Some(raw) = resolved_proxy.as_deref() {
+        turu_bot::accounts::ping::set_disabled(true);
+        if proxy_err.is_some() {
+            *PROXY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = proxy_err;
+        } else if let Err(err) = crate::game_files::normalize_proxy_url(raw) {
+            *PROXY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+        } else if headless && backend_code == 0 {
+            tracing::warn!(
+                "--proxy / TURU_PROXY is only enforced on the wire-protocol backend (--backend=protocol); Ruffle may connect directly"
+            );
+            *PROXY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else {
+            *PROXY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    } else {
+        *PROXY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = proxy_err;
+    }
+    *PROXY_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = resolved_proxy;
     if startup.password.is_none() {
         startup.password = std::env::var("TURU_PASSWORD").ok().filter(|p| !p.is_empty());
     }
@@ -2211,6 +2264,8 @@ struct Flags {
     monitor: Option<String>,
     /// `--report-to`'s URL.
     report_to: Option<String>,
+    /// `--proxy`'s URL.
+    proxy: Option<String>,
     /// `--record-tape`'s file or folder (docs/REPLAY_TESTS_PROPOSAL.md).
     record_tape: Option<String>,
 }
@@ -2270,6 +2325,9 @@ fn parse_startup_args(args: &mut Vec<OsString>) -> Flags {
             // Likewise: `--monitor` alone takes Options > Application's port.
             "--monitor" => flags.monitor = Some(inline.unwrap_or_default()),
             "--report-to" => flags.report_to = value(),
+            // Keep empty/missing value as Some("") so take_startup_args fails closed instead of
+            // silently connecting directly.
+            "--proxy" => flags.proxy = Some(value().unwrap_or_default()),
             "--record-tape" => flags.record_tape = value().filter(|p| !p.is_empty()),
             _ => rest.push(arg),
         }
@@ -2578,6 +2636,27 @@ mod tests {
         assert_eq!(flags.report_to.as_deref(), Some("http://pc:9021"));
         let mut args: Vec<OsString> = ["turu", "--monitor=0.0.0.0:9000"].into_iter().map(Into::into).collect();
         assert_eq!(parse_startup_args(&mut args).monitor.as_deref(), Some("0.0.0.0:9000"));
+        let mut args: Vec<OsString> = ["turu", "--proxy", "socks5h://127.0.0.1:1080"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        assert_eq!(
+            parse_startup_args(&mut args).proxy.as_deref(),
+            Some("socks5h://127.0.0.1:1080")
+        );
+        let mut args: Vec<OsString> = ["turu", "--proxy=http://127.0.0.1:8080"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        assert_eq!(
+            parse_startup_args(&mut args).proxy.as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        // Empty or missing --proxy stays Some("") so startup fails closed.
+        let mut args: Vec<OsString> = ["turu", "--proxy"].into_iter().map(Into::into).collect();
+        assert_eq!(parse_startup_args(&mut args).proxy.as_deref(), Some(""));
+        let mut args: Vec<OsString> = ["turu", "--proxy="].into_iter().map(Into::into).collect();
+        assert_eq!(parse_startup_args(&mut args).proxy.as_deref(), Some(""));
     }
 
     #[test]

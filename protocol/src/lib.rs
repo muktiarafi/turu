@@ -15,6 +15,7 @@
 pub mod auth;
 pub mod bridge;
 pub mod driver;
+pub mod proxy;
 pub mod resume;
 pub mod socket;
 pub mod swf_meta;

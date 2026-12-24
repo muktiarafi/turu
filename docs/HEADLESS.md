@@ -557,6 +557,7 @@ program's folder (`/opt/turu` above is root's: `chown` it to that user, or updat
 | `--api[=<address>]` | The control API, default `127.0.0.1:9091`. |
 | `--monitor[=<address>]` | The web monitor; without an address, Options > Application's port. |
 | `--report-to <url>` | Report to another machine's web monitor. |
+| `--proxy <url>` | Outbound proxy URL (`socks5://`, `socks5h://`, or `http://`, with explicit port 1–65535) for the `protocol` backend's login/HTTP requests, game TCP socket, and game file downloads. `socks5://` is promoted to `socks5h://` for HTTP so DNS stays on the proxy. Prefer `TURU_PROXY` when passing credentials (command-line args are visible in `ps`). Fails closed: never falls back to a direct connection or ambient `HTTP_PROXY`/`HTTPS_PROXY` variables. |
 | `--record-tape <file or folder>` | Record a tape (`docs/DIAGNOSTICS.md`). |
 
 The window's own flags (`--shell`, `--client`) are in `docs/ARCHITECTURE.md`, "Processes".
@@ -568,6 +569,7 @@ The window's own flags (`--shell`, `--client`) are in `docs/ARCHITECTURE.md`, "P
 | `TURU_API_TOKEN` | The control API token (32+ characters); else the data folder's `api-token`. |
 | `TURU_AGENT_TOKEN` | The control API's agent token (32+ characters, not the API token's), for an AI agent; else the data folder's `agent-token`. `off`: no agent scope. One that isn't fit turns the agent scope off, not the API. |
 | `TURU_MONITOR_PUSH_KEY` | The key `--report-to` uses. |
+| `TURU_PROXY` | Outbound proxy URL when `--proxy` is not given. |
 | `TURU_SCRIPTS_REPO` | Another scripts repository (`owner/name`). |
 | `TURU_RELEASES_URL` | Where to check for new Turu releases (GitHub's releases API format; default Turu's). |
 | `TURU_HTTP_CACHE` | `0`: don't keep the game's files on disk (`<data>/cache/gamefiles`); every one is downloaded again. |

@@ -42,6 +42,11 @@ pub fn default_fetcher() -> SwfFetcher {
     Arc::new(turu_frontend::game_files::fetch)
 }
 
+/// Default fetcher bound to a specific optional proxy URL (shared disk HTTP cache).
+pub fn default_fetcher_with_proxy(proxy: Option<String>) -> SwfFetcher {
+    Arc::new(move |url| turu_frontend::game_files::fetch_with_proxy(url, proxy.as_deref()))
+}
+
 /// When a map-specific hook fires.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "trigger", rename_all = "snake_case")]

@@ -23,9 +23,21 @@ pub const FAILED: i64 = 9999;
 /// How long a measurement is shown before the list measures again.
 const MEASURE_EVERY: Duration = Duration::from_secs(60);
 
+/// When an outbound proxy is configured, direct SmartFoxServer pings are disabled so they never
+/// leak the host IP or local DNS.
+static DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables direct TCP server pings (set when `--proxy` / `TURU_PROXY` is active).
+pub fn set_disabled(disabled: bool) {
+    DISABLED.store(disabled, Ordering::Relaxed);
+}
+
 /// One handshake: the milliseconds from the version check sent to `apiOK`, or `None` when the
 /// server can't be reached, refuses (`apiKO`) or doesn't answer in `timeout`.
 pub fn handshake(addr: SocketAddr, timeout: Duration) -> Option<f64> {
+    if DISABLED.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
     let _ = stream.set_nodelay(true);
     stream.write_all(VERSION_CHECK).ok()?;
@@ -63,7 +75,11 @@ pub fn handshake(addr: SocketAddr, timeout: Duration) -> Option<f64> {
 /// A server's ping in milliseconds: the median of three handshakes, [`FAILED`] when none
 /// worked or the server is offline or has no address.
 pub fn measure(server: &Server) -> i64 {
-    if !server.online || server.ip.trim().is_empty() || !(1..=65535).contains(&server.port) {
+    if DISABLED.load(Ordering::Relaxed)
+        || !server.online
+        || server.ip.trim().is_empty()
+        || !(1..=65535).contains(&server.port)
+    {
         return FAILED;
     }
     let Some(addr) = (server.ip.trim(), server.port as u16)
@@ -144,7 +160,8 @@ impl Pings {
     /// Measures every server at once on "Turu Ping" threads, unless that is under way or was
     /// done in the last minute (VibeSkua measures when the Manager reads the list).
     pub fn measure_in_background(self: &Arc<Self>, servers: Vec<Server>) {
-        if servers.is_empty()
+        if DISABLED.load(Ordering::Relaxed)
+            || servers.is_empty()
             || self
                 .measured_at
                 .lock()

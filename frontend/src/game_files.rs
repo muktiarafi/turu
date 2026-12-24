@@ -64,25 +64,140 @@ pub fn summary() -> Option<String> {
 /// changed; what the server allows keeping is kept. With the network down, a kept copy is used.
 /// Blocks: call it off any thread that draws or runs the game.
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .user_agent(turu_bot::GAME_USER_AGENT)
-                .cookie_store(true)
-                .connect_timeout(Duration::from_secs(30))
-                .timeout(Duration::from_secs(180))
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()?;
-    let body = fetch_with(client, cache().as_deref(), url)?;
+    fetch_with_proxy(url, crate::turu::proxy_url().as_deref())
+}
+
+/// Downloads `url` through the shared disk cache using an explicit optional proxy URL
+/// (`socks5://`, `socks5h://`, or `http://`). Fails closed on invalid or unreachable proxies.
+pub fn fetch_with_proxy(url: &str, proxy_url: Option<&str>) -> Result<Vec<u8>, String> {
+    let normalized = match proxy_url.map(str::trim) {
+        Some(raw) if !raw.is_empty() => Some(normalize_proxy_url(raw)?),
+        Some(_) => return Err("proxy URL must not be empty".into()),
+        None => None,
+    };
+    let client = cached_blocking_client(normalized.as_deref())?;
+    let body = fetch_with(&client, cache().as_deref(), url)?;
     if is_swf(&body)
         && let Ok(url) = Url::parse(url)
     {
         remember(&mut served(), url);
     }
     Ok(body)
+}
+
+fn cached_blocking_client(normalized_proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
+    static CLIENT: Mutex<Option<(Option<String>, reqwest::blocking::Client)>> = Mutex::new(None);
+    let mut slot = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_proxy, client)) = slot.as_ref()
+        && cached_proxy.as_deref() == normalized_proxy
+    {
+        return Ok(client.clone());
+    }
+    let mut builder = reqwest::blocking::Client::builder()
+        .user_agent(turu_bot::GAME_USER_AGENT)
+        .cookie_store(true)
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(180));
+    if let Some(proxy_url) = normalized_proxy {
+        let proxy = reqwest::Proxy::all(proxy_url)
+            .map_err(|e| format!("invalid proxy URL for game file downloads: {}", e.without_url()))?;
+        builder = builder.no_proxy().proxy(proxy);
+    }
+    let client = builder.build().map_err(|e| e.without_url().to_string())?;
+    *slot = Some((normalized_proxy.map(str::to_owned), client.clone()));
+    Ok(client)
+}
+
+/// Validates a proxy URL (`socks5://`, `socks5h://`, or `http://` with explicit port 1..=65535)
+/// and promotes `socks5://` to `socks5h://` so DNS resolves on the proxy. Error messages never
+/// echo credentials or arbitrary parsed schemes.
+pub fn normalize_proxy_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("proxy URL must not be empty".into());
+    }
+    let Some((raw_scheme, after_scheme)) = trimmed.split_once("://") else {
+        return Err("proxy URL must start with socks5://, socks5h://, or http://".into());
+    };
+    let scheme = raw_scheme.to_ascii_lowercase();
+    if scheme != "socks5" && scheme != "socks5h" && scheme != "http" {
+        return Err("unsupported proxy scheme (expected socks5, socks5h, or http)".into());
+    }
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or(after_scheme);
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let port_str = if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((_, after_bracket)) = rest.split_once(']') else {
+            return Err("invalid IPv6 host in proxy URL".into());
+        };
+        after_bracket.strip_prefix(':')
+    } else {
+        hostport.rsplit_once(':').map(|(_, p)| p)
+    };
+    let Some(port_str) = port_str.filter(|p| !p.is_empty()) else {
+        return Err("proxy URL must include an explicit port".into());
+    };
+    let port = port_str
+        .parse::<u16>()
+        .map_err(|_| "proxy port must be 1..=65535".to_owned())?;
+    if port == 0 {
+        return Err("proxy port must be 1..=65535".into());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "invalid proxy URL".to_owned())?;
+    if parsed.host().is_none() {
+        return Err("proxy URL is missing a host".into());
+    }
+    if !(parsed.path().is_empty() || parsed.path() == "/") || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("proxy URL must not contain a path, query, or fragment".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let user = percent_decode_proxy_cred(parsed.username())?;
+        let pass = match parsed.password() {
+            Some(p) => percent_decode_proxy_cred(p)?,
+            None => String::new(),
+        };
+        if scheme == "http" && user.contains(':') {
+            return Err("HTTP proxy username must not contain ':'".into());
+        }
+        if (scheme == "socks5" || scheme == "socks5h") && (user.is_empty() || user.len() > 255 || pass.len() > 255) {
+            return Err("SOCKS5 proxy username must be 1..=255 bytes and password <= 255 bytes".into());
+        }
+    }
+    let canonical = parsed.to_string();
+    if scheme == "socks5" {
+        Ok(canonical
+            .strip_prefix("socks5://")
+            .map(|rest| format!("socks5h://{rest}"))
+            .unwrap_or(canonical))
+    } else {
+        Ok(canonical)
+    }
+}
+
+fn percent_decode_proxy_cred(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("truncated percent-escape in proxy credentials".into());
+            }
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            let hi = hex(bytes[i + 1]).ok_or_else(|| "invalid percent-escape in proxy credentials".to_owned())?;
+            let lo = hex(bytes[i + 2]).ok_or_else(|| "invalid percent-escape in proxy credentials".to_owned())?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "proxy credentials are not valid UTF-8".to_owned())
 }
 
 /// How many of the SWFs [`fetch`] served are remembered (a map's own files are a handful).

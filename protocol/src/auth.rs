@@ -83,10 +83,21 @@ struct CachedVersion {
 
 /// Builds a `reqwest::Client` configured with AQW's expected browser `User-Agent`.
 pub fn http_client() -> Result<reqwest::Client, ProtocolError> {
-    Ok(reqwest::Client::builder()
+    http_client_with_proxy(None)
+}
+
+/// Builds a `reqwest::Client` configured with AQW's expected browser `User-Agent` and an optional
+/// fail-closed outbound proxy.
+pub fn http_client_with_proxy(
+    proxy: Option<&crate::proxy::ProxyConfig>,
+) -> Result<reqwest::Client, ProtocolError> {
+    let mut builder = reqwest::Client::builder()
         .user_agent(turu_bot::GAME_USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .build()?)
+        .timeout(HTTP_TIMEOUT);
+    if let Some(cfg) = proxy {
+        builder = cfg.apply_reqwest(builder)?;
+    }
+    Ok(builder.build()?)
 }
 
 /// Logs in via `POST <base_url>/game/api/login/now?ran=<rand>` using `application/x-www-form-urlencoded`

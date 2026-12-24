@@ -7987,6 +7987,7 @@ dependencies = [
  "tracing-subscriber",
  "turu_bot",
  "turu_frontend",
+ "url",
 ]
 
 [[package]]

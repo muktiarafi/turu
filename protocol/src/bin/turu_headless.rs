@@ -33,6 +33,7 @@ OPTIONS:
     --api[=<ADDR>]                    Control API address (default: 127.0.0.1:9091)
     --monitor[=<ADDR>]                Web monitor address
     --report-to <URL>                 Report to another Turu web monitor
+    --proxy <URL>                     Outbound proxy (socks5, socks5h, http; prefer TURU_PROXY env var for credentials)
     --record-tape <PATH>              Record protocol tape to file or folder
     --headless                        Accepted for compatibility (always headless)
     --backend=<protocol>              Accepted for compatibility (always protocol)
@@ -58,9 +59,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Always run in headless + protocol mode even if the caller omits `--headless`.
+    // Always run in headless + protocol mode even if the caller omits `--headless` /
+    // `--backend=protocol`.
     if !args.iter().any(|a| a == "--headless") {
         args.push(OsString::from("--headless"));
+    }
+    let has_backend = args
+        .iter()
+        .skip(1)
+        .any(|a| a == "--backend" || a.to_str().is_some_and(|s| s.starts_with("--backend=")));
+    if !has_backend {
+        args.push(OsString::from("--backend=protocol"));
     }
 
     // Initialize logging BEFORE `take_startup_args` so warnings on invalid `--backend` or
@@ -90,6 +99,15 @@ fn main() -> Result<()> {
 
     turu::init_main_thread();
     turu::take_startup_args(&mut args);
+
+    // Fail fast on invalid/empty --proxy or TURU_PROXY before downloading scripts, binding ports,
+    // or acquiring the monitor election lock.
+    if let Some(err) = turu::startup_proxy_error() {
+        anyhow::bail!("invalid proxy configuration: {err}");
+    }
+    if let Some(raw) = turu::proxy_url() {
+        turu_protocol::proxy::ProxyConfig::parse(&raw).context("invalid proxy configuration")?;
+    }
 
     // Warn on unknown extra arguments (skipping argv[0]).
     let unknown: Vec<String> = args

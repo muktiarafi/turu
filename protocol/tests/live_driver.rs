@@ -365,11 +365,12 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
     let cfg = LiveConfig {
         auth_base_url: "http://127.0.0.1:1".into(),
         maps_base_url: "http://127.0.0.1:1/maps/".into(),
-        swf_fetcher: fetcher,
+        swf_fetcher: Some(fetcher),
         map_hooks: hooks,
         data_dir: None,
         vparam_override: Some("R9999".into()),
         first_join_delay: Duration::from_millis(20),
+        proxy: None,
     };
 
     let bot = Bot::new();
@@ -594,11 +595,12 @@ fn reset_connection_invalidates_inflight_login_and_disconnects_session() {
     let cfg = LiveConfig {
         auth_base_url: format!("http://{http_addr}"),
         maps_base_url: "http://127.0.0.1:1".into(),
-        swf_fetcher: Arc::new(|_| Err("unused".into())),
+        swf_fetcher: Some(Arc::new(|_| Err("unused".into()))),
         map_hooks: MapHookTable::default(),
         data_dir: None,
         vparam_override: Some("5.33".into()),
         first_join_delay: Duration::from_millis(20),
+        proxy: None,
     };
     let bot = Bot::new();
     let host =
@@ -796,11 +798,12 @@ fn initial_area_join_bootstrap_completes_within_relogin_window() {
     let cfg = LiveConfig {
         auth_base_url: "http://127.0.0.1:1".into(),
         maps_base_url: "http://127.0.0.1:1/maps/".into(),
-        swf_fetcher: Arc::new(|_| Err("no map swf needed".into())),
+        swf_fetcher: Some(Arc::new(|_| Err("no map swf needed".into()))),
         map_hooks: MapHookTable::default(),
         data_dir: None,
         vparam_override: Some("R9999".into()),
         first_join_delay: Duration::from_millis(20),
+        proxy: None,
     };
     let bot = Bot::new();
     let host =
@@ -998,7 +1001,7 @@ fn hooks_follow_deaths_hp_and_kills_and_turn_quests_in() {
     let cfg = LiveConfig {
         auth_base_url: "http://127.0.0.1:1".into(),
         maps_base_url: "http://127.0.0.1:1/maps/".into(),
-        swf_fetcher: Arc::new(move |_url| Ok(swf_bytes.clone())),
+        swf_fetcher: Some(Arc::new(move |_url| Ok(swf_bytes.clone()))),
         map_hooks: MapHookTable::from_json(
             r#"{"maps":{"testmap":{"hooks":[
                 {"trigger":"player_death","mon_map_id":6,"quest_id":42,"map_item_id":901,"complete_quest":42,"complete_after_ms":600},
@@ -1018,6 +1021,7 @@ fn hooks_follow_deaths_hp_and_kills_and_turn_quests_in() {
         data_dir: None,
         vparam_override: Some("R9999".into()),
         first_join_delay: Duration::from_millis(20),
+        proxy: None,
     };
 
     let bot = Bot::new();

@@ -534,11 +534,12 @@ fn the_world_stays_and_a_purchase_is_made_once() {
     let cfg = LiveConfig {
         auth_base_url: "http://127.0.0.1:1".into(),
         maps_base_url: "http://127.0.0.1:1".into(),
-        swf_fetcher: Arc::new(|_| Err("unused".into())),
+        swf_fetcher: Some(Arc::new(|_| Err("unused".into()))),
         map_hooks: MapHookTable::default(),
         data_dir: None,
         vparam_override: Some("5.33".into()),
         first_join_delay: Duration::from_millis(1),
+        proxy: None,
     };
     let host = ProtocolHost::live_with_config(bot.clone(), cfg, Arc::new(SystemClock)).unwrap();
     bot.set_host(Some(host.clone()));
