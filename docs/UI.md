@@ -1637,9 +1637,9 @@ Impeccable's own hook skips every file here (`skipped: native-platform`: PRODUCT
 
 * **Android's Compose screens**: `android/AGENTS.md` (Turu's hook, the screenshots to take). They
   look like `ShellTheme.kt` and "Native shells" above, not DESIGN.md, which is the web monitor's.
-* **The web monitor** (`bot/assets/monitor/`): scanned as drawn, with `node
-  tools/monitor/detect.mjs`, not by file or URL (docs/MONITOR_CONTROL_DESIGN.md, "Checking a
-  change").
+* **The web monitor** (`monitor_ui/`, built into `bot/assets/monitor/dist/`): scanned as drawn,
+  with `node tools/monitor/detect.mjs`, not by file or URL (docs/MONITOR_CONTROL_DESIGN.md,
+  "Checking a change").
 
 ## Adding a window
 

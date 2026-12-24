@@ -170,7 +170,7 @@
                   {#if row.labelInfo.runners.length > 0}
                     <small>
                       {#each row.labelInfo.runners as runner, rIdx (rIdx)}
-                        {#if rIdx > 0}, {/if}<span class="priv">{runner}</span>
+                        {#if rIdx > 0}{", "}{/if}<span class="priv">{runner}</span>
                       {/each}
                     </small>
                   {/if}
@@ -180,7 +180,7 @@
                         <span class={row.ctrKind || undefined}>
                           container {formatGb(row.proc.container.used)} of{" "}
                           {formatGb(row.proc.container.limit)} GB
-                        </span>{#if row.proc.footprint != null}, {/if}
+                        </span>{#if row.proc.footprint != null}{", "}{/if}
                       {/if}
                       {#if row.proc.footprint != null}
                         resident {formatBytes(row.proc.rss)}

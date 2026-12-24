@@ -317,7 +317,7 @@
         <p>
           <StateBadge kind={botView.stateKind} text={botView.stateLabel} />
           <span>
-            {botView.place.prefix}{#if botView.place.privLabel}<span class="priv">{botView.place.privLabel}</span>{/if} on {machineOf(botView.bot)}{#if botView.snap?.class} · {botView.snap.class}{botView.snap.level ? ` ${botView.snap.level}` : ""}{/if}
+            {botView.place.prefix}{#if botView.place.privLabel}<span class="priv">{botView.place.privLabel}</span>{/if} on {machineOf(botView.bot)}{#if botView.snap?.class}{" · "}{botView.snap.class}{botView.snap.level ? ` ${botView.snap.level}` : ""}{/if}
           </span>
         </p>
       </div>
@@ -377,7 +377,7 @@
               ? `${span(monitor.state.now - botView.bot.lastSeen)} ago`
               : "earlier"}
           {:else if scriptRuns(botView.bot) && botView.snap}
-            {clock(botView.snap.stats.runSeconds)}{#if paused(botView.bot)} · paused{/if}{#if botView.gold != null} · <span class="priv">{fmt(botView.gold)}</span> gold/h{/if}{#if botView.snap.session} · <span class="priv">+{brief(botView.snap.session.gold)}</span> gold{/if}
+            {clock(botView.snap.stats.runSeconds)}{#if paused(botView.bot)}{" · paused"}{/if}{#if botView.gold != null}{" · "}<span class="priv">{fmt(botView.gold)}</span> gold/h{/if}{#if botView.snap.session}{" · "}<span class="priv">+{brief(botView.snap.session.gold)}</span> gold{/if}
           {:else if botView.idleFacts}
             {botView.idleFacts}
           {:else}

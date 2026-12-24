@@ -380,7 +380,7 @@
             <p>
               {#if item.line.mine}
                 <b>
-                  You{#if item.line.to} to <span class="priv">{item.line.to}</span>{/if}
+                  You{#if item.line.to}{" to "}<span class="priv">{item.line.to}</span>{/if}
                 </b>
               {:else if maySay}
                 <button

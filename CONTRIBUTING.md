@@ -47,6 +47,7 @@ before merging:
 | Clippy | `turu_bot`, `turu_frontend`, `turu_egui`, `turu_shell`, `turu`, `turu_api_types`, `turu_mcp`, `turu_protocol`, tests included; any warning fails, Ruffle's crates' too | see below |
 | Clippy (Android) | `turu_android` for arm64, with the crates it builds; any warning fails | see below (NDK, cargo-ndk, libclang: docs/ANDROID.md) |
 | Host SWF | `turu_host`: format, clippy, tests, and `bot/assets/turu.swf` built from `host/as3` | `cargo run -p turu_host -- --check` |
+| Monitor UI | `monitor_ui/`: `svelte-check`, `tsc`, Vitest, deterministic CSP-clean build matching committed `bot/assets/monitor/dist/` | `cd monitor_ui && npm run check && npm test && npm run check:bundle` |
 | Test | the same eight crates' tests, scripts type-check | see below |
 
 ```bash
@@ -64,6 +65,7 @@ cargo ndk -t arm64-v8a clippy -p turu_android --all-targets -- -D warnings -A cl
 
 # Tests (CI runs all eight crates in one `cargo nextest run --profile ci`, with these flags)
 cargo test -p turu_bot -p turu -p turu_frontend -p turu_egui -p turu_shell -p turu_api_types -p turu_mcp -p turu_protocol --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen
+cd monitor_ui && npm run check && npm test && npm run check:bundle
 cd scripts && npx -y -p typescript@5.9.3 tsc --noEmit -p .
 ```
 

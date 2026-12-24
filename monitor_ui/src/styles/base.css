@@ -455,7 +455,7 @@ dialog { width: min(440px, calc(100vw - 32px)); padding: 22px 24px 18px; border:
 dialog.wide { width: min(640px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgb(13 18 38 / 45%); }
 dialog h2 { font-size: 18px; margin-bottom: 8px; } dialog p { overflow-wrap: anywhere; max-height: 40dvh; overflow-y: auto; }
-dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { max-height: 46dvh; }
+dialog > form > p { margin-bottom: 14px; text-wrap: balance; } dialog .log:not(.section, button) { max-height: 46dvh; }
 .notify header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; } .notify h2 { margin: 0; } .notify header .btn { margin: -6px -8px -6px 0; border-color: transparent; }
 .start-opts header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .start-opts h2 { margin: 0; } .start-opts header p { margin-top: 2px; }

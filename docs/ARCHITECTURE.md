@@ -32,6 +32,8 @@ host/                    crate `turu_host`: Turu's own host SWF (docs/HOST_SWF_P
                          turu_host` writes bot/assets/turu.swf (the default host SWF), `-- --check` (CI) checks it
 bot/                     crate `turu_bot`: the bot engine (no dependency on the app or ruffle_core)
   assets/turu.swf        Turu's host SWF (built from host/as3), embedded with include_bytes!, the default
+  assets/monitor/        the web monitor's shared static files (font, icons, sw.js, manifest) and its
+                         deterministic compiled Svelte 5 bundle (`dist/`, built from `monitor_ui/`)
   js/                    TypeScript runtime that ships inside the binary (module "turu")
   src/
     lib.rs               `Bot` (Arc handle shared by script thread, UI and background threads)
@@ -141,6 +143,9 @@ app/                     crate `turu`, the desktop app: started from ruffle-aqw'
                          (Ruffle's, with Mugetsu's changes marked `AQW build:`), plus the window,
                          the headless loop and the dialogs; it re-exports `turu_frontend`'s modules
                          at its root (`crate::turu`, `crate::grid`, ...)
+monitor_ui/              Svelte 5 + TypeScript + Vite source for Turu Monitor & Control
+                         (docs/MONITOR_SVELTE_PROPOSAL.md): builds deterministically into
+                         `bot/assets/monitor/dist/` (`npm run check`, `npm test`, `npm run check:bundle`)
 scripts/                 submodule: muktiarafi/turu-scripts, the TypeScript scripts (Core libraries,
                          ported farms) and their index generator
 docker/                  container support files (`entrypoint.sh`, `turu.env.example`,

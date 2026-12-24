@@ -2,7 +2,7 @@
 //!
 //! | Route | What |
 //! |---|---|
-//! | `GET /`, `/assets/<name>`, `/manifest.webmanifest`, `/sw.js` | The page (`bot/assets/monitor/`, built in), its manifest, for installing it as an app, and the service worker phones need to show its notifications. |
+//! | `GET /`, `/assets/<name>`, `/manifest.webmanifest`, `/sw.js` | The page (built from `monitor_ui/` into `bot/assets/monitor/dist/`, embedded alongside static assets in `bot/assets/monitor/`), its manifest for installing it as an app, and the service worker phones need to show its notifications. |
 //! | `GET /api/state` | Every entry (latest snapshot, recent events), this machine's CPU and memory and Turu's (`machines`), Turu's version and uptime, a newer Turu (`update`, or null), whether control is allowed, and what this Turu can do (`capabilities`). |
 //! | `GET /api/events` | Server-Sent Events: the same state as an `event: state` when it changes (looked at every second), and a comment every 15 s. The page keeps its clock running between them. |
 //! | `GET /api/machines/<host>/history` | A machine's last hour, a point a minute, by its `host` in the state's `machines` (`this` for this one): `points` (`[[at, all of Turu's memory there, available memory], ...]`) and each Turu process's own (`turu`: `id`, `points`). |
@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const PAGE: &str = include_str!("../../assets/monitor/index.html");
+const PAGE: &str = include_str!("../../assets/monitor/dist/index.html");
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
 /// A file of the page: its path, its content type, and itself.
@@ -69,30 +69,15 @@ macro_rules! asset {
     };
 }
 
-/// What the page loads besides itself. Its modules import each other from here (a test follows
-/// the imports).
-const ASSETS: [(&str, &str, &[u8]); 29] = [
-    asset!("/assets/style.css", "text/css; charset=utf-8", "style.css"),
-    asset!("/assets/app.js", SCRIPT, "app.js"),
-    asset!("/assets/api.js", SCRIPT, "api.js"),
-    asset!("/assets/bot.js", SCRIPT, "bot.js"),
-    asset!("/assets/butler.js", SCRIPT, "butler.js"),
-    asset!("/assets/charts.js", SCRIPT, "charts.js"),
-    asset!("/assets/chat.js", SCRIPT, "chat.js"),
-    asset!("/assets/commands.js", SCRIPT, "commands.js"),
-    asset!("/assets/control.js", SCRIPT, "control.js"),
-    asset!("/assets/fleet.js", SCRIPT, "fleet.js"),
-    asset!("/assets/launch.js", SCRIPT, "launch.js"),
-    asset!("/assets/machines.js", SCRIPT, "machines.js"),
-    asset!("/assets/model.js", SCRIPT, "model.js"),
-    asset!("/assets/news.js", SCRIPT, "news.js"),
-    asset!("/assets/notify.js", SCRIPT, "notify.js"),
-    asset!("/assets/options.js", SCRIPT, "options.js"),
-    asset!("/assets/picker.js", SCRIPT, "picker.js"),
-    asset!("/assets/queue.js", SCRIPT, "queue.js"),
-    asset!("/assets/scheduler.js", SCRIPT, "scheduler.js"),
-    asset!("/assets/ui.js", SCRIPT, "ui.js"),
-    asset!("/assets/vault.js", SCRIPT, "vault.js"),
+/// What the page loads besides itself: the compiled Svelte 5 bundle (`dist/`) plus the shared
+/// static files (service worker, font, icons).
+const ASSETS: [(&str, &str, &[u8]); 10] = [
+    asset!(
+        "/assets/style.css",
+        "text/css; charset=utf-8",
+        "dist/assets/style.css"
+    ),
+    asset!("/assets/app.js", SCRIPT, "dist/assets/app.js"),
     // At the root: a service worker looks after the pages beside and under it.
     asset!("/sw.js", SCRIPT, "sw.js"),
     asset!("/assets/archivo.woff2", "font/woff2", "archivo.woff2"),

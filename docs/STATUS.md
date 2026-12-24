@@ -721,8 +721,10 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
 - **Web monitor, Turu Monitor & Control** (`docs/WEB_MONITOR_PROPOSAL.md`, replacing the Skua
   Nexus webhook; extended by `docs/MONITOR_CONTROL_PROPOSAL.md`, M0 to M6 built, with
   the look and layouts of `docs/MONITOR_CONTROL_DESIGN.md`): Options > Application > Monitor &
-  Control serves a page (`bot/assets/monitor/`: HTML, CSS and ES modules served as they are, no
-  build step, nothing inline and nothing from elsewhere) on `127.0.0.1:9021`, or on every interface
+  Control serves a page (Svelte 5 + TypeScript in `monitor_ui/`, deterministically built into
+  `bot/assets/monitor/dist/` alongside shared static files in `bot/assets/monitor/` so Cargo builds
+  stay Node-free, with strict CSP, nothing inline and nothing from elsewhere; see
+  `docs/MONITOR_SVELTE_PROPOSAL.md`) on `127.0.0.1:9021`, or on every interface
   with Allow Other Devices, showing this window's tabs and the clients Army > Accounts launched,
   live: a "Needs you" list first (script errors, frozen tabs, logged-out bots, a script that gained
   nothing for 20 minutes, each with its fix), then one row per bot grouped by machine (state,
@@ -770,10 +772,10 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   Machines: almost out of memory (under 10% or 300 MB free, this reading and the minute's
   point before; not on phones), a container over 90% of its limit, CPU over 90% for 5 minutes
   (`cpu_busy_since`, kept by the probe), a Turu process growing over 100 MB an hour (after its
-  first 10 minutes, seen for 20). The thresholds are constants in the page's `machines.js`.
+  first 10 minutes, seen for 20). The thresholds are constants in `monitor_ui/src/lib/machines.ts`.
   Checked by hand against a stub server with made-up states and history (every rule firing, and
   a phone low on memory staying quiet); not yet on a real server running out.
-  **Search Scripts** (`picker.js`; M1): a bot's Change script, or Load script for a selection,
+  **Search Scripts** (`monitor_ui/src/components/ScriptPicker.svelte`; M1): a bot's Change script, or Load script for a selection,
   opens the scripts of the bot's machine (the first one's, for a selection) to search, by folder,
   by status (downloaded, outdated, local) and by name, date or size, 50 at a time; Refresh list
   fetches the index. Load or Load and start downloads the script with what it imports first, and
@@ -787,7 +789,7 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   made-up bots, and `turu-headless --monitor` (no `--api`, not logged in) loading Gold Farm from
   the real repository; not yet with a real phone or game. Turu doesn't ask on the host before the wider
   control: whether launching will is open (docs/MONITOR_CONTROL_DESIGN.md).
-  **Moving, fighting and game options** (`control.js`, `bot/src/by_hand.rs`; M2): a bot's Control
+  **Moving, fighting and game options** (`monitor_ui/src/views/bot/ControlSection.svelte`, `bot/src/by_hand.rs`; M2): a bot's Control
   section jumps to a cell or joins a map at a cell and pad, goes to a player, home, or rests;
   attacks once (any monster or a chosen one), cancels the target, leaves combat, starts Auto
   Attack or Auto Hunt on the chosen monster, presses the skills 1 to 5, and sets fifteen of
@@ -801,7 +803,7 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   (`bot/tests/monitor_control.rs`), on the Flashless host's fake server
   (`protocol/tests/parity.rs`), and the page with the demo's made-up bots; **not tested against a
   live game account, nor on a real phone.**
-  **The Vault** (`vault.js`, `bot/src/vault.rs`, `loadouts.rs`; M3): a bot's bag and bank with search,
+  **The Vault** (`monitor_ui/src/views/bot/VaultSection.svelte`, `bot/src/vault.rs`, `loadouts.rs`; M3): a bot's bag and bank with search,
   kinds and order, Equip (from the bank too) and moving items between them, banking AC misc items
   (20 a press), its loadouts (the account's, the army's in `loadouts-army.json`, CoreBots' roles)
   put on or saved from what's worn, the drops on the ground and the temporary items, and its quests:
@@ -812,18 +814,18 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   loaded this session shows what can be worn, as last seen. Tested against a fake game
   (`bot/tests/monitor_vault.rs`) and the page with the demo's made-up bots; **not tested against a
   live game account, nor on a real phone.**
-  **Chat** (`chat.js`, `POST /chat/send`, `GET /api/bots/<id>/chat/stream`; M4): what the game's chat
+  **Chat** (`monitor_ui/src/views/bot/ChatSection.svelte`, `POST /chat/send`, `GET /api/bots/<id>/chat/stream`; M4): what the game's chat
   says to a bot, as it's said, and a line to the zone, party, guild or one player. The stream is
   open only while the section is, and the monitor keeps none of it. A host that can't read chat
   says so and has no field. Allow Control covers speaking; reading works without it. Known limit:
   the game doesn't answer a line it dropped (no party, player offline), so the page says only that
   it hasn't shown.
-  **Notifications** (`notify.js`, `news.js`, `sw.js`; M4): the bell's panel turns them on per device
+  **Notifications** (`monitor_ui/src/lib/notify.svelte.ts`, `monitor_ui/src/lib/news.ts`, `bot/assets/monitor/sw.js`; M4): the bell's panel turns them on per device
   and chooses what to be told about, for all bots or one, or mutes a bot. They come from the open
   page alone and need HTTPS or `localhost`; the panel says both. Tested against a fake game
-  (`bot/tests/monitor_chat.rs`), in Node (`tools/monitor/news.test.mjs`) and with the demo's
+  (`bot/tests/monitor_chat.rs`), in Vitest (`monitor_ui/tests/news.test.ts`) and with the demo's
   made-up bots in Chrome; **not tested against a live game account, nor on a real phone.**
-  **Fleet orchestration** (`launch.js`, `queue.js`, `butler.js`, `scheduler.js`, `bot/src/monitor/host.rs`,
+  **Fleet orchestration** (`monitor_ui/src/views/fleet/{Launch,Queue,Butler}View.svelte`, `monitor_ui/src/views/bot/SchedulerPanel.svelte`, `bot/src/monitor/host.rs`,
   `shell/src/desktop.rs`; M5): top-level `Launch` (saved groups and accounts from `accounts.json`,
   never passwords), `Army Queue` (presets, squads, Start/Pause/Resume/Stop, script picking via
   Search Scripts), `Butler` (Summon, Release, Summon/Release All, Follow/Unfollow, unavailable

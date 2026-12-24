@@ -383,9 +383,16 @@ jobs:
         working-directory: monitor_ui
         run: npm test
 
-      - name: Verify deterministic CSP-clean bundle
+      - name: Verify deterministic CSP-clean bundle matches committed assets
         working-directory: monitor_ui
-        run: npm run check:bundle
+        run: |
+          npm run check:bundle
+          git diff --exit-code -- ../bot/assets/monitor/dist
+          untracked=$(git ls-files --others -- ../bot/assets/monitor/dist)
+          if [ -n "$untracked" ]; then
+            echo "::error::Untracked files in bot/assets/monitor/dist: $untracked"
+            exit 1
+          fi
 
   test:
     name: Test
@@ -431,9 +438,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-
-      - name: Test what the web monitor notifies of
-        run: node --test tools/monitor/news.test.mjs
 
       - name: Type-check scripts
         working-directory: scripts

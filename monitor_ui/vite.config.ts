@@ -94,8 +94,8 @@ export default defineConfig({
     },
   },
   build: {
-    // Phases 0-4 build to gitignored `monitor_ui/dist/`; Phase 5 switches to `../bot/assets/monitor/dist`.
-    outDir: "dist",
+    // Emit deterministic compiled assets into `bot/assets/monitor/dist/` for zero-Node Rust builds.
+    outDir: "../bot/assets/monitor/dist",
     emptyOutDir: true,
     cssCodeSplit: false,
     assetsInlineLimit: 0,

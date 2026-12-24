@@ -47,6 +47,7 @@ The full map is `docs/ARCHITECTURE.md`, "Repository layout". Each crate is `turu
 | `air/` (`turu_air`), `air_patch/` | Turu Mas |
 | `protocol/` | the Flashless wire-protocol host and `turu-headless` |
 | `api_types/`, `mcp/` | the control API's replies; the MCP server |
+| `monitor_ui/` | Svelte 5 + TypeScript source for Turu Monitor & Control, built into `bot/assets/monitor/dist/` |
 | `host/` | Turu's host SWF, `turu.swf`, from AS3 |
 | `ruffle/` | submodule ruffle-aqw, branch `aqw`: Ruffle with Mugetsu's patches |
 | `scripts/` | submodule turu-scripts: the TypeScript scripts |
@@ -68,6 +69,7 @@ cargo run -p turu_host                   # rebuild bot/assets/turu.swf from host
 cargo test -p turu -p turu_frontend -p turu_egui --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen   # app + bot windows; add other crates to this one command, or they recompile
 cargo clippy -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu -p turu_api_types -p turu_mcp -p turu_protocol --all-targets --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen -- -D warnings -A clippy::redundant_clone
 cargo fmt -p turu_bot -p turu_api_types -p turu_mcp -p turu_shell -p turu_frontend -p turu_egui -p turu_android -p turu_protocol -p turu_host   # never -p turu
+cd monitor_ui && npm run check && npm test && npm run check:bundle   # check, test, and verify bot/assets/monitor/dist/
 cd scripts && npx -y -p typescript@5.9.3 tsc --noEmit -p .    # type-check scripts
 cd scripts && npx -y prettier@3.6.2 --write "**/*.{ts,mjs}"   # format scripts (their CI checks it)
 ```
@@ -132,7 +134,7 @@ Docker and release builds: `CONTRIBUTING.md`). Data lives in `dirs::data_dir()/T
   doesn't compile, a stub must keep a signature), allow it on that item with a `reason`. In Ruffle's
   patched crates prefer `allow` to `expect`: a newer rustc can make an `expect` unfulfilled.
 * **UI work follows Impeccable**: before editing any UI (egui, Compose, or the web monitor in
-  `bot/assets/monitor/`), read docs/UI.md, "Changing UI".
+  `monitor_ui/`), read docs/UI.md, "Changing UI".
 * **Search Scripts wherever a script is chosen**: every screen that picks a script offers "Search
   scripts…" picking for it, never only the Script Loader's (docs/UI.md, "Search Scripts everywhere
   a script is chosen").

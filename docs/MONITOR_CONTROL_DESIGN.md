@@ -1,6 +1,6 @@
 # Design brief: Turu Monitor & Control
 
-Status: **approved by the owner (2026-12-20); M0 to M6 built** (`bot/assets/monitor/`, `DESIGN.md`). The UI for
+Status: **approved by the owner (2026-12-20); M0 to M6 built** (`monitor_ui/` → `bot/assets/monitor/dist/`, `DESIGN.md`). The UI for
 `docs/MONITOR_CONTROL_PROPOSAL.md`. Where the two differ, "Changes to the proposal" below lists it.
 
 Sketches (static, made-up data), in `.impeccable/mocks/monitor-control/`:
@@ -264,7 +264,7 @@ in the header. Long lists draw only what is on screen.
 
 ## Checking a change
 
-After any change to `bot/assets/monitor/`, run Impeccable's detector on the page as it's drawn:
+After any change to `monitor_ui/` (rebuild into `bot/assets/monitor/dist/` first with `cd monitor_ui && npm run build`), run Impeccable's detector on the page as it's drawn:
 
 ```bash
 node tools/monitor/detect.mjs
@@ -292,7 +292,7 @@ names; `--sizes=360x800,1000x800`, `--bot=Kestrelle` and `--demo=--locked` (or `
 * **Not `impeccable detect <files>` alone**: the page's `/assets/style.css` isn't found from the
   file, so contrast and sizes go unchecked and the headings are reported wrongly.
 
-What the page notifies of has its own test, without a page: `node --test tools/monitor/news.test.mjs`
+What the page notifies of (along with chat, router, model, control, vault, and fleet helpers) has its own unit tests, without a page: `cd monitor_ui && npm test`
 (in CI). The demo's `--eventful` makes something to be told of happen every 8 seconds.
 
 It looks at the demo's data only: long names, a locked-down machine and the keyboard are still

@@ -1,6 +1,6 @@
 # Proposal: Rewriting Turu Monitor & Control in Svelte 5
 
-Status: **approved (2026-12-24); Phases 0–4 built** (targeting the `0.5.0` beta cycle).
+Status: **built (2026-12-24); Phases 0–5 complete** (targeting the `0.5.0` beta cycle).
 Builds on `docs/MONITOR_CONTROL_PROPOSAL.md` (M0–M6 built), `docs/MONITOR_CONTROL_DESIGN.md`
 ("The Official Guide"), `DESIGN.md`, and `docs/HOST_SWF_PROPOSAL.md` (the prebuilt embedded-asset
 pattern used by `host/` → `bot/assets/turu.swf`).
@@ -207,13 +207,13 @@ Vite's build configuration emits fixed, unhashed filenames (`index.html`, `asset
 `url(/assets/archivo-OFL.txt)` to `assets/style.css` after LightningCSS strips comments):
 
 ```ts
-// monitor_ui/vite.config.ts (Phases 0-4 build to `dist/`; Phase 5 switches to `../bot/assets/monitor/dist`)
+// monitor_ui/vite.config.ts
 export default defineConfig({
   plugins: [svelte(), turuStaticAssetsPlugin(), preserveFontLicensePlugin()],
   base: "/",
   publicDir: false,
   build: {
-    outDir: "dist",
+    outDir: "../bot/assets/monitor/dist",
     emptyOutDir: true,
     cssCodeSplit: false,
     assetsInlineLimit: 0,
@@ -241,9 +241,10 @@ Key properties of this output:
    (`dist/assets/app.js`, `dist/assets/style.css`, plus the 8 static entries in `bot/assets/monitor/`),
    alongside `dist/index.html` (`PAGE`) and `manifest.webmanifest` (`MANIFEST`).
 2. **Strict CSP guaranteed.**
-   - `index.html` contains only `<link rel="stylesheet" ... href="/assets/style.css">` and
-     `<script type="module" ... src="/assets/app.js"></script>` (plus the inline SVG `<symbol>`
-     sprite once ported in Phase 1, which uses no `<style>` or `<script>`).
+   - `index.html` mounts `<div id="app"></div>` and contains only
+     `<link rel="stylesheet" ... href="/assets/style.css">` and
+     `<script type="module" ... src="/assets/app.js"></script>` (the SVG `<symbol>` sprite is
+     rendered by `IconSprite.svelte` inside `#app`, with no `<style>` or `<script>`).
    - No `style="..."` attributes are generated anywhere; progress bars continue to use SVG `<rect>`
      in `Bar.svelte`, and dynamic layout states use CSS classes or `data-*` attributes.
    - During Phases 0–4, `monitor_ui/scripts/check-bundle.mjs` enforces the strict CSP, offline, and
@@ -312,11 +313,16 @@ monitor-ui:
     - name: Run unit tests
       working-directory: monitor_ui
       run: npm test
-    - name: Verify deterministic CSP-clean bundle
+    - name: Verify deterministic CSP-clean bundle matches committed assets
       working-directory: monitor_ui
-      run: npm run check:bundle
-      # At Phase 5 cutover, also assert committed bot/assets/monitor/dist matches:
-      # git diff --exit-code -- ../bot/assets/monitor/dist
+      run: |
+        npm run check:bundle
+        git diff --exit-code -- ../bot/assets/monitor/dist
+        untracked=$(git ls-files --others -- ../bot/assets/monitor/dist)
+        if [ -n "$untracked" ]; then
+          echo "::error::Untracked files in bot/assets/monitor/dist: $untracked"
+          exit 1
+        fi
 ```
 
 The existing `test` job's `node --test tools/monitor/news.test.mjs` step is superseded by
@@ -522,7 +528,7 @@ Once parity is verified, Svelte's component model and reactivity directly enable
 | Risk | Impact | Mitigation |
 |---|---|---|
 | **CSP regressions from Svelte/Vite output** (e.g., inline `<style>`, `style="..."`, or `http://` strings inside third-party libs) | Page breaks silently under `PAGE_POLICY` in browsers. | Keep runtime dependencies minimal (Svelte 5 only at parity). `serves_the_pages_files` in `bot/tests/monitor.rs` already fails `cargo test` if any `<script>`, `<style`, `style="`, or `http://` slips into built JS/CSS. |
-| **Merge conflicts on committed `bot/assets/monitor/` bundles** on rebase-only PRs | Annoying rebase friction when two PRs touch UI. | Never hand-edit `bot/assets/monitor/app.js` or `style.css`; after rebasing `monitor_ui/`, re-run `npm run build` (the exact same workflow as `cargo run -p turu_host` for `bot/assets/turu.swf`). |
+| **Merge conflicts on committed `bot/assets/monitor/dist/` bundles** on rebase-only PRs | Annoying rebase friction when two PRs touch UI. | Never hand-edit `bot/assets/monitor/dist/assets/app.js` or `style.css`; after rebasing `monitor_ui/`, re-run `npm run build` (the exact same workflow as `cargo run -p turu_host` for `bot/assets/turu.swf`). |
 | **Embedded binary size bloat** | Larger `turu`, `turu-headless`, and Android APK binaries. | Track bundle sizes in Phase 5. Current vanilla JS + CSS is ~360 KB uncompressed; a minified Svelte 5 bundle should be smaller (target `< 150 KB` JS + `< 50 KB` CSS uncompressed). |
 | **Visual, responsive, or accessibility regressions during rewrite** | Broken phone layout, contrast drops, or lost keyboard focus. | Preserve `detect.mjs` selectors and gate Phase 5 cutover on `node tools/monitor/detect.mjs` exiting 0 across all 38 views + side-by-side screenshot diff against vanilla baseline. |
 | **Non-deterministic build diffs between macOS and Linux CI** | CI `git diff --exit-code` fails unexpectedly. | Pin exact versions in `package-lock.json`, disable sourcemaps and content-hash filenames, and verify byte-identical builds across macOS and Ubuntu 24.04 in Phase 0. |

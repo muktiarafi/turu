@@ -206,8 +206,8 @@ pub const FEATURES: [&str; 14] = [
     "manualHold",
 ];
 /// What a Turu that says nothing of its features can do: the routes v0.4.0-beta.10, the last
-/// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page has the
-/// same list (`BEFORE` in `assets/monitor/model.js`).
+/// release before [`Capabilities`], passed on. It never grows with [`FEATURES`]. The page reads the
+/// same list from `contracts.json` (`featuresBefore`).
 const FEATURES_BEFORE: [&str; 5] = ["script", "scriptOptions", "move", "auto", "log"];
 /// A reporting machine's feature names past this, or longer than this, are dropped.
 const MAX_FEATURES: usize = 64;
@@ -2128,41 +2128,6 @@ mod tests {
     use super::*;
     use crate::monitor::EventKind;
     use crate::monitor::snapshot::BotState;
-
-    /// The JSON a constant of the page is written as: `const <name> = <JSON>;`.
-    fn page_list(script: &str, name: &str) -> Vec<Value> {
-        let start = format!("const {name} = ");
-        let (_, rest) = script.split_once(&start).expect(name);
-        let (json, _) = rest.split_once(";\n").expect(name);
-        serde_json::from_str(json).unwrap_or_else(|e| panic!("{name} isn't written as JSON: {e}"))
-    }
-
-    /// The page offers just what a monitor may set, with the same limits, and takes a Turu that
-    /// doesn't say what it can do for what the hub does.
-    #[test]
-    fn the_page_agrees_with_the_hub() {
-        let control = include_str!("../../assets/monitor/control.js");
-        let switches: Vec<String> = ["DAILY", "MORE"]
-            .iter()
-            .flat_map(|list| page_list(control, list))
-            .map(|option| option[0].as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(switches, OPTION_SWITCHES);
-        let numbers: Vec<_> = page_list(control, "NUMBERS")
-            .iter()
-            .map(|option| {
-                let limit = |i: usize| option[i].as_i64().unwrap();
-                (option[0].as_str().unwrap().to_owned(), limit(3)..=limit(4))
-            })
-            .collect();
-        let hubs: Vec<_> = OPTION_NUMBERS
-            .iter()
-            .map(|(name, range)| ((*name).to_owned(), range.clone()))
-            .collect();
-        assert_eq!(numbers, hubs);
-        let model = include_str!("../../assets/monitor/model.js");
-        assert_eq!(page_list(model, "BEFORE"), FEATURES_BEFORE);
-    }
 
     /// `contracts.json`, the shared source of truth for the Svelte Monitor & Control UI
     /// (`docs/MONITOR_SVELTE_PROPOSAL.md`), agrees with the hub's option and feature tables.

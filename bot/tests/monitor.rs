@@ -137,7 +137,35 @@ fn serves_the_pages_files() {
     let (_, _, policy, page) = fetch("/");
     assert!(policy.contains("script-src 'self'") && !policy.contains("unsafe"));
     let page = String::from_utf8(page).unwrap();
-    assert!(!page.contains("<script>") && !page.contains("<style") && !page.contains(" style="));
+    let http_urls = regex::Regex::new(r#"(?i)http://[^\s"'`<>\\)]*"#).unwrap();
+    let style_tag = regex::Regex::new(r"(?i)<style\b").unwrap();
+    let inline_style = regex::Regex::new(r"(?i)\sstyle\s*=").unwrap();
+    let script_tags = regex::Regex::new(r"(?is)<script\b([^>]*)>(.*?)</script>").unwrap();
+    let local_script_src = regex::Regex::new(r#"(?i)(?:^|\s)src=["']/assets/[^"']+["']"#).unwrap();
+    assert!(!style_tag.is_match(&page), "index.html contains <style>");
+    assert!(
+        !inline_style.is_match(&page),
+        "index.html contains inline style="
+    );
+    assert!(
+        http_urls.find(&page).is_none(),
+        "index.html contains http:// URL"
+    );
+    let mut script_count = 0usize;
+    for cap in script_tags.captures_iter(&page) {
+        script_count += 1;
+        let attrs = &cap[1];
+        let body = &cap[2];
+        assert!(
+            body.trim().is_empty(),
+            "index.html contains inline script body"
+        );
+        assert!(
+            local_script_src.is_match(attrs),
+            "index.html <script> must load a local /assets/ file: {attrs}"
+        );
+    }
+    assert!(script_count > 0, "index.html missing module script tag");
 
     let names = regex::Regex::new(
         r#"(?:(?:from|import) ["']|(?:src=|href=|"src": ?|url\()["']?)(\.?/[^"')\s]+)"#,
@@ -157,6 +185,14 @@ fn serves_the_pages_files() {
     let mut waiting = named(&page);
     // Registered by the page, from the root: there it looks after all of it.
     waiting.push("/sw.js".into());
+    // W3C XML/DOM namespace URIs required verbatim by DOM APIs (`createElementNS` / `setAttributeNS`)
+    // inside Svelte 5's runtime. Allowed in JS only; never network URLs.
+    const ALLOWED_JS_HTTP_NAMESPACES: [&str; 4] = [
+        "http://www.w3.org/1999/xhtml",
+        "http://www.w3.org/1999/xlink",
+        "http://www.w3.org/2000/svg",
+        "http://www.w3.org/1998/Math/MathML",
+    ];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(path) = waiting.pop() {
         if !seen.insert(path.clone()) {
@@ -180,16 +216,24 @@ fn serves_the_pages_files() {
             let text = String::from_utf8(bytes).unwrap();
             // The policy blocks both, without a word but in the console.
             assert!(!text.contains("style=\""), "{path} writes an inline style");
+            let allow_dom_ns = path.ends_with(".js");
+            let bad_http: Vec<&str> = http_urls
+                .find_iter(&text)
+                .map(|m| m.as_str())
+                .filter(|url| !allow_dom_ns || !ALLOWED_JS_HTTP_NAMESPACES.contains(url))
+                .collect();
             assert!(
-                !text.contains("http://") || path.ends_with(".svg"),
-                "{path}"
+                bad_http.is_empty(),
+                "{path} contains disallowed http:// URL(s): {bad_http:?}"
             );
             waiting.extend(named(&text));
         }
     }
     for path in [
         "/assets/app.js",
+        "/assets/style.css",
         "/assets/archivo.woff2",
+        "/assets/archivo-OFL.txt",
         "/manifest.webmanifest",
     ] {
         assert!(seen.contains(path), "{path} is named nowhere: {seen:?}");

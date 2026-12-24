@@ -66,7 +66,7 @@ components:
 North star: **The Official Guide.** A well-used game guide with a coloured index down its edge: flat
 colour, plain words, and you always know which chapter you're in. The brief, with later milestones'
 screens: `docs/MONITOR_CONTROL_DESIGN.md`. This file records the page as built
-(`bot/assets/monitor/`); `style.css` holds the tokens. It covers that page only, not the egui UI
+(`monitor_ui/`, built into `bot/assets/monitor/dist/`); `monitor_ui/src/styles/tokens.css` and `base.css` hold the tokens and layout. It covers that page only, not the egui UI
 (`egui_ui/src/gui/turu/theme.rs`) or Android's shell (docs/UI.md).
 
 ## Colors
@@ -187,7 +187,7 @@ its own page with its index there instead.
 
 ## Do
 
-* Escape every name, script, map, label and message (`esc`): other machines send them.
+* Escape every name, script, map, label and message: Svelte escapes `{expr}` automatically; never use `{@html}` on untrusted strings from other machines.
 * Draw widths and charts with SVG attributes: the page's policy refuses inline styles.
 * Keep targets 44px on a phone, and everything reachable by keyboard.
 * Mark names, gold and room numbers `priv`, so streamer mode blurs them.

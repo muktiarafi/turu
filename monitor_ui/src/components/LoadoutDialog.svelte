@@ -185,7 +185,7 @@
     <p id="loadoutText">
       {#if active}
         {#each active.bots as b, idx (b.id)}
-          {#if idx > 0}, {/if}<Who name={nameOf(b)} />
+          {#if idx > 0}{", "}{/if}<Who name={nameOf(b)} />
         {/each}
       {/if}
     </p>

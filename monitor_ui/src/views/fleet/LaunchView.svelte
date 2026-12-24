@@ -150,7 +150,7 @@
                   {plural(row.group.totalCount, "account")}
                   {" "}online{#if row.group.accounts.length > 0}
                     {" "}· {#each row.group.accounts as username, idx (username.toLowerCase())}
-                      {#if idx > 0}, {/if}<span class="priv">{username}</span>
+                      {#if idx > 0}{", "}{/if}<span class="priv">{username}</span>
                     {/each}
                   {/if}
                 </small>

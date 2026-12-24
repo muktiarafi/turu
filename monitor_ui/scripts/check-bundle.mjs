@@ -11,8 +11,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const distDir = path.join(uiRoot, "dist");
 const staticDir = path.resolve(uiRoot, "../bot/assets/monitor");
+const distDir = path.join(staticDir, "dist");
 const viteBin = path.join(uiRoot, "node_modules/vite/bin/vite.js");
 const staticServed = JSON.parse(
   fs.readFileSync(path.join(uiRoot, "static-assets.json"), "utf8"),
@@ -142,6 +142,12 @@ function assertHtmlCspClean(page) {
   );
   assert.ok(!/<style\b/i.test(page), "index.html contains inline <style>");
   assert.ok(!/\sstyle\s*=/i.test(page), "index.html contains inline style attribute");
+  const badPageHttp = findDisallowedHttpUrls(page, false);
+  assert.deepEqual(
+    badPageHttp,
+    [],
+    `index.html contains disallowed http:// URL(s): ${badPageHttp.join(", ")}`,
+  );
 
   // Every <script> tag must load an external local /assets/ script and have an empty body.
   const scriptTags = [

@@ -309,10 +309,10 @@
     </div>
 
     <p class="quiet">
-      {#if data.server}On {data.server} · {/if}{#if followers.length > 0}
+      {#if data.server}On {data.server}{" · "}{/if}{#if followers.length > 0}
         Summoning {plural(followers.length, "follower")}:{" "}
         {#each followers as follower, idx (follower.toLowerCase())}
-          {#if idx > 0}, {/if}<Who name={follower} />
+          {#if idx > 0}{", "}{/if}<Who name={follower} />
         {/each}
       {:else}
         Not summoning anyone.
@@ -323,7 +323,7 @@
       <div class="butler-banner">
         <p>
           <StateBadge kind="warn" text="Following" />
-          <Who name={data.following.master} />{#if data.following.summoned} (summoned){/if}{#if data.following.parked} · parked{/if}
+          <Who name={data.following.master} />{#if data.following.summoned}{" (summoned)"}{/if}{#if data.following.parked}{" · parked"}{/if}
         </p>
         {#if allow}
           <button
@@ -437,7 +437,7 @@
                 {/if}
                 {#if row.account.server || row.account.map || row.account.cell}
                   <small>
-                    {#if row.account.server}{row.account.server}{#if row.account.map || row.account.cell} · {/if}{/if}{#if row.account.map}<MapName map={row.account.map} />{#if row.account.cell} · {/if}{/if}{#if row.account.cell}{row.account.cell}{/if}
+                    {#if row.account.server}{row.account.server}{#if row.account.map || row.account.cell}{" · "}{/if}{/if}{#if row.account.map}<MapName map={row.account.map} />{#if row.account.cell}{" · "}{/if}{/if}{#if row.account.cell}{row.account.cell}{/if}
                   </small>
                 {/if}
               </div>
