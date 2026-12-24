@@ -246,15 +246,15 @@ jobs:
           path: turu-${{ needs.version.outputs.version }}-${{ matrix.name }}.*
           if-no-files-found: error
 
-  # Build both macOS architectures on one `macos-15` runner and join them into a universal app:
-  # waiting for three separate macOS runners (especially `macos-26`) frequently timed out in the
-  # queue with zero steps run.
+  # Build both macOS architectures on one `macos-15-intel` runner and join them into a universal
+  # app: GitHub's Apple Silicon pools (`macos-26`, `macos-15`) repeatedly timed out in the queue
+  # with zero steps run (runs 51024592690, 51296270485, 51385156956, 51607140116, 51612319557).
   macos-app:
     name: Build macos-universal
     needs: version
     if: needs.version.outputs.skip != 'true'
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -277,7 +277,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         timeout-minutes: 5
         with:
-          shared-key: macos-universal
+          shared-key: macos-universal-intel
 
       - name: Build aarch64 and x86_64
         shell: bash
