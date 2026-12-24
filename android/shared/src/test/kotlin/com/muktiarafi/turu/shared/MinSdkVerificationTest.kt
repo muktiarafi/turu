@@ -25,7 +25,7 @@ class MinSdkVerificationTest {
     @Test
     fun outerClassesHaveNoPostMinSdkFrameworkTypes() {
         val packagePath = "com/muktiarafi/turu/shared"
-        for (outer in listOf("CrashQuestion", "CrashReports", "NativeField")) {
+        for (outer in listOf("CrashQuestion", "CrashReports", "CrashUploads", "NativeField")) {
             val classes = loadNonApiClasses(packagePath, outer)
             assertTrue("Expected compiled class for $outer", classes.containsKey("$outer.class"))
             for ((name, bytes) in classes) {

@@ -1,20 +1,29 @@
 package com.muktiarafi.turu.shared
 
+import android.app.ActivityManager
 import android.app.Application
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
-import androidx.core.content.pm.PackageInfoCompat
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
+import androidx.core.content.pm.PackageInfoCompat
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
+import io.sentry.Hint
 import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.android.core.SentryAndroid
+import io.sentry.hints.AbnormalExit
+import io.sentry.hints.NativeCrashExit
+import io.sentry.protocol.Message
 import io.sentry.protocol.SentryId
+import io.sentry.util.HintUtils
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -200,10 +209,14 @@ object CrashUploads {
         if (!started) {
             return
         }
-        Sentry.captureMessage("The GPU stopped working: $why", SentryLevel.WARNING) { scope ->
-            scope.setTag("gpu", "lost")
-            scope.fingerprint = listOf("gpu-lost")
-        }
+        Sentry.captureEvent(
+            buildMessageEvent(
+                message = "The GPU stopped working: $why",
+                level = SentryLevel.WARNING,
+                fingerprint = listOf("gpu-lost"),
+                tags = mapOf("gpu" to "lost"),
+            ),
+        )
     }
 
     /**
@@ -214,10 +227,14 @@ object CrashUploads {
         if (!started) {
             return
         }
-        Sentry.captureMessage("The phone got hot: $summary", SentryLevel.WARNING) { scope ->
-            scope.setTag("thermal", "severe")
-            scope.fingerprint = listOf("phone-hot")
-        }
+        Sentry.captureEvent(
+            buildMessageEvent(
+                message = "The phone got hot: $summary",
+                level = SentryLevel.WARNING,
+                fingerprint = listOf("phone-hot"),
+                tags = mapOf("thermal" to "severe"),
+            ),
+        )
     }
 
     /**
@@ -241,36 +258,110 @@ object CrashUploads {
         if (!started) {
             return
         }
-        // Nothing ran in an idle process: a record, not a warning.
-        val level = if (kind == CrashReports.ExitKind.IDLE) SentryLevel.INFO else SentryLevel.WARNING
-        Sentry.captureMessage(summary, level) { scope ->
-            scope.setTag("exit_reason", reason)
-            // The process that ended, not the one sending this (the scope's own "process" tag).
-            process?.let { scope.setTag("process", processTag(it)) }
-            tabs?.let { (open, most) ->
-                scope.setTag("tabs", open.toString())
-                scope.setTag("tabs_most", most.toString())
-            }
-            // One issue per exit reason: Sentry otherwise groups every exit by this call's stack,
-            // and a ColorOS CPU kill, low-memory kills and a start timeout became one issue. The
-            // window's process ending alone has its own (the tabs played on): what pausing its pages
-            // off screen should shrink (TURU-ANDROID-D's CPU kills, `ModelClient`). So has a process
-            // with nothing running, cleared from the background ("empty #9", low memory).
-            tabProcesses?.let { scope.setTag("tab_processes", it) }
-            tabLogs?.let { scope.setTag("tab_logs", it.toString()) }
-            scope.fingerprint = when (kind) {
-                CrashReports.ExitKind.WINDOW_ALONE -> {
-                    scope.setTag("window_alone", "yes")
-                    listOf("android-exit", reason, "window-alone")
-                }
-                CrashReports.ExitKind.IDLE -> {
-                    scope.setTag("idle", "yes")
-                    listOf("android-exit", reason, "idle")
-                }
-                CrashReports.ExitKind.RUNNING -> listOf("android-exit", reason)
-            }
-            scope.addAttachment(Attachment(report.absolutePath, report.name, "text/plain"))
+        val event = buildExitEvent(
+            reason = reason,
+            summary = summary,
+            tabs = tabs,
+            process = process,
+            kind = kind,
+            tabProcesses = tabProcesses,
+            tabLogs = tabLogs,
+        )
+        val hint = Hint.withAttachment(Attachment(report.absolutePath, report.name, "text/plain"))
+        Sentry.captureEvent(event, hint)
+    }
+
+    /**
+     * Builds a message [SentryEvent] with per-event tags, extras, and fingerprint attached directly
+     * to the event instead of a `ScopeCallback`. In Sentry Android 8.x, mutating a cloned `Scope`
+     * still notifies `PersistingScopeObserver`, which would persist per-event tags and fingerprints
+     * onto disk and poison subsequent tombstone/ANR events (e.g. a fatal `:c1` SIGSEGV tombstone
+     * inheriting `main`'s `window_alone` fingerprint and landing in TURU-ANDROID-15).
+     */
+    internal fun buildMessageEvent(
+        message: String,
+        level: SentryLevel,
+        fingerprint: List<String>,
+        tags: Map<String, String> = emptyMap(),
+        extras: Map<String, Any> = emptyMap(),
+    ): SentryEvent = SentryEvent().apply {
+        this.message = Message().apply { formatted = message }
+        this.level = level
+        this.fingerprints = fingerprint
+        for ((k, v) in tags) {
+            setTag(k, v)
         }
+        for ((k, v) in extras) {
+            setExtra(k, v)
+        }
+    }
+
+    internal fun exitLevel(kind: CrashReports.ExitKind, reason: String): SentryLevel = when (kind) {
+        // Nothing ran in an idle process, or Android reclaimed the cached window while tabs kept
+        // running (non-CPU evictions like `[TOO MANY EMPTY PROCS]` / `SwipeUpClean`): record as
+        // info, keeping CPU kills (`EXCESSIVE_RESOURCE_USAGE`) and running-tab kills as warnings.
+        CrashReports.ExitKind.IDLE -> SentryLevel.INFO
+        CrashReports.ExitKind.WINDOW_ALONE ->
+            if (reason == "EXCESSIVE_RESOURCE_USAGE") SentryLevel.WARNING else SentryLevel.INFO
+        CrashReports.ExitKind.RUNNING -> SentryLevel.WARNING
+    }
+
+    internal fun buildExitEvent(
+        reason: String,
+        summary: String,
+        tabs: Pair<Int, Int>? = null,
+        process: String? = null,
+        kind: CrashReports.ExitKind = CrashReports.ExitKind.RUNNING,
+        tabProcesses: String? = null,
+        tabLogs: Int? = null,
+    ): SentryEvent {
+        val tags = linkedMapOf("exit_reason" to reason)
+        // The process that ended, not the one sending this (options' own "process" tag).
+        process?.let { tags["process"] = processTag(it) }
+        tabs?.let { (open, most) ->
+            tags["tabs"] = open.toString()
+            tags["tabs_most"] = most.toString()
+        }
+        tabProcesses?.let { tags["tab_processes"] = it }
+        tabLogs?.let { tags["tab_logs"] = it.toString() }
+        // One issue per exit reason: Sentry otherwise groups every exit by this call's stack,
+        // and a ColorOS CPU kill, low-memory kills and a start timeout became one issue. The
+        // window's process ending alone has its own (the tabs played on); so has a process with
+        // nothing running, cleared from the background ("empty #9", low memory).
+        val fingerprint = when (kind) {
+            CrashReports.ExitKind.WINDOW_ALONE -> {
+                tags["window_alone"] = "yes"
+                listOf("android-exit", reason, "window-alone")
+            }
+            CrashReports.ExitKind.IDLE -> {
+                tags["idle"] = "yes"
+                listOf("android-exit", reason, "idle")
+            }
+            CrashReports.ExitKind.RUNNING -> listOf("android-exit", reason)
+        }
+        return buildMessageEvent(
+            message = summary,
+            level = exitLevel(kind, reason),
+            fingerprint = fingerprint,
+            tags = tags,
+        )
+    }
+
+    internal fun buildDiagnosticEvent(
+        title: String,
+        cleanNote: String,
+        tabMode: String?,
+    ): SentryEvent {
+        val tags = linkedMapOf("user_report" to "yes")
+        tabMode?.let { tags["tab_mode"] = it }
+        val extras = if (cleanNote.isNotEmpty()) mapOf<String, Any>("note" to cleanNote.take(500)) else emptyMap()
+        return buildMessageEvent(
+            message = title,
+            level = SentryLevel.INFO,
+            fingerprint = listOf("user-report"),
+            tags = tags,
+            extras = extras,
+        )
     }
 
     /**
@@ -303,15 +394,9 @@ object CrashUploads {
             "User diagnostic report"
         }
         return runCatching {
-            val id = Sentry.captureMessage(title, SentryLevel.INFO) { scope ->
-                scope.setTag("user_report", "yes")
-                tabMode?.let { scope.setTag("tab_mode", it) }
-                if (cleanNote.isNotEmpty()) {
-                    scope.setExtra("note", cleanNote.take(500))
-                }
-                scope.fingerprint = listOf("user-report")
-                scope.addAttachment(Attachment(reportBytes, fileName, "text/plain"))
-            }
+            val event = buildDiagnosticEvent(title, cleanNote, tabMode)
+            val hint = Hint.withAttachment(Attachment(reportBytes, fileName, "text/plain"))
+            val id = Sentry.captureEvent(event, hint)
             if (id == SentryId.EMPTY_ID) {
                 error("Sentry rejected the diagnostic report")
             }
@@ -327,12 +412,30 @@ object CrashUploads {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         val code = PackageInfoCompat.getLongVersionCode(info)
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val procTag = processTag(processName(context))
+        val clientTag = app.client
+        val exitsFile = File(context.filesDir, "sentry-exits.txt")
+        val packageName = context.packageName
+        val lookupExitProcess: (String, Long) -> String? = { kind, at ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Api30.exitProcessTag(context, kind, at)
+            } else {
+                null
+            }
+        }
         SentryAndroid.init(context) { options ->
             options.dsn = app.sentryDsn
             // As the engine's version (`turu::VERSION`) and the release workflow's symbols.
             options.release = app.release + "@" + info.versionName
             options.dist = code.toString()
             options.environment = if (debug) "debug" else "release"
+            // Isolate Sentry's disk cache (persisted scope, NDK outbox, envelope cache) per process
+            // so `main` and `:c1`..`:c9` never clobber each other's scope or double-send envelopes.
+            options.cacheDirPath = cacheDir(context.cacheDir, procTag).absolutePath
+            // Set process-global tags in options before async integrations (Tombstone/ANR) run, so
+            // they are never raced by post-init `Sentry.setTag(...)` calls.
+            clientTag?.let { options.setTag("client", it) }
+            options.setTag("process", procTag)
             // No IP address and no user data: Sentry's `sendDefaultPii`, off by default, left so.
             options.isAttachScreenshot = false
             options.isAttachViewHierarchy = false
@@ -342,48 +445,166 @@ object CrashUploads {
             options.isTombstoneEnabled = true
             options.isAttachRawTombstone = true
             // Each of the app's processes reads Android's exit record as it starts: one report per exit.
-            options.setBeforeSend { event, _ -> if (firstToSend(context, event)) event else null }
+            options.setBeforeSend { event, hint ->
+                prepareBeforeSend(
+                    exitsFile = exitsFile,
+                    event = event,
+                    hint = hint,
+                    currentProcTag = procTag,
+                    clientTag = clientTag,
+                    packageName = packageName,
+                    lookupExitProcess = lookupExitProcess,
+                )
+            }
         }
-        // Turu's Sentry project takes both apps' reports: this tells them apart.
-        app.client?.let { Sentry.setTag("client", it) }
-        // Which process crashed: the app's ("main"), or a process tab's slot ("c1" ... "c4").
-        Sentry.setTag("process", processTag(processName(context)))
+        // Clear any stale `panic` tag/extra persisted by a previous crashed session on disk;
+        // queued on Sentry's single-threaded executor after Tombstone/ANR startup integrations.
+        Sentry.removeTag("panic")
+        Sentry.removeExtra("panic")
         started = true
         Log.i(TAG, "Crash reports: on")
     }
 
+    internal fun prepareBeforeSend(
+        exitsFile: File,
+        event: SentryEvent,
+        hint: Hint,
+        currentProcTag: String,
+        clientTag: String?,
+        packageName: String,
+        lookupExitProcess: (kind: String, at: Long) -> String? = { _, _ -> null },
+        nowMs: Long = System.currentTimeMillis(),
+    ): SentryEvent? {
+        // Backfill process-global tags when a cold per-process cacheDir has no persisted
+        // `options/tags.json` yet for backfillable tombstone/ANR events.
+        if (clientTag != null && event.getTag("client") == null) {
+            event.setTag("client", clientTag)
+        }
+        val kind = event.exceptions?.firstNotNullOfOrNull { it.mechanism?.type?.let(EXIT_MECHANISMS::get) }
+        if (kind != null) {
+            val at = exitTimestamp(event, hint)
+            val crashedProc = (if (kind == "tombstone") tombstoneProcessTag(event, packageName) else null)
+                ?: at?.let { lookupExitProcess(kind, it) }
+            // Give the crashed process itself a grace window to restart and upload its own
+            // tombstone/ANR merged with its per-process NDK outbox and persisted scope
+            // (`panicked()` + GPU breadcrumbs). Marking capture failed leaves the exit unmarked
+            // in this process's cache so it can still upload as a fallback if the crashed slot
+            // never restarts.
+            if (crashedProc != null && crashedProc != currentProcTag && at != null) {
+                val ageMs = nowMs - at
+                if (ageMs in 0 until OTHER_PROCESS_GRACE_MS) {
+                    HintUtils.setCaptureFailed(hint)
+                    return null
+                }
+            }
+            if (!firstToSend(exitsFile, kind, at)) {
+                return null
+            }
+            if (crashedProc != null) {
+                event.setTag("process", crashedProc)
+            } else if (event.getTag("process") == null) {
+                event.setTag("process", currentProcTag)
+            }
+        } else if (event.getTag("process") == null) {
+            event.setTag("process", currentProcTag)
+        }
+        return event
+    }
+
+    private fun exitTimestamp(event: SentryEvent, hint: Hint): Long? {
+        val sdkHint = HintUtils.getSentrySdkHint(hint)
+        val hintTs = when (sdkHint) {
+            is NativeCrashExit -> sdkHint.timestamp()
+            is AbnormalExit -> sdkHint.timestamp()
+            else -> null
+        }
+        return hintTs ?: event.timestamp?.time
+    }
+
     /**
-     * Whether this process is the first to send `event`, when it's one of Sentry's reports read
-     * from Android's exit record (a tombstone, an ANR); any other event is sent. Sentry reads the
-     * record in every process as it starts, and remembers the last one sent in its cache folder,
-     * which the app's processes share; but it writes that only once the report is stored, so
-     * processes starting together (Turu's tabs, started again after a crash) each sent the same
-     * tombstone: one crash came 14 times (TURU-ANDROID-7, a tab's process on 0.4.0-beta.3). Here
-     * the exit's time is claimed under a lock every process takes, and only the first sends it.
+     * Whether this process is the first to send an exit-record report (`tombstone` or `anr`) at
+     * timestamp `at`. Sentry reads Android's exit record in every process as it starts, and each
+     * process has its own isolated Sentry cache directory, so processes starting together would
+     * each send the same tombstone: here the exit's time is claimed in the shared
+     * `files/sentry-exits.txt` under a dedicated lock file every process takes, written atomically
+     * via temp-file rename so a crash mid-write cannot wipe the dedup list.
      */
-    private fun firstToSend(context: Context, event: SentryEvent): Boolean = synchronized(exitsLock) {
-        val mechanism = event.exceptions?.firstNotNullOfOrNull { it.mechanism?.type } ?: return@synchronized true
-        val kind = EXIT_MECHANISMS[mechanism] ?: return@synchronized true
-        val at = event.timestamp?.time ?: return@synchronized true
+    internal fun firstToSend(exitsFile: File, kind: String, at: Long?): Boolean = synchronized(exitsLock) {
+        if (at == null) return@synchronized true
         val key = "$kind $at"
         try {
-            RandomAccessFile(File(context.filesDir, "sentry-exits.txt"), "rw").use { file ->
-                file.channel.lock().use {
-                    val sent = generateSequence { file.readLine() }.toMutableList()
+            val dir = exitsFile.parentFile
+            if (dir != null && !dir.exists()) dir.mkdirs()
+            val lockFile = File(dir, "${exitsFile.name}.lock")
+            RandomAccessFile(lockFile, "rw").use { lock ->
+                lock.channel.lock().use {
+                    val sent = if (exitsFile.isFile) {
+                        exitsFile.readLines(Charsets.UTF_8)
+                            // Strip ASCII control chars including any leading `\u0000` left by older builds.
+                            .map { it.trim { ch -> ch <= ' ' } }
+                            .filter { it.isNotEmpty() }
+                            .toMutableList()
+                    } else {
+                        mutableListOf()
+                    }
                     if (key in sent) {
-                        Log.i(TAG, "Crash reports: $kind of ${Date(at)} sent by another process already")
+                        logInfo("Crash reports: $kind of ${Date(at)} sent by another process already")
                         return@synchronized false
                     }
                     sent.add(key)
-                    file.setLength(0)
-                    file.writeBytes(sent.takeLast(KEEP_EXITS).joinToString("\n", postfix = "\n"))
+                    val content = sent.takeLast(KEEP_EXITS).joinToString("\n", postfix = "\n")
+                    val tmp = File(dir, ".tmp-${exitsFile.name}")
+                    tmp.writeText(content, Charsets.UTF_8)
+                    if (!tmp.renameTo(exitsFile)) {
+                        exitsFile.writeText(content, Charsets.UTF_8)
+                        tmp.delete()
+                    }
                     true
                 }
             }
         } catch (e: IOException) {
-            Log.w(TAG, "Couldn't check whether another process sent a report", e)
+            logWarn("Couldn't check whether another process sent a report", e)
             true
         }
+    }
+
+    /** Per-process Sentry cache directory under `<baseCacheDir>/sentry/<safeProcessTag>`. */
+    internal fun cacheDir(baseCacheDir: File, processTag: String): File =
+        File(File(baseCacheDir, "sentry"), cacheDirName(processTag))
+
+    internal fun cacheDirName(processTag: String): String {
+        val clean = processTag.replace(UNSAFE_CACHE_CHARS, "_").trim('.')
+        return if (clean.isEmpty()) "main" else clean
+    }
+
+    /**
+     * Extracts the crashed process tag (`"main"`, `"c1"`, ...) from a Sentry tombstone event,
+     * checking `event.message` as well as `event.exceptions[].value`.
+     */
+    internal fun tombstoneProcessTag(event: SentryEvent, packageName: String): String? {
+        tombstoneProcessTag(event.message?.formatted, packageName)?.let { return it }
+        tombstoneProcessTag(event.message?.message, packageName)?.let { return it }
+        event.exceptions?.forEach { ex ->
+            tombstoneProcessTag(ex.value, packageName)?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Extracts the crashed process tag (`"main"`, `"c1"`, ...) from a Sentry tombstone message such
+     * as `"Fatal signal SIGSEGV (11), SEGV_MAPERR (1), pid = 22194 (com.muktiarafi.turu:c1)"`.
+     * Returns null when the message does not name a process belonging to `packageName`.
+     */
+    internal fun tombstoneProcessTag(message: String?, packageName: String): String? {
+        if (message.isNullOrEmpty() || packageName.isEmpty()) return null
+        val prefix = "($packageName"
+        val start = message.indexOf(prefix)
+        if (start < 0) return null
+        val end = message.indexOf(')', start + prefix.length)
+        if (end < 0) return null
+        val name = message.substring(start + 1, end)
+        if (name != packageName && !name.startsWith("$packageName:")) return null
+        return processTag(name)
     }
 
     /** Sentry's mechanisms for the reports it reads from Android's exit record, by kind. */
@@ -393,11 +614,54 @@ object CrashUploads {
         "AppExitInfo" to "anr",
     )
 
+    private val UNSAFE_CACHE_CHARS = Regex("[^A-Za-z0-9._-]")
+
+    /** How long another process defers uploading a different process's tombstone/ANR so the crashed process can merge & enrich it first. */
+    internal const val OTHER_PROCESS_GRACE_MS = 120_000L
+
+    /** The most recent Android exit records inspected when looking up an exit's process name. */
+    private const val MAX_EXIT_LOOKUP = 16
+
     /** The exits remembered as sent (Android keeps a few per app). */
     private const val KEEP_EXITS = 64
 
+    @RequiresApi(Build.VERSION_CODES.R)
+    private object Api30 {
+        @DoNotInline
+        fun exitProcessTag(context: Context, kind: String, at: Long): String? = try {
+            val expectedReason = when (kind) {
+                "tombstone" -> ApplicationExitInfo.REASON_CRASH_NATIVE
+                "anr" -> ApplicationExitInfo.REASON_ANR
+                else -> return null
+            }
+            val activities = context.getSystemService(ActivityManager::class.java) ?: return null
+            activities.getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXIT_LOOKUP)
+                .firstOrNull { it.reason == expectedReason && it.timestamp == at }
+                ?.processName
+                ?.let(::processTag)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** "main" for the app's own process, else the part after its ':' ("c1" for `…turu:c1`). */
-    private fun processTag(name: String): String = name.substringAfter(':', "main")
+    internal fun processTag(name: String): String = name.substringAfter(':', "").ifEmpty { "main" }
+
+    private fun logInfo(message: String) {
+        try {
+            Log.i(TAG, message)
+        } catch (_: RuntimeException) {
+            // Unmocked android.util.Log in JVM unit tests.
+        }
+    }
+
+    private fun logWarn(message: String, cause: Throwable) {
+        try {
+            Log.w(TAG, message, cause)
+        } catch (_: RuntimeException) {
+            // Unmocked android.util.Log in JVM unit tests.
+        }
+    }
 
     /** This process's name (`com.muktiarafi.turu`, `com.muktiarafi.turu:c1`). */
     private fun processName(context: Context): String =

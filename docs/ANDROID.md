@@ -448,16 +448,25 @@ Sentry (`io.sentry:sentry-android`, auto-init off in the manifest):
 * Native and Java crashes are caught as they happen (Sentry's NDK handler), so a phone that
   keeps its tombstones to itself (the Redmi 10's MIUI) still reports, and merged with the
   tombstone where Android gives one (Android 12+, raw tombstone attached). ANRs come from
-  Android's exit records. Reports are sent at the next start. Every process reads those records
-  as it starts (process tabs: the shell and each tab), and Sentry's own "last sent" marker is
-  written only once a report is stored, so processes starting together sent the same tombstone
-  (one crash came 14 times, TURU-ANDROID-7): `beforeSend` claims each tombstone and ANR by its
-  exit's time in `files/sentry-exits.txt`, under a lock every process takes, and only the first
+  Android's exit records. Reports are sent at the next start. Each process keeps its own Sentry
+  cache directory (`cacheDir/sentry/<process>`) so `main` and `:c1`–`:c9` never overwrite each
+  other's persisted scope or double-send cached envelopes, and process tags (`client`, `process`)
+  are set in `SentryAndroid.init` options rather than after init. Because every process still reads
+  Android's exit records as it starts, `beforeSend` defers another process's recent tombstone or
+  ANR (for 2 minutes, leaving it unmarked for retry) so the crashed process itself restarts first
+  and merges its own NDK envelope and persisted scope (`panicked()`, GPU breadcrumbs); if the
+  crashed process never restarts, any other process uploads it as a fallback once the grace window
+  passes, tagged with the crashed process. `files/sentry-exits.txt` (updated atomically under
+  `sentry-exits.txt.lock`) claims each tombstone and ANR by its exit's time so only one process
   sends it (logcat: "sent by another process already").
 * A Rust panic's message goes with the native crash (`TuruService.panicked`, from the panic
-  hook: a breadcrumb and the `panic` extra).
+  hook: a breadcrumb and the `panic` extra); the next start clears stale `panic` scope markers
+  after startup integrations queue their reads.
 * Exits Sentry doesn't catch (low memory, a kill by the system or a battery saver) are sent as
-  `CrashReports`' report, a warning tagged `exit_reason`.
+  `CrashReports`' report with per-event tags, fingerprint and attachment set directly on the
+  `SentryEvent`/`Hint` (never mutating Sentry's persisted scope): warnings for running tabs and
+  background CPU kills of the shell (`EXCESSIVE_RESOURCE_USAGE`), info for idle clears and benign
+  window-only evictions (`OTHER`/`LOW_MEMORY` while tabs played on).
 * No personal data: `sendDefaultPii` off (no IP address), no screenshots, no logs. Sessions are
   counted (crash-free rate) under an anonymous install ID.
 
