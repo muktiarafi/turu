@@ -709,6 +709,12 @@ impl ClientScreen {
                     player.set_volume(if tile { 0.0 } else { self.volume });
                 }
                 turu::bot().state.lock().hidden_tab = tile || player.is_none();
+                let _ = crate::models::headless_cockpit::act(
+                    &turu::bot(),
+                    crate::models::headless_cockpit::HeadlessCockpitAct::SetVisible {
+                        visible: !tile && !self.covered,
+                    },
+                );
                 set_grid(grid.as_ref());
                 self.grid = grid;
                 if let Some(player) = player.as_deref_mut() {
@@ -734,6 +740,10 @@ impl ClientScreen {
                     player.set_volume(0.0);
                 }
                 turu::bot().state.lock().hidden_tab = true;
+                let _ = crate::models::headless_cockpit::act(
+                    &turu::bot(),
+                    crate::models::headless_cockpit::HeadlessCockpitAct::SetVisible { visible: false },
+                );
             }
             ToClient::Pointer { kind, button, x, y } => self.pointer(player.as_deref_mut(), kind, button, x, y),
             ToClient::Wheel { dx, dy, x, y, pixels } => {
@@ -777,6 +787,13 @@ impl ClientScreen {
             }
             ToClient::Covered { covered } => {
                 self.covered = covered;
+                let tile = self.grid.as_ref().is_some_and(|grid| !grid.active);
+                let _ = crate::models::headless_cockpit::act(
+                    &turu::bot(),
+                    crate::models::headless_cockpit::HeadlessCockpitAct::SetVisible {
+                        visible: !covered && self.shown.is_some() && !tile,
+                    },
+                );
                 if let Some(player) = player.as_deref_mut() {
                     self.follow_mouse(player);
                 }

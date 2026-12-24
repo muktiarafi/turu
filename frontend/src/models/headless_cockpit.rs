@@ -767,12 +767,18 @@ impl State {
         self.layout == CockpitLayout::Wide || self.pane == CockpitPane::Combat
     }
 
+    /// Map cell names back the Quick Move Jump dropdown, shown on Wide (left column) and Narrow
+    /// `Overview` (as well as `Combat`).
+    fn cells_pane_active(&self) -> bool {
+        self.combat_pane_active() || self.pane == CockpitPane::Overview
+    }
+
     fn vault_pane_active(&self) -> bool {
-        self.pane == CockpitPane::Vault
+        self.pane == CockpitPane::Vault || (self.layout == CockpitLayout::Narrow && self.pane == CockpitPane::Options)
     }
 
     fn options_pane_active(&self) -> bool {
-        self.pane == CockpitPane::Options
+        self.pane == CockpitPane::Options || (self.layout == CockpitLayout::Narrow && self.pane == CockpitPane::Vault)
     }
 
     fn set_outcome(&mut self, area: CockpitOutcomeArea, text: impl Into<String>, tint: CockpitTone) {
@@ -820,7 +826,7 @@ struct DueRefreshes {
 }
 
 struct CombatRefreshPlan {
-    combat_gen: u64,
+    monsters: Option<u64>,
     skills: Option<u64>,
     cells: Option<u64>,
 }
@@ -1026,16 +1032,19 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
                 st.fast_in_flight = true;
                 due.fast = Some(st.fast_gen);
             }
-            if st.combat_pane_active() && !st.combat_in_flight {
-                let monsters_due = st
-                    .combat_at
-                    .is_none_or(|t| now.saturating_duration_since(t) >= COMBAT_POLL_EVERY);
+            let combat_active = st.combat_pane_active();
+            let cells_active = st.cells_pane_active();
+            if (combat_active || cells_active) && !st.combat_in_flight {
+                let monsters_due = combat_active
+                    && st
+                        .combat_at
+                        .is_none_or(|t| now.saturating_duration_since(t) >= COMBAT_POLL_EVERY);
                 let current_class = gear_class.as_deref();
                 let skills_retry_ready = st
                     .skills_attempted_at
                     .is_none_or(|t| now.saturating_duration_since(t) >= COMBAT_POLL_EVERY);
-                let skills_needed =
-                    !st.skills_loaded || (current_class.is_some() && st.skills_class.as_deref() != current_class);
+                let skills_needed = combat_active
+                    && (!st.skills_loaded || (current_class.is_some() && st.skills_class.as_deref() != current_class));
                 let skills_due = skills_needed && skills_retry_ready;
 
                 let current_bare_map = st
@@ -1049,7 +1058,7 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
                 let cells_retry_ready = st
                     .cells_attempted_at
                     .is_none_or(|t| now.saturating_duration_since(t) >= COMBAT_POLL_EVERY);
-                let cells_needed = current_bare_map.is_some_and(|m| st.cells_map.as_deref() != Some(m));
+                let cells_needed = cells_active && current_bare_map.is_some_and(|m| st.cells_map.as_deref() != Some(m));
                 let cells_due = cells_needed && cells_retry_ready;
 
                 if monsters_due || skills_due || cells_due {
@@ -1061,7 +1070,7 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
                         st.cells_attempted_at = Some(now);
                     }
                     due.combat = Some(CombatRefreshPlan {
-                        combat_gen: st.combat_gen,
+                        monsters: monsters_due.then_some(st.combat_gen),
                         skills: skills_due.then_some(st.skills_gen),
                         cells: cells_due.then_some(st.cells_gen),
                     });
@@ -1480,15 +1489,16 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                 st.chat_read_cursor = bot.chat.end();
                 st.chat_cursor_initialized = true;
             }
-            // Invalidate the newly-focused lazy pane's timestamp so the next view triggers promptly.
-            match req.pane {
-                CockpitPane::Combat => st.combat_at = None,
-                CockpitPane::Vault => st.quests_at = None,
-                CockpitPane::Options => st.loadouts_at = None,
-                CockpitPane::Overview | CockpitPane::Log | CockpitPane::Chat => {}
-            }
-            if req.layout == CockpitLayout::Wide && !st.combat_loaded {
+            // Invalidate every newly-active lazy pane's timestamp so the next view triggers promptly
+            // (including both quests and loadouts when Narrow merges Vault & Opts).
+            if st.combat_pane_active() && (req.pane == CockpitPane::Combat || !st.combat_loaded) {
                 st.combat_at = None;
+            }
+            if st.vault_pane_active() {
+                st.quests_at = None;
+            }
+            if st.options_pane_active() {
+                st.loadouts_at = None;
             }
         }
         HeadlessCockpitAct::SetVisible { visible } => {
@@ -1521,15 +1531,21 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                         st.manual_refresh.fast = true;
                         due.fast = Some(st.fast_gen);
                     }
-                    if st.combat_pane_active() && !st.combat_in_flight {
+                    let combat_active = st.combat_pane_active();
+                    let cells_active = st.cells_pane_active();
+                    if (combat_active || cells_active) && !st.combat_in_flight {
                         st.combat_in_flight = true;
                         st.manual_refresh.combat = true;
-                        st.skills_attempted_at = Some(now);
-                        st.cells_attempted_at = Some(now);
+                        if combat_active {
+                            st.skills_attempted_at = Some(now);
+                        }
+                        if cells_active {
+                            st.cells_attempted_at = Some(now);
+                        }
                         due.combat = Some(CombatRefreshPlan {
-                            combat_gen: st.combat_gen,
-                            skills: Some(st.skills_gen),
-                            cells: Some(st.cells_gen),
+                            monsters: combat_active.then_some(st.combat_gen),
+                            skills: combat_active.then_some(st.skills_gen),
+                            cells: cells_active.then_some(st.cells_gen),
                         });
                     }
                     if st.vault_pane_active() && !st.quests_in_flight {
@@ -1554,7 +1570,9 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
         HeadlessCockpitAct::Relogin => start_login(bot, &shared, true)?,
         HeadlessCockpitAct::LogOut => {
             if !bot.state.lock().in_game {
-                return Err("Not logged in".into());
+                let err = "Not logged in".to_owned();
+                lock(&shared).set_outcome(CockpitOutcomeArea::Session, err.clone(), CockpitTone::Warning);
+                return Err(err);
             }
             lock(&shared).set_outcome(CockpitOutcomeArea::Session, "Logging out…", CockpitTone::Muted);
             let st = shared.clone();
@@ -1589,14 +1607,18 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
         },
         HeadlessCockpitAct::ScriptPause => {
             if !bot.scripts.is_running() {
-                return Err("No script is running".into());
+                let err = "No script is running".to_owned();
+                lock(&shared).set_outcome(CockpitOutcomeArea::Script, err.clone(), CockpitTone::Warning);
+                return Err(err);
             }
             super::scripts::set_paused(bot, true);
             lock(&shared).set_outcome(CockpitOutcomeArea::Script, "Paused", CockpitTone::Warning);
         }
         HeadlessCockpitAct::ScriptResume => {
             if !bot.scripts.is_running() {
-                return Err("No script is running".into());
+                let err = "No script is running".to_owned();
+                lock(&shared).set_outcome(CockpitOutcomeArea::Script, err.clone(), CockpitTone::Warning);
+                return Err(err);
             }
             super::scripts::set_paused(bot, false);
             lock(&shared).set_outcome(CockpitOutcomeArea::Script, "Resumed", CockpitTone::Success);
@@ -1922,24 +1944,27 @@ fn spawn_due_refreshes(bot: &Arc<Bot>, shared: &Shared<State>, due: DueRefreshes
         let st = shared.clone();
         crate::turu::spawn_action_for(bot.clone(), "Cockpit combat", move |bot| {
             let _guard = guard;
-            let target_id = player::target(bot).ok().flatten().map(|m| m.map_id);
-            let mut list: Vec<CockpitMonster> = monsters::current_available(bot)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|m| {
-                    let alive = m.alive();
-                    CockpitMonster {
-                        map_id: m.map_id,
-                        name: m.name,
-                        hp: m.hp,
-                        hp_max: m.max_hp,
-                        level: m.level,
-                        alive,
-                        targeted: target_id == Some(m.map_id),
-                    }
-                })
-                .collect();
-            list.sort_by_key(|m| m.map_id);
+            let list = plan.monsters.map(|_| {
+                let target_id = player::target(bot).ok().flatten().map(|m| m.map_id);
+                let mut list: Vec<CockpitMonster> = monsters::current_available(bot)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| {
+                        let alive = m.alive();
+                        CockpitMonster {
+                            map_id: m.map_id,
+                            name: m.name,
+                            hp: m.hp,
+                            hp_max: m.max_hp,
+                            level: m.level,
+                            alive,
+                            targeted: target_id == Some(m.map_id),
+                        }
+                    })
+                    .collect();
+                list.sort_by_key(|m| m.map_id);
+                list
+            });
 
             let skills = plan.skills.and_then(|_| by_hand::skill_bar(bot).ok()).map(|bar| {
                 bar.slots
@@ -1974,7 +1999,9 @@ fn spawn_due_refreshes(bot: &Arc<Bot>, shared: &Shared<State>, due: DueRefreshes
                 return Ok(());
             }
             let now = Instant::now();
-            if st_guard.combat_gen == plan.combat_gen {
+            if let (Some(combat_gen), Some(list)) = (plan.monsters, list)
+                && st_guard.combat_gen == combat_gen
+            {
                 st_guard.monsters = list;
                 st_guard.combat_loaded = true;
                 st_guard.combat_at = Some(now);
@@ -2136,29 +2163,36 @@ fn preferred_relogin_server(bot: &Bot, opts: &BotOptions) -> Option<String> {
     None
 }
 
+fn fail_outcome(shared: &Shared<State>, area: CockpitOutcomeArea, err: impl Into<String>) -> Result<(), String> {
+    let msg = err.into();
+    lock(shared).set_outcome(area, msg.clone(), CockpitTone::Warning);
+    Err(msg)
+}
+
 fn start_login(bot: &Arc<Bot>, shared: &Shared<State>, relog: bool) -> Result<(), String> {
     let in_game = bot.state.lock().in_game;
     let protocol = is_lite_backend();
     if relog && !in_game {
-        return Err("Not logged in".into());
+        return fail_outcome(shared, CockpitOutcomeArea::Session, "Not logged in");
     }
     if !relog && in_game {
-        return Err("Already in game".into());
+        return fail_outcome(shared, CockpitOutcomeArea::Session, "Already in game");
     }
     if (!relog || protocol) && !bot.servers.has_login_info() {
-        return Err("No saved login info for this tab".into());
+        return fail_outcome(shared, CockpitOutcomeArea::Session, "No saved login info for this tab");
     }
     // Match `control_api::login`: an auto-relogin sleeping in Retry Relogin yields to a manual tap.
     if bot.servers.is_waiting_to_retry() {
         servers::cancel_relogin(bot);
     }
     if bot.servers.is_relogging() || bot.servers.is_auto_relogging() {
-        return Err("Already logging in".into());
+        return fail_outcome(shared, CockpitOutcomeArea::Session, "Already logging in");
     }
     let target_server = preferred_relogin_server(bot, &bot.opts());
     {
         let mut st = lock(shared);
         if st.login_in_flight {
+            st.set_outcome(CockpitOutcomeArea::Session, "Already logging in", CockpitTone::Warning);
             return Err("Already logging in".into());
         }
         st.login_in_flight = true;
@@ -2217,12 +2251,19 @@ fn validate_travel_field(label: &str, value: &str) -> Result<String, String> {
 }
 
 fn join_map(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitJoinReq) -> Result<(), String> {
-    let target = validate_travel_field("Map", &req.map)?;
-    if target.is_empty() {
-        return Err("Enter a map name first".into());
-    }
-    let cell = validate_travel_field("Cell", &req.cell)?;
-    let pad = validate_travel_field("Pad", &req.pad)?;
+    let target = match validate_travel_field("Map", &req.map) {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) => return fail_outcome(shared, CockpitOutcomeArea::Move, "Enter a map name first"),
+        Err(e) => return fail_outcome(shared, CockpitOutcomeArea::Move, e),
+    };
+    let cell = match validate_travel_field("Cell", &req.cell) {
+        Ok(v) => v,
+        Err(e) => return fail_outcome(shared, CockpitOutcomeArea::Move, e),
+    };
+    let pad = match validate_travel_field("Pad", &req.pad) {
+        Ok(v) => v,
+        Err(e) => return fail_outcome(shared, CockpitOutcomeArea::Move, e),
+    };
     let cell = if cell.is_empty() { "Enter".to_owned() } else { cell };
     let pad = if pad.is_empty() {
         if cell.eq_ignore_ascii_case("Enter") {
@@ -2371,11 +2412,15 @@ fn join_map(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitJoinReq) -> Resu
 }
 
 fn jump_cell(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitJumpReq) -> Result<(), String> {
-    let cell = validate_travel_field("Cell", &req.cell)?;
-    if cell.is_empty() {
-        return Err("Pick a cell first".into());
-    }
-    let pad = validate_travel_field("Pad", &req.pad)?;
+    let cell = match validate_travel_field("Cell", &req.cell) {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) => return fail_outcome(shared, CockpitOutcomeArea::Move, "Pick a cell first"),
+        Err(e) => return fail_outcome(shared, CockpitOutcomeArea::Move, e),
+    };
+    let pad = match validate_travel_field("Pad", &req.pad) {
+        Ok(v) => v,
+        Err(e) => return fail_outcome(shared, CockpitOutcomeArea::Move, e),
+    };
     let pad = if pad.is_empty() {
         if cell.eq_ignore_ascii_case("Enter") {
             "Spawn".to_owned()
@@ -2423,7 +2468,10 @@ fn send_chat(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitChatReq) -> Res
     let channel = req.channel.trim();
     let channel = (!channel.is_empty()).then_some(channel);
     let to = req.to.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let saying = chat::saying(channel, to, &req.text)?;
+    let saying = match chat::saying(channel, to, &req.text) {
+        Ok(s) => s,
+        Err(e) => return fail_outcome(shared, CockpitOutcomeArea::Chat, e),
+    };
     let label = saying.region.name();
     let st = shared.clone();
     crate::turu::spawn_action_for(bot.clone(), "Cockpit send chat", move |bot| {
@@ -3483,5 +3531,93 @@ mod tests {
             act(&bot, HeadlessCockpitAct::LogIn).is_err(),
             "cannot login when already in game"
         );
+    }
+
+    #[test]
+    fn narrow_vault_segment_activates_both_vault_and_options_tier2_pollers() {
+        let mut st = State {
+            layout: CockpitLayout::Wide,
+            pane: CockpitPane::Vault,
+            ..State::default()
+        };
+        assert!(st.vault_pane_active());
+        assert!(!st.options_pane_active(), "Wide keeps Vault and Options separate");
+
+        st.layout = CockpitLayout::Narrow;
+        st.pane = CockpitPane::Vault;
+        assert!(st.vault_pane_active());
+        assert!(
+            st.options_pane_active(),
+            "Narrow merges Vault & Opts into one segment, so both poll lazily"
+        );
+
+        st.pane = CockpitPane::Overview;
+        assert!(!st.vault_pane_active());
+        assert!(!st.options_pane_active());
+        assert!(
+            !st.combat_pane_active(),
+            "Narrow Overview does not poll monsters/skills"
+        );
+        assert!(
+            st.cells_pane_active(),
+            "Narrow Overview Quick Move dropdown must fetch map cells"
+        );
+    }
+
+    #[test]
+    fn narrow_set_pane_vault_invalidates_both_quests_and_loadouts_timestamps() {
+        let bot = Bot::new();
+        let shared = STATE.of(&bot);
+        {
+            let mut st = lock(&shared);
+            st.quests_at = Some(Instant::now());
+            st.loadouts_at = Some(Instant::now());
+        }
+        act(
+            &bot,
+            HeadlessCockpitAct::SetPane(CockpitPaneReq {
+                pane: CockpitPane::Vault,
+                layout: CockpitLayout::Narrow,
+            }),
+        )
+        .unwrap();
+        let st = lock(&shared);
+        assert!(st.quests_at.is_none(), "Narrow Vault & Opts must invalidate quests_at");
+        assert!(
+            st.loadouts_at.is_none(),
+            "Narrow Vault & Opts must invalidate loadouts_at"
+        );
+    }
+
+    #[test]
+    fn synchronous_validation_errors_surface_inline_outcome() {
+        let bot = Bot::new();
+        let err = act(
+            &bot,
+            HeadlessCockpitAct::JoinMap(CockpitJoinReq {
+                map: "battleon%xt%bad".into(),
+                cell: String::new(),
+                pad: String::new(),
+            }),
+        );
+        assert!(err.is_err());
+        let outcome = view_passive(&bot).outcome.expect("validation error sets Move outcome");
+        assert_eq!(outcome.area, CockpitOutcomeArea::Move);
+        assert_eq!(outcome.tint, CockpitTone::Warning);
+
+        let chat_err = act(
+            &bot,
+            HeadlessCockpitAct::SendChat(CockpitChatReq {
+                channel: String::new(),
+                to: None,
+                text: "/dance".into(),
+            }),
+        );
+        assert!(chat_err.is_err());
+        let outcome = view_passive(&bot)
+            .outcome
+            .expect("chat validation error sets Chat outcome");
+        assert_eq!(outcome.area, CockpitOutcomeArea::Chat);
+        assert_eq!(outcome.tint, CockpitTone::Warning);
     }
 }
