@@ -283,6 +283,7 @@ fn run() {
     let mut sent_insets = (u32::MAX, u32::MAX);
     let mut panned: Option<(egui::LayerId, f32)> = None;
     let mut field = NativeField::default();
+    let mut last_cockpit_visible: Option<bool> = None;
     loop {
         // Wait for input, a new window, or the next frame (park indefinitely when off-screen or
         // without a surface so the UI thread never wakes in the background).
@@ -346,6 +347,7 @@ fn run() {
             APPLIED.notify_all();
         }
         if !visible {
+            sync_cockpit_visible(&mut last_cockpit_visible, false);
             continue;
         }
         if DEVICE_LOST.swap(false, Ordering::SeqCst) {
@@ -361,6 +363,7 @@ fn run() {
             }
         }
         let (Some(gpu), Some(target)) = (gpu.as_mut(), target.as_mut()) else {
+            sync_cockpit_visible(&mut last_cockpit_visible, false);
             continue;
         };
 
@@ -385,6 +388,7 @@ fn run() {
         // Headless Mode's screen over the game, as the Ruffle builds draw it (an opaque page: AIR's
         // view below doesn't show through), under the windows.
         let covered = turu_frontend::turu::headless_mode();
+        sync_cockpit_visible(&mut last_cockpit_visible, covered);
         let output = egui.run_ui(raw_input, |root| {
             ui.show_bar(root);
             if covered {
@@ -428,6 +432,18 @@ fn run() {
         let clear = field_place.map(|(top, left)| egui::pos2(left / ppp, top / ppp));
         draw(gpu, target, &egui, output, clear);
         next = Instant::now() + delay;
+    }
+}
+
+/// Keeps the Headless Live Cockpit poller aligned with whether Turu Mas's headless cover is
+/// actually on screen, avoiding Tier-1/Tier-2 bridge work while backgrounded or out of Headless Mode.
+fn sync_cockpit_visible(last: &mut Option<bool>, visible: bool) {
+    if *last != Some(visible) {
+        *last = Some(visible);
+        let _ = turu_frontend::models::headless_cockpit::act(
+            &turu_frontend::turu::bot(),
+            turu_frontend::models::headless_cockpit::HeadlessCockpitAct::SetVisible { visible },
+        );
     }
 }
 

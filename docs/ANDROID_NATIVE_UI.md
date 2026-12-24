@@ -305,8 +305,9 @@ egui window shares. Turu Mas keeps egui throughout. What follows stands for what
 
 ## Still open
 
-What's still egui on Turu's Android app, as of 2026-11-21 (the Headless Mode screen, what only a
-Full window has; crash reports are native since the same day, Logs > Crashes): `docs/NATIVE_UI_PROPOSAL.md`, "Handover", "What's still
+What's still egui on Turu's Android app, as of 2026-12-24 (what only a Full window has, plus
+HotKeys; Headless Mode / Headless Lite now uses the native Compose `HeadlessCockpit.kt`, and crash
+reports are native in Logs > Crashes): `docs/NATIVE_UI_PROPOSAL.md`, "Handover", "What's still
 egui on Android".
 
 Nothing from the survey these came from is left.

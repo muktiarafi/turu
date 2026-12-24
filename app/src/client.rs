@@ -509,6 +509,7 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
     tracing::info!("Protocol client of the shell at {address}");
     drop(tx);
 
+    let test_gpu_loss = std::env::var_os("TURU_TEST_GPU_LOSS").is_some_and(|v| v == "1");
     let mut last_collect = std::time::Instant::now();
     let mut memory_log = turu::perf_log_every().map(|every| (every, std::time::Instant::now()));
     'run: loop {
@@ -524,10 +525,7 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
             crate::headless::log_protocol_memory();
         }
         let next = screen.step_without_player();
-        let wait = next
-            .map(|at| at.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(Duration::from_millis(100))
-            .min(Duration::from_millis(100));
+        let wait = protocol_loop_wait(next, std::time::Instant::now(), last_collect, memory_log, test_gpu_loss);
         match rx.recv_timeout(wait) {
             Ok(ProtocolEvent::Message(message)) => screen.handle_without_player(message),
             Ok(ProtocolEvent::Repaint) => screen.request_repaint(),
@@ -1146,6 +1144,35 @@ impl Host for ClientHost {
     }
 }
 
+/// How long `run_protocol` should sleep waiting for shell messages before the next redraw or
+/// background housekeeping tick. When the Protocol tab is hidden or the window is minimized or
+/// covered (`next == None`), this avoids waking 10 times a second while still waking immediately
+/// on any incoming shell message.
+fn protocol_loop_wait(
+    next: Option<std::time::Instant>,
+    now: std::time::Instant,
+    last_collect: std::time::Instant,
+    memory_log: Option<(Duration, std::time::Instant)>,
+    test_gpu_loss: bool,
+) -> Duration {
+    let collect_in = Duration::from_secs(60).saturating_sub(now.saturating_duration_since(last_collect));
+    let mem_in = memory_log.map(|(every, last)| every.saturating_sub(now.saturating_duration_since(last)));
+    let gpu_poll = if test_gpu_loss {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(5)
+    };
+    let housekeeping = [Some(collect_in), mem_in, Some(gpu_poll)]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(gpu_poll);
+    match next {
+        Some(at) => at.saturating_duration_since(now).min(housekeeping),
+        None => housekeeping,
+    }
+}
+
 /// Writes BGRA `pixels` to `path` as a PNG.
 fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) {
     let mut rgba = pixels.to_vec();
@@ -1156,5 +1183,41 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) {
         Some(Ok(())) => tracing::info!("Picture written to {}", path.display()),
         Some(Err(e)) => tracing::warn!("Couldn't write {}: {e}", path.display()),
         None => tracing::warn!("A picture of the wrong size ({width}x{height})"),
+    }
+}
+
+#[cfg(test)]
+mod protocol_wait_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_protocol_tab_sleeps_until_housekeeping_instead_of_100ms_polling() {
+        let now = std::time::Instant::now();
+        let wait = protocol_loop_wait(None, now, now, None, false);
+        assert_eq!(wait, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn visible_protocol_tab_honors_earlier_redraw_deadline() {
+        let now = std::time::Instant::now();
+        let due = now + Duration::from_millis(250);
+        let wait = protocol_loop_wait(Some(due), now, now, None, false);
+        assert_eq!(wait, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn protocol_wait_honors_memory_log_and_collect_deadlines() {
+        let now = std::time::Instant::now();
+        let mem = Some((Duration::from_secs(2), now));
+        assert_eq!(protocol_loop_wait(None, now, now, mem, false), Duration::from_secs(2));
+        assert_eq!(
+            protocol_loop_wait(None, now, now - Duration::from_secs(58), None, false),
+            Duration::from_secs(2)
+        );
+        assert_eq!(protocol_loop_wait(None, now, now, None, true), Duration::from_secs(1));
+        assert_eq!(
+            protocol_loop_wait(Some(now - Duration::from_millis(10)), now, now, None, false),
+            Duration::ZERO
+        );
     }
 }

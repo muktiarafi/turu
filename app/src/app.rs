@@ -483,7 +483,12 @@ impl MainWindow {
                 // now, but it has to be polled, and it wouldn't tell us anything
                 // new: macOS reports minimized windows as occluded instead, and
                 // on Wayland it always returns `None`.)
+                let was_hidden = self.minimized || self.occluded;
                 self.minimized = size.width == 0 && size.height == 0;
+                // Turu: keep the Headless Live Cockpit poller idle while the window is minimized.
+                if (self.minimized || self.occluded) != was_hidden {
+                    self.sync_cockpit_visibility();
+                }
 
                 // Turu: every tab's player, so a tab shows at the window's size when picked.
                 self.set_viewports(size);
@@ -493,7 +498,12 @@ impl MainWindow {
                 }
             }
             WindowEvent::Occluded(occluded) => {
+                let was_hidden = self.minimized || self.occluded;
                 self.occluded = occluded;
+                // Turu: keep the Headless Live Cockpit poller idle while the window is occluded.
+                if (self.minimized || self.occluded) != was_hidden {
+                    self.sync_cockpit_visibility();
+                }
                 if !occluded {
                     // Nothing repaints us on its own if the movie is paused.
                     self.gui.window().request_redraw();
@@ -842,6 +852,23 @@ impl MainWindow {
                 ),
                 scale_factor: viewport_scale_factor * crate::mugetsu::render_scale(),
             });
+        }
+    }
+
+    /// Turu: tells every tab's Headless Live Cockpit model whether the window is visible, so
+    /// minimized or occluded windows never run cockpit Tier-1/Tier-2 polls.
+    fn sync_cockpit_visibility(&self) {
+        if !crate::mugetsu::plays_aqw() {
+            return;
+        }
+        let visible = !self.minimized && !self.occluded;
+        for (_, bot) in crate::turu::tabs() {
+            let _ = turu_frontend::models::headless_cockpit::act(
+                &bot,
+                turu_frontend::models::headless_cockpit::HeadlessCockpitAct::SetVisible {
+                    visible,
+                },
+            );
         }
     }
 

@@ -292,9 +292,23 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   uses VibeSkua's fallback list (plus the current value); Set FPS defaults to 0, shown as
   "Game's", which leaves the frame rate to the game's own FPS setting (VibeSkua: 30, forced at
   every login), and Headless Mode restores the rate the game had before it turned on.
-  While Headless Mode is on in game, the game area shows VibeSkua's headless overlay ("Headless
-  Mode Active", `show_headless_screen` in `mod.rs`) instead of the 2 FPS game: the movie isn't
-  drawn and the overlay takes the game's clicks; the bar and tool windows work as usual.
+  While Headless Mode is on (or on a Headless Lite tab), the game area shows the **Headless Live
+  Cockpit** (`docs/HEADLESS_COCKPIT_PROPOSAL.md`; `egui_ui/src/gui/turu/headless.rs` on desktop
+  and Turu Mas, `HeadlessCockpit.kt` in Compose on Android, driven by one shared typed model
+  `frontend/src/models/headless_cockpit.rs`) instead of the 2 FPS game: the movie isn't drawn and
+  the cockpit takes the game's clicks, while the bar/rail and tool windows work as usual. Wide
+  desktop (`>= 860x420`) shows a pinned vitals/target/location/economy/actions strip over two
+  columns (Session telemetry, Quick Move, and Combat & 1-5 Skills on the left; switched `Log`,
+  `Chat`, `Drops & Quests`, and `Options` on the right). Narrow desktop and Android landscape use a
+  compact pinned strip over a 5-segment switcher (`Overview`, `Combat`, `Log`, `Chat`,
+  `Vault & Opts`), with Android collapsing the header via `imePadding` while typing. Logged-out
+  and disconnected tabs show a centered recovery card (`Log in` / `Log in again`, auto-relogin
+  retry state, `Change script…` opening Search Scripts, `Scripts`, `Logs`, and Ruffle-only `Show
+  game`, omitted on Headless Lite). Non-active Grid View tiles and small rects (`< 280x220`) keep a
+  lightweight passive status card (`view_passive`, zero extra polling). Background, hidden,
+  minimized/occluded, and non-headless Ruffle tabs perform zero cockpit Tier-1/Tier-2 polls, and
+  Streamer Mode scrubs character names, room numbers, gold/AC, chat senders/targets, logs, errors,
+  and drafts consistently across desktop and Android.
   Headless Mode is every tab's at once, as VibeSkua's tabbed host sends it to every tab: a tab
   that turns it on or off (Game Options, a HotKey, a script, Army Control, the control API) turns
   it on or off on all, and a new tab gets it as the others have it
@@ -1064,6 +1078,7 @@ Screens open as panes beside it. The egui rail's icons move to Material Symbols 
 | Feature | Android |
 |---|---|
 | Tabs, Accounts | native (L5a) |
+| Headless Live Cockpit (Headless Ruffle & Headless Lite) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: compact pinned vitals strip, 5-segment `ConnectedChoice`, `imePadding` header collapse, inline confirmations, `Change script…` -> `Page.Search`) |
 | Script Loader, Search Scripts, Scheduler, Logs, Options (Game, Application, CoreBots), Army Control, Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Daily Tracker, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console, Packet Logger, Spammer, Interceptor | native (L5b) |
 | Army Queue | none (its squads run as processes of their own, which Android can't start) |
 | HotKeys | egui, from More (unused without a keyboard); its model is shell-neutral (`/models/hotkeys`) |

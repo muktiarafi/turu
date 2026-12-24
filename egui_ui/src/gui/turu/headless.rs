@@ -216,6 +216,7 @@ impl CockpitDraft {
             self.move_cell.clear();
             self.move_pad.clear();
             self.last_map.clear();
+            self.chat_channel = "zone".to_owned();
             self.chat_to.clear();
             self.chat_text.clear();
             self.quest_rewards.clear();
@@ -4573,5 +4574,136 @@ mod tests {
             loadouts_rect.right() <= narrow_tall.x,
             "Vault & Opts Loadouts… ({loadouts_rect:?}) must wrap inside 280 px"
         );
+    }
+
+    #[test]
+    fn script_error_banner_jumps_to_log_pane_in_wide_and_narrow() {
+        let bot = Bot::new();
+        let mut view = sample_in_game_view(CockpitBackend::Lite, false);
+        view.error_banner = Some("ReferenceError: monster not found".into());
+
+        // Wide: start on Chat, click "View Log", verify wide_pane switches to Log.
+        let wide_ctx = Context::default();
+        theme::install(&wide_ctx);
+        wide_ctx.data_mut(|d| {
+            d.insert_temp(
+                draft_id(&bot),
+                CockpitDraft {
+                    wide_pane: CockpitPane::Chat,
+                    ..CockpitDraft::default()
+                },
+            );
+        });
+        let wide_size = vec2(1020.0, 640.0);
+        let wide_out = run_frame(&wide_ctx, wide_size, true, &bot, &view);
+        let btn = find_text_rect(&wide_out, "View Log").expect("View Log button in wide error banner");
+        let _ = click_pos(&wide_ctx, wide_size, &bot, &view, btn.center());
+        let draft = wide_ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot))).unwrap();
+        assert_eq!(draft.wide_pane, CockpitPane::Log);
+
+        // Narrow: start on Overview, click "View Log", verify narrow_pane switches to Log.
+        let narrow_ctx = Context::default();
+        theme::install(&narrow_ctx);
+        let narrow_size = vec2(520.0, 420.0);
+        let narrow_out = run_frame(&narrow_ctx, narrow_size, true, &bot, &view);
+        let btn = find_text_rect(&narrow_out, "View Log").expect("View Log button in narrow error banner");
+        let _ = click_pos(&narrow_ctx, narrow_size, &bot, &view, btn.center());
+        let draft = narrow_ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot))).unwrap();
+        assert_eq!(draft.narrow_pane, CockpitPane::Log);
+    }
+
+    #[test]
+    fn waiting_prompt_banner_opens_script_options_and_omits_button_for_message_box() {
+        let bot = Bot::new();
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let size = vec2(1000.0, 620.0);
+
+        let mut view = sample_in_game_view(CockpitBackend::Standard, false);
+        view.waits = Some("Script Options".into());
+        let out = run_frame(&ctx, size, true, &bot, &view);
+        let open_btn = find_text_rect(&out, "Open Script Options").expect("Open Script Options button shown");
+        let _ = click_pos(&ctx, size, &bot, &view, open_btn.center());
+        assert_eq!(
+            take_window_request(&ctx),
+            Some(("script_options", "Script Options")),
+            "clicking Open Script Options must request the script_options window"
+        );
+
+        view.waits = Some("a message box".into());
+        let out = run_frame(&ctx, size, true, &bot, &view);
+        let texts = collect_texts(&out).join("\n");
+        assert!(texts.contains("Waiting for you: a message box"));
+        assert!(
+            find_text_rect(&out, "Open Script Options").is_none(),
+            "message box banner must not show Open Script Options"
+        );
+    }
+
+    #[test]
+    fn disconnect_resets_chat_channel_and_rapid_tab_switching_isolates_drafts() {
+        let bot_a = Bot::new();
+        let bot_b = Bot::new();
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let size = vec2(1000.0, 620.0);
+
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                draft_id(&bot_a),
+                CockpitDraft {
+                    wide_pane: CockpitPane::Chat,
+                    chat_channel: "whisper".into(),
+                    chat_to: "Moonfarer".into(),
+                    chat_text: "hello".into(),
+                    move_map: "battleon-123".into(),
+                    was_in_game: true,
+                    ..CockpitDraft::default()
+                },
+            );
+        });
+
+        // Switch to bot_b: its draft is isolated and starts cleanly on Log / zone.
+        let view_b = sample_in_game_view(CockpitBackend::Lite, false);
+        let _ = run_frame(&ctx, size, true, &bot_b, &view_b);
+        let draft_b = ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot_b))).unwrap();
+        assert_eq!(draft_b.wide_pane, CockpitPane::Log);
+        assert_eq!(draft_b.chat_channel, "zone");
+        assert!(draft_b.move_map.is_empty());
+
+        // Disconnect bot_a: drafts and chat_channel reset cleanly.
+        let mut dc_a = sample_in_game_view(CockpitBackend::Standard, false);
+        dc_a.stage = CockpitStage::Disconnected;
+        dc_a.vitals = None;
+        let _ = run_frame(&ctx, size, true, &bot_a, &dc_a);
+        let draft_a = ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot_a))).unwrap();
+        assert_eq!(draft_a.chat_channel, "zone");
+        assert!(draft_a.chat_to.is_empty());
+        assert!(draft_a.chat_text.is_empty());
+        assert!(draft_a.move_map.is_empty());
+    }
+
+    #[test]
+    fn headless_lite_retrying_relogin_recovery_omits_show_game() {
+        let bot = Bot::new();
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let size = vec2(900.0, 560.0);
+
+        let mut view = sample_in_game_view(CockpitBackend::Lite, false);
+        view.stage = CockpitStage::Disconnected;
+        view.status_text = "Disconnected · retrying relogin…".into();
+        view.status_tint = CockpitTone::Warning;
+        view.vitals = None;
+        view.can_show_game = false;
+        view.can_log_in = true;
+        view.can_relog = false;
+        view.can_log_out = false;
+
+        let out = run_frame(&ctx, size, true, &bot, &view);
+        let texts = collect_texts(&out).join("\n");
+        assert!(texts.contains("Disconnected · retrying relogin…"));
+        assert!(texts.contains("Log in again"));
+        assert!(!texts.contains("Show game"), "Headless Lite must omit Show game");
     }
 }

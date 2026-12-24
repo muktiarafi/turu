@@ -1,6 +1,7 @@
 # Proposal: Headless Live Cockpit (Ruffle & Headless Lite Overlay)
 
-Status: **Proposed** — design brief confirmed with the owner (2026-12-24); ready for **M0**.
+Status: **Implemented (M0–M3)** — shared typed model (`M0`), desktop egui & Grid View (`M1`),
+Android Compose (`M2`), and parity/zero-wakeup hardening & docs (`M3`) landed (2026-12-24).
 
 When a tab runs in **Headless Ruffle** (`Headless · Standard`) or **Headless Lite**
 (`Headless · Lite`, Flashless `turu_protocol`), the game viewport is replaced by a live single-bot
@@ -84,7 +85,7 @@ and Protocol hosts.
 
 | Surface / breakpoint | Pinned top | Body layout |
 |---|---|---|
-| **Desktop wide** (`>= 860 px` wide, `>= 420 px` tall) | Identity + backend pill, status dot + text (or warning/error banner), Map · Cell · Pad · Server, Class/Rank · Level · Gold/AC, HP & MP bars + Target bar, Script & Session actions (`Start`/`Pause`/`Resume`/`Stop`/`Force Stop`, `Change script…`, `Relogin`/`Log out`, `Show game` on Ruffle) | Two columns below pinned strip:<br>• **Left (~42%):** Session Telemetry (runtime, kills, drops, deaths, quests, relogins, kills/min & gold/hr rates) + Quick Move bar (Map/Room, Cell/Pad, House, Rest) + Quick Combat (Auto Attack / Auto Hunt, cell monsters list, 1–5 skill buttons)<br>• **Right (~58%):** Switched pane — `Log` \| `Chat` (with unread indicator) \| `Drops & Quests` (with pending counts) \| `Options` (daily switches + equipped Class/Loadout quick-switch) |
+| **Desktop wide** (`>= 860 px` wide, `>= 420 px` tall) | Identity + backend pill, status dot + text (or warning/error banner), Map · Cell · Pad · Server, Class/Rank · Level · Gold/AC, HP & MP bars + Target bar, Script & Session actions (`Start`/`Pause`/`Resume`/`Stop`/`Force Stop`, `Change script…`, `Relogin`/`Log out`, `Show game` on Ruffle) | Two columns below pinned strip:<br>• **Left (~42%):** Session Telemetry (runtime, kills, drops, deaths, quests, relogins, kills/hr, gold/hr & XP/hr rates) + Quick Move bar (Map/Room, Cell/Pad, House, Rest) + Quick Combat (Auto Attack / Auto Hunt, cell monsters list, 1–5 skill buttons)<br>• **Right (~58%):** Switched pane — `Log` \| `Chat` (with unread indicator) \| `Drops & Quests` (with pending counts) \| `Options` (daily switches + equipped Class/Loadout quick-switch) |
 | **Android landscape & narrow desktop** (`< 860 px` wide or `< 420 px` tall, `>= 280 × 220`) | Compact pinned strip (~25–30% height): Identity + backend pill, status dot + state, compact HP/MP + Target micro-bars, Map/Cell, primary contextual action | Single full-width 5-segment switcher (`ConnectedChoice` on Android):<br>`Overview` \| `Combat` \| `Log` \| `Chat` \| `Vault & Opts` |
 | **Compact / Grid View tile** (`< 280 px` wide or `< 220 px` tall, or `interactive == false`) | None (single centered card) | Icon, character name, status dot + status text, compact backend pill (`Headless` / `Lite`), and one muted map/HP summary line; no buttons, no extra polling |
 
@@ -123,12 +124,13 @@ and Protocol hosts.
   (`script_repo` window on desktop, `Page.Search` on Android), never only Script Loader.
 * **Relogin server rule:** Relogin uses the bot's configured Relogin Server (or a quiet server like
   `Twig` in tests/examples), never hardcoding crowded servers (`Twilly`, `Artix`, `Alteon`).
-* **Android keyboard behavior:** When a text box in `Chat` or `Combat`/`Move` takes focus in
+* **Android keyboard behavior:** When a text box in `Chat` or `Overview` Quick Move takes focus in
   landscape, the pinned vitals header steps aside (`imePadding`) so the input field and Send/Join
   button remain clear above the soft keyboard.
 * **Realistic data bounds:** Character/script/map names up to 60+ chars (ellipsized in place, full
-  on hover/tap); 0–50 pending drops; 0–25 active quests; 0–15 cell monsters; 300 buffered chat
-  lines; 500 recent script log lines; tabular numerals for HP/MP, gold, rates, and run clock.
+  on hover/tap); 0–50 pending drops; 0–25 active quests; 0–15 cell monsters; 100 recent chat lines
+  (from the 300-line engine buffer); 120 recent script log lines (from the 500-line engine log);
+  tabular numerals for HP/MP, gold, rates, and run clock.
 
 ---
 
@@ -142,7 +144,7 @@ Per `AGENTS.md` and `docs/NATIVE_UI_PROPOSAL.md`:
 * Desktop calls the model locally (reading cached state on the UI thread; background worker handles
   refreshes and `spawn_action` runs mutations).
 * Android reads and acts through `ModelClient.kt` over the slot's local HTTP control API
-  (`/models/headless_cockpit`), with zero new JNI surface needed.
+  (`/models/headless-cockpit`), with zero new JNI surface needed.
 
 ### Three-tier adaptive refresh (preserving headless CPU/battery savings)
 1. **Zero work when not visible:** If the tab is hidden (`hidden_tab`), covered/minimized, on a
@@ -174,8 +176,8 @@ Per `AGENTS.md` and `docs/NATIVE_UI_PROPOSAL.md`:
 ### M0 — Shared typed cockpit model & adaptive poller (`frontend/`, `bot/`)
 * **Deliverables:**
   * Add `frontend/src/models/headless_cockpit.rs` with typed `HeadlessCockpitView`, pane-scoped
-    lazy snapshots (`CombatPane`, `VaultPane`, `OptionsPane`), `HeadlessCockpitAct`, and inline
-    action outcome state.
+    lazy snapshots (`CockpitCombat`, `CockpitVault`, `CockpitOptions`), `HeadlessCockpitAct`, and
+    inline action outcome state.
   * Implement the 3-tier adaptive background poller gated on tab visibility and active pane, with
     explicit manual `Refresh` action.
   * Wire actions to existing engine/control API paths: script Start/Pause/Resume/Stop/Force Stop,

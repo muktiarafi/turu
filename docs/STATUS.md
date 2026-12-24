@@ -295,7 +295,12 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   streams play on as before. An MP3 loaded with `Sound.load` has no length there and completes at
   once (none seen in AQW's cached files).
   The Headless Mode option is separate: it lowers the game's frame rate in either mode, and
-  with a window it covers the game with VibeSkua's overlay and stops drawing it.
+  with a window (and on Headless Lite tabs) it replaces the suspended game area with the
+  **Headless Live Cockpit** (`docs/HEADLESS_COCKPIT_PROPOSAL.md`, M0–M3: shared typed model
+  `frontend/src/models/headless_cockpit.rs` with 3-tier adaptive polling, desktop egui + compact
+  Grid View tile in `egui_ui/src/gui/turu/headless.rs`, and Android native Compose in
+  `HeadlessCockpit.kt`), performing zero cockpit polls on hidden, background, minimized/occluded,
+  or non-headless tabs.
 - **Control API** (`--api`, or `--api=<address>`; default `127.0.0.1:9091`): HTTP routes for
   status, loading/starting/stopping/pausing scripts, logs (`since` paging), the bot options,
   login, relogin and logout (`bot/src/control_api.rs` lists them, with what each status means).

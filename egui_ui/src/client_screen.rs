@@ -926,50 +926,44 @@ impl ClientScreen {
 
     /// Collects finished readbacks and draws the egui-only picture for a Flashless (Protocol) tab.
     pub fn step_without_player(&mut self) -> Option<Instant> {
-        /// Periodic UI refresh while idle so async prompts (Script Options, message boxes),
-        /// file-dialog answers, and nav-bar/HUD updates appear without waiting for pointer input.
-        const PROTOCOL_IDLE_REFRESH: Duration = Duration::from_millis(250);
-
         self.collect();
         self.pictures.not_shown();
-        let mut next = None;
-        if self.shown.is_some() && !self.covered {
-            let now = Instant::now();
-            let tile = self.grid.as_ref().is_some_and(|grid| !grid.active);
+        let now = Instant::now();
+        let seen = self.shown.is_some() && !self.covered;
+        let tile = self.grid.as_ref().is_some_and(|grid| !grid.active);
+        let mut blocked_on_draw = false;
+        if seen {
             let periodic = (!tile).then(|| self.last_draw + PROTOCOL_IDLE_REFRESH);
             let ui_wanted = self.ui_due.is_some_and(|due| due.max(self.last_draw + UI_FRAME) <= now)
                 || periodic.is_some_and(|at| at <= now);
             let due = self.picture_due || ui_wanted;
-            if due && self.can_draw() {
+            blocked_on_draw = if due && self.can_draw() {
                 self.picture_due = false;
                 self.draw_inner(None, false);
-            } else if due && !self.readbacks.is_empty() {
-                let wait = if self.waiter.is_some() && self.readback_wake.is_some() {
-                    READBACK_FALLBACK_POLL
-                } else {
-                    Duration::from_millis(2)
-                };
-                next = Some(now + wait);
-            }
-            if let Some(due) = self.ui_due {
-                let at = due.max(self.last_draw + UI_FRAME);
-                next = Some(next.map_or(at, |earlier| earlier.min(at)));
-            }
-            if !tile {
-                let at = self.last_draw + PROTOCOL_IDLE_REFRESH;
-                next = Some(next.map_or(at, |earlier| earlier.min(at)));
-            }
+                // If `draw_inner` returned early (all shared surfaces held by the shell, or GPU
+                // device lost), wait for `ToClient::Release` or `gpu_check` rather than spinning
+                // on a past `last_draw + PROTOCOL_IDLE_REFRESH`.
+                self.picture_due || ruffle_render_wgpu::device_lost().is_some()
+            } else {
+                due
+            };
         }
-        if !self.readbacks.is_empty() {
-            let wait = if self.waiter.is_some() && self.readback_wake.is_some() {
+        let readback_wait = (!self.readbacks.is_empty()).then(|| {
+            if self.waiter.is_some() && self.readback_wake.is_some() {
                 READBACK_FALLBACK_POLL
             } else {
                 Duration::from_millis(2)
-            };
-            let poll = Instant::now() + wait;
-            next = Some(next.map_or(poll, |earlier| earlier.min(poll)));
-        }
-        next
+            }
+        });
+        protocol_step_next(
+            seen,
+            tile,
+            blocked_on_draw,
+            self.ui_due,
+            self.last_draw,
+            readback_wait,
+            Instant::now(),
+        )
     }
 
     /// After a tick or at the time asked: collects a finished readback, and draws when the game
@@ -2211,6 +2205,43 @@ fn game_cursor() -> Cursor {
     }
 }
 
+/// Periodic UI refresh while an active Protocol tab is shown so async prompts (Script Options,
+/// message boxes), file-dialog answers, and nav-bar/HUD updates appear without pointer input.
+const PROTOCOL_IDLE_REFRESH: Duration = Duration::from_millis(250);
+
+/// Computes the next wakeup deadline for [`ClientScreen::step_without_player`].
+///
+/// When a draw was due but could not complete (`blocked_on_draw` — either readbacks are in flight
+/// or all shared surfaces are held by the shell / GPU device is lost), skips past `ui_due` and
+/// `last_draw + PROTOCOL_IDLE_REFRESH` deadlines so the Protocol loop sleeps for `readback_wait`
+/// or `ToClient::Release` instead of busy-spinning at 100% CPU.
+fn protocol_step_next(
+    seen: bool,
+    tile: bool,
+    blocked_on_draw: bool,
+    ui_due: Option<Instant>,
+    last_draw: Instant,
+    readback_wait: Option<Duration>,
+    now: Instant,
+) -> Option<Instant> {
+    let mut next: Option<Instant> = None;
+    if seen && !blocked_on_draw {
+        if let Some(due) = ui_due {
+            let at = due.max(last_draw + UI_FRAME);
+            next = Some(next.map_or(at, |earlier| earlier.min(at)));
+        }
+        if !tile {
+            let at = last_draw + PROTOCOL_IDLE_REFRESH;
+            next = Some(next.map_or(at, |earlier| earlier.min(at)));
+        }
+    }
+    if let Some(wait) = readback_wait {
+        let poll = now + wait;
+        next = Some(next.map_or(poll, |earlier| earlier.min(poll)));
+    }
+    next
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2337,5 +2368,38 @@ mod tests {
         ctx.memory_mut(|memory| memory.stop_text_input());
         assert!(pass(false), "lost_focus");
         assert!(!ctx.egui_wants_keyboard_input());
+    }
+
+    #[test]
+    fn protocol_step_next_avoids_busy_spin_when_blocked_on_readback_or_surfaces() {
+        let now = Instant::now();
+        let stale = now - Duration::from_millis(500);
+
+        // In-flight readback while UI repaint / idle tick is already past due: must wait for the
+        // readback poll interval rather than returning a past Instant (which would 100% spin).
+        let blocked_readback =
+            protocol_step_next(true, false, true, Some(stale), stale, Some(READBACK_FALLBACK_POLL), now);
+        assert_eq!(blocked_readback, Some(now + READBACK_FALLBACK_POLL));
+
+        // All shared surfaces held by the shell (no readbacks pending): must return None so the
+        // loop sleeps until ToClient::Release instead of spinning on stale last_draw + 250ms.
+        let blocked_surfaces = protocol_step_next(true, false, true, None, stale, None, now);
+        assert_eq!(blocked_surfaces, None);
+
+        // Hidden or covered tab with no readbacks returns None.
+        let hidden = protocol_step_next(false, false, false, Some(stale), stale, None, now);
+        assert_eq!(hidden, None);
+
+        // Active unblocked tab schedules the earliest future UI/idle deadline.
+        let active = protocol_step_next(
+            true,
+            false,
+            false,
+            Some(now + Duration::from_millis(100)),
+            now,
+            None,
+            now,
+        );
+        assert_eq!(active, Some(now + Duration::from_millis(100)));
     }
 }

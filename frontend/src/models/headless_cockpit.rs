@@ -840,14 +840,49 @@ fn is_lite_backend() -> bool {
 
 /// Whether this tab is currently hidden from view.
 ///
-/// On Ruffle tabs, `bot.state.hidden_tab` is managed by the shell/window. On Protocol tabs,
-/// `ClientScreen` sets `hidden_tab = true` because there is no Flash player to throttle, so
-/// visibility is tracked via `turu::tab_shown()` when running as a shell tab.
+/// On Ruffle tabs (and standalone windowless Protocol runs such as `turu-headless`),
+/// `bot.state.hidden_tab` tracks visibility. On shell-hosted Protocol tabs, `ClientScreen` /
+/// Android slots keep `hidden_tab = true` because there is no Flash player to throttle, so
+/// visibility is tracked via `turu::tab_shown()` instead.
 fn is_tab_hidden(protocol: bool, state_hidden_tab: bool) -> bool {
-    if protocol {
-        crate::turu::shell_tab() && !crate::turu::tab_shown()
+    if protocol && crate::turu::shell_tab() {
+        !crate::turu::tab_shown()
     } else {
         state_hidden_tab
+    }
+}
+
+/// Status line and tone for pre-session (`LoggedOut`) and `Disconnected` stages, honoring
+/// auto-relogin retry backoff (`waiting_retry`) on both initial logins and post-session drops.
+fn offline_stage_status(
+    stage: CockpitStage,
+    waiting_retry: bool,
+    protocol: bool,
+    has_login: bool,
+) -> (String, CockpitTone) {
+    match stage {
+        CockpitStage::Disconnected => {
+            if waiting_retry {
+                ("Disconnected · retrying relogin…".to_owned(), CockpitTone::Warning)
+            } else {
+                ("Disconnected".to_owned(), CockpitTone::Danger)
+            }
+        }
+        CockpitStage::LoggedOut => {
+            if waiting_retry {
+                ("Retrying login…".to_owned(), CockpitTone::Warning)
+            } else {
+                let text = if protocol {
+                    "Logged out"
+                } else if has_login {
+                    "Not logged in"
+                } else {
+                    "At the login screen"
+                };
+                (text.to_owned(), CockpitTone::Muted)
+            }
+        }
+        _ => (String::new(), CockpitTone::Muted),
     }
 }
 
@@ -996,7 +1031,8 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
             st.last_login_error = None;
         }
 
-        let actively_visible = allow_poll && st.visible && !tab_hidden;
+        let cockpit_active = protocol || opts.headless_mode;
+        let actively_visible = allow_poll && cockpit_active && st.visible && !tab_hidden;
         let unread_chat = if actively_visible {
             if !st.chat_cursor_initialized || st.pane == CockpitPane::Chat {
                 st.chat_read_cursor = chat_end;
@@ -1229,16 +1265,8 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
         match stage {
             CockpitStage::LoggingIn => ("Logging in…".to_owned(), CockpitTone::Warning),
             CockpitStage::Starting => ("Starting…".to_owned(), CockpitTone::Muted),
-            CockpitStage::Disconnected => ("Disconnected".to_owned(), CockpitTone::Danger),
-            CockpitStage::LoggedOut => {
-                let text = if protocol {
-                    "Logged out"
-                } else if has_login {
-                    "Not logged in"
-                } else {
-                    "At the login screen"
-                };
-                (text.to_owned(), CockpitTone::Muted)
+            CockpitStage::Disconnected | CockpitStage::LoggedOut => {
+                offline_stage_status(stage, waiting_retry, protocol, has_login)
             }
             CockpitStage::Dead => ("Dead".to_owned(), CockpitTone::Danger),
             CockpitStage::Loading => ("Loading map…".to_owned(), CockpitTone::Muted),
@@ -1510,6 +1538,7 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                 (s.in_game, s.hidden_tab)
             };
             let protocol = is_lite_backend();
+            let cockpit_active = protocol || bot.opts().headless_mode;
             let tab_hidden = is_tab_hidden(protocol, state_hidden_tab);
             let has_host = bot.flash.has_host();
             let due = {
@@ -1524,7 +1553,7 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                     session_gen: st.session_gen,
                     ..DueRefreshes::default()
                 };
-                if st.visible && !tab_hidden && in_game && has_host {
+                if cockpit_active && st.visible && !tab_hidden && in_game && has_host {
                     let now = Instant::now();
                     if !st.fast_in_flight {
                         st.fast_in_flight = true;
@@ -3151,6 +3180,7 @@ mod tests {
     #[test]
     fn chat_unread_tracks_without_passive_mutation_and_clears_when_chat_pane_opens() {
         let bot = Bot::new();
+        bot.options.write().headless_mode = true;
         let initial = view(&bot);
         assert_eq!(initial.chat.unread, 0);
 
@@ -3179,8 +3209,17 @@ mod tests {
         assert_eq!(view_passive(&bot).chat.unread, 1);
         assert_eq!(view(&bot).chat.unread, 1, "hidden view must not clear unread");
 
-        // Making it visible again with Chat active marks the message read.
+        // Turning Headless Mode off while Chat is selected also keeps unread untouched.
         act(&bot, HeadlessCockpitAct::SetVisible { visible: true }).unwrap();
+        bot.options.write().headless_mode = false;
+        assert_eq!(
+            view(&bot).chat.unread,
+            1,
+            "non-headless Ruffle tab must not clear unread"
+        );
+
+        // Re-enabling Headless Mode while visible with Chat active marks the message read.
+        bot.options.write().headless_mode = true;
         assert_eq!(view(&bot).chat.unread, 0);
     }
 
@@ -3341,10 +3380,25 @@ mod tests {
             let mut s = bot.state.lock();
             s.game_loaded = true;
             s.in_game = true;
-            s.hidden_tab = true;
+            s.hidden_tab = false;
         }
 
-        // Hidden tab (`hidden_tab == true`) must perform zero cockpit Snapshot polls.
+        // Non-headless Ruffle tab (`headless_mode == false`) must perform zero cockpit polls,
+        // even on explicit Refresh.
+        let _ = view(&bot);
+        act(&bot, HeadlessCockpitAct::Refresh).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            host.snapshot_reads(),
+            0,
+            "non-headless Ruffle tab must perform zero cockpit polls"
+        );
+        assert!(lock(&STATE.of(&bot)).fast_at.is_none());
+
+        // Hidden tab (`hidden_tab == true`) must perform zero cockpit Snapshot polls even with
+        // Headless Mode on.
+        bot.options.write().headless_mode = true;
+        bot.state.lock().hidden_tab = true;
         let _ = view(&bot);
         std::thread::sleep(Duration::from_millis(40));
         assert_eq!(host.snapshot_reads(), 0, "hidden_tab must block polling");
@@ -3619,5 +3673,146 @@ mod tests {
             .expect("chat validation error sets Chat outcome");
         assert_eq!(outcome.area, CockpitOutcomeArea::Chat);
         assert_eq!(outcome.tint, CockpitTone::Warning);
+    }
+
+    #[test]
+    fn windowless_protocol_tab_hidden_policy_blocks_polling() {
+        // Standalone non-shell runs (`turu-headless` sets `hidden_tab = true`) must count as
+        // hidden on both Ruffle and Protocol so no cockpit polls ever launch without a UI.
+        assert!(is_tab_hidden(false, true));
+        assert!(!is_tab_hidden(false, false));
+        assert!(
+            is_tab_hidden(true, true),
+            "windowless Protocol (turu-headless) must stay hidden when hidden_tab is true"
+        );
+        assert!(!is_tab_hidden(true, false));
+    }
+
+    #[test]
+    fn preferred_relogin_server_prefers_configured_quiet_server_and_never_hardcodes_crowded() {
+        let bot = Bot::new();
+        let mut opts = BotOptions {
+            relogin_server: String::new(),
+            ..BotOptions::default()
+        };
+        assert_eq!(
+            preferred_relogin_server(&bot, &opts),
+            None,
+            "unset server must stay None rather than hardcoding a crowded server"
+        );
+
+        opts.relogin_server = "Twig".into();
+        assert_eq!(preferred_relogin_server(&bot, &opts).as_deref(), Some("Twig"));
+    }
+
+    #[test]
+    fn rapid_tab_switching_keeps_per_tab_state_isolated() {
+        let bot_a = Bot::new();
+        let bot_b = Bot::new();
+        for (bot, name, map) in [
+            (&bot_a, "Questwalker", "battleon-101"),
+            (&bot_b, "Moonfarer", "yulgar-202"),
+        ] {
+            bot.options.write().headless_mode = true;
+            let mut s = bot.state.lock();
+            s.game_loaded = true;
+            s.in_game = true;
+            s.username = Some(name.into());
+            s.map_name = Some(map.into());
+        }
+
+        act(
+            &bot_a,
+            HeadlessCockpitAct::SetPane(CockpitPaneReq {
+                pane: CockpitPane::Combat,
+                layout: CockpitLayout::Narrow,
+            }),
+        )
+        .unwrap();
+        act(
+            &bot_b,
+            HeadlessCockpitAct::SetPane(CockpitPaneReq {
+                pane: CockpitPane::Chat,
+                layout: CockpitLayout::Wide,
+            }),
+        )
+        .unwrap();
+        lock(&STATE.of(&bot_a)).set_outcome(CockpitOutcomeArea::Move, "Joined battleon-101", CockpitTone::Success);
+
+        for _ in 0..5 {
+            let va = view_passive(&bot_a);
+            let vb = view_passive(&bot_b);
+            assert_eq!(va.pane, CockpitPane::Combat);
+            assert_eq!(va.layout, CockpitLayout::Narrow);
+            assert_eq!(va.vitals.as_ref().unwrap().map, "battleon-101");
+            assert_eq!(va.outcome.as_ref().unwrap().text, "Joined battleon-101");
+
+            assert_eq!(vb.pane, CockpitPane::Chat);
+            assert_eq!(vb.layout, CockpitLayout::Wide);
+            assert_eq!(vb.vitals.as_ref().unwrap().map, "yulgar-202");
+            assert!(vb.outcome.is_none());
+        }
+    }
+
+    #[test]
+    fn long_names_and_error_banners_truncate_and_mask_cleanly() {
+        let bot = Bot::new();
+        bot.options.write().streamer_mode = true;
+        let long_name = "QuestwalkerOfTheEternalShadowbladeOrder1234567890ABCDEF";
+        servers::set_login_info(&bot, long_name, "secret");
+        {
+            let mut s = bot.state.lock();
+            s.game_loaded = true;
+            s.in_game = false;
+            s.ever_in_game = true;
+        }
+        let long_err = format!("Login failed for {long_name}: {}", "detail ".repeat(40));
+        lock(&STATE.of(&bot)).last_login_error = Some(long_err);
+
+        let v = view_passive(&bot);
+        assert_eq!(v.stage, CockpitStage::Disconnected);
+        let banner = v.error_banner.as_deref().expect("error banner present");
+        assert!(!banner.contains(long_name), "character name leaked in banner: {banner}");
+        assert!(
+            banner.chars().count() <= MAX_DETAIL_CHARS,
+            "banner exceeded cap: {}",
+            banner.chars().count()
+        );
+    }
+
+    #[test]
+    fn offline_stage_status_reports_retry_backoff_for_both_disconnected_and_initial_login() {
+        assert_eq!(
+            offline_stage_status(CockpitStage::Disconnected, true, false, true),
+            ("Disconnected · retrying relogin…".into(), CockpitTone::Warning)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::Disconnected, true, true, true),
+            ("Disconnected · retrying relogin…".into(), CockpitTone::Warning)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::Disconnected, false, true, true),
+            ("Disconnected".into(), CockpitTone::Danger)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::LoggedOut, true, true, true),
+            ("Retrying login…".into(), CockpitTone::Warning)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::LoggedOut, true, false, true),
+            ("Retrying login…".into(), CockpitTone::Warning)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::LoggedOut, false, true, true),
+            ("Logged out".into(), CockpitTone::Muted)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::LoggedOut, false, false, true),
+            ("Not logged in".into(), CockpitTone::Muted)
+        );
+        assert_eq!(
+            offline_stage_status(CockpitStage::LoggedOut, false, false, false),
+            ("At the login screen".into(), CockpitTone::Muted)
+        );
     }
 }
