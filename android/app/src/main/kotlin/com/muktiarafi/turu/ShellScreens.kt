@@ -10,13 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,38 +21,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.BankAct
@@ -87,10 +73,14 @@ class ShellScreens(private val activity: TuruActivity) {
     fun stop() {
         usage.stop()
         actions.accounts.stop()
+        headlessCockpit.stop()
     }
 
     /** The tab on screen's view models, read for the rail and its pages. */
     private val models = TabModels()
+
+    /** The active headless tab's live cockpit model client (idle when no headless tab shows). */
+    private val headlessCockpit = HeadlessCockpitPanel()
 
     private val scripts = ScriptsPanel(models) { window -> openWindow(window) }.also {
         it.openSearch = { state.push(Page.Search) }
@@ -169,54 +159,21 @@ class ShellScreens(private val activity: TuruActivity) {
     }
 
     private val headlessCover = ComposeView(activity).apply {
-        isFocusable = false
         visibility = View.GONE
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
             ShellTheme {
-                var loggingIn by remember { mutableStateOf(emptySet<Int>()) }
-                var loginErrors by remember { mutableStateOf(emptyMap<Int, String>()) }
-                val active = state.tabs.active
-                val activeId = active?.id
-                val activeApi = active?.api
-                val activeGame = active?.game
-                LaunchedEffect(activeId, activeApi, activeGame) {
-                    if (activeId != null && (activeGame == "in_game" || activeGame == "relogging")) {
-                        loggingIn = loggingIn - activeId
-                        if (activeGame == "in_game") {
-                            loginErrors = loginErrors - activeId
-                        }
-                    }
-                }
-                DisposableEffect(activeId, activeApi) {
-                    onDispose {
-                        if (activeId != null) {
-                            loggingIn = loggingIn - activeId
-                        }
-                    }
-                }
-                if (active != null && active.headlessMode) {
+                val active = state.tabs.active?.takeIf { it.headlessMode }
+                if (active != null) {
                     val railOffset = if (state.tabs.railHidden) state.cutoutLeftDp.dp else (state.cutoutLeftDp + 64f).dp
-                    HeadlessCover(
+                    HeadlessCockpit(
                         tab = active,
-                        loggingIn = active.id in loggingIn,
-                        loginError = loginErrors[active.id],
-                        lastLog = models.scriptLog.lastOrNull()?.second,
+                        panel = headlessCockpit,
+                        panelOpen = state.open,
                         startPadding = railOffset,
-                        onLogIn = {
-                            val tabId = active.id
-                            loggingIn = loggingIn + tabId
-                            loginErrors = loginErrors - tabId
-                            models.call("/login", wait = 120_000) { error ->
-                                loggingIn = loggingIn - tabId
-                                if (error != null) loginErrors = loginErrors + (tabId to error)
-                            }
-                        },
-                        onScripts = { open(Page.Scripts) },
-                        onLogs = { open(Page.Logs) },
-                        onShowGame = {
-                            models.act(Api.gameOptions, GameOptionsAct.set("Headless Mode", OptionValue.switch(false)))
-                        },
+                        endPadding = state.cutoutRightDp.dp,
+                        onOpenPage = ::open,
+                        onStartAgain = { id -> activity.shell?.toSlot(id, SlotMessage.start_again) },
                     )
                 }
             }
@@ -290,6 +247,7 @@ class ShellScreens(private val activity: TuruActivity) {
         val wasEmpty = state.tabs.tabs.isEmpty()
         state.tabs = ShellTabs.from(tabs)
         usage.tabs(state.tabs.tabs)
+        headlessCockpit.retainTabs(state.tabs.tabs.map { it.id }.toSet())
         models.follow(state.tabs.active)
         updateRail()
         // A tab opened or closed: where each account plays changed (and the empty shell lists them).
@@ -385,19 +343,28 @@ class ShellScreens(private val activity: TuruActivity) {
         activity.shell?.toAll(SlotMessage.rail_hidden(hidden))
     }
 
-    /** The display cutout on the left, in window pixels: the rail and panel keep clear of it. */
-    fun cutout(left: Int) {
-        state.cutoutLeftDp = left / activity.resources.displayMetrics.density
+    /** The display cutouts on the left and right, in window pixels: shell overlays keep clear of them. */
+    fun cutout(left: Int, right: Int = 0) {
+        val density = activity.resources.displayMetrics.density
+        state.cutoutLeftDp = left / density
+        state.cutoutRightDp = right / density
     }
 
     /** The rail hides with the tab on screen's choice (`side_bar_hidden`), its handle showing. */
     private fun updateRail() {
         val noTabs = state.tabs.tabs.isEmpty()
         val hidden = state.tabs.railHidden
+        val activeHeadless = state.tabs.active?.takeIf { it.headlessMode }
+        val showHeadless = activeHeadless != null
+        val wasHeadless = headlessCover.visibility == View.VISIBLE
         rail.visibility = if (hidden || noTabs) View.GONE else View.VISIBLE
         handle.visibility = if (hidden && !noTabs) View.VISIBLE else View.GONE
-        headlessCover.visibility = if (state.tabs.active?.headlessMode == true) View.VISIBLE else View.GONE
+        headlessCover.visibility = if (showHeadless) View.VISIBLE else View.GONE
         emptyShell.visibility = if (noTabs) View.VISIBLE else View.GONE
+        headlessCockpit.follow(activeHeadless)
+        if (!showHeadless && wasHeadless && !state.open) {
+            activity.focusSurface()
+        }
         if (hidden && state.open) state.close()
     }
 
@@ -413,174 +380,6 @@ class ShellScreens(private val activity: TuruActivity) {
             x >= at[0] && y >= at[1] && x < at[0] + view.width && y < at[1] + view.height
         }
     }
-}
-
-/**
- * Native headless viewport cover shown behind the rail and panel for Protocol (Flashless) slots
- * and Ruffle headless slots. Surfaces cached live status and contextual check-in controls while
- * keeping tool pages primary and absorbing touches over the suspended stage.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HeadlessCover(
-    tab: ShellTab,
-    loggingIn: Boolean,
-    loginError: String?,
-    lastLog: String?,
-    startPadding: androidx.compose.ui.unit.Dp,
-    onLogIn: () -> Unit,
-    onScripts: () -> Unit,
-    onLogs: () -> Unit,
-    onShowGame: () -> Unit,
-) {
-    val protocol = tab.mode == SlotMode.PROTOCOL
-    val statusText = headlessStatusText(tab)
-    val statusColor = headlessStatusColor(tab)
-    val canLogIn = tab.down == null &&
-        tab.held == null &&
-        tab.account &&
-        tab.api != null &&
-        (tab.game == "dropped" || tab.game == "logged_out")
-    val detailText = if (canLogIn && !loginError.isNullOrEmpty()) loginError else lastLog?.trim()?.takeIf { it.isNotEmpty() }
-    val detailIsError = canLogIn && !loginError.isNullOrEmpty()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Turu.Inset)
-            .padding(start = startPadding + 24.dp, end = 24.dp, top = 24.dp, bottom = 24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 360.dp)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = if (protocol) RailIcons.Protocol else RailIcons.MonitorOff,
-                contentDescription = null,
-                tint = Turu.Muted,
-                modifier = Modifier.size(32.dp),
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = tab.label.ifEmpty { if (protocol) "Headless Lite" else "Headless Mode" },
-                style = MaterialTheme.typography.titleMedium,
-                color = Turu.Text,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(statusColor),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (statusColor == Turu.Danger || statusColor == Turu.Warning) statusColor else Turu.Muted,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Turu.Card)
-                    .border(1.dp, Turu.Edge, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = if (protocol) "Headless · Lite" else "Headless · Standard",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Turu.Muted,
-                )
-            }
-            if (!detailText.isNullOrEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = detailText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (detailIsError) Turu.Danger else Turu.Muted,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (canLogIn) {
-                    Button(
-                        onClick = onLogIn,
-                        enabled = !loggingIn,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(if (loggingIn) "Logging in…" else "Log in")
-                    }
-                }
-                OutlinedButton(
-                    onClick = onScripts,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Scripts")
-                }
-                OutlinedButton(
-                    onClick = onLogs,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Logs")
-                }
-                if (!protocol) {
-                    OutlinedButton(
-                        onClick = onShowGame,
-                        enabled = tab.api != null,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("Show game")
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun headlessStatusText(tab: ShellTab): String {
-    val where = tab.map?.let { " · $it" }.orEmpty()
-    return when {
-        tab.down != null -> "Starting…"
-        tab.held != null -> "Closed for memory"
-        tab.waits != null -> "Waiting for you: ${tab.waits}"
-        tab.dropped -> "Disconnected"
-        tab.game == "relogging" -> "Logging in…"
-        tab.game == "logged_out" -> when {
-            tab.mode == SlotMode.PROTOCOL -> "Logged out"
-            tab.account -> "Not logged in"
-            else -> "At the login screen"
-        }
-        tab.busy -> (tab.script?.let { "Running $it" } ?: "Auto running") + where
-        else -> tab.map?.let { "In $it" } ?: "In game"
-    }
-}
-
-private fun headlessStatusColor(tab: ShellTab): Color = when {
-    tab.held != null || tab.dropped -> Turu.Danger
-    tab.waits != null || tab.game == "relogging" -> Turu.Warning
-    tab.busy && tab.game == "in_game" -> Turu.Success
-    else -> Turu.Muted
 }
 
 /**

@@ -259,6 +259,9 @@ class ModelClient(
         /** The clients started and not stopped (guarded by [LOCK]). */
         private val live = mutableSetOf<ModelClient>()
 
+        /** Whether the app is currently on screen ([setShown]). */
+        fun isShown(): Boolean = shown
+
         /**
          * The app came on screen or left it (the activity started or stopped): off screen, every
          * client lets go of its stream and waits; back on, it reads its views again.

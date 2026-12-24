@@ -1050,7 +1050,9 @@ impl Screen {
             if let Some(fps) = fps {
                 turu_egui::gui::turu::fps_badge_at(root.ctx(), left, top, fps);
             }
-            if turu::headless_mode() {
+            // In Android slots the native Compose shell renders HeadlessCockpit over the surface;
+            // skip egui's cover so it doesn't paint invisibly or contend over SetPane / repaints.
+            if turu::headless_mode() && crate::slots::slot().is_none() {
                 turu_egui::gui::turu::show_headless_screen(root.ctx(), top);
             }
             ui.show_windows(root.ctx());

@@ -294,6 +294,9 @@ class ShellState {
     /** The display cutout on the rail's side, in dp: the item grows by it, as egui's rail does. */
     var cutoutLeftDp by mutableStateOf(0f)
 
+    /** The display cutout on the right edge, in dp: full-viewport overlays keep clear of it. */
+    var cutoutRightDp by mutableStateOf(0f)
+
     /** The rail's items a short screen folded away (their labels), for More to offer. */
     var folded by mutableStateOf<Set<String>>(emptySet())
 

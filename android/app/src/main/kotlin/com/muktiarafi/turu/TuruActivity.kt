@@ -124,7 +124,7 @@ class TuruActivity : GameActivity() {
             nativeCutout(left, right)
             // With process tabs, the slots draw Turu's UI: they lay it out around these too.
             shell?.insets(keyboard, left, right)
-            screens.cutout(left)
+            screens.cutout(left, right)
             view.onApplyWindowInsets(insets)
         }
         if (savedInstanceState == null) askOnce()
