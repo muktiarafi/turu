@@ -339,13 +339,22 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
         }
         "loadShop" => {
             let shop = data.get("shopinfo").and_then(ShopInfo::from_packet);
+            let mut new_name = None;
             {
                 let mut state = bot.state.lock();
                 state.shop_loaded_at = Some(bot.control.now());
                 if let Some(shop) = shop {
+                    // Once a session: a script may load the same shop hundreds of times.
+                    let known = |s: &ShopInfo| s.id == shop.id && s.name == shop.name;
+                    if !shop.name.is_empty() && !state.loaded_shops.iter().any(known) {
+                        new_name = Some((shop.id, shop.name.clone()));
+                    }
                     state.loaded_shops.retain(|s| s.id != shop.id);
                     state.loaded_shops.push(shop);
                 }
+            }
+            if let Some((id, name)) = new_name {
+                crate::map_shops::remember_name(bot, id, name);
             }
             bot.events.emit(BotEvent::ShopLoaded);
         }

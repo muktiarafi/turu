@@ -1108,6 +1108,101 @@ fn finds_the_maps_shops_and_loads_the_picked_one() {
     assert!(note.starts_with("This map's shops are missing: "), "{note}");
 }
 
+/// A shop's name comes only with the shop, so it's kept: another client (or the next start) that
+/// never loaded it lists it by name. A renamed shop gets its new name.
+#[test]
+fn a_shop_loaded_once_keeps_its_name() {
+    common::data_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = turu_bot::paths::Paths {
+        root: dir.path().to_owned(),
+    };
+    let names = || -> Value {
+        std::fs::read_to_string(paths.shop_names_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    };
+    let load = |bot: &Arc<Bot>, id: i64, name: &str| {
+        let packet = json!({ "params": { "type": "json", "dataObj": { "cmd": "loadShop", "shopinfo": {
+            "ShopID": id, "sName": name, "items": [] } } } });
+        bot.on_flash_call("pext", vec![Value::String(packet.to_string())]);
+    };
+    let wait_for = |wanted: Value| {
+        let since = std::time::Instant::now();
+        while names() != wanted {
+            assert!(since.elapsed().as_secs() < 10, "{} != {wanted}", names());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let first = Bot::with_paths(paths.clone());
+    load(&first, 250, "Blacksmith");
+    load(&first, 77, "Pet Shop");
+    // A shop without a name has none to keep.
+    load(&first, 78, "");
+    wait_for(json!({ "250": "Blacksmith", "77": "Pet Shop" }));
+
+    let next = Bot::with_paths(paths.clone());
+    next.state.lock().map_file_path = Some("Battleon/town-Battleon.swf".into());
+    std::fs::write(
+        paths.map_shops_file(),
+        json!({ "Battleon/town-Battleon.swf": [250, 2455] }).to_string(),
+    )
+    .unwrap();
+    let rows = || -> Vec<(String, String)> {
+        let (rows, _) = grabber::shops(&next, NO_SCAN.shops).unwrap();
+        rows.iter()
+            .map(|row| (row.summary(), row.name().to_owned()))
+            .collect()
+    };
+    let row = |summary: &str, name: &str| (summary.to_owned(), name.to_owned());
+    assert_eq!(
+        rows(),
+        [
+            row("[250] Blacksmith", "Blacksmith"),
+            row("[2455] Not loaded yet", "Shop")
+        ]
+    );
+
+    load(&next, 250, "Blacksmith's Forge");
+    wait_for(json!({ "250": "Blacksmith's Forge", "77": "Pet Shop" }));
+    assert_eq!(rows()[0].0, "[250] Blacksmith's Forge");
+}
+
+/// Without `QuestData.json` (the Loader was never opened) the names are downloaded; with it, no
+/// request is made, even for a quest it lacks.
+#[test]
+fn quest_names_are_downloaded_when_there_are_none() {
+    let dir = tempfile::tempdir().unwrap();
+    common::data_dir();
+    let bot = Bot::with_paths(turu_bot::paths::Paths {
+        root: dir.path().to_owned(),
+    });
+    let source = |body: String| FakeSource {
+        body,
+        etag: "\"v1\"",
+        asked_with: Mutex::new(Vec::new()),
+    };
+    let mut quests = [30, 40].map(|id| turu_bot::models::MapQuest {
+        id,
+        ..Default::default()
+    });
+    let broken = source("<html>rate limited</html>".into());
+    let error = turu_bot::map_quests::download_names(&bot, &mut quests, &broken).unwrap_err();
+    assert!(error.contains("isn't valid"), "{error}");
+    assert!(quests.iter().all(|q| q.name.is_empty()));
+
+    let good = source(serde_json::to_string(&[quest(30, "Dragon Hunt")]).unwrap());
+    for _ in 0..2 {
+        turu_bot::map_quests::download_names(&bot, &mut quests, &good).unwrap();
+        assert_eq!(
+            quests.each_ref().map(|q| q.name.as_str()),
+            ["Dragon Hunt", ""]
+        );
+    }
+    assert_eq!(good.asked_with.lock().len(), 1);
+}
+
 #[test]
 fn quest_loads_skip_ids_asked_for_within_a_second() {
     let (bot, game) = setup("quest-load-gap");

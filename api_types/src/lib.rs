@@ -346,7 +346,7 @@ pub struct MapItemRow {
     pub quest_id: i64,
 }
 
-/// A shop the map opens, and its name when this client has loaded it (else empty).
+/// A shop the map opens, and its name when a client on this data folder has loaded it (else empty).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MapShopRow {

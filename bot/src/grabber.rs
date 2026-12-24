@@ -241,7 +241,13 @@ impl Grabbed {
             Self::Item(i) | Self::TempItem(i) => &i.name,
             Self::Monster(m) => &m.name,
             Self::MapItem(_) => "Map Item",
-            Self::MapShop(_) => "Shop",
+            Self::MapShop(s) => {
+                if s.name.is_empty() {
+                    "Shop"
+                } else {
+                    &s.name
+                }
+            }
         }
     }
 
@@ -293,7 +299,8 @@ impl Grabbed {
                 m.id, m.name, m.cell, m.hp, m.max_hp
             ),
             Self::ShopInfo(s) => format!("[{}] {}", s.id, s.name),
-            Self::MapShop(s) => format!("[{}] Not loaded yet", s.id),
+            Self::MapShop(s) if s.name.is_empty() => format!("[{}] Not loaded yet", s.id),
+            Self::MapShop(s) => format!("[{}] {}", s.id, s.name),
             Self::MapQuest(q) => {
                 let tag = match q.source {
                     MapQuestSource::Pet => " [Pet]",

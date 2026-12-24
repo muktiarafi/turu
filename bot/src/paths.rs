@@ -345,6 +345,11 @@ impl Paths {
         self.root.join("map-shops.json")
     }
 
+    /// The names of the shops the game has loaded, by shop ID (`map_shops::remember_name`).
+    pub fn shop_names_file(&self) -> PathBuf {
+        self.root.join("shop-names.json")
+    }
+
     /// The quests found in each map's SWF, by map file (`map_quests`).
     pub fn map_quests_file(&self) -> PathBuf {
         self.root.join("map-quests.json")

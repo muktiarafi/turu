@@ -808,7 +808,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   file in `map-items.json` (map files are versioned by name), so a second Grab doesn't download.
   Shops lists the current map's shops, then the others loaded in this client (from their
   `loadShop` packets; one loaded again replaces its row, VibeSkua lists it twice), each once. A
-  row has the shop's name, or "Not loaded yet". The map's (`turu_bot::map_shops`, VibeSkua's
+  row has the shop's name once any client has loaded it (kept in `shop-names.json`: the map's file
+  doesn't name its shops), or "Not loaded yet". The map's (`turu_bot::map_shops`, VibeSkua's
   Omniscope plugin, "Scan Current Map Shops") are read from the same file
   (`frontend/src/map_shops.rs`): a constant passed to `sendLoadShopRequest`, and the `intID` of a
   button whose `strAction` is "Item Shop" there; the IDs are kept in `map-shops.json`. The status
@@ -816,7 +817,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   show either way. Quests merges the equipped pet's quests (`turu_bot::map_quests`, from real
   inventory's `pe` item SWF, kept in `pet-quests.json`), the current map's quests (kept in
   `map-quests.json`), and the other quests in `world.questTree`, each once (`frontend/src/map_quests.rs`);
-  unloaded quests carry their name from local `QuestData.json` when present (else "Not loaded yet")
+  unloaded quests carry their name from `QuestData.json`, downloaded once after the rows show when
+  there is none ("Downloading quest names..."; a quest it lacks says "Not loaded yet"),
   with `[Pet]`/`[Map]`, and Open / Accept / Fake Complete upgrade them to full `Quest` rows once
   loaded.
 * **Current Drops** (`current_drops.rs`): search, AC count, AC only, checkable list, Pick up all

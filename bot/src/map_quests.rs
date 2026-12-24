@@ -10,7 +10,8 @@ use crate::api::inventory;
 use crate::error::{BotError, BotResult};
 use crate::map_items::{self, MAPS_URL};
 use crate::models::{ItemBase, MapQuest, MapQuestSource};
-use crate::quest_cache;
+use crate::quest_cache::{self, QuestSource};
+use crate::reads;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fs;
@@ -183,7 +184,9 @@ fn cached_quest_names(path: &PathBuf) -> Option<Arc<HashMap<i64, String>>> {
             return Some(cached.names.clone());
         }
     }
-    let summaries = quest_cache::read_summaries(path).ok()?;
+    let summaries = quest_cache::read_summaries(path)
+        .inspect_err(|e| tracing::warn!("Couldn't read {}: {e}", path.display()))
+        .ok()?;
     let mut names = HashMap::with_capacity(summaries.len());
     for summary in summaries {
         let name = summary.name.trim();
@@ -217,6 +220,18 @@ pub fn fill_names_from_cache(bot: &Bot, quests: &mut [MapQuest]) {
             quest.name = name.clone();
         }
     }
+}
+
+/// [`fill_names_from_cache`], downloading `QuestData.json` from `source` first when there is none:
+/// until then every quest the client hasn't loaded is nameless.
+pub fn download_names(
+    bot: &Bot,
+    quests: &mut [MapQuest],
+    source: &dyn QuestSource,
+) -> Result<(), String> {
+    reads::ensure_quest_data(&bot.paths, source).map_err(|e| e.to_string())?;
+    fill_names_from_cache(bot, quests);
+    Ok(())
 }
 
 #[cfg(test)]

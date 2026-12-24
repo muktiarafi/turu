@@ -1396,13 +1396,16 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   `bot/src/map_quests.rs`, `frontend/src/map_quests.rs`): VibeSkua's Quests list only shows
   `world.questTree`. Turu merges equipped-pet quests (from real inventory's `sES == "pe"` so
   Cosmetics overrides don't replace it), current-map quests, and the other loaded quests into one
-  Quests list; unloaded IDs show their name from local `QuestData.json` when available (else
-  "Not loaded yet") with `[Pet]`/`[Map]`, and Open / Accept / Fake Complete upgrade them in place
-  once loaded.
+  Quests list; unloaded IDs show their name from `QuestData.json`, which the first Grab
+  that needs it downloads (a quest it lacks, such as the newest ones, says "Not loaded yet"), with
+  `[Pet]`/`[Map]`, and Open / Accept / Fake Complete upgrade them in place once loaded.
 - **Grabber has one list of shops** (2026-12-23, `bot/src/grabber.rs`): Shops, the current map's
   and then the others loaded in this client, where VibeSkua has "Shop IDs" (those loaded) and its
   Omniscope plugin the map's. "Shop Items" is Open Shop Items, and Load Shop fills it. The old names
-  said where the rows come from, which nobody could tell apart.
+  said where the rows come from, which nobody could tell apart. A shop's name comes only with the shop
+  (neither the map's file nor a public list has it), so Turu keeps the names of the shops it has
+  loaded (`shop-names.json`); one never loaded says "Not loaded yet". Grab never loads shops or
+  quests for their names: the server disconnects a client that asks for one there isn't.
 - **Shops reads what each button in the map does** (2026-12-23, `frontend/src/map_shops.rs`). VibeSkua's
   Omniscope takes a button's `intID` as a shop when a button of that name opens one anywhere in the
   file, which lists quest and page buttons' numbers too (131 in `/arcangrove`, 86 in

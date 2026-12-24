@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
 use turu_bot::grabber::{self, GrabAction, GrabKind, Grabbed, MapScanners, OpenShop, Prepared};
+use turu_bot::map_quests;
+use turu_bot::models::MapQuest;
+use turu_bot::quest_cache::{HttpSource, QuestSource};
 
 /// A native page's rows per page.
 pub const PAGE_SIZE: usize = 100;
@@ -130,6 +133,18 @@ impl State {
         if changed {
             self.native.made = None;
         }
+    }
+
+    /// The names of quests that weren't known when they were grabbed, in place as
+    /// [`Self::show_loaded_quests`].
+    fn show_quest_names(&mut self, named: Vec<MapQuest>) {
+        let quests = self.list(GrabKind::Quests);
+        for quest in named.into_iter().filter(|q| !q.name.is_empty()) {
+            if let Some(at) = quests.items.iter().position(|row| row.id() == quest.id) {
+                Arc::make_mut(&mut quests.items)[at] = Grabbed::MapQuest(quest);
+            }
+        }
+        self.native.made = None;
     }
 }
 
@@ -425,8 +440,10 @@ pub fn grab(bot: &Arc<Bot>, kind: GrabKind) {
         };
         match grabbed {
             Ok((items, note)) => {
+                let unnamed = unnamed_quests(&items);
                 lock(&state).set_items(kind, items);
-                match note {
+                let names = name_quests(bot, &state, unnamed, &HttpSource::from_env());
+                match note.or(names.err()) {
                     Some(note) => report_in(&state, kind, note, 4),
                     None => report_in(&state, kind, "Finished.", 1),
                 }
@@ -436,6 +453,37 @@ pub fn grab(bot: &Arc<Bot>, kind: GrabKind) {
         lock(&state).list(kind).busy = false;
         Ok(())
     });
+}
+
+/// The quests among `rows` nothing has named yet.
+fn unnamed_quests(rows: &[Grabbed]) -> Vec<MapQuest> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Grabbed::MapQuest(q) if q.name.is_empty() => Some(q.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Names the `unnamed` quests just listed when the quest data that names them was never
+/// downloaded. The rows show meanwhile. An error is a note for the status.
+///
+/// Turu: VibeSkua ships `QuestData.json`; Turu doesn't, and only the Loader downloaded it.
+fn name_quests(
+    bot: &Bot,
+    state: &Shared<State>,
+    mut unnamed: Vec<MapQuest>,
+    source: &dyn QuestSource,
+) -> Result<(), String> {
+    // With the file there, a quest it lacks has no name to find until the game loads it.
+    if unnamed.is_empty() || bot.paths.quest_data_file().is_file() {
+        return Ok(());
+    }
+    report_in(state, GrabKind::Quests, "Downloading quest names...", 0);
+    map_quests::download_names(bot, &mut unnamed, source)
+        .map_err(|e| format!("Couldn't download the quest names: {e}"))?;
+    lock(state).show_quest_names(unnamed);
+    Ok(())
 }
 
 /// The rows at `positions` of `kind`'s rows of `revision` (a shell's checked rows).
@@ -707,7 +755,7 @@ pub fn act(bot: &Arc<Bot>, act: GrabberAct) -> Result<Json, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turu_bot::models::{MapQuest, MapQuestSource, MapShop, Quest, ShopInfo, ShopItem};
+    use turu_bot::models::{MapQuestSource, MapShop, Quest, ShopInfo, ShopItem};
 
     #[test]
     fn every_list_and_action_has_a_key() {
@@ -877,5 +925,61 @@ mod tests {
         );
         assert_eq!(quests.revision, revision);
         assert_eq!(filter(&quests.items, "crag"), [0]);
+    }
+
+    struct Names(Result<&'static str, &'static str>);
+
+    impl QuestSource for Names {
+        fn fetch(&self, _etag: Option<&str>) -> Result<turu_bot::quest_cache::Fetched, String> {
+            let body = self.0?.as_bytes().to_vec();
+            Ok(turu_bot::quest_cache::Fetched::File { body, etag: None })
+        }
+    }
+
+    /// Quests grabbed before their names were ever downloaded: the rows stay, a failure is a note,
+    /// and the names come in place, keeping what's checked.
+    #[test]
+    fn grabbed_quests_get_their_names_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let bot = Bot::with_paths(turu_bot::paths::Paths {
+            root: dir.path().to_owned(),
+        });
+        let state = STATE.of(&bot);
+        let unloaded = |id| {
+            Grabbed::MapQuest(MapQuest {
+                id,
+                ..MapQuest::default()
+            })
+        };
+        let loaded = Grabbed::Quest(Quest {
+            id: 7,
+            name: "Loaded".into(),
+            ..Quest::default()
+        });
+        lock(&state).set_items(GrabKind::Quests, vec![unloaded(30), loaded, unloaded(40)]);
+        let texts = || -> Vec<String> {
+            let items = lock(&state).list(GrabKind::Quests).items.clone();
+            items.iter().map(Grabbed::summary).collect()
+        };
+        let revision = lock(&state).list(GrabKind::Quests).revision;
+        let name = |source: Names| {
+            let unnamed = unnamed_quests(&lock(&state).list(GrabKind::Quests).items);
+            assert_eq!(unnamed.iter().map(|q| q.id).collect::<Vec<_>>(), [30, 40]);
+            name_quests(&bot, &state, unnamed, &source)
+        };
+
+        let before = texts();
+        assert_eq!(
+            name(Names(Err("offline"))),
+            Err("Couldn't download the quest names: offline".into())
+        );
+        assert_eq!(texts(), before);
+
+        name(Names(Ok(r#"[{ "ID": 30, "Name": "Dragon Hunt" }]"#))).unwrap();
+        assert_eq!(
+            texts(),
+            ["[30] Dragon Hunt [Map]", "[7] Loaded", "[40] Not loaded yet [Map]"]
+        );
+        assert_eq!(lock(&state).list(GrabKind::Quests).revision, revision);
     }
 }

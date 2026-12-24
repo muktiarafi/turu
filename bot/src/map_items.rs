@@ -33,6 +33,11 @@ pub type Scanner = dyn Fn(&[u8]) -> Result<Vec<(i64, i64)>, String> + Send + Syn
 pub(crate) type Saved<T> = HashMap<String, Vec<T>>;
 
 pub(crate) fn read_saved<T: DeserializeOwned>(path: &Path) -> Saved<T> {
+    read_map(path)
+}
+
+/// The JSON object at `path`; empty when there is none or it can't be read.
+pub(crate) fn read_map<V: DeserializeOwned>(path: &Path) -> HashMap<String, V> {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -41,7 +46,7 @@ pub(crate) fn read_saved<T: DeserializeOwned>(path: &Path) -> Saved<T> {
 
 /// Re-reads `path` under an in-process and cross-process lock, merges `(key, value)`, and
 /// atomically replaces `path` so concurrent tabs/requests don't drop each other's cached maps.
-pub(crate) fn save_entry<T: Serialize + DeserializeOwned>(path: &Path, key: String, value: Vec<T>) {
+pub(crate) fn save_entry<V: Serialize + DeserializeOwned>(path: &Path, key: String, value: V) {
     let _in_proc = SAVE_LOCK.lock();
     let _file_lock = path.parent().and_then(|dir| {
         fs::create_dir_all(dir).ok()?;
@@ -56,12 +61,12 @@ pub(crate) fn save_entry<T: Serialize + DeserializeOwned>(path: &Path, key: Stri
         file.lock().ok()?;
         Some(file)
     });
-    let mut saved = read_saved::<T>(path);
+    let mut saved = read_map::<V>(path);
     saved.insert(key, value);
     save(path, &saved);
 }
 
-pub(crate) fn save<T: Serialize>(path: &Path, saved: &Saved<T>) {
+fn save<V: Serialize>(path: &Path, saved: &HashMap<String, V>) {
     let written = serde_json::to_string_pretty(saved)
         .map_err(std::io::Error::other)
         .and_then(|text| {

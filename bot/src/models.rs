@@ -603,7 +603,8 @@ pub struct MapItem {
 #[serde(rename_all = "camelCase")]
 pub struct MapShop {
     pub id: i64,
-    /// Its name when this client has loaded it, else empty: the map's file doesn't name it.
+    /// Its name when a client has loaded it before (`shop-names.json`), else empty: the map's file
+    /// doesn't name it.
     pub name: String,
     /// `strMapFileName` of the map it was found in.
     pub map_file_path: String,

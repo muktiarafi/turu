@@ -937,9 +937,35 @@ fn index_of(path: &Path) -> Result<Arc<Vec<IndexedQuest>>, String> {
     Ok(quests)
 }
 
+/// Downloads the game's quest data from `source` when there is none yet, one bot at a time (a bot
+/// that finds another downloading waits for it a while). Whether this call downloaded it.
+pub(crate) fn ensure_quest_data(
+    paths: &Paths,
+    source: &dyn QuestSource,
+) -> Result<bool, ReadError> {
+    let path = paths.quest_data_file();
+    if path.is_file() {
+        return Ok(false);
+    }
+    let dir = shared_job::dir(&paths.root);
+    let held = shared_job::hold_waiting(&dir, "quest-data", QUEST_DATA_WAIT)
+        .map_err(|e| ReadError::Io(format!("{}: {e}", dir.display())))?;
+    if held.is_none() {
+        return Err(ReadError::Failed(
+            "another bot is still downloading the quest data: ask again shortly".into(),
+        ));
+    }
+    // Another bot may have downloaded it while this one waited.
+    if path.is_file() {
+        return Ok(false);
+    }
+    quest_cache::download(&path, source).map_err(ReadError::Failed)?;
+    Ok(true)
+}
+
 /// `GET /quests/data`: quests of the game's quest data by ID or by name (or ID digits), at most
-/// [`QuestIndex::MAX_QUESTS`]. Downloads the data from `source` the first time, one bot at a time
-/// (a bot that finds another downloading waits for it a while).
+/// [`QuestIndex::MAX_QUESTS`]. Downloads the data from `source` the first time
+/// ([`ensure_quest_data`]).
 pub fn quest_index(
     paths: &Paths,
     source: &dyn QuestSource,
@@ -950,22 +976,7 @@ pub fn quest_index(
         return Err(ReadError::Invalid("give id or q".into()));
     }
     let path = paths.quest_data_file();
-    let mut downloaded = false;
-    if !path.is_file() {
-        let dir = shared_job::dir(&paths.root);
-        let held = shared_job::hold_waiting(&dir, "quest-data", QUEST_DATA_WAIT)
-            .map_err(|e| ReadError::Io(format!("{}: {e}", dir.display())))?;
-        if held.is_none() {
-            return Err(ReadError::Failed(
-                "another bot is still downloading the quest data: ask again shortly".into(),
-            ));
-        }
-        // Another bot may have downloaded it while this one waited.
-        if !path.is_file() {
-            quest_cache::download(&path, source).map_err(ReadError::Failed)?;
-            downloaded = true;
-        }
-    }
+    let downloaded = ensure_quest_data(paths, source)?;
     let all = index_of(&path).map_err(ReadError::Io)?;
     let matching: Vec<&IndexedQuest> = if ids.is_empty() {
         let q = q.unwrap_or_default().trim().to_lowercase();

@@ -324,9 +324,10 @@ the game. Colours, corner radii and fonts come from Mugetsu's menu style
 | `options.json` | bot options (Options > Game, Save; Relogin Try Delay and Relogin Watchdog are saved from Options > Application) |
 | `accounts.json` | Army > Accounts: accounts, groups, the launch setup (no passwords: those are in the system keychain, service "Turu") |
 | `settings.json` | application settings (Options > Application, `bot/src/settings.rs`), saved on every change |
-| `QuestData.json` | Tools > Loader's quest cache, VibeSkua's format (`bot/src/quest_cache.rs`); not shipped: downloaded from `auqw/Scripts` when the Loader first opens (and by its Download button), its ETag in `QuestData.json.etag` |
+| `QuestData.json` | Tools > Loader's quest cache, VibeSkua's format (`bot/src/quest_cache.rs`); not shipped: downloaded from `auqw/Scripts` when the Loader first opens (and by its Download button) or Grabber > Quests first needs its names, its ETag in `QuestData.json.etag` |
 | `map-items.json` | Grabber > GetMap Item IDs: the map items found in each map's SWF, by map file (`bot/src/map_items.rs`) |
 | `map-shops.json` | Grabber > Shops: the IDs of the shops each map opens, by map file (`bot/src/map_shops.rs`) |
+| `shop-names.json` | Grabber > Shops: the names of the shops the game has loaded in any client, by shop ID (`bot/src/map_shops.rs`) |
 | `map-quests.json` | Grabber > Quests: the IDs of the quests each map opens, by map file (`bot/src/map_quests.rs`) |
 | `pet-quests.json` | Grabber > Quests: the IDs of the quests each equipped pet opens, by `sFile` (`bot/src/map_quests.rs`) |
 | `map-hooks.json` | optional custom ActionScript hook overrides for `turu_protocol` / `turu-headless` maps (`protocol/src/map_hooks_default.json`) |
