@@ -13,6 +13,7 @@
     type CommandDef,
     type TextFragment,
   } from "../../lib/model";
+  import { picker } from "../../lib/picker.svelte";
   import { monitor } from "../../lib/state.svelte";
 
   let { visible }: { visible: boolean } = $props();
@@ -78,7 +79,10 @@
     if (list.length === 0) return;
 
     if (command === LOAD) {
-      monitor.toast("Search Scripts picker is coming in Phase 2.");
+      void picker.openForBots(
+        list.map((b) => b.id),
+        true,
+      );
       return;
     }
     if (command === EQUIP_SET) {

@@ -1,6 +1,6 @@
 # Proposal: Rewriting Turu Monitor & Control in Svelte 5
 
-Status: **approved (2026-12-24); Phases 0–1 built** (targeting the `0.5.0` beta cycle).
+Status: **approved (2026-12-24); Phases 0–2 built** (targeting the `0.5.0` beta cycle).
 Builds on `docs/MONITOR_CONTROL_PROPOSAL.md` (M0–M6 built), `docs/MONITOR_CONTROL_DESIGN.md`
 ("The Official Guide"), `DESIGN.md`, and `docs/HOST_SWF_PROPOSAL.md` (the prebuilt embedded-asset
 pattern used by `host/` → `bot/assets/turu.swf`).

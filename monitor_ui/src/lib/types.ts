@@ -268,3 +268,80 @@ export interface CommandReply {
   readonly runningScripts?: number;
   readonly [key: string]: unknown;
 }
+
+export type ScriptOptionKind =
+  | "bool"
+  | "int"
+  | "choice"
+  | "string"
+  | (string & {});
+
+export interface ScriptOptionDecl {
+  readonly name: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly kind: ScriptOptionKind;
+  readonly default?: unknown;
+  readonly choices?: readonly string[];
+  readonly item?: string | null;
+  readonly value: unknown;
+}
+
+export interface ScriptOptionCategory {
+  readonly name: string;
+  readonly options: readonly ScriptOptionDecl[];
+}
+
+export interface ScriptOptionsReply {
+  readonly script?: string | null;
+  readonly options: "none" | "saved" | "defaults" | (string & {});
+  readonly file?: string | null;
+  readonly storage?: string | null;
+  readonly saved?: boolean;
+  readonly dontPreconfigure?: boolean;
+  readonly categories: readonly ScriptOptionCategory[];
+}
+
+export type PickerSort = "name" | "updated" | "size";
+export type PickerStatusFilter = "" | "downloaded" | "outdated" | "local";
+
+export interface ScriptListItem {
+  readonly path: string;
+  readonly name: string;
+  readonly description: string;
+  readonly status: string;
+  readonly size: number;
+  readonly updated: number;
+}
+
+export interface ScriptInfoReply {
+  readonly path?: string;
+  readonly name?: string;
+  readonly description?: string;
+  readonly status?: string;
+  readonly maps?: readonly string[];
+  readonly deps?: readonly string[];
+}
+
+export interface ScriptSearchReply {
+  readonly scripts?: readonly unknown[];
+  readonly matched?: number;
+  readonly commit?: string;
+  readonly fetched?: string;
+  readonly categories?: readonly unknown[];
+}
+
+export interface SchedulerEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly status: string;
+  readonly seconds?: number | null;
+}
+
+export interface SchedulerReply {
+  readonly running: boolean;
+  readonly summary?: string;
+  readonly current?: number | null;
+  readonly entries: readonly SchedulerEntry[];
+}

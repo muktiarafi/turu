@@ -6,6 +6,8 @@
   import Icon from "./components/Icon.svelte";
   import IconSprite from "./components/IconSprite.svelte";
   import KeyDialog from "./components/KeyDialog.svelte";
+  import ScriptPicker from "./components/ScriptPicker.svelte";
+  import StartOptionsDialog from "./components/StartOptionsDialog.svelte";
   import ToastStack from "./components/ToastStack.svelte";
   import { HttpError, postHost } from "./lib/api";
   import { commands } from "./lib/commands.svelte";
@@ -16,7 +18,9 @@
     scriptRuns,
     sectionsOf,
   } from "./lib/model";
+  import { picker } from "./lib/picker.svelte";
   import { router } from "./lib/router.svelte";
+  import { scriptOptions } from "./lib/scriptOptions.svelte";
   import { monitor, VIEWS } from "./lib/state.svelte";
   import type { BotSection, FleetPage } from "./lib/types";
   import BotWorkspace from "./views/bot/BotWorkspace.svelte";
@@ -45,8 +49,26 @@
 
   // Lifecycle: router + SSE stream ---------------------------------------------------------------
   onMount(() => {
+    const unregisterLeaveGuard = router.registerBeforeLeave(async (from, to) => {
+      const leaves =
+        from.page === "bot" &&
+        from.section === "scripts" &&
+        (to.page !== "bot" || to.id !== from.id || to.section !== "scripts");
+      if (leaves && scriptOptions.unsavedFor(from.id)) {
+        const ok = await monitor.ask(
+          "Leave without saving?",
+          "Your Script Options changes haven't been saved yet.",
+          "Leave",
+          true,
+        );
+        if (!ok) return false;
+        scriptOptions.discard();
+      }
+      return true;
+    });
     const stopRouter = router.init({
       onKey: (key) => monitor.setKey(key),
+      onPopState: () => picker.handlePopState(),
       onArrive: (to, from) => {
         if (from.page === "bots" && fleetEl) {
           router.listScrollTop = fleetEl.scrollTop;
@@ -79,8 +101,11 @@
         });
       },
     });
+    // Handle reload if the browser restored a history entry with picker state.
+    picker.handlePopState();
     const stopStream = monitor.start();
     return () => {
+      unregisterLeaveGuard();
       stopRouter();
       stopStream();
     };
@@ -455,6 +480,14 @@
       event.preventDefault();
       const next = all[(all.indexOf(tab) + delta + all.length) % all.length];
       next?.focus();
+      const nextScriptsTab = next?.dataset.scriptsTab as
+        | "script"
+        | "playlist"
+        | undefined;
+      if (nextScriptsTab) {
+        monitor.botLook.scriptsTab = nextScriptsTab;
+        return;
+      }
       const nextTab = next?.dataset.tab as BotSection | undefined;
       if (nextTab && router.place.page === "bot") {
         void router.openBot(router.place.id, nextTab);
@@ -841,7 +874,9 @@
   {/if}
 </div>
 
+<ScriptPicker />
 <KeyDialog />
 <ConfirmDialog />
 <FillDialog />
+<StartOptionsDialog />
 <DiagnosticsDialog />

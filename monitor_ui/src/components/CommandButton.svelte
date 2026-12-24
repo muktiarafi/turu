@@ -1,6 +1,7 @@
 <script lang="ts">
   import { commands, SLOW_MS } from "../lib/commands.svelte";
-  import { machineOf, type CommandDef } from "../lib/model";
+  import { machineOf, START, type CommandDef } from "../lib/model";
+  import { scriptOptions } from "../lib/scriptOptions.svelte";
   import { monitor } from "../lib/state.svelte";
   import type { BotEntry } from "../lib/types";
   import Icon from "./Icon.svelte";
@@ -26,6 +27,8 @@
     if (sent != null) return;
     if (onRun) {
       onRun(bot, command);
+    } else if (command.route === START.route) {
+      void scriptOptions.startBot(bot);
     } else {
       void commands.run(bot, command);
     }

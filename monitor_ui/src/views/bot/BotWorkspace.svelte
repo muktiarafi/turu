@@ -28,10 +28,12 @@
     type CommandDef,
   } from "../../lib/model";
   import { router } from "../../lib/router.svelte";
+  import { picker } from "../../lib/picker.svelte";
   import { monitor } from "../../lib/state.svelte";
   import type { BotDetail, BotEntry, BotSection } from "../../lib/types";
   import LogSection from "./LogSection.svelte";
   import OverviewSection from "./OverviewSection.svelte";
+  import ScriptsSection from "./ScriptsSection.svelte";
 
   let {
     bot,
@@ -369,8 +371,7 @@
             class="btn pri"
             data-key="picker"
             data-do="picker"
-            onclick={() =>
-              monitor.toast("Search Scripts picker is coming in Phase 2.")}
+            onclick={() => void picker.openForBots([botView.bot.id], false)}
           >
             <Icon name="scripts" /><span>Choose a script</span>
           </button>
@@ -436,13 +437,15 @@
 
         {#if activeSection === "overview"}
           <OverviewSection {bot} detail={detailForBot} />
+        {:else if activeSection === "scripts"}
+          <ScriptsSection {bot} />
         {:else if activeSection === "log"}
           <LogSection {bot} detail={detailForBot} />
         {:else}
           <section class="empty">
             <h3>{availableSections.find(([id]) => id === activeSection)?.[1]}</h3>
             <p class="quiet">
-              This section is scheduled for Phases 2–4 of the Svelte rewrite
+              This section is scheduled for Phases 3–4 of the Svelte rewrite
               (see <code>docs/MONITOR_SVELTE_PROPOSAL.md</code>).
             </p>
           </section>
