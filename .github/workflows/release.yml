@@ -152,13 +152,6 @@ jobs:
             os: windows-2025
             target: x86_64-pc-windows-msvc
             rustflags: -Ctarget-feature=+crt-static
-          # The two macOS builds are joined into one universal app by `macos-app`.
-          - name: macos-aarch64
-            os: macos-26
-            target: aarch64-apple-darwin
-          - name: macos-x86_64
-            os: macos-26
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -194,9 +187,6 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            export CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=packed
-          fi
           cargo build --locked --package turu --profile dist --target ${{ matrix.target }} \
             --no-default-features --features "$FEATURES"
           # The MCP server (docs/MCP.md), shipped beside Turu: a crate of its own, without Turu's
@@ -206,7 +196,6 @@ jobs:
           TURU_VERSION: ${{ needs.version.outputs.version }}
           CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
           RUSTFLAGS: ${{ matrix.rustflags }}
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
           CARGO_PROFILE_DIST_DEBUG: line-tables-only
           # Crash reports (`app/src/crash_uploads.rs`): without it the build has none.
           TURU_SENTRY_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
@@ -223,7 +212,6 @@ jobs:
           bin=target/${{ matrix.target }}/dist
           case "$RUNNER_OS" in
             Windows) files=("$bin/turu.exe" "$bin/turu.pdb") ;;
-            macOS) files=("$bin/turu" "$bin/turu.dSYM") ;;
             *) files=("$bin/turu") ;;
           esac
           if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_PROJECT" ]]; then
@@ -236,7 +224,6 @@ jobs:
           fi
 
       - name: Package
-        if: runner.os != 'macOS'
         shell: bash
         run: |
           bin=target/${{ matrix.target }}/dist
@@ -254,49 +241,91 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@v7
-        if: runner.os != 'macOS'
         with:
           name: turu-${{ matrix.name }}
           path: turu-${{ needs.version.outputs.version }}-${{ matrix.name }}.*
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'macOS'
-        with:
-          name: bin-${{ matrix.name }}
-          path: |
-            target/${{ matrix.target }}/dist/turu
-            target/${{ matrix.target }}/dist/turu-mcp
-          if-no-files-found: error
-
+  # Build both macOS architectures on one `macos-15` runner and join them into a universal app:
+  # waiting for three separate macOS runners (especially `macos-26`) frequently timed out in the
+  # queue with zero steps run.
   macos-app:
     name: Build macos-universal
-    needs: [version, build]
-    runs-on: macos-26
-    timeout-minutes: 10
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: bin-macos-aarch64
-          path: bin/aarch64
+      # ruffle/ (ruffle-aqw) holds the Flash player's crates; scripts/ isn't needed to build.
+      - run: git submodule update --init --depth 1 ruffle
+        timeout-minutes: 5
 
-      - uses: actions/download-artifact@v8
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: bin-macos-x86_64
-          path: bin/x86_64
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # Ruffle compiles its Flash classes (playerglobal) with asc.jar.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 5
+        with:
+          shared-key: macos-universal
+
+      - name: Build aarch64 and x86_64
+        shell: bash
+        run: |
+          export CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=packed
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --locked --package turu --profile dist --target "$target" \
+              --no-default-features --features "$FEATURES"
+            # The MCP server (docs/MCP.md), shipped beside Turu: a crate of its own, without Turu's
+            # features. Built with `dist` (`lto = "thin"`) so it reuses dependencies compiled for `turu`.
+            cargo build --locked --package turu_mcp --profile dist --target "$target"
+          done
+        env:
+          TURU_VERSION: ${{ needs.version.outputs.version }}
+          CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CARGO_PROFILE_DIST_DEBUG: line-tables-only
+          # Crash reports (`app/src/crash_uploads.rs`): without it the build has none.
+          TURU_SENTRY_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+
+      # Sentry reads Turu's frames in crash reports with these. Skipped without SENTRY_AUTH_TOKEN;
+      # SENTRY_ORG and SENTRY_DESKTOP_PROJECT are repository variables.
+      - name: Upload symbols to Sentry
+        shell: bash
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_DESKTOP_PROJECT }}
+        run: |
+          if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_PROJECT" ]]; then
+            echo "No SENTRY_AUTH_TOKEN secret or SENTRY_DESKTOP_PROJECT variable: symbols not uploaded"
+          else
+            for target in aarch64-apple-darwin x86_64-apple-darwin; do
+              bin="target/$target/dist"
+              npx -y @sentry/cli@3.8.1 debug-files upload "$bin/turu" "$bin/turu.dSYM"
+            done
+          fi
 
       - name: Make the app bundle
         run: |
           app=package/Turu.app
           .github/scripts/turu-package-common.sh package
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          lipo -create -output "$app/Contents/MacOS/turu" bin/aarch64/turu bin/x86_64/turu
+          lipo -create -output "$app/Contents/MacOS/turu" \
+            target/aarch64-apple-darwin/dist/turu target/x86_64-apple-darwin/dist/turu
           # The MCP server (docs/MCP.md), beside Turu in the bundle: replaced with it by updates.
-          lipo -create -output "$app/Contents/MacOS/turu-mcp" bin/aarch64/turu-mcp bin/x86_64/turu-mcp
+          lipo -create -output "$app/Contents/MacOS/turu-mcp" \
+            target/aarch64-apple-darwin/dist/turu-mcp target/x86_64-apple-darwin/dist/turu-mcp
           chmod +x "$app/Contents/MacOS/turu" "$app/Contents/MacOS/turu-mcp"
 
           # iconutil wants a folder named *.iconset.
