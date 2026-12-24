@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -119,6 +120,7 @@ fun PromptsHost(
     open: (String) -> Unit,
     report: (String) -> Unit,
 ) {
+    DisposableEffect(Unit) { onDispose { panel.follow(null) } }
     LaunchedEffect(state.tabs.active?.id, state.tabs.active?.api) { panel.follow(state.tabs.active) }
     var dismissedFreeze by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     val p = panel.prompt

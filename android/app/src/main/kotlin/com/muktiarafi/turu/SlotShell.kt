@@ -732,6 +732,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private var refreshHz = 0f
 
     fun refreshRate(hz: Float) {
+        if (hz == refreshHz) return
         refreshHz = hz
         for (slot in messengers.keys) sendRefreshRate(slot)
     }
@@ -831,11 +832,13 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         }
     }
 
-    /** The overlay shows while a tab is targeted and no slot whose engine is up has the surface. */
+    /** The overlay shows only while the activity is started, a tab is targeted, and no ready slot draws. */
     private fun updateOverlay() {
-        val noTabs = target == 0
-        val drawing = attached?.let { it in ready } == true
-        overlay.visibility = if (noTabs || drawing) View.GONE else View.VISIBLE
+        overlay.visibility = if (shouldShowOverlay(activityStarted, target, attached, ready)) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
     }
 
     private val showRenewedSurface = Runnable {
@@ -976,6 +979,9 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     fun foreground(on: Boolean) {
         if (stopped || activityStarted == on) return
         activityStarted = on
+        // Hide the indeterminate ProgressBar overlay before/after detaching off screen so OEMs
+        // that keep the window alive across onStop() never animate the spinner in background.
+        updateOverlay()
         if (on) {
             recoverDisconnected(prioritize = target)
             handOver()
@@ -1146,3 +1152,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         ): String
     }
 }
+
+/** Whether the "Starting tab…" overlay (with its indeterminate spinner) should be visible. */
+internal fun shouldShowOverlay(
+    activityStarted: Boolean,
+    target: Int,
+    attached: Int?,
+    ready: Set<Int>,
+): Boolean = activityStarted && target != 0 && (attached == null || attached !in ready)

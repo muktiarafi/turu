@@ -69,11 +69,13 @@ class ShellScreens(private val activity: TuruActivity) {
     /** Turu's memory and CPU, for the Tabs page's line and Usage (read while the activity lives). */
     val usage = UsageMonitor(activity, askSlots = { activity.shell?.askUsage() }, askHour = { activity.shell?.askUsageHour() }).also { it.start() }
 
-    /** Stops background workers owned by the shell's screens when the activity is destroyed. */
+    /** Stops background workers and model clients owned by the shell's screens when the activity is destroyed. */
     fun stop() {
         usage.stop()
         actions.accounts.stop()
         headlessCockpit.stop()
+        models.follow(null)
+        prompts.follow(null)
     }
 
     /** The tab on screen's view models, read for the rail and its pages. */
@@ -242,14 +244,34 @@ class ShellScreens(private val activity: TuruActivity) {
         updateRail()
     }
 
+    /** Coalesces background `ShellAction.tabs` updates while the activity is stopped. */
+    private val tabsGate = PendingTabsGate<NativeTabs>()
+
     /** The shell's tab list (`slots::NativeTabs`), on the main thread. */
     fun tabs(tabs: NativeTabs) {
+        tabsGate.onTabs(tabs)?.let(::applyTabs)
+    }
+
+    /** The activity became visible or went to the background (`onStart`/`onStop`). */
+    fun foreground(on: Boolean) {
+        if (on) {
+            // Flush any coalesced tab snapshot before restarting Usage so its active slot set is fresh.
+            tabsGate.onForeground(true)?.let { applyTabs(it, notifyHeadlessLeave = true) }
+            usage.foreground(true)
+        } else {
+            tabsGate.onForeground(false)
+            usage.foreground(false)
+            headlessCockpit.onBackground()
+        }
+    }
+
+    private fun applyTabs(tabs: NativeTabs, notifyHeadlessLeave: Boolean = ModelClient.isShown()) {
         val wasEmpty = state.tabs.tabs.isEmpty()
         state.tabs = ShellTabs.from(tabs)
         usage.tabs(state.tabs.tabs)
         headlessCockpit.retainTabs(state.tabs.tabs.map { it.id }.toSet())
         models.follow(state.tabs.active)
-        updateRail()
+        updateRail(notifyHeadlessLeave = notifyHeadlessLeave)
         // A tab opened or closed: where each account plays changed (and the empty shell lists them).
         if (state.open || state.tabs.tabs.isEmpty() || wasEmpty) actions.accounts.reload()
     }
@@ -351,7 +373,7 @@ class ShellScreens(private val activity: TuruActivity) {
     }
 
     /** The rail hides with the tab on screen's choice (`side_bar_hidden`), its handle showing. */
-    private fun updateRail() {
+    private fun updateRail(notifyHeadlessLeave: Boolean = ModelClient.isShown()) {
         val noTabs = state.tabs.tabs.isEmpty()
         val hidden = state.tabs.railHidden
         val activeHeadless = state.tabs.active?.takeIf { it.headlessMode }
@@ -361,7 +383,7 @@ class ShellScreens(private val activity: TuruActivity) {
         handle.visibility = if (hidden && !noTabs) View.VISIBLE else View.GONE
         headlessCover.visibility = if (showHeadless) View.VISIBLE else View.GONE
         emptyShell.visibility = if (noTabs) View.VISIBLE else View.GONE
-        headlessCockpit.follow(activeHeadless)
+        headlessCockpit.follow(activeHeadless, notifyLeave = notifyHeadlessLeave)
         if (!showHeadless && wasHeadless && !state.open) {
             activity.focusSurface()
         }
@@ -379,6 +401,30 @@ class ShellScreens(private val activity: TuruActivity) {
             view.getLocationInWindow(at)
             x >= at[0] && y >= at[1] && x < at[0] + view.width && y < at[1] + view.height
         }
+    }
+}
+
+/**
+ * Coalesces tab snapshots arriving while the activity is stopped so background `ToShell::Status`
+ * bursts from running slots do not trigger Compose recomposition, log reads, or Keystore reloads
+ * in `main`; the latest snapshot is delivered once on return to the foreground.
+ */
+internal class PendingTabsGate<T> {
+    private var foreground = true
+    private var pending: T? = null
+
+    fun onTabs(tabs: T): T? {
+        if (foreground) return tabs
+        pending = tabs
+        return null
+    }
+
+    fun onForeground(on: Boolean): T? {
+        foreground = on
+        if (!on) return null
+        val flushed = pending
+        pending = null
+        return flushed
     }
 }
 

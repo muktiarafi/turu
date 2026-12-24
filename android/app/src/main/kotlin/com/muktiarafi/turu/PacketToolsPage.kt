@@ -126,7 +126,9 @@ class PacketPanel<V : Any, A>(private val model: ModelApi<V, A>, private val rea
             onResume = { if (readsLog) reloadLog() },
         ).also { c ->
             c.start()
-            if (readsLog) c.readLog("packet", 0) { read -> lines.clear(); read.takeLast(KEEP).forEach { (t, x) -> lines.add("$t $x") } }
+            if (readsLog && ModelClient.isShown()) {
+                c.readLog("packet", 0) { read -> lines.clear(); read.takeLast(KEEP).forEach { (t, x) -> lines.add("$t $x") } }
+            }
         }
     }
 

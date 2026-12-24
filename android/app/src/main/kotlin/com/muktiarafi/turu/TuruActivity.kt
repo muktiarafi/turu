@@ -110,10 +110,9 @@ class TuruActivity : GameActivity() {
             IntentFilter(SlotService.ACTION_QUIT_APP),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        // The display's refresh rate, for frame interpolation's pacing (`ui.rs`): now and whenever
-        // the display changes mode (phones with adaptive rates switch between 60 and 120 Hz).
+        // The display's refresh rate, for frame interpolation's pacing (`ui.rs`): seeded here and
+        // tracked via `displayListener` while started (phones with adaptive rates switch 60/120 Hz).
         sendRefreshRate()
-        displays().registerDisplayListener(displayListener, null)
         // The keyboard's height, for the strip above it that shows what the game's text field holds.
         window.decorView.setOnApplyWindowInsetsListener { view, insets ->
             val keyboard = NativeField.keyboardHeight(insets)
@@ -377,18 +376,31 @@ class TuruActivity : GameActivity() {
         if (extras.containsKey("closeTab")) shell.asShown(TabRequest.close_tab(extras.getInt("closeTab").toUInt()))
     }
 
+    /** Whether [displayListener] is currently registered (only while started, to stay quiet off screen). */
+    private var displayListening = false
+
     override fun onStart() {
         super.onStart()
+        // Flush any coalesced background tab snapshot before waking ModelClient streams so
+        // TabModels/HeadlessCockpit follow the latest active tab cleanly.
+        if (shell != null) screens.foreground(true)
         ModelClient.setShown(true)
-        // Usage reads every 2 s only while it's seen (the shell's screens exist only with the shell).
-        if (shell != null) screens.usage.foreground(true)
         shell?.foreground(true)
+        sendRefreshRate()
+        if (!displayListening) {
+            displays().registerDisplayListener(displayListener, null)
+            displayListening = true
+        }
     }
 
     override fun onStop() {
+        if (displayListening) {
+            displays().unregisterDisplayListener(displayListener)
+            displayListening = false
+        }
         // Off screen, the pages read nothing from the tabs (see ModelClient).
         ModelClient.setShown(false)
-        if (shell != null) screens.usage.foreground(false)
+        if (shell != null) screens.foreground(false)
         shell?.foreground(false)
         super.onStop()
     }
@@ -415,7 +427,10 @@ class TuruActivity : GameActivity() {
         unregisterReceiver(quitReceiver)
         // The shell's screens exist only with the shell: reading them otherwise would make them.
         shell?.let { it.stop(); screens.stop() }
-        displays().unregisterDisplayListener(displayListener)
+        if (displayListening) {
+            displays().unregisterDisplayListener(displayListener)
+            displayListening = false
+        }
         super.onDestroy()
     }
 
@@ -424,7 +439,9 @@ class TuruActivity : GameActivity() {
 
         override fun onDisplayRemoved(displayId: Int) {}
 
-        override fun onDisplayChanged(displayId: Int) = sendRefreshRate()
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == currentDisplay().displayId) sendRefreshRate()
+        }
     }
 
     private fun displays() = getSystemService(DISPLAY_SERVICE) as DisplayManager

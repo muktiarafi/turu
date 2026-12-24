@@ -63,6 +63,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.muktiarafi.turu.models.Api
 import com.muktiarafi.turu.models.CadenceView
 import com.muktiarafi.turu.models.CategoryView
@@ -215,12 +218,16 @@ fun DailyTrackerPage(state: ShellState, panel: DailyTrackerPanel, fullWindow: ()
 
     val view = panel.view
 
-    // Periodic 5-minute refresh while the page is open and logged in.
-    LaunchedEffect(view?.loggedIn) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    // Periodic 5-minute refresh while the page is open, started, and logged in.
+    LaunchedEffect(view?.loggedIn, lifecycle) {
         if (view?.loggedIn == true) {
-            while (true) {
-                delay(AUTO_REFRESH_MS)
-                panel.autoRefresh()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(AUTO_REFRESH_MS)
+                    panel.autoRefresh()
+                }
             }
         }
     }

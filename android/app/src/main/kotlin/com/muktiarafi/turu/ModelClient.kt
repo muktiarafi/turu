@@ -38,19 +38,26 @@ class ModelClient(
     private val onView: (model: String, json: String) -> Unit,
     private val onLog: (kind: String, time: String, text: String) -> Unit,
     private val onResume: () -> Unit = {},
+    private val postToMain: ((Runnable) -> Unit)? = null,
 ) {
     private val models = models.map { it.name }
     @Volatile private var stopped = false
     @Volatile private var events: HttpURLConnection? = null
     @Volatile private var activeCall: HttpURLConnection? = null
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private val actions = Executors.newSingleThreadExecutor { Thread(it, "Turu Model Actions") }
     /** Dedicated executor for long-running endpoints (`/login`) so they never starve `actions`. */
     private val calls = Executors.newSingleThreadExecutor { Thread(it, "Turu Model Calls") }
 
+    private fun postMain(block: () -> Unit) {
+        val task = Runnable(block)
+        postToMain?.invoke(task) ?: main.post(task)
+    }
+
     fun start() {
         // Started off screen (a tab's hello in the background): its first pass is a return too.
         val startHides = LOCK.withLock {
+            if (stopped) return
             live.add(this)
             if (shown) hides else -1
         }
@@ -61,31 +68,32 @@ class ModelClient(
                 // Off screen since the last pass (even briefly): what it missed is read again.
                 if (currentHides != seenHides) {
                     seenHides = currentHides
-                    main.post { if (!stopped) onResume() }
+                    postMain { if (!stopped && shown && hides == currentHides) onResume() }
                 }
                 try {
                     for (model in models) {
-                        if (stopped || !shown) break
-                        fetch(model)
+                        if (stopped || !shown || hides != currentHides) break
+                        fetch(model, currentHides)
                     }
-                    if (!stopped && shown) listen()
+                    if (!stopped && shown && hides == currentHides) listen(currentHides)
                 } catch (e: Exception) {
-                    if (!stopped && shown) Log.w(TAG, "Models at $api: $e")
+                    if (!stopped && shown && hides == currentHides) logWarn("Models at $api: $e")
                 }
-                if (!stopped && shown) Thread.sleep(1000)
+                if (!stopped && shown && hides == currentHides) Thread.sleep(1000)
             }
             LOCK.withLock { live.remove(this) }
         }
     }
 
     fun stop() {
-        val current = LOCK.withLock {
+        val toClose = LOCK.withLock {
             stopped = true
             SHOWN.signalAll()
-            events.also { events = null }
+            val current = events.also { events = null }
+            val call = activeCall.also { activeCall = null }
+            listOfNotNull(current, call)
         }
-        runCatching { current?.disconnect() }
-        runCatching { activeCall?.disconnect() }
+        disconnectAsync(toClose)
         actions.shutdown()
         calls.shutdownNow()
     }
@@ -104,11 +112,11 @@ class ModelClient(
             readTimeout = 10_000
         }
 
-    private fun listen() {
+    private fun listen(expectedHides: Int) {
         val query = "models=${models.joinToString(",")}&logs=${logs.joinToString(",")}"
         val connection = open("/events?$query").apply { readTimeout = 30_000 }
         val keep = LOCK.withLock {
-            if (stopped || !shown) {
+            if (stopped || !shown || hides != expectedHides) {
                 false
             } else {
                 events = connection
@@ -120,20 +128,27 @@ class ModelClient(
             return
         }
         try {
-            if (stopped || !shown) return
-            BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
+            if (stopped || !shown || hides != expectedHides) return
+            val stream = connection.inputStream
+            // Re-check after opening the stream: if setShown(false) or stop() raced before
+            // Android's OkHttp created its engine (making disconnect() a no-op), abort immediately.
+            val stillCurrent = LOCK.withLock {
+                !stopped && shown && hides == expectedHides && events === connection
+            }
+            if (!stillCurrent) return
+            BufferedReader(InputStreamReader(stream)).use { reader ->
                 var event = ""
-                while (!stopped && shown) {
+                while (!stopped && shown && hides == expectedHides) {
                     val line = reader.readLine() ?: return
                     when {
                         line.startsWith("event: ") -> event = line.removePrefix("event: ")
                         line.startsWith("data: ") -> {
                             val data = JSONObject(line.removePrefix("data: "))
                             when (event) {
-                                "model" -> if (!stopped && shown) fetch(data.getString("name"))
+                                "model" -> if (!stopped && shown && hides == expectedHides) fetch(data.getString("name"), expectedHides)
                                 "log" -> {
                                     val (kind, time, text) = Triple(data.getString("type"), data.getString("time"), data.getString("text"))
-                                    main.post { if (!stopped) onLog(kind, time, text) }
+                                    postMain { if (!stopped && shown && hides == expectedHides) onLog(kind, time, text) }
                                 }
                             }
                         }
@@ -148,21 +163,26 @@ class ModelClient(
         }
     }
 
-    private fun fetch(model: String) {
+    private fun fetch(model: String, expectedHides: Int) {
         val body = open("/models/$model").inputStream.bufferedReader().use { it.readText() }
         val view = JSONObject(body).getJSONObject("view").toString()
-        main.post { if (!stopped) onView(model, view) }
+        postMain { if (!stopped && shown && hides == expectedHides) onView(model, view) }
     }
 
     /** A log's lines from `since` on, then [onLog] for each new one. */
     fun readLog(kind: String, since: Long, lines: (List<Pair<String, String>>) -> Unit) {
-        actions.execute {
-            runCatching {
-                val body = open("/log?type=$kind&since=$since").inputStream.bufferedReader().use { it.readText() }
-                val array = JSONObject(body).getJSONArray("lines")
-                (0 until array.length()).map { array.getJSONObject(it).let { l -> l.getString("time") to l.getString("text") } }
-            }.onSuccess { read -> main.post { if (!stopped) lines(read) } }
-                .onFailure { Log.w(TAG, "Log $kind at $api: $it") }
+        if (stopped || !shown) return
+        val expectedHides = hides
+        runCatching {
+            actions.execute {
+                if (stopped || !shown || hides != expectedHides) return@execute
+                runCatching {
+                    val body = open("/log?type=$kind&since=$since").inputStream.bufferedReader().use { it.readText() }
+                    val array = JSONObject(body).getJSONArray("lines")
+                    (0 until array.length()).map { array.getJSONObject(it).let { l -> l.getString("time") to l.getString("text") } }
+                }.onSuccess { read -> postMain { if (!stopped && shown && hides == expectedHides) lines(read) } }
+                    .onFailure { if (!stopped && shown && hides == expectedHides) logWarn("Log $kind at $api: $it") }
+            }
         }
     }
 
@@ -182,33 +202,36 @@ class ModelClient(
         post(model, action, reply, answer, done)
 
     private fun <A, R> post(model: ModelApi<*, A>, action: A, reply: DeserializationStrategy<R>?, answer: (R) -> Unit, done: (String?) -> Unit) {
+        if (stopped) return
         val body = JSON.encodeToString(model.act, action)
-        actions.execute {
-            var deliver: () -> Unit = {}
-            val error = runCatching {
-                val connection = open("/models/${model.name}/do", "POST").apply {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                connection.outputStream.use { it.write(body.toByteArray()) }
-                if (connection.responseCode == 200) {
-                    val text = connection.inputStream.bufferedReader().use { it.readText() }
-                    if (reply != null) {
-                        val value = runCatching { JSON.decodeFromString(reply, text) }
-                            .onFailure { Log.e(TAG, "/models/${model.name}/do's answer doesn't decode: $it") }
-                            .getOrElse { return@runCatching "Couldn't read the response: ${it.message}" }
-                        deliver = { answer(value) }
+        runCatching {
+            actions.execute {
+                var deliver: () -> Unit = {}
+                val error = runCatching {
+                    val connection = open("/models/${model.name}/do", "POST").apply {
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
                     }
-                    null
-                } else {
-                    val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
+                    connection.outputStream.use { it.write(body.toByteArray()) }
+                    if (connection.responseCode == 200) {
+                        val text = connection.inputStream.bufferedReader().use { it.readText() }
+                        if (reply != null) {
+                            val value = runCatching { JSON.decodeFromString(reply, text) }
+                                .onFailure { Log.e(TAG, "/models/${model.name}/do's answer doesn't decode: $it") }
+                                .getOrElse { return@runCatching "Couldn't read the response: ${it.message}" }
+                            deliver = { answer(value) }
+                        }
+                        null
+                    } else {
+                        val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
+                    }
+                }.getOrElse { it.message ?: "The tab didn't respond" }
+                postMain {
+                    if (stopped) return@postMain
+                    if (error == null) deliver()
+                    done(error)
                 }
-            }.getOrElse { it.message ?: "The tab didn't respond" }
-            main.post {
-                if (stopped) return@post
-                if (error == null) deliver()
-                done(error)
             }
         }
     }
@@ -219,26 +242,60 @@ class ModelClient(
      */
     fun call(path: String, wait: Int = 10_000, done: (String?) -> Unit = {}) {
         if (stopped) return
-        calls.execute {
-            val error = runCatching {
-                val connection = open(path, "POST").apply {
-                    readTimeout = wait
-                    doOutput = true
-                }
-                activeCall = connection
-                try {
-                    connection.outputStream.use { it.write(ByteArray(0)) }
-                    if (connection.responseCode == 200) {
-                        null
-                    } else {
-                        val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                        runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
+        runCatching {
+            calls.execute {
+                if (stopped) return@execute
+                var opened: HttpURLConnection? = null
+                val error = runCatching {
+                    val connection = open(path, "POST").apply {
+                        readTimeout = wait
+                        doOutput = true
                     }
-                } finally {
-                    if (activeCall === connection) activeCall = null
+                    val keep = LOCK.withLock {
+                        if (stopped) {
+                            false
+                        } else {
+                            activeCall = connection
+                            true
+                        }
+                    }
+                    if (!keep) {
+                        runCatching { connection.disconnect() }
+                        return@execute
+                    }
+                    opened = connection
+                    try {
+                        connection.outputStream.use { it.write(ByteArray(0)) }
+                        if (stopped) return@execute
+                        if (connection.responseCode == 200) {
+                            null
+                        } else {
+                            val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                            runCatching { JSONObject(text).getString("error") }.getOrDefault(text)
+                        }
+                    } finally {
+                        LOCK.withLock {
+                            if (activeCall === connection) activeCall = null
+                        }
+                        runCatching { connection.disconnect() }
+                    }
+                }.getOrElse {
+                    opened?.let { c ->
+                        LOCK.withLock { if (activeCall === c) activeCall = null }
+                        runCatching { c.disconnect() }
+                    }
+                    it.message ?: "The tab didn't respond"
                 }
-            }.getOrElse { it.message ?: "The tab didn't respond" }
-            main.post { if (!stopped) done(error) }
+                postMain { if (!stopped) done(error) }
+            }
+        }
+    }
+
+    private fun logWarn(message: String) {
+        try {
+            Log.w(TAG, message)
+        } catch (_: RuntimeException) {
+            // Unmocked android.util.Log in JVM unit tests.
         }
     }
 
@@ -262,6 +319,18 @@ class ModelClient(
         /** Whether the app is currently on screen ([setShown]). */
         fun isShown(): Boolean = shown
 
+        /** Dedicated daemon thread for closing sockets off the main thread (`NetworkOnMainThreadException`). */
+        private val CLOSER = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Turu Model Close").apply { isDaemon = true }
+        }
+
+        internal fun disconnectAsync(connections: List<HttpURLConnection>) {
+            if (connections.isEmpty()) return
+            CLOSER.execute {
+                connections.forEach { runCatching { it.disconnect() } }
+            }
+        }
+
         /**
          * The app came on screen or left it (the activity started or stopped): off screen, every
          * client lets go of its stream and waits; back on, it reads its views again.
@@ -277,8 +346,9 @@ class ModelClient(
                     live.mapNotNull { client -> client.events.also { client.events = null } }
                 }
             }
-            // The streams block in a read: closing them ends it.
-            connections.forEach { runCatching { it.disconnect() } }
+            // The streams block in a read: close them off the main thread so Android's
+            // NetworkOnMainThreadException cannot silently abort disconnect() and leave SSE open.
+            disconnectAsync(connections)
         }
 
         /** Actions out and answers in; an answer may carry fields a newer slot added. */

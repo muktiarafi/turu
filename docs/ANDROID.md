@@ -584,9 +584,15 @@ cached processes applies to it. Its pages kept reading the tab on screen in the 
 script writing 5 log lines a second, the shell took 15% of a core off screen, 11% on its main
 thread putting the lines and views into Compose's state (measured on the emulator with the shell
 kept thawed, `adb shell am unfreeze --sticky <pid>`: Android 14 and later freeze a cached process,
-Android 11 doesn't). Now every `ModelClient` pauses while the activity is stopped, and reads its
-views, and its logs, again when it starts: the same check then gave the shell no CPU at all over
-20 s, and the Script Loader's log came back whole.
+Android 11 doesn't). Now every `ModelClient` pauses while the activity is stopped (closing SSE
+connections off the main thread so `NetworkOnMainThreadException` cannot silently abort teardown,
+and skipping off-screen log fetches), and reads its views and logs again when it starts: the same
+check then gave the shell no CPU at all over 20 s, and the Script Loader's log came back whole.
+The shell also hides `SlotShell`'s indeterminate `ProgressBar` overlay while stopped, coalesces
+background `ShellAction.tabs` updates in `ShellScreens` until `onStart()` (avoiding off-screen
+Compose recompositions, `Avatar` spinners, and Keystore/disk `AccountsPanel` reloads), cancels
+pending `UsageMonitor` callbacks, pauses `DailyTrackerPage`'s auto-refresh via
+`repeatOnLifecycle(STARTED)`, and unregisters `TuruActivity`'s `DisplayListener` in `onStop()`.
 
 A kill of the shell alone (not a crash, with a tab's process that started before it still running)
 is reported as such (`CrashReports.windowEndedAlone`): "Android closed Turu's window ...", a hint

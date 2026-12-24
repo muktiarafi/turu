@@ -215,7 +215,7 @@ class HeadlessCockpitPanel {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Follows `tab` while it is the visible headless tab, or disconnects when `tab` is null. */
-    fun follow(tab: ShellTab?) {
+    fun follow(tab: ShellTab?, notifyLeave: Boolean = ModelClient.isShown()) {
         if (tab?.id == following?.id &&
             tab?.api == following?.api &&
             tab?.token == following?.token &&
@@ -233,7 +233,7 @@ class HeadlessCockpitPanel {
             // Tell the slot the cockpit is no longer visible when leaving headless mode or closing,
             // avoiding any race if the exact same slot is being re-attached immediately.
             val sameSlot = tab != null && prevTab != null && tab.id == prevTab.id && tab.api == prevTab.api
-            if (!sameSlot && ModelClient.isShown()) {
+            if (!sameSlot && notifyLeave) {
                 previous.act(Api.headlessCockpit, HeadlessCockpitAct.set_visible(false))
             }
             previous.stop()
@@ -329,8 +329,13 @@ class HeadlessCockpitPanel {
         error = null
     }
 
+    /** Tells the active headless slot that the cockpit went off screen so lazy Tier-2 pollers pause. */
+    fun onBackground() {
+        client?.act(Api.headlessCockpit, HeadlessCockpitAct.set_visible(false))
+    }
+
     fun stop() {
-        follow(null)
+        follow(null, notifyLeave = false)
     }
 }
 

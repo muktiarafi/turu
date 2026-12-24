@@ -247,14 +247,27 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
     fun foreground(on: Boolean) {
         if (foreground == on) return
         foreground = on
-        if (on && watchers > 0) restart()
+        if (on) {
+            if (watchers > 0) restart()
+        } else {
+            cancelPending()
+        }
     }
 
     /** A screen shows the figures: read every 2 s until the returned function is called. */
     fun watch(): () -> Unit {
         watchers++
         if (watchers == 1 && foreground) restart()
-        return { watchers = (watchers - 1).coerceAtLeast(0) }
+        return {
+            watchers = (watchers - 1).coerceAtLeast(0)
+            if (watchers == 0) cancelPending()
+        }
+    }
+
+    private fun cancelPending() {
+        main.removeCallbacks(tick)
+        main.removeCallbacks(compose)
+        main.removeCallbacks(composeHour)
     }
 
     private fun restart() {
@@ -298,6 +311,7 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
      * tab that hasn't answered keeps its hour from before, so its newest minutes are gaps.
      */
     private fun composeHour() {
+        if (!running || !watched) return
         hourWaiting.clear()
         hourAt = SystemClock.elapsedRealtime()
         recomputeHour()
@@ -317,6 +331,7 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
     }
 
     private fun composeIfAllIn() {
+        if (!running || !watched) return
         if (waiting.isEmpty() && shellIn) {
             main.removeCallbacks(compose)
             compose()
@@ -334,6 +349,7 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
                 }.getOrNull()
                 val heat = Thermal.status() to Thermal.powerSave()
                 main.post {
+                    if (!running) return@post
                     latest[SHELL] = reading
                     if (info != null) phone = info
                     this.heat = heat
@@ -345,6 +361,7 @@ class UsageMonitor(private val context: Context, private val askSlots: () -> Uni
     }
 
     private fun compose() {
+        if (!running || !watched) return
         val at = SystemClock.elapsedRealtime()
         // A process that missed this round and the one before is taken as gone.
         val readings = latest.filter { (slot, r) -> (slot == SHELL || slot in up) && at - r.at < WATCHED_MS + ANSWER_TIMEOUT_MS * 2 }

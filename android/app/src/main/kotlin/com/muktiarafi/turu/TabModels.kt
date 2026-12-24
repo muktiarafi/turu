@@ -69,7 +69,8 @@ class TabModels {
             onResume = { client?.let(::readLogs) },
         ).also { client ->
             client.start()
-            readLogs(client)
+            // Avoid fetching logs off screen; `onResume` reads them whole on return.
+            if (ModelClient.isShown()) readLogs(client)
         }
     }
 
