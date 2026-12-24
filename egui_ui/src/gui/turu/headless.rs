@@ -23,10 +23,12 @@ use super::theme::{
 };
 use super::widgets::{self, Kind};
 use crate::models::headless_cockpit::{
-    self as model, CockpitBackend, CockpitChatLine, CockpitChatReq, CockpitEquipReq, CockpitJoinReq, CockpitJumpReq,
-    CockpitLayout, CockpitMonster, CockpitOption, CockpitOptionReq, CockpitOutcome, CockpitOutcomeArea, CockpitPane,
-    CockpitPaneReq, CockpitQuest, CockpitQuestCompleteReq, CockpitSkill, CockpitStage, CockpitTone, CockpitVitals,
-    HeadlessCockpitAct, HeadlessCockpitView,
+    self as model, CockpitBackend, CockpitChatLine, CockpitChatReq, CockpitEquipReq, CockpitEquippedSlot,
+    CockpitJoinReq, CockpitJumpReq, CockpitLayout, CockpitLoadoutScope, CockpitMonster, CockpitOption,
+    CockpitOptionReq, CockpitOutcome, CockpitOutcomeArea, CockpitPane, CockpitPaneReq, CockpitQuest,
+    CockpitQuestCompleteReq, CockpitSaveLoadoutReq, CockpitSkill, CockpitStage, CockpitTone, CockpitVaultContainer,
+    CockpitVaultItem, CockpitVaultItemReq, CockpitVaultSearchReq, CockpitVaultTab, CockpitVitals, HeadlessCockpitAct,
+    HeadlessCockpitView,
 };
 use egui::{
     Align, Color32, Context, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, Painter, Pos2, Rect,
@@ -92,10 +94,43 @@ pub fn show_headless_tile(ctx: &Context) {
 /// Pending inline confirmation (never a blocking modal).
 #[derive(Clone, PartialEq, Eq)]
 enum InlineConfirm {
-    StopScript { asked: Instant },
-    LogOut { asked: Instant },
-    PublicRoomsOff { asked: Instant },
-    EquipLoadout { id: String, name: String, asked: Instant },
+    StopScript {
+        asked: Instant,
+    },
+    LogOut {
+        asked: Instant,
+    },
+    PublicRoomsOff {
+        asked: Instant,
+    },
+    EquipLoadout {
+        id: String,
+        name: String,
+        asked: Instant,
+    },
+    EquipItem {
+        container: CockpitVaultContainer,
+        id: i64,
+        name: String,
+        asked: Instant,
+    },
+    MoveItem {
+        to_bank: bool,
+        id: i64,
+        name: String,
+        asked: Instant,
+    },
+    LoadBank {
+        asked: Instant,
+    },
+    DepositAcMisc {
+        asked: Instant,
+    },
+    OverwriteLoadout {
+        name: String,
+        scope: CockpitLoadoutScope,
+        asked: Instant,
+    },
 }
 
 impl InlineConfirm {
@@ -104,7 +139,12 @@ impl InlineConfirm {
             Self::StopScript { asked }
             | Self::LogOut { asked }
             | Self::PublicRoomsOff { asked }
-            | Self::EquipLoadout { asked, .. } => *asked,
+            | Self::EquipLoadout { asked, .. }
+            | Self::EquipItem { asked, .. }
+            | Self::MoveItem { asked, .. }
+            | Self::LoadBank { asked }
+            | Self::DepositAcMisc { asked }
+            | Self::OverwriteLoadout { asked, .. } => *asked,
         }
     }
 
@@ -114,6 +154,68 @@ impl InlineConfirm {
 
     fn ready(&self) -> bool {
         self.remaining().is_zero()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum VaultCategory {
+    #[default]
+    All,
+    Wearable,
+    Class,
+    Weapon,
+    Gear,
+    Ac,
+    Equipped,
+}
+
+impl VaultCategory {
+    const BAG_ALL: [Self; 7] = [
+        Self::All,
+        Self::Wearable,
+        Self::Class,
+        Self::Weapon,
+        Self::Gear,
+        Self::Ac,
+        Self::Equipped,
+    ];
+    const BANK_ALL: [Self; 6] = [
+        Self::All,
+        Self::Wearable,
+        Self::Class,
+        Self::Weapon,
+        Self::Gear,
+        Self::Ac,
+    ];
+    /// Unloaded bank preview (`GearItem`) does not persist AC status, so omit the AC chip until
+    /// live bank data is loaded.
+    const BANK_PREVIEW: [Self; 5] = [Self::All, Self::Wearable, Self::Class, Self::Weapon, Self::Gear];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Wearable => "Wearable",
+            Self::Class => "Class",
+            Self::Weapon => "Weapon",
+            Self::Gear => "Gear",
+            Self::Ac => "AC",
+            Self::Equipped => "Equipped",
+        }
+    }
+
+    fn matches(self, item: &CockpitVaultItem) -> bool {
+        match self {
+            Self::All => true,
+            Self::Wearable => !item.slot.is_empty(),
+            Self::Class => item.slot == "Class",
+            Self::Weapon => item.slot == "Weapon",
+            Self::Gear => matches!(
+                item.slot.as_str(),
+                "Armor" | "Helm" | "Cape" | "Pet" | "Necklace" | "Ground"
+            ),
+            Self::Ac => item.ac,
+            Self::Equipped => item.equipped,
+        }
     }
 }
 
@@ -145,6 +247,23 @@ struct CockpitDraft {
     wide_pane: CockpitPane,
     /// Active segment in Narrow mode (`Overview`, `Combat`, `Log`, `Chat`, or `Vault`).
     narrow_pane: CockpitPane,
+    /// Active sub-view inside `Vault` (Wide: 3-way) or `Vault & Opts` (Narrow: 4-way).
+    vault_tab: CockpitVaultTab,
+    /// Vault Bag search input and category filter.
+    bag_search: String,
+    bag_category: VaultCategory,
+    /// Vault Bank search input and category filter.
+    bank_search: String,
+    bank_category: VaultCategory,
+    /// Inline Save Loadout form state.
+    save_loadout_open: bool,
+    save_loadout_name: String,
+    save_loadout_scope: CockpitLoadoutScope,
+    /// `view.vault.loadout_save_seq` observed when the form was opened, so reopening the form
+    /// within `OUTCOME_TTL` (6 s) does not auto-close on the previous save's banner.
+    seen_loadout_save_seq: u64,
+    /// When the current server `pending_loadout_overwrite` was first shown, for the 350 ms guard.
+    pending_overwrite_seen: Option<(String, CockpitLoadoutScope, Instant)>,
     /// Quick-move map draft (`map` or `map-room`).
     move_map: String,
     /// Quick-move cell selection (empty means follow current cell).
@@ -174,6 +293,16 @@ impl Default for CockpitDraft {
         Self {
             wide_pane: CockpitPane::Log,
             narrow_pane: CockpitPane::Overview,
+            vault_tab: CockpitVaultTab::DropsQuests,
+            bag_search: String::new(),
+            bag_category: VaultCategory::All,
+            bank_search: String::new(),
+            bank_category: VaultCategory::All,
+            save_loadout_open: false,
+            save_loadout_name: String::new(),
+            save_loadout_scope: CockpitLoadoutScope::Account,
+            seen_loadout_save_seq: 0,
+            pending_overwrite_seen: None,
             move_map: String::new(),
             move_cell: String::new(),
             move_pad: String::new(),
@@ -208,10 +337,27 @@ impl CockpitDraft {
         }
     }
 
+    fn active_vault_tab(&self, wide: bool) -> CockpitVaultTab {
+        if wide && self.vault_tab == CockpitVaultTab::Options {
+            CockpitVaultTab::DropsQuests
+        } else {
+            self.vault_tab
+        }
+    }
+
     fn sync_with_view(&mut self, view: &HeadlessCockpitView, wide: bool) {
         let in_game = view.vitals.is_some();
         if !in_game && self.was_in_game {
             self.confirm = None;
+            self.vault_tab = CockpitVaultTab::DropsQuests;
+            self.bag_search.clear();
+            self.bag_category = VaultCategory::All;
+            self.bank_search.clear();
+            self.bank_category = VaultCategory::All;
+            self.save_loadout_open = false;
+            self.save_loadout_name.clear();
+            self.save_loadout_scope = CockpitLoadoutScope::Account;
+            self.pending_overwrite_seen = None;
             self.move_map.clear();
             self.move_cell.clear();
             self.move_pad.clear();
@@ -224,12 +370,38 @@ impl CockpitDraft {
         self.was_in_game = in_game;
 
         if view.streamer && !self.last_streamer {
-            // Scrub any room number or whisper target typed before Streamer Mode was enabled.
+            // Scrub any room number, whisper target, or unsaved loadout draft before Streamer Mode.
             self.move_map.clear();
             self.chat_to.clear();
             self.chat_text.clear();
+            self.save_loadout_open = false;
+            self.save_loadout_name.clear();
+            self.pending_overwrite_seen = None;
+            self.bag_search.clear();
+            self.bank_search.clear();
         }
         self.last_streamer = view.streamer;
+
+        if self.save_loadout_open && view.vault.loadout_save_seq > self.seen_loadout_save_seq {
+            self.save_loadout_open = false;
+            self.save_loadout_name.clear();
+            self.seen_loadout_save_seq = view.vault.loadout_save_seq;
+        }
+        match &view.vault.pending_loadout_overwrite {
+            Some(ow) => {
+                let same = self
+                    .pending_overwrite_seen
+                    .as_ref()
+                    .is_some_and(|(n, s, _)| n == &ow.name && *s == ow.scope);
+                if !same {
+                    self.pending_overwrite_seen = Some((ow.name.clone(), ow.scope, Instant::now()));
+                }
+            }
+            None => self.pending_overwrite_seen = None,
+        }
+        if !view.vault.bank_loaded && self.bank_category == VaultCategory::Ac {
+            self.bank_category = VaultCategory::All;
+        }
 
         if let Some(vitals) = &view.vitals {
             if !vitals.map.is_empty() && vitals.map != self.last_map {
@@ -245,11 +417,15 @@ impl CockpitDraft {
             }
         }
 
+        let active_vault = self.active_vault_tab(wide);
+        let vault_open = self.active_pane(wide) == CockpitPane::Vault;
         let options_visible = if wide {
             self.active_pane(true) == CockpitPane::Options
         } else {
-            self.active_pane(false) == CockpitPane::Vault
+            vault_open && active_vault == CockpitVaultTab::Options
         };
+        let bag_visible = vault_open && active_vault == CockpitVaultTab::Bag;
+        let bank_visible = vault_open && active_vault == CockpitVaultTab::Bank;
 
         // Drop stale confirmations once the underlying state already resolved or left the pane.
         match &self.confirm {
@@ -271,8 +447,40 @@ impl CockpitDraft {
             Some(InlineConfirm::EquipLoadout { id, .. })
                 if !options_visible
                     || view.options.equipping
+                    || view.vault.busy
                     || view.options.script_running_name.is_none()
                     || !view.options.loadouts.iter().any(|l| l.id == *id) =>
+            {
+                self.confirm = None;
+            }
+            Some(InlineConfirm::EquipItem { container, .. })
+                if view.vault.busy
+                    || view.options.script_running_name.is_none()
+                    || (*container == CockpitVaultContainer::Bag && !bag_visible)
+                    || (*container == CockpitVaultContainer::Bank && !bank_visible) =>
+            {
+                self.confirm = None;
+            }
+            Some(InlineConfirm::MoveItem { to_bank, .. })
+                if view.vault.busy
+                    || view.options.script_running_name.is_none()
+                    || (*to_bank && !bag_visible)
+                    || (!*to_bank && !bank_visible) =>
+            {
+                self.confirm = None;
+            }
+            Some(InlineConfirm::LoadBank { .. })
+                if view.vault.busy || view.options.script_running_name.is_none() || !bank_visible =>
+            {
+                self.confirm = None;
+            }
+            Some(InlineConfirm::DepositAcMisc { .. })
+                if view.vault.busy || view.options.script_running_name.is_none() || (!bag_visible && !bank_visible) =>
+            {
+                self.confirm = None;
+            }
+            Some(InlineConfirm::OverwriteLoadout { .. })
+                if !self.save_loadout_open || !(bag_visible || options_visible) =>
             {
                 self.confirm = None;
             }
@@ -321,6 +529,7 @@ pub(super) fn paint_headless_view(
     let key = draft_id(bot);
     let mut draft = ctx.data(|d| d.get_temp::<CockpitDraft>(key)).unwrap_or_default();
     let prev_pane = draft.active_pane(wide);
+    let prev_vault_tab = draft.active_vault_tab(wide);
     let prev_confirm = draft.confirm.clone();
     draft.sync_with_view(view, wide);
 
@@ -330,21 +539,24 @@ pub(super) fn paint_headless_view(
         CockpitLayout::Narrow
     };
     let desired_pane = draft.active_pane(wide);
+    let desired_vault_tab = draft.active_vault_tab(wide);
 
     let mut need_repaint = false;
-    if sync_model_pane
-        && !compact
-        && view.vitals.is_some()
-        && (view.layout != desired_layout || view.pane != desired_pane)
-    {
-        let _ = model::act(
-            bot,
-            HeadlessCockpitAct::SetPane(CockpitPaneReq {
-                pane: desired_pane,
-                layout: desired_layout,
-            }),
-        );
-        need_repaint = true;
+    if sync_model_pane && !compact && view.vitals.is_some() {
+        if view.layout != desired_layout || view.pane != desired_pane {
+            let _ = model::act(
+                bot,
+                HeadlessCockpitAct::SetPane(CockpitPaneReq {
+                    pane: desired_pane,
+                    layout: desired_layout,
+                }),
+            );
+            need_repaint = true;
+        }
+        if desired_pane == CockpitPane::Vault && view.vault.tab != desired_vault_tab {
+            let _ = model::act(bot, HeadlessCockpitAct::SetVaultTab { tab: desired_vault_tab });
+            need_repaint = true;
+        }
     }
 
     let mut actions: Vec<QueuedAction> = Vec::new();
@@ -388,7 +600,12 @@ pub(super) fn paint_headless_view(
         }
     }
 
-    if draft.active_pane(wide) != prev_pane || draft.confirm != prev_confirm || acted || open_window.is_some() {
+    if draft.active_pane(wide) != prev_pane
+        || draft.active_vault_tab(wide) != prev_vault_tab
+        || draft.confirm != prev_confirm
+        || acted
+        || open_window.is_some()
+    {
         need_repaint = true;
     }
 
@@ -1977,9 +2194,9 @@ fn draw_wide_right_card(
                 }
                 let vault_count = view.vault.drops.len() + view.vault.quests.iter().filter(|q| q.completable).count();
                 let vault_label = if vault_count > 0 {
-                    format!("Drops & Quests ({vault_count})")
+                    format!("Vault ({vault_count})")
                 } else {
-                    "Drops & Quests".to_owned()
+                    "Vault".to_owned()
                 };
                 if widgets::chip(ui, &vault_label, current == CockpitPane::Vault) {
                     draft.wide_pane = CockpitPane::Vault;
@@ -1997,18 +2214,32 @@ fn draw_wide_right_card(
                 }
             };
 
+            let active_vault_tab = draft.active_vault_tab(true);
             let draw_links_rtl =
-                |ui: &mut Ui, pane: CockpitPane, open_window: &mut Option<(&'static str, &'static str)>| match pane {
+                |ui: &mut Ui,
+                 pane: CockpitPane,
+                 vault_tab: CockpitVaultTab,
+                 open_window: &mut Option<(&'static str, &'static str)>| match pane {
                     CockpitPane::Log => {
                         if widgets::button(ui, "Full logs", Kind::Outline, true, vec2(0.0, link_h), "").clicked() {
                             *open_window = Some(("logs", "Logs"));
                         }
                     }
-                    CockpitPane::Vault => {
-                        if widgets::button(ui, "Current Drops", Kind::Outline, true, vec2(0.0, link_h), "").clicked() {
-                            *open_window = Some(("current_drops", "Current Drops"));
+                    CockpitPane::Vault => match vault_tab {
+                        CockpitVaultTab::DropsQuests | CockpitVaultTab::Options => {
+                            if widgets::button(ui, "Current Drops", Kind::Outline, true, vec2(0.0, link_h), "")
+                                .clicked()
+                            {
+                                *open_window = Some(("current_drops", "Current Drops"));
+                            }
                         }
-                    }
+                        CockpitVaultTab::Bag | CockpitVaultTab::Bank => {
+                            if widgets::button(ui, "Loadouts…", Kind::Outline, true, vec2(0.0, link_h), "").clicked()
+                            {
+                                *open_window = Some(("loadouts", "Loadouts Manager"));
+                            }
+                        }
+                    },
                     CockpitPane::Options => {
                         if widgets::button(ui, "Loadouts…", Kind::Outline, true, vec2(0.0, link_h), "").clicked() {
                             *open_window = Some(("loadouts", "Loadouts Manager"));
@@ -2020,11 +2251,11 @@ fn draw_wide_right_card(
                     _ => {}
                 };
 
-            if inner_w >= 580.0 {
+            if inner_w >= 540.0 {
                 draw_row_right_first(
                     ui,
                     link_h,
-                    |ui| draw_links_rtl(ui, current, open_window),
+                    |ui| draw_links_rtl(ui, current, active_vault_tab, open_window),
                     |ui| draw_chips(ui, draft, actions),
                 );
             } else {
@@ -2033,20 +2264,32 @@ fn draw_wide_right_card(
                     draw_chips(ui, draft, actions);
                 });
                 let after = draft.active_pane(true);
+                let after_vtab = draft.active_vault_tab(true);
                 let mut links: Vec<WrapBtn<'_, (&'static str, &'static str)>> = Vec::new();
                 match after {
                     CockpitPane::Log => {
                         links.push(WrapBtn::new("Full logs", Kind::Outline, true, "", ("logs", "Logs")));
                     }
-                    CockpitPane::Vault => {
-                        links.push(WrapBtn::new(
-                            "Current Drops",
-                            Kind::Outline,
-                            true,
-                            "",
-                            ("current_drops", "Current Drops"),
-                        ));
-                    }
+                    CockpitPane::Vault => match after_vtab {
+                        CockpitVaultTab::DropsQuests | CockpitVaultTab::Options => {
+                            links.push(WrapBtn::new(
+                                "Current Drops",
+                                Kind::Outline,
+                                true,
+                                "",
+                                ("current_drops", "Current Drops"),
+                            ));
+                        }
+                        CockpitVaultTab::Bag | CockpitVaultTab::Bank => {
+                            links.push(WrapBtn::new(
+                                "Loadouts…",
+                                Kind::Outline,
+                                true,
+                                "",
+                                ("loadouts", "Loadouts Manager"),
+                            ));
+                        }
+                    },
                     CockpitPane::Options => {
                         links.push(WrapBtn::new(
                             "All options…",
@@ -2320,44 +2563,69 @@ fn draw_narrow_cockpit(
                         }
                         CockpitPane::Chat => draw_chat_pane(ui, view, draft, actions, inner_h),
                         CockpitPane::Vault | CockpitPane::Options => {
+                            // 4-way sub-switch inside Narrow Vault & Opts so Bag, Bank, Drops &
+                            // Quests, and daily Opts stay 1 tap away without scrolling past long
+                            // item lists.
+                            draw_vault_sub_switch(ui, view, draft, actions, true);
+                            let sub_h = (inner_h - widgets::target(28.0, 44.0) - 8.0)
+                                .min(ui.available_height())
+                                .max(32.0);
+                            let active_sub = draft.active_vault_tab(false);
                             ScrollArea::vertical()
-                                .id_salt("turu_cockpit_narrow_vault_opts")
-                                .max_height(inner_h)
+                                .id_salt(("turu_cockpit_narrow_vault_sub", active_sub as u8))
+                                .max_height(sub_h)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 10.0;
+                                    ui.set_width((ui.available_width() - 4.0).max(160.0));
+                                    ui.spacing_mut().item_spacing.y = 8.0;
                                     let h = widgets::target(24.0, 34.0);
-                                    let quick_links = [
-                                        WrapBtn::new(
-                                            "Current Drops",
-                                            Kind::Outline,
-                                            true,
-                                            "",
-                                            ("current_drops", "Current Drops"),
-                                        ),
-                                        WrapBtn::new(
-                                            "All options…",
-                                            Kind::Outline,
-                                            true,
-                                            "",
-                                            ("game_options", "Game Options"),
-                                        ),
-                                        WrapBtn::new(
-                                            "Loadouts…",
-                                            Kind::Outline,
-                                            true,
-                                            "",
-                                            ("loadouts", "Loadouts Manager"),
-                                        ),
-                                    ];
-                                    if let Some(target) =
-                                        draw_wrapped_buttons(ui, ui.available_width(), h, 6.0, false, &quick_links)
-                                    {
-                                        *open_window = Some(target);
+                                    match active_sub {
+                                        CockpitVaultTab::DropsQuests => {
+                                            let quick = [WrapBtn::new(
+                                                "Current Drops",
+                                                Kind::Outline,
+                                                true,
+                                                "",
+                                                ("current_drops", "Current Drops"),
+                                            )];
+                                            if let Some(target) =
+                                                draw_wrapped_buttons(ui, ui.available_width(), h, 6.0, false, &quick)
+                                            {
+                                                *open_window = Some(target);
+                                            }
+                                            draw_vault_contents(ui, view, draft, actions);
+                                        }
+                                        CockpitVaultTab::Bag => {
+                                            draw_vault_bag(ui, view, draft, actions);
+                                        }
+                                        CockpitVaultTab::Bank => {
+                                            draw_vault_bank(ui, view, draft, actions);
+                                        }
+                                        CockpitVaultTab::Options => {
+                                            let quick = [
+                                                WrapBtn::new(
+                                                    "All options…",
+                                                    Kind::Outline,
+                                                    true,
+                                                    "",
+                                                    ("game_options", "Game Options"),
+                                                ),
+                                                WrapBtn::new(
+                                                    "Loadouts…",
+                                                    Kind::Outline,
+                                                    true,
+                                                    "",
+                                                    ("loadouts", "Loadouts Manager"),
+                                                ),
+                                            ];
+                                            if let Some(target) =
+                                                draw_wrapped_buttons(ui, ui.available_width(), h, 6.0, false, &quick)
+                                            {
+                                                *open_window = Some(target);
+                                            }
+                                            draw_options_contents(ui, view, draft, actions);
+                                        }
                                     }
-                                    draw_vault_contents(ui, view, draft, actions);
-                                    ui.separator();
-                                    draw_options_contents(ui, view, draft, actions);
                                 });
                         }
                     }
@@ -2681,6 +2949,50 @@ fn draw_chat_line(ui: &mut Ui, line: &CockpitChatLine) {
     });
 }
 
+fn draw_vault_sub_switch(
+    ui: &mut Ui,
+    view: &HeadlessCockpitView,
+    draft: &mut CockpitDraft,
+    actions: &mut Vec<QueuedAction>,
+    include_options: bool,
+) {
+    let active = draft.active_vault_tab(!include_options);
+    let bag_label = if view.vault.bag_slots > 0 {
+        format!("Bag ({}/{})", view.vault.bag_used, view.vault.bag_slots)
+    } else {
+        "Bag".to_owned()
+    };
+    let bank_label = if view.vault.bank_loaded && view.vault.bank_slots > 0 {
+        format!("Bank ({}/{})", view.vault.bank_used, view.vault.bank_slots)
+    } else if !view.vault.bank_loaded {
+        "Bank (Not loaded)".to_owned()
+    } else {
+        "Bank".to_owned()
+    };
+    let mut tabs = vec![
+        (CockpitVaultTab::DropsQuests, "Drops & Quests".to_owned()),
+        (CockpitVaultTab::Bag, bag_label),
+        (CockpitVaultTab::Bank, bank_label),
+    ];
+    if include_options {
+        tabs.push((CockpitVaultTab::Options, "Opts".to_owned()));
+    }
+    ScrollArea::horizontal()
+        .id_salt(("turu_cockpit_vault_sub", include_options))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (tab, label) in tabs {
+                    if widgets::chip(ui, &label, active == tab) {
+                        draft.vault_tab = tab;
+                        actions.push(QueuedAction::plain(HeadlessCockpitAct::SetVaultTab { tab }));
+                    }
+                }
+            });
+        });
+}
+
 fn draw_vault_pane(
     ui: &mut Ui,
     view: &HeadlessCockpitView,
@@ -2688,15 +3000,1031 @@ fn draw_vault_pane(
     actions: &mut Vec<QueuedAction>,
     height: f32,
 ) {
+    draw_vault_sub_switch(ui, view, draft, actions, false);
+    let active = draft.active_vault_tab(true);
+    let sub_h = (height - widgets::target(28.0, 44.0) - 8.0)
+        .min(ui.available_height())
+        .max(48.0);
     ScrollArea::vertical()
-        .id_salt("turu_cockpit_vault")
-        .max_height(height)
+        .id_salt(("turu_cockpit_vault", active as u8))
+        .max_height(sub_h)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 4.0).max(160.0));
-            ui.spacing_mut().item_spacing.y = 10.0;
-            draw_vault_contents(ui, view, draft, actions);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            match active {
+                CockpitVaultTab::DropsQuests | CockpitVaultTab::Options => {
+                    draw_vault_contents(ui, view, draft, actions);
+                }
+                CockpitVaultTab::Bag => draw_vault_bag(ui, view, draft, actions),
+                CockpitVaultTab::Bank => draw_vault_bank(ui, view, draft, actions),
+            }
         });
+}
+
+fn draw_vault_bag(ui: &mut Ui, view: &HeadlessCockpitView, draft: &mut CockpitDraft, actions: &mut Vec<QueuedAction>) {
+    let btn_h = widgets::target(26.0, 36.0);
+    #[derive(Clone, Copy)]
+    enum BagUtilAct {
+        ToggleSave,
+        BankAcMisc,
+        Refresh,
+    }
+    let util_btns = [
+        WrapBtn::new(
+            if draft.save_loadout_open {
+                "Close save"
+            } else {
+                "Save loadout…"
+            },
+            if draft.save_loadout_open {
+                Kind::Normal
+            } else {
+                Kind::Outline
+            },
+            true,
+            "",
+            BagUtilAct::ToggleSave,
+        ),
+        WrapBtn::new(
+            "Bank AC misc",
+            Kind::Outline,
+            !view.vault.busy,
+            "Wait for the current gear action to finish",
+            BagUtilAct::BankAcMisc,
+        ),
+        WrapBtn::new(
+            if view.vault.bag_loading {
+                "Reading…"
+            } else {
+                "Refresh"
+            },
+            Kind::Outline,
+            !view.vault.bag_loading,
+            "Reading bag…",
+            BagUtilAct::Refresh,
+        ),
+    ];
+    if let Some(act) = draw_wrapped_buttons(ui, ui.available_width(), btn_h, 6.0, false, &util_btns) {
+        match act {
+            BagUtilAct::ToggleSave => {
+                draft.save_loadout_open = !draft.save_loadout_open;
+                if draft.save_loadout_open {
+                    draft.seen_loadout_save_seq = view.vault.loadout_save_seq;
+                    if draft.save_loadout_name.trim().is_empty()
+                        && let Some(cls) = &view.options.equipped_class
+                    {
+                        draft.save_loadout_name = cls.clone();
+                    }
+                } else {
+                    draft.confirm = None;
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::DismissLoadoutOverwrite));
+                }
+            }
+            BagUtilAct::BankAcMisc => {
+                if view.options.script_running_name.is_some() {
+                    draft.confirm = Some(InlineConfirm::DepositAcMisc { asked: Instant::now() });
+                } else {
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::DepositAcMisc { stop: false }));
+                }
+            }
+            BagUtilAct::Refresh => {
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::RefreshVault {
+                    container: CockpitVaultContainer::Bag,
+                }));
+            }
+        }
+    }
+
+    if let Some(ref c @ InlineConfirm::DepositAcMisc { .. }) = draft.confirm.clone() {
+        let script = view
+            .options
+            .script_running_name
+            .as_deref()
+            .unwrap_or("the running script");
+        match draw_confirm_strip(
+            ui,
+            DANGER,
+            &format!("Stop {script} & bank AC misc items?"),
+            "Stop & bank",
+            "Cancel",
+            c.ready(),
+        ) {
+            Some(ConfirmChoice::Confirm) => {
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::DepositAcMisc { stop: true }));
+                draft.confirm = None;
+            }
+            Some(ConfirmChoice::Cancel) => draft.confirm = None,
+            None => {}
+        }
+    }
+
+    if !view.vault.equipped.is_empty() {
+        draw_equipped_strip(ui, &view.vault.equipped);
+    }
+
+    if draft.save_loadout_open || view.vault.pending_loadout_overwrite.is_some() {
+        draw_save_loadout_form(ui, view, draft, actions);
+    }
+
+    if let Some(outcome) = &view.outcome
+        && matches!(outcome.area, CockpitOutcomeArea::Bag | CockpitOutcomeArea::Loadouts)
+    {
+        draw_outcome_line(ui, outcome);
+    }
+
+    if let Some(err) = &view.vault.bag_error {
+        draw_inline_banner(ui, DANGER, err, Some("Retry"), || {
+            actions.push(QueuedAction::plain(HeadlessCockpitAct::RefreshVault {
+                container: CockpitVaultContainer::Bag,
+            }));
+        });
+    }
+
+    if !view.vault.bag_loaded && view.vault.bag_items.is_empty() {
+        let msg = if view.vault.bag_loading {
+            "Reading bag…"
+        } else {
+            "Press Refresh to load bag items."
+        };
+        ui.label(RichText::new(msg).size(12.0).color(MUTED));
+        return;
+    }
+
+    draw_vault_item_list(ui, CockpitVaultContainer::Bag, view, draft, actions);
+}
+
+fn draw_vault_bank(ui: &mut Ui, view: &HeadlessCockpitView, draft: &mut CockpitDraft, actions: &mut Vec<QueuedAction>) {
+    let btn_h = widgets::target(26.0, 36.0);
+    let load_label = if view.vault.bank_loading {
+        "Loading bank…"
+    } else if view.vault.bank_loaded {
+        "Reload bank"
+    } else {
+        "Load bank"
+    };
+    #[derive(Clone, Copy)]
+    enum BankUtilAct {
+        LoadBank,
+        BankAcMisc,
+        Refresh,
+    }
+    let mut util_btns = vec![
+        WrapBtn::new(
+            load_label,
+            if view.vault.bank_loaded {
+                Kind::Outline
+            } else {
+                Kind::Primary
+            },
+            !view.vault.busy && !view.vault.bank_loading,
+            "Wait for the current bank or gear action to finish",
+            BankUtilAct::LoadBank,
+        ),
+        WrapBtn::new(
+            "Bank AC misc",
+            Kind::Outline,
+            !view.vault.busy,
+            "Wait for the current gear action to finish",
+            BankUtilAct::BankAcMisc,
+        ),
+    ];
+    if view.vault.bank_loaded {
+        util_btns.push(WrapBtn::new(
+            "Refresh",
+            Kind::Outline,
+            !view.vault.bank_loading,
+            "Reading bank…",
+            BankUtilAct::Refresh,
+        ));
+    }
+    if let Some(act) = draw_wrapped_buttons(ui, ui.available_width(), btn_h, 6.0, false, &util_btns) {
+        match act {
+            BankUtilAct::LoadBank => {
+                if view.options.script_running_name.is_some() {
+                    draft.confirm = Some(InlineConfirm::LoadBank { asked: Instant::now() });
+                } else {
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::LoadBank { stop: false }));
+                }
+            }
+            BankUtilAct::BankAcMisc => {
+                if view.options.script_running_name.is_some() {
+                    draft.confirm = Some(InlineConfirm::DepositAcMisc { asked: Instant::now() });
+                } else {
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::DepositAcMisc { stop: false }));
+                }
+            }
+            BankUtilAct::Refresh => {
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::RefreshVault {
+                    container: CockpitVaultContainer::Bank,
+                }));
+            }
+        }
+    }
+
+    if let Some(ref c @ InlineConfirm::LoadBank { .. }) = draft.confirm.clone() {
+        let script = view
+            .options
+            .script_running_name
+            .as_deref()
+            .unwrap_or("the running script");
+        match draw_confirm_strip(
+            ui,
+            DANGER,
+            &format!("Stop {script} & load the bank?"),
+            "Stop & load",
+            "Cancel",
+            c.ready(),
+        ) {
+            Some(ConfirmChoice::Confirm) => {
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::LoadBank { stop: true }));
+                draft.confirm = None;
+            }
+            Some(ConfirmChoice::Cancel) => draft.confirm = None,
+            None => {}
+        }
+    }
+
+    if let Some(ref c @ InlineConfirm::DepositAcMisc { .. }) = draft.confirm.clone() {
+        let script = view
+            .options
+            .script_running_name
+            .as_deref()
+            .unwrap_or("the running script");
+        match draw_confirm_strip(
+            ui,
+            DANGER,
+            &format!("Stop {script} & bank AC misc items?"),
+            "Stop & bank",
+            "Cancel",
+            c.ready(),
+        ) {
+            Some(ConfirmChoice::Confirm) => {
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::DepositAcMisc { stop: true }));
+                draft.confirm = None;
+            }
+            Some(ConfirmChoice::Cancel) => draft.confirm = None,
+            None => {}
+        }
+    }
+
+    let status_note = if view.vault.bank_loaded {
+        let age = view
+            .vault
+            .bank_as_of_text
+            .as_deref()
+            .map_or_else(String::new, |t| format!(" · loaded {t}"));
+        if view.vault.bank_slots > 0 {
+            format!(
+                "{}/{} bank slots used{age}",
+                format_int(view.vault.bank_used),
+                format_int(view.vault.bank_slots)
+            )
+        } else {
+            format!("Bank loaded{age}")
+        }
+    } else if !view.vault.bank_items.is_empty() || !view.vault.bank_search.is_empty() {
+        let age = view
+            .vault
+            .bank_as_of_text
+            .as_deref()
+            .map_or_else(String::new, |t| format!(" ({t})"));
+        format!(
+            "Bank not loaded · showing {} cached wearables{age}. Press Load bank to read everything.",
+            view.vault.bank_total
+        )
+    } else {
+        "Bank not loaded. Press Load bank to open and read your bank on demand.".to_owned()
+    };
+    ui.add(egui::Label::new(RichText::new(status_note).size(11.5).color(MUTED)).wrap());
+
+    if let Some(outcome) = &view.outcome
+        && outcome.area == CockpitOutcomeArea::Bank
+    {
+        draw_outcome_line(ui, outcome);
+    }
+
+    if let Some(err) = &view.vault.bank_error {
+        draw_inline_banner(ui, DANGER, err, Some("Retry"), || {
+            actions.push(QueuedAction::plain(HeadlessCockpitAct::RefreshVault {
+                container: CockpitVaultContainer::Bank,
+            }));
+        });
+    }
+
+    if !view.vault.bank_loaded && view.vault.bank_items.is_empty() && view.vault.bank_search.is_empty() {
+        return;
+    }
+
+    draw_vault_item_list(ui, CockpitVaultContainer::Bank, view, draft, actions);
+}
+
+fn draw_equipped_strip(ui: &mut Ui, equipped: &[CockpitEquippedSlot]) {
+    Frame::new()
+        .fill(INSET)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(CornerRadius::same(SMALL_RADIUS))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            ui.label(RichText::new("Equipped").size(11.0).strong().color(MUTED));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                for slot in equipped {
+                    let full = if slot.enhancement_label.is_empty() {
+                        format!("{}: {}", slot.slot, slot.name)
+                    } else {
+                        format!("{}: {} · {}", slot.slot, slot.name, slot.enhancement_label)
+                    };
+                    let compact = if full.chars().count() > 36 {
+                        let head: String = full.chars().take(35).collect();
+                        format!("{head}…")
+                    } else {
+                        full.clone()
+                    };
+                    let text_color = if slot.slot == "Class" { TEXT } else { MUTED };
+                    let galley = ui
+                        .painter()
+                        .layout_no_wrap(compact, FontId::proportional(10.5), text_color);
+                    let pill_size = galley.size() + vec2(12.0, 5.0);
+                    let (rect, resp) = ui.allocate_exact_size(pill_size, Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        ui.painter().rect(
+                            rect,
+                            CornerRadius::same(6),
+                            CARD,
+                            Stroke::new(1.0, EDGE),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter()
+                            .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+                    }
+                    resp.on_hover_text(full);
+                }
+            });
+        });
+}
+
+fn draw_save_loadout_form(
+    ui: &mut Ui,
+    view: &HeadlessCockpitView,
+    draft: &mut CockpitDraft,
+    actions: &mut Vec<QueuedAction>,
+) {
+    let btn_h = widgets::target(26.0, 36.0);
+    Frame::new()
+        .fill(INSET)
+        .stroke(Stroke::new(1.0, ACCENT))
+        .corner_radius(CornerRadius::same(SMALL_RADIUS))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(
+                RichText::new("Save currently equipped gear as loadout")
+                    .size(12.0)
+                    .strong()
+                    .color(TEXT),
+            );
+
+            let name_id = ui.make_persistent_id("cockpit_save_loadout_name");
+            let input_w = (ui.available_width() - 16.0).max(120.0);
+            let input = text_box_with_id_sized(
+                ui,
+                name_id,
+                &mut draft.save_loadout_name,
+                "Loadout name (e.g. Solo, Farm)",
+                vec2(input_w, btn_h),
+            );
+            if draft.save_loadout_name.chars().count() > 64 {
+                draft.save_loadout_name = draft.save_loadout_name.chars().take(64).collect();
+            }
+            let mut form_edited = input.changed();
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                if widgets::chip(
+                    ui,
+                    "This account",
+                    draft.save_loadout_scope == CockpitLoadoutScope::Account,
+                ) && draft.save_loadout_scope != CockpitLoadoutScope::Account
+                {
+                    draft.save_loadout_scope = CockpitLoadoutScope::Account;
+                    form_edited = true;
+                }
+                if widgets::chip(ui, "Army", draft.save_loadout_scope == CockpitLoadoutScope::Army)
+                    && draft.save_loadout_scope != CockpitLoadoutScope::Army
+                {
+                    draft.save_loadout_scope = CockpitLoadoutScope::Army;
+                    form_edited = true;
+                }
+            });
+
+            if form_edited {
+                if matches!(draft.confirm, Some(InlineConfirm::OverwriteLoadout { .. })) {
+                    draft.confirm = None;
+                }
+                if view.vault.pending_loadout_overwrite.is_some() {
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::DismissLoadoutOverwrite));
+                }
+            }
+
+            let trimmed = draft.save_loadout_name.trim().to_owned();
+            let can_save = !trimmed.is_empty() && !view.vault.saving_loadout;
+            let enter_save = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && can_save;
+
+            #[derive(Clone, Copy)]
+            enum SaveAct {
+                Save,
+                Cancel,
+            }
+            let btns = [
+                WrapBtn::new(
+                    if view.vault.saving_loadout { "Saving…" } else { "Save" },
+                    Kind::Primary,
+                    can_save,
+                    "Enter a loadout name",
+                    SaveAct::Save,
+                ),
+                WrapBtn::new("Cancel", Kind::Outline, true, "", SaveAct::Cancel),
+            ];
+            let clicked = draw_wrapped_buttons(ui, ui.available_width(), btn_h, 6.0, false, &btns);
+            if matches!(clicked, Some(SaveAct::Save)) || enter_save {
+                let target_source = match draft.save_loadout_scope {
+                    CockpitLoadoutScope::Account => "account",
+                    CockpitLoadoutScope::Army => "army",
+                };
+                let exists_locally = view.options.loadouts_loaded
+                    && view.options.loadouts.iter().any(|l| {
+                        l.source.eq_ignore_ascii_case(target_source) && l.name.trim().eq_ignore_ascii_case(&trimmed)
+                    });
+                if exists_locally {
+                    draft.confirm = Some(InlineConfirm::OverwriteLoadout {
+                        name: trimmed.clone(),
+                        scope: draft.save_loadout_scope,
+                        asked: Instant::now(),
+                    });
+                } else {
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::SaveLoadout(
+                        CockpitSaveLoadoutReq {
+                            name: trimmed.clone(),
+                            scope: draft.save_loadout_scope,
+                            replace: false,
+                        },
+                    )));
+                }
+            } else if matches!(clicked, Some(SaveAct::Cancel)) {
+                draft.save_loadout_open = false;
+                draft.confirm = None;
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::DismissLoadoutOverwrite));
+            }
+
+            // Inline overwrite confirmation (either proactive local check or authoritative server
+            // response, shown only when it still matches the current draft name and scope).
+            let matching_server_ow = view.vault.pending_loadout_overwrite.as_ref().filter(|ow| {
+                !draft.save_loadout_open
+                    || (ow.name.trim().eq_ignore_ascii_case(&trimmed) && ow.scope == draft.save_loadout_scope)
+            });
+            if let Some(ow) = matching_server_ow {
+                let scope_text = if ow.scope == CockpitLoadoutScope::Army {
+                    "Army"
+                } else {
+                    "this account"
+                };
+                let ready = draft
+                    .pending_overwrite_seen
+                    .as_ref()
+                    .is_some_and(|(_, _, asked)| asked.elapsed() >= CONFIRM_GUARD);
+                if !ready {
+                    ui.ctx().request_repaint_after(Duration::from_millis(80));
+                }
+                match draw_confirm_strip(
+                    ui,
+                    WARNING,
+                    &format!("Replace existing \"{}\" in {scope_text}?", ow.name),
+                    "Replace",
+                    "Cancel",
+                    ready,
+                ) {
+                    Some(ConfirmChoice::Confirm) => {
+                        actions.push(QueuedAction::plain(HeadlessCockpitAct::SaveLoadout(
+                            CockpitSaveLoadoutReq {
+                                name: ow.name.clone(),
+                                scope: ow.scope,
+                                replace: true,
+                            },
+                        )));
+                        draft.confirm = None;
+                    }
+                    Some(ConfirmChoice::Cancel) => {
+                        draft.confirm = None;
+                        actions.push(QueuedAction::plain(HeadlessCockpitAct::DismissLoadoutOverwrite));
+                    }
+                    None => {}
+                }
+            } else if let Some(InlineConfirm::OverwriteLoadout { name, scope, asked }) = draft.confirm.clone() {
+                let scope_text = if scope == CockpitLoadoutScope::Army {
+                    "Army"
+                } else {
+                    "this account"
+                };
+                match draw_confirm_strip(
+                    ui,
+                    WARNING,
+                    &format!("Replace existing \"{name}\" in {scope_text}?"),
+                    "Replace",
+                    "Cancel",
+                    asked.elapsed() >= CONFIRM_GUARD,
+                ) {
+                    Some(ConfirmChoice::Confirm) => {
+                        actions.push(QueuedAction::plain(HeadlessCockpitAct::SaveLoadout(
+                            CockpitSaveLoadoutReq {
+                                name,
+                                scope,
+                                replace: true,
+                            },
+                        )));
+                        draft.confirm = None;
+                    }
+                    Some(ConfirmChoice::Cancel) => draft.confirm = None,
+                    None => {}
+                }
+            }
+        });
+}
+
+fn vault_item_matches_search(item: &CockpitVaultItem, q_lower: &str) -> bool {
+    if q_lower.is_empty() {
+        return true;
+    }
+    if item.name.to_lowercase().contains(q_lower)
+        || item.category.to_lowercase().contains(q_lower)
+        || item.enhancement.to_lowercase().contains(q_lower)
+        || item.enhancement_label.to_lowercase().contains(q_lower)
+    {
+        return true;
+    }
+    q_lower.parse::<i64>().is_ok_and(|id| id == item.id)
+}
+
+fn draw_vault_item_list(
+    ui: &mut Ui,
+    container: CockpitVaultContainer,
+    view: &HeadlessCockpitView,
+    draft: &mut CockpitDraft,
+    actions: &mut Vec<QueuedAction>,
+) {
+    let btn_h = widgets::target(26.0, 36.0);
+    let (items, total, server_search, categories) = match container {
+        CockpitVaultContainer::Bag => (
+            view.vault.bag_items.as_slice(),
+            view.vault.bag_total as usize,
+            view.vault.bag_search.as_str(),
+            VaultCategory::BAG_ALL.as_slice(),
+        ),
+        CockpitVaultContainer::Bank => (
+            view.vault.bank_items.as_slice(),
+            view.vault.bank_total as usize,
+            view.vault.bank_search.as_str(),
+            if view.vault.bank_loaded {
+                VaultCategory::BANK_ALL.as_slice()
+            } else {
+                VaultCategory::BANK_PREVIEW.as_slice()
+            },
+        ),
+    };
+    let server_fallback = total > items.len() || !server_search.is_empty();
+
+    let (search_buf, cat_sel) = match container {
+        CockpitVaultContainer::Bag => (&mut draft.bag_search, &mut draft.bag_category),
+        CockpitVaultContainer::Bank => (&mut draft.bank_search, &mut draft.bank_category),
+    };
+
+    let search_id = ui.make_persistent_id(("cockpit_vault_search", container as u8));
+    let avail = ui.available_width();
+    let show_clear = !search_buf.is_empty() || !server_search.is_empty();
+    let wrap_actions = (server_fallback || show_clear) && (avail < 360.0 || btn_h > 30.0);
+
+    let mut trigger_server_search = false;
+    if wrap_actions {
+        let box_w = (avail - 8.0).max(120.0);
+        let resp = text_box_with_id_sized(
+            ui,
+            search_id,
+            search_buf,
+            "Search name, ID, or enhancement…",
+            vec2(box_w, btn_h),
+        );
+        if search_buf.chars().count() > 128 {
+            *search_buf = search_buf.chars().take(128).collect();
+        }
+        if server_fallback && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            trigger_server_search = true;
+        }
+        #[derive(Clone, Copy)]
+        enum SearchAct {
+            Search,
+            Clear,
+        }
+        let mut btns: Vec<WrapBtn<'static, SearchAct>> = Vec::new();
+        if server_fallback {
+            btns.push(WrapBtn::new("Search", Kind::Outline, true, "", SearchAct::Search));
+        }
+        if show_clear {
+            btns.push(WrapBtn::new("Clear", Kind::Outline, true, "", SearchAct::Clear));
+        }
+        match draw_wrapped_buttons(ui, avail, btn_h, 6.0, false, &btns) {
+            Some(SearchAct::Search) => trigger_server_search = true,
+            Some(SearchAct::Clear) => {
+                search_buf.clear();
+                if !server_search.is_empty() {
+                    trigger_server_search = true;
+                }
+            }
+            None => {}
+        }
+    } else {
+        let approx_actions = if server_fallback { 72.0 } else { 0.0 } + if show_clear { 62.0 } else { 0.0 };
+        let box_w = (avail - approx_actions - 16.0).max(120.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let resp = text_box_with_id_sized(
+                ui,
+                search_id,
+                search_buf,
+                "Search name, ID, or enhancement…",
+                vec2(box_w, btn_h),
+            );
+            if search_buf.chars().count() > 128 {
+                *search_buf = search_buf.chars().take(128).collect();
+            }
+            if server_fallback && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                trigger_server_search = true;
+            }
+            if server_fallback && widgets::button(ui, "Search", Kind::Outline, true, vec2(0.0, btn_h), "").clicked() {
+                trigger_server_search = true;
+            }
+            if show_clear && widgets::button(ui, "Clear", Kind::Outline, true, vec2(0.0, btn_h), "").clicked() {
+                search_buf.clear();
+                if !server_search.is_empty() {
+                    trigger_server_search = true;
+                }
+            }
+        });
+    }
+    if trigger_server_search {
+        actions.push(QueuedAction::plain(HeadlessCockpitAct::SetVaultSearch(
+            CockpitVaultSearchReq {
+                container,
+                query: search_buf.trim().to_owned(),
+            },
+        )));
+    }
+
+    // Category filter chips.
+    ScrollArea::horizontal()
+        .id_salt(("cockpit_vault_cats", container as u8))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for &cat in categories {
+                    if widgets::chip(ui, cat.label(), *cat_sel == cat) {
+                        *cat_sel = cat;
+                    }
+                }
+            });
+        });
+
+    let q_lower = search_buf.trim().to_lowercase();
+    let cat_active = *cat_sel;
+    let filtered: Vec<&CockpitVaultItem> = items
+        .iter()
+        .filter(|item| cat_active.matches(item) && vault_item_matches_search(item, &q_lower))
+        .collect();
+
+    if total > items.len() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "Showing {} of {} items · press Search to query full {}",
+                    items.len(),
+                    format_int(total as i64),
+                    if container == CockpitVaultContainer::Bank {
+                        "bank"
+                    } else {
+                        "bag"
+                    }
+                ))
+                .size(11.0)
+                .color(WARNING),
+            )
+            .wrap(),
+        );
+    } else if !server_search.is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "{} matches for \"{}\" on server",
+                    format_int(total as i64),
+                    server_search
+                ))
+                .size(11.0)
+                .color(MUTED),
+            )
+            .wrap(),
+        );
+    }
+
+    if filtered.is_empty() {
+        let msg = if items.is_empty() {
+            if !server_search.is_empty() {
+                format!("No items matched \"{server_search}\".")
+            } else if container == CockpitVaultContainer::Bank {
+                "Your bank is empty.".to_owned()
+            } else {
+                "Your bag is empty.".to_owned()
+            }
+        } else {
+            "No items match the current search or category filter.".to_owned()
+        };
+        ui.label(RichText::new(msg).size(12.0).color(MUTED));
+        return;
+    }
+
+    Frame::new()
+        .fill(INSET)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(CornerRadius::same(SMALL_RADIUS))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (idx, item) in filtered.into_iter().enumerate() {
+                ui.push_id(("vault_item", container as u8, item.id, idx), |ui| {
+                    draw_vault_item_row(ui, container, item, view, draft, actions, btn_h);
+                });
+            }
+        });
+}
+
+fn draw_vault_item_row(
+    ui: &mut Ui,
+    container: CockpitVaultContainer,
+    item: &CockpitVaultItem,
+    view: &HeadlessCockpitView,
+    draft: &mut CockpitDraft,
+    actions: &mut Vec<QueuedAction>,
+    btn_h: f32,
+) {
+    let busy = view.vault.busy;
+    let is_bag = container == CockpitVaultContainer::Bag;
+    let can_equip = !item.slot.is_empty() && !item.equipped;
+    let move_label = if is_bag { "To Bank" } else { "To Bag" };
+    let move_enabled = !busy && (!is_bag || item.bankable);
+    let move_reason = if busy {
+        "Wait for the current gear action to finish"
+    } else if is_bag && !item.bankable {
+        item.bank_disabled_reason.as_str()
+    } else {
+        ""
+    };
+    let stack_text = if item.max_stack > 1 {
+        format!("{}/{}", format_int(item.quantity), format_int(item.max_stack))
+    } else if item.quantity > 1 {
+        format!("×{}", format_int(item.quantity))
+    } else {
+        String::new()
+    };
+
+    let draw_meta = |ui: &mut Ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
+            if !item.category.is_empty() {
+                ui.label(RichText::new(&item.category).size(11.0).color(MUTED));
+            }
+            if !item.enhancement_label.is_empty() {
+                draw_pill(ui, &item.enhancement_label, CARD, ACCENT, ACCENT_HOVER, 10.0);
+            }
+            if !stack_text.is_empty() {
+                ui.label(RichText::new(&stack_text).font(FontId::monospace(10.5)).color(MUTED));
+            }
+            if item.ac {
+                draw_pill(ui, "AC", CARD, WARNING, WARNING, 10.0);
+            }
+            if item.member {
+                draw_pill(ui, "Member", CARD, EDGE, MUTED, 10.0);
+            }
+            if item.equipped {
+                draw_pill(ui, "Equipped", CARD, SUCCESS, SUCCESS, 10.0);
+            }
+        });
+    };
+
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let stack_buttons = ui.available_width() < 340.0;
+        if stack_buttons {
+            ui.add(
+                egui::Label::new(RichText::new(&item.name).size(12.5).color(TEXT)).wrap_mode(TextWrapMode::Truncate),
+            )
+            .on_hover_text(&item.name);
+            draw_meta(ui);
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum RowAct {
+                Equip,
+                Move,
+            }
+            let mut row_btns = Vec::new();
+            if can_equip {
+                row_btns.push(WrapBtn::new(
+                    "Equip",
+                    Kind::Normal,
+                    !busy,
+                    "Wait for the current gear action to finish",
+                    RowAct::Equip,
+                ));
+            }
+            row_btns.push(WrapBtn::new(
+                move_label,
+                Kind::Outline,
+                move_enabled,
+                move_reason,
+                RowAct::Move,
+            ));
+            if let Some(act) = draw_wrapped_buttons(ui, ui.available_width(), btn_h, 6.0, false, &row_btns) {
+                trigger_vault_row_action(act == RowAct::Equip, container, item, view, draft, actions);
+            }
+        } else {
+            draw_row_right_first(
+                ui,
+                btn_h,
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if widgets::button(
+                        ui,
+                        move_label,
+                        Kind::Outline,
+                        move_enabled,
+                        vec2(0.0, btn_h),
+                        move_reason,
+                    )
+                    .clicked()
+                    {
+                        trigger_vault_row_action(false, container, item, view, draft, actions);
+                    }
+                    if can_equip
+                        && widgets::button(
+                            ui,
+                            "Equip",
+                            Kind::Normal,
+                            !busy,
+                            vec2(0.0, btn_h),
+                            "Wait for the current gear action to finish",
+                        )
+                        .clicked()
+                    {
+                        trigger_vault_row_action(true, container, item, view, draft, actions);
+                    }
+                },
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&item.name).size(12.5).color(TEXT))
+                            .wrap_mode(TextWrapMode::Truncate),
+                    )
+                    .on_hover_text(&item.name);
+                },
+            );
+            draw_meta(ui);
+        }
+
+        // Inline running-script danger confirmation strips for this item row.
+        if let Some(InlineConfirm::EquipItem {
+            container: c_container,
+            id,
+            name,
+            asked,
+        }) = draft.confirm.clone()
+            && c_container == container
+            && id == item.id
+        {
+            let script = view
+                .options
+                .script_running_name
+                .as_deref()
+                .unwrap_or("the running script");
+            match draw_confirm_strip(
+                ui,
+                DANGER,
+                &format!("Stop {script} & equip \"{name}\"?"),
+                "Stop & equip",
+                "Cancel",
+                asked.elapsed() >= CONFIRM_GUARD,
+            ) {
+                Some(ConfirmChoice::Confirm) => {
+                    actions.push(QueuedAction::plain(HeadlessCockpitAct::EquipItem(
+                        CockpitVaultItemReq {
+                            container,
+                            id,
+                            name,
+                            stop: true,
+                        },
+                    )));
+                    draft.confirm = None;
+                }
+                Some(ConfirmChoice::Cancel) => draft.confirm = None,
+                None => {}
+            }
+        }
+
+        if let Some(InlineConfirm::MoveItem {
+            to_bank,
+            id,
+            name,
+            asked,
+        }) = draft.confirm.clone()
+            && to_bank == is_bag
+            && id == item.id
+        {
+            let script = view
+                .options
+                .script_running_name
+                .as_deref()
+                .unwrap_or("the running script");
+            let (verb, btn) = if to_bank {
+                ("bank", "Stop & bank")
+            } else {
+                ("withdraw", "Stop & withdraw")
+            };
+            match draw_confirm_strip(
+                ui,
+                DANGER,
+                &format!("Stop {script} & {verb} \"{name}\"?"),
+                btn,
+                "Cancel",
+                asked.elapsed() >= CONFIRM_GUARD,
+            ) {
+                Some(ConfirmChoice::Confirm) => {
+                    let req = CockpitVaultItemReq {
+                        container,
+                        id,
+                        name,
+                        stop: true,
+                    };
+                    actions.push(QueuedAction::plain(if to_bank {
+                        HeadlessCockpitAct::MoveItemToBank(req)
+                    } else {
+                        HeadlessCockpitAct::MoveItemToBag(req)
+                    }));
+                    draft.confirm = None;
+                }
+                Some(ConfirmChoice::Cancel) => draft.confirm = None,
+                None => {}
+            }
+        }
+    });
+}
+
+fn trigger_vault_row_action(
+    is_equip: bool,
+    container: CockpitVaultContainer,
+    item: &CockpitVaultItem,
+    view: &HeadlessCockpitView,
+    draft: &mut CockpitDraft,
+    actions: &mut Vec<QueuedAction>,
+) {
+    if view.options.script_running_name.is_some() {
+        draft.confirm = Some(if is_equip {
+            InlineConfirm::EquipItem {
+                container,
+                id: item.id,
+                name: item.name.clone(),
+                asked: Instant::now(),
+            }
+        } else {
+            InlineConfirm::MoveItem {
+                to_bank: container == CockpitVaultContainer::Bag,
+                id: item.id,
+                name: item.name.clone(),
+                asked: Instant::now(),
+            }
+        });
+        return;
+    }
+    let req = CockpitVaultItemReq {
+        container,
+        id: item.id,
+        name: item.name.clone(),
+        stop: false,
+    };
+    actions.push(QueuedAction::plain(if is_equip {
+        HeadlessCockpitAct::EquipItem(req)
+    } else if container == CockpitVaultContainer::Bag {
+        HeadlessCockpitAct::MoveItemToBank(req)
+    } else {
+        HeadlessCockpitAct::MoveItemToBag(req)
+    }));
 }
 
 fn draw_vault_contents(
@@ -3031,7 +4359,39 @@ fn draw_options_contents(
         if let Some(class) = &view.options.equipped_class {
             draw_pill(ui, class, INSET, EDGE, TEXT, 11.0);
         }
+        let save_h = widgets::target(22.0, 34.0);
+        if widgets::button(
+            ui,
+            if draft.save_loadout_open {
+                "Close save"
+            } else {
+                "Save loadout…"
+            },
+            Kind::Outline,
+            true,
+            vec2(0.0, save_h),
+            "",
+        )
+        .clicked()
+        {
+            draft.save_loadout_open = !draft.save_loadout_open;
+            if draft.save_loadout_open {
+                draft.seen_loadout_save_seq = view.vault.loadout_save_seq;
+                if draft.save_loadout_name.trim().is_empty()
+                    && let Some(cls) = &view.options.equipped_class
+                {
+                    draft.save_loadout_name = cls.clone();
+                }
+            } else {
+                draft.confirm = None;
+                actions.push(QueuedAction::plain(HeadlessCockpitAct::DismissLoadoutOverwrite));
+            }
+        }
     });
+
+    if draft.save_loadout_open || view.vault.pending_loadout_overwrite.is_some() {
+        draw_save_loadout_form(ui, view, draft, actions);
+    }
 
     if let Some(outcome) = &view.outcome
         && outcome.area == CockpitOutcomeArea::Loadouts
@@ -3044,9 +4404,11 @@ fn draw_options_contents(
     } else if view.options.loadouts.is_empty() {
         ui.add(
             egui::Label::new(
-                RichText::new("No saved loadouts for this character. Open Loadouts Manager to save your current gear.")
-                    .size(12.0)
-                    .color(MUTED),
+                RichText::new(
+                    "No saved loadouts for this character. Use Save loadout… or open Loadouts Manager to save your current gear.",
+                )
+                .size(12.0)
+                .color(MUTED),
             )
             .wrap(),
         );
@@ -3060,6 +4422,7 @@ fn draw_options_contents(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 6.0;
+                let gear_busy = view.options.equipping || view.vault.busy;
                 for loadout in &view.options.loadouts {
                     ui.push_id(("loadout", loadout.id.as_str()), |ui| {
                         draw_row_right_first(
@@ -3075,9 +4438,9 @@ fn draw_options_contents(
                                     ui,
                                     label,
                                     Kind::Normal,
-                                    !view.options.equipping,
+                                    !gear_busy,
                                     vec2(0.0, btn_h),
-                                    "Already equipping a loadout",
+                                    "Wait for the current gear action to finish",
                                 )
                                 .clicked()
                                 {
@@ -4052,6 +5415,83 @@ mod tests {
                     ],
                 }],
                 quests_loaded: true,
+                tab: CockpitVaultTab::DropsQuests,
+                busy: false,
+                bag_loaded: true,
+                bag_loading: false,
+                bag_used: 12,
+                bag_slots: 80,
+                bag_total: 2,
+                bag_search: String::new(),
+                bag_items: vec![
+                    CockpitVaultItem {
+                        id: 10,
+                        name: "Legion Revenant".into(),
+                        category: "Class".into(),
+                        slot: "Class".into(),
+                        quantity: 1,
+                        max_stack: 1,
+                        enhancement_level: 100,
+                        enhancement: "Wizard".into(),
+                        enhancement_label: "Lv 100 Wizard".into(),
+                        equipped: true,
+                        ac: true,
+                        member: false,
+                        bankable: false,
+                        bank_disabled_reason: "Equipped: put something else on first".into(),
+                    },
+                    CockpitVaultItem {
+                        id: 11,
+                        name: "Necrotic Sword of Doom".into(),
+                        category: "Sword".into(),
+                        slot: "Weapon".into(),
+                        quantity: 1,
+                        max_stack: 1,
+                        enhancement_level: 100,
+                        enhancement: "Dauntless".into(),
+                        enhancement_label: "Lv 100 Dauntless".into(),
+                        equipped: false,
+                        ac: true,
+                        member: false,
+                        bankable: true,
+                        bank_disabled_reason: String::new(),
+                    },
+                ],
+                bag_error: None,
+                bank_loaded: false,
+                bank_loading: false,
+                bank_used: 0,
+                bank_slots: 0,
+                bank_total: 1,
+                bank_as_of: Some(1_000),
+                bank_as_of_text: Some("5 min ago".into()),
+                bank_search: String::new(),
+                bank_items: vec![CockpitVaultItem {
+                    id: 21,
+                    name: "Vainglory Cape".into(),
+                    category: "Cape".into(),
+                    slot: "Cape".into(),
+                    quantity: 1,
+                    max_stack: 1,
+                    enhancement_level: 100,
+                    enhancement: "Vainglory".into(),
+                    enhancement_label: "Lv 100 Vainglory".into(),
+                    equipped: false,
+                    ac: false,
+                    member: false,
+                    bankable: true,
+                    bank_disabled_reason: String::new(),
+                }],
+                bank_error: None,
+                equipped: vec![CockpitEquippedSlot {
+                    slot: "Class".into(),
+                    item_id: 10,
+                    name: "Legion Revenant".into(),
+                    enhancement_label: "Lv 100 Wizard".into(),
+                }],
+                saving_loadout: false,
+                loadout_save_seq: 0,
+                pending_loadout_overwrite: None,
             },
             options: CockpitOptions {
                 toggles: vec![
@@ -4489,7 +5929,7 @@ mod tests {
         });
         let size = vec2(860.0, 620.0);
         let out = run_frame(&ctx, size, true, &bot, &view);
-        let vault_chip = find_text_rect(&out, "Drops & Quests (3)").expect("Vault chip rendered");
+        let vault_chip = find_text_rect(&out, "Vault (3)").expect("Vault chip rendered");
         let vault_out = click_pos(&ctx, size, &bot, &view, vault_chip.center());
         let texts = collect_texts(&vault_out).join("\n");
         assert!(
@@ -4556,7 +5996,7 @@ mod tests {
             "Overview Log out ({logout_rect:?}) must wrap inside 280 px"
         );
 
-        // Narrow 280x400 Vault & Opts: "Loadouts…" wraps inside 280 px.
+        // Narrow 280x400 Vault & Opts -> Opts: "Loadouts…" wraps inside 280 px.
         let v_ctx = Context::default();
         theme::install(&v_ctx);
         v_ctx.data_mut(|d| {
@@ -4564,6 +6004,7 @@ mod tests {
                 draft_id(&bot),
                 CockpitDraft {
                     narrow_pane: CockpitPane::Vault,
+                    vault_tab: CockpitVaultTab::Options,
                     ..CockpitDraft::default()
                 },
             );
@@ -4705,5 +6146,156 @@ mod tests {
         assert!(texts.contains("Disconnected · retrying relogin…"));
         assert!(texts.contains("Log in again"));
         assert!(!texts.contains("Show game"), "Headless Lite must omit Show game");
+    }
+
+    #[test]
+    fn wide_and_narrow_vault_sub_views_render_bag_bank_enhancements_and_save_loadout_overwrite() {
+        let bot = Bot::new();
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let size = vec2(1280.0, 760.0);
+        let view = sample_in_game_view(CockpitBackend::Standard, false);
+
+        // Wide: click Vault -> verify 3-way sub-switch (Drops & Quests | Bag | Bank).
+        let out = run_frame(&ctx, size, true, &bot, &view);
+        let vault_chip = find_text_rect(&out, "Vault (3)").expect("Vault chip rendered");
+        let vault_out = click_pos(&ctx, size, &bot, &view, vault_chip.center());
+        let vault_texts = collect_texts(&vault_out).join("\n");
+        assert!(vault_texts.contains("Drops & Quests"));
+        assert!(vault_texts.contains("Bag (12/80)"));
+        assert!(vault_texts.contains("Bank (Not loaded)"));
+
+        // Switch to Bag: shows Equipped strip, enhancement badge, Equip & To Bank, Save loadout….
+        let bag_chip = find_text_rect(&vault_out, "Bag (12/80)").expect("Bag chip rendered");
+        let bag_out = click_pos(&ctx, size, &bot, &view, bag_chip.center());
+        let bag_texts = collect_texts(&bag_out).join("\n");
+        assert!(bag_texts.contains("Equipped"));
+        assert!(bag_texts.contains("Necrotic Sword of Doom"));
+        assert!(bag_texts.contains("Lv 100 Dauntless"));
+        assert!(bag_texts.contains("Save loadout…"));
+        assert!(bag_texts.contains("Bank AC misc"));
+
+        // Clicking Equip while a script runs prompts the inline danger confirmation strip.
+        let equip_rect = find_text_rect(&bag_out, "Equip").expect("Equip button in Bag");
+        let _ = click_pos(&ctx, size, &bot, &view, equip_rect.center());
+        let after_equip = run_frame(&ctx, size, true, &bot, &view);
+        assert!(
+            collect_texts(&after_equip)
+                .join("\n")
+                .contains("Stop VoidHighlord & equip \"Necrotic Sword of Doom\"?")
+        );
+
+        // Open Save loadout… form and type an existing loadout name ("Farm") -> prompts inline overwrite.
+        let save_toggle = find_text_rect(&bag_out, "Save loadout…").expect("Save loadout… button");
+        let _ = click_pos(&ctx, size, &bot, &view, save_toggle.center());
+        ctx.data_mut(|d| {
+            let mut draft = d.get_temp::<CockpitDraft>(draft_id(&bot)).unwrap_or_default();
+            draft.save_loadout_open = true;
+            draft.save_loadout_name = "Farm".into();
+            draft.save_loadout_scope = CockpitLoadoutScope::Account;
+            d.insert_temp(draft_id(&bot), draft);
+        });
+        let form_out = run_frame(&ctx, size, true, &bot, &view);
+        let save_btn = find_text_rect(&form_out, "Save").expect("Save button in inline form");
+        let _ = click_pos(&ctx, size, &bot, &view, save_btn.center());
+        let ow_out = run_frame(&ctx, size, true, &bot, &view);
+        assert!(
+            collect_texts(&ow_out)
+                .join("\n")
+                .contains("Replace existing \"Farm\" in this account?"),
+            "saving an existing loadout name must prompt inline overwrite"
+        );
+
+        // Reopening Save loadout… while a prior save's success outcome is still visible must NOT
+        // immediately close the form; only a newer `loadout_save_seq` closes it.
+        let mut after_save_view = view.clone();
+        after_save_view.vault.loadout_save_seq = 1;
+        after_save_view.outcome = Some(CockpitOutcome {
+            area: CockpitOutcomeArea::Loadouts,
+            text: "Saved loadout \"Farm\"".into(),
+            tint: CockpitTone::Success,
+        });
+        ctx.data_mut(|d| {
+            let mut draft = d.get_temp::<CockpitDraft>(draft_id(&bot)).unwrap_or_default();
+            draft.save_loadout_open = true;
+            draft.seen_loadout_save_seq = 1;
+            draft.save_loadout_name = "Boss".into();
+            d.insert_temp(draft_id(&bot), draft);
+        });
+        let _ = run_frame(&ctx, size, true, &bot, &after_save_view);
+        let reopened = ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot))).unwrap();
+        assert!(
+            reopened.save_loadout_open,
+            "reopening Save loadout… within OUTCOME_TTL must stay open"
+        );
+        after_save_view.vault.loadout_save_seq = 2;
+        let _ = run_frame(&ctx, size, true, &bot, &after_save_view);
+        let closed = ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot))).unwrap();
+        assert!(
+            !closed.save_loadout_open,
+            "advancing loadout_save_seq must close the Save loadout form"
+        );
+
+        // Enabling Streamer Mode scrubs unsaved loadout-name draft and closes the form.
+        ctx.data_mut(|d| {
+            let mut draft = d.get_temp::<CockpitDraft>(draft_id(&bot)).unwrap_or_default();
+            draft.save_loadout_open = true;
+            draft.save_loadout_name = "Secret".into();
+            d.insert_temp(draft_id(&bot), draft);
+        });
+        let masked = sample_in_game_view(CockpitBackend::Standard, true);
+        let _ = run_frame(&ctx, size, true, &bot, &masked);
+        let scrubbed = ctx.data(|d| d.get_temp::<CockpitDraft>(draft_id(&bot))).unwrap();
+        assert!(!scrubbed.save_loadout_open);
+        assert!(scrubbed.save_loadout_name.is_empty());
+
+        // Switch to Bank: shows cached wearables preview + Load bank prompt with enhancement name,
+        // and omits the AC category chip until Bank is loaded.
+        let bank_chip = find_text_rect(&vault_out, "Bank (Not loaded)").expect("Bank chip rendered");
+        let bank_out = click_pos(&ctx, size, &bot, &view, bank_chip.center());
+        let bank_texts = collect_texts(&bank_out).join("\n");
+        assert!(bank_texts.contains("Load bank"));
+        assert!(bank_texts.contains("Vainglory Cape"));
+        assert!(bank_texts.contains("Lv 100 Vainglory"));
+        assert!(
+            !collect_texts(&bank_out).iter().any(|t| t == "AC"),
+            "AC category chip must be omitted on unloaded Bank preview"
+        );
+
+        // Zero-match server search on an unloaded Bank preview must keep the search box, Clear
+        // button, and "No items matched" message visible so the user can clear the filter.
+        let mut zero_bank_view = view.clone();
+        zero_bank_view.vault.bank_loaded = false;
+        zero_bank_view.vault.bank_items.clear();
+        zero_bank_view.vault.bank_total = 0;
+        zero_bank_view.vault.bank_search = "nonexistent".into();
+        let zero_bank_out = run_frame(&ctx, size, true, &bot, &zero_bank_view);
+        let zero_bank_texts = collect_texts(&zero_bank_out).join("\n");
+        assert!(
+            zero_bank_texts.contains("Clear"),
+            "Clear button must remain visible on zero-match unloaded Bank search"
+        );
+        assert!(
+            zero_bank_texts.contains("No items matched \"nonexistent\"."),
+            "zero-match message must remain visible on unloaded Bank search"
+        );
+
+        // Narrow Vault & Opts: 4-way sub-switch includes Opts.
+        let n_ctx = Context::default();
+        theme::install(&n_ctx);
+        n_ctx.data_mut(|d| {
+            d.insert_temp(
+                draft_id(&bot),
+                CockpitDraft {
+                    narrow_pane: CockpitPane::Vault,
+                    ..CockpitDraft::default()
+                },
+            );
+        });
+        let n_out = run_frame(&n_ctx, vec2(720.0, 520.0), true, &bot, &view);
+        let n_texts = collect_texts(&n_out).join("\n");
+        for sub in ["Drops & Quests", "Bag (12/80)", "Bank (Not loaded)", "Opts"] {
+            assert!(n_texts.contains(sub), "missing Narrow Vault sub-tab {sub}");
+        }
     }
 }

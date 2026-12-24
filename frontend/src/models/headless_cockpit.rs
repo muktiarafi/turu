@@ -24,17 +24,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
-use turu_bot::api::{self, combat, map, monsters, player, send, servers, wait};
+use turu_bot::api::{self, NameOrId, combat, inventory, map, monsters, player, send, servers, wait};
 use turu_bot::by_hand::{self, Wanted};
 use turu_bot::chat;
 use turu_bot::control::Topics;
-use turu_bot::gear::Slot as GearSlot;
-use turu_bot::loadouts::{self, ItemPlace as BotItemPlace};
+use turu_bot::gear::{self, GearFile, GearItem, Place as GearPlace, Slot as GearSlot};
+use turu_bot::loadouts::{self, ItemPlace as BotItemPlace, Source as LoadoutSource};
 use turu_bot::monitor::snapshot::{BotState, Snapshot};
 use turu_bot::options::BotOptions;
-use turu_bot::reads;
+use turu_bot::reads::{self, Which as ReadWhich};
 use turu_bot::stats::{self as bot_stats, RateUnit};
-use turu_bot::vault;
+use turu_bot::vault::{self, MoveTo};
 
 /// Tier 1 quick vitals refresh interval while the cockpit is visible and in game.
 const FAST_POLL_EVERY: Duration = Duration::from_secs(1);
@@ -56,6 +56,10 @@ const MAX_CHAT_LINES: usize = 100;
 const MAX_DETAIL_CHARS: usize = 120;
 /// Maximum input length for map/cell/pad travel fields (matches `control_api::short_text`).
 const MAX_TRAVEL_FIELD_CHARS: usize = 64;
+/// Maximum characters for server-side vault search queries.
+const MAX_VAULT_SEARCH_CHARS: usize = 128;
+/// Maximum characters for a saved loadout name (matches Monitor's form limit).
+const MAX_LOADOUT_NAME_CHARS: usize = 64;
 
 /// Which headless backend runs this tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -123,6 +127,44 @@ pub enum CockpitLayout {
     Wide,
 }
 
+/// Active sub-view inside the cockpit's Vault pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum CockpitVaultTab {
+    /// Pending drops and active quests (default).
+    #[default]
+    DropsQuests,
+    /// Character bag items (on-demand read).
+    Bag,
+    /// Bank items (cached wearables preview until explicitly loaded).
+    Bank,
+    /// Daily game options and class/loadouts (used on Narrow/Android 4-way Vault & Opts switcher).
+    Options,
+}
+
+/// Container targeted by vault search, refresh, and item actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum CockpitVaultContainer {
+    Bag,
+    Bank,
+}
+
+/// Where a newly saved loadout is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum CockpitLoadoutScope {
+    #[default]
+    Account,
+    Army,
+}
+
 /// Which control area produced the latest inline feedback message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
@@ -138,6 +180,8 @@ pub enum CockpitOutcomeArea {
     Quests,
     Options,
     Loadouts,
+    Bag,
+    Bank,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -330,6 +374,53 @@ pub struct CockpitQuest {
     pub rewards: Vec<CockpitQuestReward>,
 }
 
+/// One item row in Bag or Bank (capped at `Container::MAX_ITEMS` = 300 per container).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CockpitVaultItem {
+    pub id: i64,
+    pub name: String,
+    pub category: String,
+    /// Equipment slot label (`"Class"`, `"Weapon"`, `"Armor"`, `"Helm"`, `"Cape"`, `"Pet"`,
+    /// `"Necklace"`, `"Ground"`), or empty when not wearable.
+    pub slot: String,
+    pub quantity: i64,
+    pub max_stack: i64,
+    pub enhancement_level: i64,
+    /// Enhancement or proc name (`"Dauntless"`, `"Vainglory"`, `"Lucky"`, ...); empty when unknown.
+    pub enhancement: String,
+    /// Compact badge text (`"Lv 100 Dauntless"`, `"Lv 100"`, `"Dauntless"`, or `""`).
+    pub enhancement_label: String,
+    pub equipped: bool,
+    pub ac: bool,
+    pub member: bool,
+    /// Whether `To Bank` is allowed (false on equipped items or non-bankable classes in Bag).
+    pub bankable: bool,
+    /// Reason when `To Bank` is disabled (empty when allowed or in Bank).
+    pub bank_disabled_reason: String,
+}
+
+/// One worn slot in the compact Equipped strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CockpitEquippedSlot {
+    pub slot: String,
+    pub item_id: i64,
+    pub name: String,
+    pub enhancement_label: String,
+}
+
+/// Pending inline overwrite prompt when saving a loadout whose name already exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CockpitLoadoutOverwrite {
+    pub name: String,
+    pub scope: CockpitLoadoutScope,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
 #[serde(rename_all = "camelCase")]
@@ -337,6 +428,36 @@ pub struct CockpitVault {
     pub drops: Vec<CockpitDrop>,
     pub quests: Vec<CockpitQuest>,
     pub quests_loaded: bool,
+    pub tab: CockpitVaultTab,
+    /// True while a vault mutation (Equip, Move, Load bank, Bank AC misc) is running.
+    pub busy: bool,
+
+    pub bag_loaded: bool,
+    pub bag_loading: bool,
+    pub bag_used: i64,
+    pub bag_slots: i64,
+    pub bag_total: u32,
+    pub bag_search: String,
+    pub bag_items: Vec<CockpitVaultItem>,
+    pub bag_error: Option<String>,
+
+    pub bank_loaded: bool,
+    pub bank_loading: bool,
+    pub bank_used: i64,
+    pub bank_slots: i64,
+    pub bank_total: u32,
+    pub bank_as_of: Option<u64>,
+    pub bank_as_of_text: Option<String>,
+    pub bank_search: String,
+    pub bank_items: Vec<CockpitVaultItem>,
+    pub bank_error: Option<String>,
+
+    pub equipped: Vec<CockpitEquippedSlot>,
+    pub saving_loadout: bool,
+    /// Monotonic counter incremented each time a loadout is saved so UIs close the Save Loadout
+    /// form only for a new save, not a stale `OUTCOME_TTL` success banner.
+    pub loadout_save_seq: u64,
+    pub pending_loadout_overwrite: Option<CockpitLoadoutOverwrite>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -494,6 +615,38 @@ pub struct CockpitPaneReq {
     pub layout: CockpitLayout,
 }
 
+/// Request payload for [`HeadlessCockpitAct::SetVaultSearch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CockpitVaultSearchReq {
+    pub container: CockpitVaultContainer,
+    pub query: String,
+}
+
+/// Request payload for [`HeadlessCockpitAct::EquipItem`], [`HeadlessCockpitAct::MoveItemToBank`],
+/// and [`HeadlessCockpitAct::MoveItemToBag`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CockpitVaultItemReq {
+    pub container: CockpitVaultContainer,
+    pub id: i64,
+    pub name: String,
+    /// Must be `true` to stop a running script or playlist before changing gear or banking.
+    pub stop: bool,
+}
+
+/// Request payload for [`HeadlessCockpitAct::SaveLoadout`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct CockpitSaveLoadoutReq {
+    pub name: String,
+    pub scope: CockpitLoadoutScope,
+    pub replace: bool,
+}
+
 /// Actions sent by desktop egui and Android Compose (`POST /models/headless-cockpit/do`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
@@ -536,6 +689,16 @@ pub enum HeadlessCockpitAct {
     CompleteQuest(CockpitQuestCompleteReq),
     SetOption(CockpitOptionReq),
     EquipLoadout(CockpitEquipReq),
+    SetVaultTab { tab: CockpitVaultTab },
+    SetVaultSearch(CockpitVaultSearchReq),
+    RefreshVault { container: CockpitVaultContainer },
+    LoadBank { stop: bool },
+    EquipItem(CockpitVaultItemReq),
+    MoveItemToBank(CockpitVaultItemReq),
+    MoveItemToBag(CockpitVaultItemReq),
+    DepositAcMisc { stop: bool },
+    SaveLoadout(CockpitSaveLoadoutReq),
+    DismissLoadoutOverwrite,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -575,11 +738,13 @@ struct ManualRefresh {
     combat: bool,
     quests: bool,
     options: bool,
+    bag: bool,
+    bank: bool,
 }
 
 impl ManualRefresh {
     fn any(self) -> bool {
-        self.fast || self.combat || self.quests || self.options
+        self.fast || self.combat || self.quests || self.options || self.bag || self.bank
     }
 
     fn clear(&mut self) {
@@ -591,6 +756,8 @@ struct State {
     visible: bool,
     pane: CockpitPane,
     layout: CockpitLayout,
+    vault_tab: CockpitVaultTab,
+    last_streamer: bool,
     session_was_in_game: bool,
     session_username: Option<String>,
     /// Monotonic generation bumped whenever session caches are cleared so late async workers
@@ -637,6 +804,48 @@ struct State {
     loadouts_gen: u64,
     equipping: bool,
 
+    // On-demand Vault Bag (zero background polling)
+    bag_loaded: bool,
+    bag_dirty: bool,
+    bag_in_flight: bool,
+    bag_failed: bool,
+    bag_gen: u64,
+    bag_used: i64,
+    bag_slots: i64,
+    bag_total: u32,
+    bag_search: String,
+    bag_items: Vec<CockpitVaultItem>,
+    bag_error: Option<String>,
+
+    // On-demand Vault Bank (zero background polling; cached preview before loaded)
+    bank_live_loaded: bool,
+    bank_dirty: bool,
+    bank_in_flight: bool,
+    bank_failed: bool,
+    bank_gen: u64,
+    bank_used: i64,
+    bank_slots: i64,
+    bank_total: u32,
+    bank_as_of: Option<u64>,
+    bank_search: String,
+    bank_items: Vec<CockpitVaultItem>,
+    bank_error: Option<String>,
+    bank_preview_loaded: bool,
+    bank_preview_in_flight: bool,
+    bank_preview: Option<GearFile>,
+    bank_preview_cache_key: Option<(bool, u64, String)>,
+    bank_preview_cached_items: Vec<CockpitVaultItem>,
+    bank_preview_cached_total: u32,
+    bank_preview_cached_as_of: Option<u64>,
+
+    // Equipped strip & Vault mutations / Save Loadout
+    bag_equipped: Vec<CockpitEquippedSlot>,
+    bag_equipped_at_ms: u64,
+    vault_busy: bool,
+    saving_loadout: bool,
+    loadout_save_seq: u64,
+    pending_loadout_overwrite: Option<CockpitLoadoutOverwrite>,
+
     // Explicit manual refresh indicator
     manual_refresh: ManualRefresh,
 
@@ -657,6 +866,8 @@ impl Default for State {
             visible: true,
             pane: CockpitPane::Overview,
             layout: CockpitLayout::Narrow,
+            vault_tab: CockpitVaultTab::DropsQuests,
+            last_streamer: false,
             session_was_in_game: false,
             session_username: None,
             session_gen: 0,
@@ -691,6 +902,42 @@ impl Default for State {
             loadouts_in_flight: false,
             loadouts_gen: 0,
             equipping: false,
+            bag_loaded: false,
+            bag_dirty: false,
+            bag_in_flight: false,
+            bag_failed: false,
+            bag_gen: 0,
+            bag_used: 0,
+            bag_slots: 0,
+            bag_total: 0,
+            bag_search: String::new(),
+            bag_items: Vec::new(),
+            bag_error: None,
+            bank_live_loaded: false,
+            bank_dirty: false,
+            bank_in_flight: false,
+            bank_failed: false,
+            bank_gen: 0,
+            bank_used: 0,
+            bank_slots: 0,
+            bank_total: 0,
+            bank_as_of: None,
+            bank_search: String::new(),
+            bank_items: Vec::new(),
+            bank_error: None,
+            bank_preview_loaded: false,
+            bank_preview_in_flight: false,
+            bank_preview: None,
+            bank_preview_cache_key: None,
+            bank_preview_cached_items: Vec::new(),
+            bank_preview_cached_total: 0,
+            bank_preview_cached_as_of: None,
+            bag_equipped: Vec::new(),
+            bag_equipped_at_ms: 0,
+            vault_busy: false,
+            saving_loadout: false,
+            loadout_save_seq: 0,
+            pending_loadout_overwrite: None,
             manual_refresh: ManualRefresh::default(),
             login_in_flight: false,
             last_login_error: None,
@@ -703,6 +950,7 @@ impl Default for State {
 impl State {
     fn clear_session_caches(&mut self) {
         self.session_gen = self.session_gen.wrapping_add(1);
+        self.vault_tab = CockpitVaultTab::DropsQuests;
         self.fast = None;
         self.fast_at = None;
         self.fast_gen = self.fast_gen.wrapping_add(1);
@@ -727,6 +975,36 @@ impl State {
         self.loadouts_loaded = false;
         self.loadouts_at = None;
         self.loadouts_gen = self.loadouts_gen.wrapping_add(1);
+        self.bag_loaded = false;
+        self.bag_dirty = false;
+        self.bag_failed = false;
+        self.bag_gen = self.bag_gen.wrapping_add(1);
+        self.bag_used = 0;
+        self.bag_slots = 0;
+        self.bag_total = 0;
+        self.bag_search.clear();
+        self.bag_items.clear();
+        self.bag_error = None;
+        self.bank_live_loaded = false;
+        self.bank_dirty = false;
+        self.bank_failed = false;
+        self.bank_gen = self.bank_gen.wrapping_add(1);
+        self.bank_used = 0;
+        self.bank_slots = 0;
+        self.bank_total = 0;
+        self.bank_as_of = None;
+        self.bank_search.clear();
+        self.bank_items.clear();
+        self.bank_error = None;
+        self.bank_preview_loaded = false;
+        self.bank_preview = None;
+        self.bank_preview_cache_key = None;
+        self.bank_preview_cached_items.clear();
+        self.bank_preview_cached_total = 0;
+        self.bank_preview_cached_as_of = None;
+        self.bag_equipped.clear();
+        self.bag_equipped_at_ms = 0;
+        self.pending_loadout_overwrite = None;
         self.manual_refresh.clear();
     }
 
@@ -763,6 +1041,26 @@ impl State {
         self.loadouts_gen = self.loadouts_gen.wrapping_add(1);
     }
 
+    fn mark_bag_dirty(&mut self) {
+        self.bag_dirty = true;
+        self.bag_failed = false;
+        self.bag_gen = self.bag_gen.wrapping_add(1);
+    }
+
+    fn mark_bank_dirty(&mut self) {
+        self.bank_dirty = true;
+        self.bank_failed = false;
+        self.bank_gen = self.bank_gen.wrapping_add(1);
+    }
+
+    fn effective_vault_tab(&self) -> CockpitVaultTab {
+        if self.layout == CockpitLayout::Wide && self.vault_tab == CockpitVaultTab::Options {
+            CockpitVaultTab::DropsQuests
+        } else {
+            self.vault_tab
+        }
+    }
+
     fn combat_pane_active(&self) -> bool {
         self.layout == CockpitLayout::Wide || self.pane == CockpitPane::Combat
     }
@@ -773,12 +1071,24 @@ impl State {
         self.combat_pane_active() || self.pane == CockpitPane::Overview
     }
 
+    /// Active Quests Tier-2 poll runs only while `Drops & Quests` sub-view is open.
     fn vault_pane_active(&self) -> bool {
-        self.pane == CockpitPane::Vault || (self.layout == CockpitLayout::Narrow && self.pane == CockpitPane::Options)
+        self.pane == CockpitPane::Vault && self.effective_vault_tab() == CockpitVaultTab::DropsQuests
+    }
+
+    fn bag_view_active(&self) -> bool {
+        self.pane == CockpitPane::Vault && self.effective_vault_tab() == CockpitVaultTab::Bag
+    }
+
+    fn bank_view_active(&self) -> bool {
+        self.pane == CockpitPane::Vault && self.effective_vault_tab() == CockpitVaultTab::Bank
     }
 
     fn options_pane_active(&self) -> bool {
-        self.pane == CockpitPane::Options || (self.layout == CockpitLayout::Narrow && self.pane == CockpitPane::Vault)
+        (self.layout == CockpitLayout::Wide && self.pane == CockpitPane::Options)
+            || (self.layout == CockpitLayout::Narrow
+                && self.pane == CockpitPane::Vault
+                && self.vault_tab == CockpitVaultTab::Options)
     }
 
     fn set_outcome(&mut self, area: CockpitOutcomeArea, text: impl Into<String>, tint: CockpitTone) {
@@ -823,6 +1133,9 @@ struct DueRefreshes {
     combat: Option<CombatRefreshPlan>,
     quests: Option<u64>,
     options: Option<u64>,
+    bag: Option<(u64, String)>,
+    bank: Option<(u64, String)>,
+    bank_preview: Option<String>,
 }
 
 struct CombatRefreshPlan {
@@ -924,6 +1237,8 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
         ever_in_game,
         player_dead,
         state_hidden_tab,
+        game_bank_loaded,
+        game_bank_loaded_at,
         username,
         cached_map,
         drops_raw,
@@ -968,6 +1283,8 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
             s.ever_in_game,
             s.player_dead,
             s.hidden_tab,
+            s.bank_loaded,
+            s.bank_loaded_at,
             s.username.clone(),
             s.map_name.clone().filter(|_| s.in_game),
             drops,
@@ -985,10 +1302,14 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
     let waits = crate::turu::waits_for(bot).map(str::to_owned);
     let has_login = bot.servers.has_login_info();
     let has_host = bot.flash.has_host();
-    let gear_class = bot
-        .gear
-        .last()
-        .and_then(|g| g.worn(GearSlot::Class).map(|item| item.name.clone()));
+    let (live_gear_present, live_gear_saved_at, live_gear_worn) = bot.gear.with_last(|g| match g {
+        Some(gear) => (true, gear.saved_at, equipped_from_gear(gear)),
+        None => (false, 0, Vec::new()),
+    });
+    let gear_class = live_gear_worn
+        .iter()
+        .find(|s| s.slot == "Class")
+        .map(|s| s.name.clone());
 
     let chat_available = bot.flash.player_packets();
     let chat_end = bot.chat.end();
@@ -1000,6 +1321,7 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
     let (
         pane,
         layout,
+        vault_tab,
         login_in_flight,
         last_login_error,
         refreshing,
@@ -1016,6 +1338,31 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
         loadouts_cached,
         loadouts_loaded,
         equipping,
+        vault_busy,
+        bag_loaded,
+        bag_loading,
+        bag_used,
+        bag_slots,
+        bag_total,
+        bag_search,
+        bag_items,
+        bag_error,
+        bank_live_loaded,
+        bank_loading,
+        bank_used,
+        bank_slots,
+        bank_total,
+        bank_as_of,
+        bank_search,
+        bank_items,
+        bank_error,
+        bank_preview_cached,
+        need_live_bank_preview,
+        bag_equipped,
+        bag_equipped_at_ms,
+        saving_loadout,
+        loadout_save_seq,
+        pending_loadout_overwrite,
         unread_chat,
         due,
     ) = {
@@ -1030,6 +1377,21 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
         if in_game {
             st.last_login_error = None;
         }
+        if streamer && !st.last_streamer {
+            st.pending_loadout_overwrite = None;
+            if !st.bag_search.is_empty() {
+                st.bag_search.clear();
+                st.mark_bag_dirty();
+            }
+            if !st.bank_search.is_empty() {
+                st.bank_search.clear();
+                st.bank_preview_cache_key = None;
+                if game_bank_loaded {
+                    st.mark_bank_dirty();
+                }
+            }
+        }
+        st.last_streamer = streamer;
 
         let cockpit_active = protocol || opts.headless_mode;
         let actively_visible = allow_poll && cockpit_active && st.visible && !tab_hidden;
@@ -1130,16 +1492,84 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
                 st.loadouts_in_flight = true;
                 due.options = Some(st.loadouts_gen);
             }
+            // On-demand Vault Bag read (zero timer polling: runs only on first open or after a mutation).
+            if st.bag_view_active() && !st.bag_in_flight && ((!st.bag_loaded && !st.bag_failed) || st.bag_dirty) {
+                st.bag_in_flight = true;
+                st.bag_dirty = false;
+                due.bag = Some((st.bag_gen, st.bag_search.clone()));
+            }
+            // On-demand Vault Bank read (only if the bank was already loaded this session; never auto-loads).
+            if st.bank_view_active()
+                && game_bank_loaded
+                && !st.bank_in_flight
+                && ((!st.bank_live_loaded && !st.bank_failed) || st.bank_dirty)
+            {
+                st.bank_in_flight = true;
+                st.bank_dirty = false;
+                due.bank = Some((st.bank_gen, st.bank_search.clone()));
+            }
         }
+        // Unloaded bank cached wearables preview (reads disk cache once off-thread, zero Flash calls).
+        if actively_visible
+            && in_game
+            && st.bank_view_active()
+            && !game_bank_loaded
+            && !live_gear_present
+            && !st.bank_preview_loaded
+            && !st.bank_preview_in_flight
+            && let Some(ref user) = username
+            && !user.trim().is_empty()
+        {
+            st.bank_preview_in_flight = true;
+            due.bank_preview = Some(user.clone());
+        }
+
+        // Compute or reuse cached bank preview ONLY when the Bank sub-view is open and unloaded.
+        let mut need_live_bank_preview: Option<String> = None;
+        let bank_preview_cached: (Vec<CockpitVaultItem>, u32, Option<u64>) =
+            if !game_bank_loaded && st.bank_view_active() {
+                if live_gear_present {
+                    let desired = Some((true, live_gear_saved_at, st.bank_search.clone()));
+                    if st.bank_preview_cache_key == desired {
+                        (
+                            st.bank_preview_cached_items.clone(),
+                            st.bank_preview_cached_total,
+                            st.bank_preview_cached_as_of,
+                        )
+                    } else {
+                        need_live_bank_preview = Some(st.bank_search.clone());
+                        (Vec::new(), 0, None)
+                    }
+                } else if let Some(ref file) = st.bank_preview {
+                    let desired = Some((false, file.saved_at, st.bank_search.clone()));
+                    if st.bank_preview_cache_key != desired {
+                        let (items, total, as_of) = cached_bank_preview(file, &st.bank_search);
+                        st.bank_preview_cache_key = desired;
+                        st.bank_preview_cached_items = items;
+                        st.bank_preview_cached_total = total;
+                        st.bank_preview_cached_as_of = as_of;
+                    }
+                    (
+                        st.bank_preview_cached_items.clone(),
+                        st.bank_preview_cached_total,
+                        st.bank_preview_cached_as_of,
+                    )
+                } else {
+                    (Vec::new(), 0, None)
+                }
+            } else {
+                (Vec::new(), 0, None)
+            };
 
         let refreshing = st.manual_refresh.any();
         let raw_outcome = st.outcome.as_ref().map(|o| o.outcome.clone());
         let last_join_target = st.last_join_target.clone();
-        let equipped_class = gear_class;
+        let vault_tab = st.effective_vault_tab();
 
         (
             st.pane,
             st.layout,
+            vault_tab,
             st.login_in_flight,
             st.last_login_error.clone(),
             refreshing,
@@ -1152,14 +1582,78 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
             st.cells.clone(),
             st.quests.clone(),
             st.quests_loaded,
-            equipped_class,
+            gear_class,
             st.loadouts.clone(),
             st.loadouts_loaded,
             st.equipping,
+            st.vault_busy,
+            st.bag_loaded,
+            st.bag_in_flight,
+            st.bag_used,
+            st.bag_slots,
+            st.bag_total,
+            st.bag_search.clone(),
+            st.bag_items.clone(),
+            st.bag_error.clone(),
+            st.bank_live_loaded,
+            st.bank_in_flight,
+            st.bank_used,
+            st.bank_slots,
+            st.bank_total,
+            st.bank_as_of,
+            st.bank_search.clone(),
+            st.bank_items.clone(),
+            st.bank_error.clone(),
+            bank_preview_cached,
+            need_live_bank_preview,
+            st.bag_equipped.clone(),
+            st.bag_equipped_at_ms,
+            st.saving_loadout,
+            st.loadout_save_seq,
+            st.pending_loadout_overwrite.clone(),
             unread_chat,
             due,
         )
     };
+
+    // Recompute live-gear bank preview outside `lock(&shared)` so we never nest `bot.gear` under it.
+    let bank_preview_cached = if let Some(search_q) = need_live_bank_preview {
+        let computed = bot
+            .gear
+            .with_last(|g| g.map(|gear| (gear.saved_at, cached_bank_preview(gear, &search_q))));
+        if let Some((saved_at, (items, total, as_of))) = computed {
+            let mut st = lock(&shared);
+            if st.bank_search == search_q {
+                st.bank_preview_cache_key = Some((true, saved_at, search_q));
+                st.bank_preview_cached_items = items.clone();
+                st.bank_preview_cached_total = total;
+                st.bank_preview_cached_as_of = as_of;
+            }
+            (items, total, as_of)
+        } else {
+            (Vec::new(), 0, None)
+        }
+    } else {
+        bank_preview_cached
+    };
+
+    // Build the compact Equipped strip before `vitals` and `options` so newly equipped classes
+    // show immediately without waiting up to 5 s for `bot.gear` to refresh.
+    let equipped = if live_gear_present
+        && !live_gear_worn.is_empty()
+        && (bag_equipped.is_empty() || live_gear_saved_at > bag_equipped_at_ms)
+    {
+        live_gear_worn
+    } else if !bag_equipped.is_empty() {
+        bag_equipped
+    } else {
+        live_gear_worn
+    };
+    let equipped_class = equipped
+        .iter()
+        .find(|s| s.slot == "Class")
+        .map(|s| s.name.clone())
+        .or(equipped_class);
 
     // Spawn due refreshes outside the lock.
     spawn_due_refreshes(bot, &shared, due);
@@ -1450,6 +1944,55 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
         script_running_name,
     };
 
+    // Bank rows: live `reads::inventory` when loaded this session; otherwise cached bank wearables
+    // preview (computed and cached only when viewing the Bank sub-tab) with zero Flash calls.
+    let (bank_loaded_view, bank_as_of_view, bank_items_view, bank_total_view) = if game_bank_loaded {
+        (
+            bank_live_loaded,
+            bank_as_of.or(game_bank_loaded_at),
+            bank_items,
+            bank_total,
+        )
+    } else {
+        let (preview_items, preview_total, preview_as_of) = bank_preview_cached;
+        (false, preview_as_of, preview_items, preview_total)
+    };
+    let bank_as_of_text = bank_as_of_view.filter(|&ms| ms > 0).map(super::army_client::ago);
+    let pending_loadout_overwrite = pending_loadout_overwrite.map(|mut ow| {
+        ow.name = mask_text(&ow.name);
+        ow
+    });
+
+    let vault_view = CockpitVault {
+        drops: drops_raw,
+        quests: quests_cached,
+        quests_loaded,
+        tab: vault_tab,
+        busy: vault_busy || equipping,
+        bag_loaded,
+        bag_loading,
+        bag_used,
+        bag_slots,
+        bag_total,
+        bag_search: mask_text(&bag_search),
+        bag_items,
+        bag_error: bag_error.as_deref().map(mask_text),
+        bank_loaded: bank_loaded_view,
+        bank_loading,
+        bank_used,
+        bank_slots,
+        bank_total: bank_total_view,
+        bank_as_of: bank_as_of_view,
+        bank_as_of_text,
+        bank_search: mask_text(&bank_search),
+        bank_items: bank_items_view,
+        bank_error: bank_error.as_deref().map(mask_text),
+        equipped,
+        saving_loadout,
+        loadout_save_seq,
+        pending_loadout_overwrite,
+    };
+
     // Ruffle tabs can relogin even after a hand-login (Flash keeps loginInfo); Protocol needs
     // saved login info.
     let can_relog = in_game && !relogging && (has_login || !protocol);
@@ -1495,11 +2038,7 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
             unread: unread_chat,
             lines: chat_lines,
         },
-        vault: CockpitVault {
-            drops: drops_raw,
-            quests: quests_cached,
-            quests_loaded,
-        },
+        vault: vault_view,
         options,
     }
 }
@@ -1510,32 +2049,81 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
     let shared = STATE.of(bot);
     match action {
         HeadlessCockpitAct::SetPane(req) => {
-            let mut st = lock(&shared);
-            st.pane = req.pane;
-            st.layout = req.layout;
-            if req.pane == CockpitPane::Chat {
-                st.chat_read_cursor = bot.chat.end();
-                st.chat_cursor_initialized = true;
-            }
-            // Invalidate every newly-active lazy pane's timestamp so the next view triggers promptly
-            // (including both quests and loadouts when Narrow merges Vault & Opts).
-            if st.combat_pane_active() && (req.pane == CockpitPane::Combat || !st.combat_loaded) {
-                st.combat_at = None;
-            }
-            if st.vault_pane_active() {
-                st.quests_at = None;
-            }
-            if st.options_pane_active() {
-                st.loadouts_at = None;
-            }
+            let (in_game, state_hidden_tab, game_bank_loaded, username) = {
+                let s = bot.state.lock();
+                (s.in_game, s.hidden_tab, s.bank_loaded, s.username.clone())
+            };
+            let protocol = is_lite_backend();
+            let cockpit_active = protocol || bot.opts().headless_mode;
+            let tab_hidden = is_tab_hidden(protocol, state_hidden_tab);
+            let has_host = bot.flash.has_host();
+            let live_gear_none = bot.gear.with_last(|g| g.is_none());
+            let due = {
+                let mut st = lock(&shared);
+                if req.layout == CockpitLayout::Narrow && req.pane == CockpitPane::Options {
+                    st.pane = CockpitPane::Vault;
+                    st.layout = CockpitLayout::Narrow;
+                    st.vault_tab = CockpitVaultTab::Options;
+                } else {
+                    st.pane = req.pane;
+                    st.layout = req.layout;
+                }
+                if req.pane == CockpitPane::Chat {
+                    st.chat_read_cursor = bot.chat.end();
+                    st.chat_cursor_initialized = true;
+                }
+                if st.combat_pane_active() && (req.pane == CockpitPane::Combat || !st.combat_loaded) {
+                    st.combat_at = None;
+                }
+                if st.vault_pane_active() {
+                    st.quests_at = None;
+                }
+                if st.options_pane_active() {
+                    st.loadouts_at = None;
+                }
+                let mut due = DueRefreshes {
+                    session_gen: st.session_gen,
+                    ..DueRefreshes::default()
+                };
+                if cockpit_active && st.visible && !tab_hidden && in_game {
+                    if has_host && st.bag_view_active() && !st.bag_in_flight && (!st.bag_loaded || st.bag_dirty) {
+                        st.bag_failed = false;
+                        st.bag_in_flight = true;
+                        st.bag_dirty = false;
+                        due.bag = Some((st.bag_gen, st.bag_search.clone()));
+                    }
+                    if has_host
+                        && st.bank_view_active()
+                        && game_bank_loaded
+                        && !st.bank_in_flight
+                        && (!st.bank_live_loaded || st.bank_dirty)
+                    {
+                        st.bank_failed = false;
+                        st.bank_in_flight = true;
+                        st.bank_dirty = false;
+                        due.bank = Some((st.bank_gen, st.bank_search.clone()));
+                    } else if st.bank_view_active()
+                        && !game_bank_loaded
+                        && live_gear_none
+                        && !st.bank_preview_loaded
+                        && !st.bank_preview_in_flight
+                        && let Some(user) = username.filter(|u| !u.trim().is_empty())
+                    {
+                        st.bank_preview_in_flight = true;
+                        due.bank_preview = Some(user);
+                    }
+                }
+                due
+            };
+            spawn_due_refreshes(bot, &shared, due);
         }
         HeadlessCockpitAct::SetVisible { visible } => {
             lock(&shared).visible = visible;
         }
         HeadlessCockpitAct::Refresh => {
-            let (in_game, state_hidden_tab) = {
+            let (in_game, state_hidden_tab, game_bank_loaded, username) = {
                 let s = bot.state.lock();
-                (s.in_game, s.hidden_tab)
+                (s.in_game, s.hidden_tab, s.bank_loaded, s.username.clone())
             };
             let protocol = is_lite_backend();
             let cockpit_active = protocol || bot.opts().headless_mode;
@@ -1549,6 +2137,8 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                 st.invalidate_cells();
                 st.invalidate_quests();
                 st.invalidate_loadouts();
+                st.mark_bag_dirty();
+                st.mark_bank_dirty();
                 let mut due = DueRefreshes {
                     session_gen: st.session_gen,
                     ..DueRefreshes::default()
@@ -1587,13 +2177,36 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                         st.manual_refresh.options = true;
                         due.options = Some(st.loadouts_gen);
                     }
+                    if st.bag_view_active() && !st.bag_in_flight {
+                        st.bag_in_flight = true;
+                        st.bag_dirty = false;
+                        st.manual_refresh.bag = true;
+                        due.bag = Some((st.bag_gen, st.bag_search.clone()));
+                    }
+                    if st.bank_view_active() {
+                        if game_bank_loaded && !st.bank_in_flight {
+                            st.bank_in_flight = true;
+                            st.bank_dirty = false;
+                            st.manual_refresh.bank = true;
+                            due.bank = Some((st.bank_gen, st.bank_search.clone()));
+                        } else if !game_bank_loaded
+                            && !st.bank_preview_in_flight
+                            && let Some(user) = username.filter(|u| !u.trim().is_empty())
+                        {
+                            st.bank_preview_loaded = false;
+                            st.bank_preview_in_flight = true;
+                            due.bank_preview = Some(user);
+                        }
+                    }
                 }
                 due
             };
             spawn_due_refreshes(bot, &shared, due);
         }
         HeadlessCockpitAct::ClearOutcome => {
-            lock(&shared).outcome = None;
+            let mut st = lock(&shared);
+            st.outcome = None;
+            st.pending_loadout_overwrite = None;
         }
         HeadlessCockpitAct::LogIn => start_login(bot, &shared, false)?,
         HeadlessCockpitAct::Relogin => start_login(bot, &shared, true)?,
@@ -1879,11 +2492,14 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
                 guard.invalidate_quests();
                 guard.invalidate_fast();
                 match res {
-                    Ok(q) if q.done => guard.set_outcome(
-                        CockpitOutcomeArea::Quests,
-                        format!("Turned in {}", q.name),
-                        CockpitTone::Success,
-                    ),
+                    Ok(q) if q.done => {
+                        guard.mark_bag_dirty();
+                        guard.set_outcome(
+                            CockpitOutcomeArea::Quests,
+                            format!("Turned in {}", q.name),
+                            CockpitTone::Success,
+                        );
+                    }
                     Ok(q) => guard.set_outcome(
                         CockpitOutcomeArea::Quests,
                         q.message
@@ -1901,6 +2517,18 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
         }
         HeadlessCockpitAct::SetOption(req) => set_daily_option(bot, &shared, req)?,
         HeadlessCockpitAct::EquipLoadout(req) => equip_loadout(bot, &shared, req)?,
+        HeadlessCockpitAct::SetVaultTab { tab } => set_vault_tab(bot, &shared, tab),
+        HeadlessCockpitAct::SetVaultSearch(req) => set_vault_search(bot, &shared, req),
+        HeadlessCockpitAct::RefreshVault { container } => refresh_vault(bot, &shared, container),
+        HeadlessCockpitAct::LoadBank { stop } => load_bank(bot, &shared, stop)?,
+        HeadlessCockpitAct::EquipItem(req) => equip_item(bot, &shared, req)?,
+        HeadlessCockpitAct::MoveItemToBank(req) => move_vault_item(bot, &shared, req, MoveTo::Bank)?,
+        HeadlessCockpitAct::MoveItemToBag(req) => move_vault_item(bot, &shared, req, MoveTo::Bag)?,
+        HeadlessCockpitAct::DepositAcMisc { stop } => deposit_ac_misc(bot, &shared, stop)?,
+        HeadlessCockpitAct::SaveLoadout(req) => save_loadout(bot, &shared, req)?,
+        HeadlessCockpitAct::DismissLoadoutOverwrite => {
+            lock(&shared).pending_loadout_overwrite = None;
+        }
     }
     Ok(())
 }
@@ -2169,6 +2797,139 @@ fn spawn_due_refreshes(bot: &Arc<Bot>, shared: &Shared<State>, due: DueRefreshes
                 st_guard.loadouts_loaded = true;
             }
             st_guard.loadouts_at = Some(Instant::now());
+            Ok(())
+        });
+    }
+
+    if let Some((bag_gen, query)) = due.bag {
+        let guard = FlagGuard::new(shared.clone(), |s| {
+            s.bag_in_flight = false;
+            s.manual_refresh.bag = false;
+        });
+        let st = shared.clone();
+        crate::turu::spawn_action_for(bot.clone(), "Cockpit bag", move |bot| {
+            let _guard = guard;
+            let q = (!query.is_empty()).then_some(query.as_str());
+            let has_categories = inventory::has_categories(bot).unwrap_or(false);
+            let inv_res = reads::inventory(bot, &[ReadWhich::Inventory], q, false);
+            let equipped_res = match &inv_res {
+                Ok(inv) => {
+                    let container = inv.inventory.as_ref();
+                    let full_bag_in_reply = q.is_none() && container.is_some_and(|c| c.matched <= c.items.len());
+                    if full_bag_in_reply {
+                        container.map(|c| equipped_from_item_rows(&c.items))
+                    } else {
+                        inventory::equipped_items(bot)
+                            .ok()
+                            .map(|items| equipped_from_item_bases(&items))
+                    }
+                }
+                Err(_) => None,
+            };
+            if !bot.state.lock().in_game {
+                return Ok(());
+            }
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen != session_gen || st_guard.bag_gen != bag_gen {
+                return Ok(());
+            }
+            match inv_res {
+                Ok(inv) => {
+                    if let Some(bag) = inv.inventory {
+                        let mut rows: Vec<CockpitVaultItem> = bag
+                            .items
+                            .iter()
+                            .map(|row| vault_item_from_row(row, CockpitVaultContainer::Bag, has_categories))
+                            .collect();
+                        sort_vault_items(&mut rows);
+                        st_guard.bag_used = bag.used;
+                        st_guard.bag_slots = bag.slots.unwrap_or(0);
+                        st_guard.bag_total = u32::try_from(bag.matched).unwrap_or(u32::MAX);
+                        st_guard.bag_items = rows;
+                        st_guard.bag_loaded = true;
+                        st_guard.bag_failed = false;
+                        st_guard.bag_error = None;
+                    }
+                    if let Some(equipped) = equipped_res {
+                        st_guard.bag_equipped = equipped;
+                        st_guard.bag_equipped_at_ms = gear::now_ms();
+                    }
+                }
+                Err(e) => {
+                    st_guard.bag_failed = true;
+                    st_guard.bag_error = Some(format!("Couldn't read bag: {e}"));
+                }
+            }
+            Ok(())
+        });
+    }
+
+    if let Some((bank_gen, query)) = due.bank {
+        let guard = FlagGuard::new(shared.clone(), |s| {
+            s.bank_in_flight = false;
+            s.manual_refresh.bank = false;
+        });
+        let st = shared.clone();
+        crate::turu::spawn_action_for(bot.clone(), "Cockpit bank", move |bot| {
+            let _guard = guard;
+            let q = (!query.is_empty()).then_some(query.as_str());
+            let inv_res = reads::inventory(bot, &[ReadWhich::Bank], q, false);
+            if !bot.state.lock().in_game {
+                return Ok(());
+            }
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen != session_gen || st_guard.bank_gen != bank_gen {
+                return Ok(());
+            }
+            match inv_res {
+                Ok(inv) => {
+                    if let Some(bank) = inv.bank {
+                        let loaded = bank.loaded.unwrap_or(false);
+                        st_guard.bank_used = bank.used;
+                        st_guard.bank_slots = bank.slots.unwrap_or(0);
+                        if loaded {
+                            let mut rows: Vec<CockpitVaultItem> = bank
+                                .items
+                                .iter()
+                                .map(|row| vault_item_from_row(row, CockpitVaultContainer::Bank, false))
+                                .collect();
+                            sort_vault_items(&mut rows);
+                            st_guard.bank_total = u32::try_from(bank.matched).unwrap_or(u32::MAX);
+                            st_guard.bank_items = rows;
+                            st_guard.bank_as_of = bank.as_of;
+                            st_guard.bank_live_loaded = true;
+                            st_guard.bank_failed = false;
+                            st_guard.bank_error = None;
+                        }
+                    }
+                }
+                Err(e) => {
+                    st_guard.bank_failed = true;
+                    st_guard.bank_error = Some(format!("Couldn't read bank: {e}"));
+                }
+            }
+            Ok(())
+        });
+    }
+
+    if let Some(username) = due.bank_preview {
+        let guard = FlagGuard::new(shared.clone(), |s| {
+            s.bank_preview_in_flight = false;
+        });
+        let st = shared.clone();
+        crate::turu::spawn_action_for(bot.clone(), "Cockpit bank preview", move |bot| {
+            let _guard = guard;
+            let file = gear::read(&bot.paths.gear_dir(), &username);
+            if !bot.state.lock().in_game {
+                return Ok(());
+            }
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen != session_gen {
+                return Ok(());
+            }
+            st_guard.bank_preview = file;
+            st_guard.bank_preview_cache_key = None;
+            st_guard.bank_preview_loaded = true;
             Ok(())
         });
     }
@@ -2585,19 +3346,29 @@ fn equip_loadout(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitEquipReq) -
         return Err(msg);
     }
     let display_name = id.split_once(':').map_or(id.as_str(), |(_, n)| n).to_owned();
-    {
+    let session_gen = {
         let mut st = lock(shared);
-        if st.equipping {
-            return Err("Already equipping a loadout".into());
+        if st.equipping || st.vault_busy {
+            drop(st);
+            return fail_outcome(
+                shared,
+                CockpitOutcomeArea::Loadouts,
+                "Wait for the current gear action to finish",
+            );
         }
         st.equipping = true;
+        st.vault_busy = true;
         st.set_outcome(
             CockpitOutcomeArea::Loadouts,
             format!("Equipping {display_name}…"),
             CockpitTone::Muted,
         );
-    }
-    let guard = FlagGuard::new(shared.clone(), |s| s.equipping = false);
+        st.session_gen
+    };
+    let guard = FlagGuard::new(shared.clone(), |s| {
+        s.equipping = false;
+        s.vault_busy = false;
+    });
     let st = shared.clone();
     let stop_running = req.stop;
     crate::turu::spawn_action_for(bot.clone(), "Cockpit equip loadout", move |bot| {
@@ -2660,6 +3431,7 @@ fn equip_loadout(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitEquipReq) -
         }
         match loadouts::equip_set(bot, &set, stop_running) {
             Ok(report) => {
+                let bank_loaded_now = bot.state.lock().bank_loaded;
                 let note = super::loadouts::equip_outcome(&set.name, &report);
                 let tint = match note.tint {
                     super::scheduler::Tint::Success => CockpitTone::Success,
@@ -2668,14 +3440,861 @@ fn equip_loadout(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitEquipReq) -
                     super::scheduler::Tint::Plain | super::scheduler::Tint::Muted => CockpitTone::Muted,
                 };
                 let mut st_guard = lock(&st);
+                if st_guard.session_gen != session_gen {
+                    return Ok(());
+                }
                 st_guard.invalidate_loadouts();
                 st_guard.invalidate_skills();
+                st_guard.invalidate_fast();
+                st_guard.mark_bag_dirty();
+                if !report.from_bank.is_empty() || bank_loaded_now {
+                    st_guard.mark_bank_dirty();
+                }
                 st_guard.set_outcome(CockpitOutcomeArea::Loadouts, note.text, tint);
             }
             Err(e) => {
-                lock(&st).set_outcome(
+                let mut st_guard = lock(&st);
+                if st_guard.session_gen != session_gen {
+                    return Ok(());
+                }
+                st_guard.set_outcome(
                     CockpitOutcomeArea::Loadouts,
                     format!("Equip failed: {e}"),
+                    CockpitTone::Danger,
+                );
+            }
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Vault Bag, Bank, Equip, Move & Save Loadout helpers (M4)
+// ---------------------------------------------------------------------------------------
+
+fn vault_item_from_row(
+    row: &reads::ItemRow,
+    container: CockpitVaultContainer,
+    has_categories: bool,
+) -> CockpitVaultItem {
+    let enhancement_label = if !row.slot.is_empty() && (row.enhancement_level > 0 || !row.enhancement.is_empty()) {
+        loadouts::format_enhancement_label(row.enhancement_level, &row.enhancement)
+    } else {
+        String::new()
+    };
+    let (bankable, bank_disabled_reason) = match container {
+        CockpitVaultContainer::Bank => (true, String::new()),
+        CockpitVaultContainer::Bag => {
+            if row.equipped {
+                (false, "Equipped: put something else on first".to_owned())
+            } else if has_categories && row.slot == "Class" {
+                (
+                    false,
+                    "Classes can't be banked while inventory pools are active".to_owned(),
+                )
+            } else {
+                (true, String::new())
+            }
+        }
+    };
+    CockpitVaultItem {
+        id: row.id,
+        name: row.name.clone(),
+        category: row.category.clone(),
+        slot: row.slot.clone(),
+        quantity: row.quantity,
+        max_stack: row.max_stack,
+        enhancement_level: row.enhancement_level,
+        enhancement: row.enhancement.clone(),
+        enhancement_label,
+        equipped: row.equipped,
+        ac: row.ac,
+        member: row.member,
+        bankable,
+        bank_disabled_reason,
+    }
+}
+
+fn vault_item_from_gear(item: &GearItem) -> CockpitVaultItem {
+    let enh = item.enhancement_name().to_owned();
+    let enhancement_label = item.enhancement_label();
+    CockpitVaultItem {
+        id: item.id,
+        name: item.name.clone(),
+        category: item.category.clone(),
+        slot: item.slot.label().to_owned(),
+        quantity: 1,
+        max_stack: 1,
+        enhancement_level: item.enhancement_level,
+        enhancement: enh,
+        enhancement_label,
+        equipped: item.equipped,
+        ac: false,
+        member: false,
+        bankable: true,
+        bank_disabled_reason: String::new(),
+    }
+}
+
+fn sort_vault_items(items: &mut [CockpitVaultItem]) {
+    items.sort_by_cached_key(|i| (!i.equipped, i.name.to_lowercase(), i.id));
+}
+
+fn slot_order_key(slot: &str) -> usize {
+    GearSlot::ALL
+        .iter()
+        .position(|s| s.label() == slot)
+        .unwrap_or(GearSlot::ALL.len())
+}
+
+fn equipped_from_gear(gear: &GearFile) -> Vec<CockpitEquippedSlot> {
+    GearSlot::ALL
+        .iter()
+        .filter_map(|&slot| {
+            let item = gear.worn(slot)?;
+            Some(CockpitEquippedSlot {
+                slot: slot.label().to_owned(),
+                item_id: item.id,
+                name: item.name.clone(),
+                enhancement_label: item.enhancement_label(),
+            })
+        })
+        .collect()
+}
+
+fn equipped_from_item_rows(rows: &[reads::ItemRow]) -> Vec<CockpitEquippedSlot> {
+    let mut out: Vec<CockpitEquippedSlot> = rows
+        .iter()
+        .filter(|r| r.equipped && !r.slot.is_empty())
+        .map(|r| CockpitEquippedSlot {
+            slot: r.slot.clone(),
+            item_id: r.id,
+            name: r.name.clone(),
+            enhancement_label: loadouts::format_enhancement_label(r.enhancement_level, &r.enhancement),
+        })
+        .collect();
+    out.sort_by_key(|s| slot_order_key(&s.slot));
+    out
+}
+
+fn equipped_from_item_bases(items: &[turu_bot::models::ItemBase]) -> Vec<CockpitEquippedSlot> {
+    let rows: Vec<reads::ItemRow> = items.iter().map(reads::item_row).collect();
+    equipped_from_item_rows(&rows)
+}
+
+fn cached_bank_preview(gear: &GearFile, search: &str) -> (Vec<CockpitVaultItem>, u32, Option<u64>) {
+    let q = search.trim().to_lowercase();
+    let mut rows: Vec<CockpitVaultItem> = gear
+        .items
+        .iter()
+        .filter(|i| i.place == GearPlace::Bank)
+        .map(vault_item_from_gear)
+        .filter(|i| {
+            q.is_empty()
+                || i.name.to_lowercase().contains(&q)
+                || i.category.to_lowercase().contains(&q)
+                || i.enhancement.to_lowercase().contains(&q)
+                || i.enhancement_label.to_lowercase().contains(&q)
+                || q.parse::<i64>().is_ok_and(|id| id == i.id)
+        })
+        .collect();
+    sort_vault_items(&mut rows);
+    let total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+    rows.truncate(reads::MAX_INVENTORY_ITEMS);
+    (rows, total, gear.bank_as_of)
+}
+
+fn sanitize_vault_search(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > MAX_VAULT_SEARCH_CHARS {
+        trimmed.chars().take(MAX_VAULT_SEARCH_CHARS).collect()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn set_vault_tab(bot: &Arc<Bot>, shared: &Shared<State>, tab: CockpitVaultTab) {
+    let (in_game, state_hidden_tab, game_bank_loaded, username) = {
+        let s = bot.state.lock();
+        (s.in_game, s.hidden_tab, s.bank_loaded, s.username.clone())
+    };
+    let protocol = is_lite_backend();
+    let cockpit_active = protocol || bot.opts().headless_mode;
+    let tab_hidden = is_tab_hidden(protocol, state_hidden_tab);
+    let has_host = bot.flash.has_host();
+    let live_gear_none = bot.gear.with_last(|g| g.is_none());
+    let due = {
+        let mut st = lock(shared);
+        st.vault_tab = tab;
+        if st.vault_pane_active() {
+            st.quests_at = None;
+        }
+        if st.options_pane_active() {
+            st.loadouts_at = None;
+        }
+        let mut due = DueRefreshes {
+            session_gen: st.session_gen,
+            ..DueRefreshes::default()
+        };
+        if cockpit_active && st.visible && !tab_hidden && in_game {
+            if has_host && st.bag_view_active() && !st.bag_in_flight && (!st.bag_loaded || st.bag_dirty) {
+                st.bag_failed = false;
+                st.bag_in_flight = true;
+                st.bag_dirty = false;
+                due.bag = Some((st.bag_gen, st.bag_search.clone()));
+            }
+            if has_host
+                && st.bank_view_active()
+                && game_bank_loaded
+                && !st.bank_in_flight
+                && (!st.bank_live_loaded || st.bank_dirty)
+            {
+                st.bank_failed = false;
+                st.bank_in_flight = true;
+                st.bank_dirty = false;
+                due.bank = Some((st.bank_gen, st.bank_search.clone()));
+            } else if st.bank_view_active()
+                && !game_bank_loaded
+                && live_gear_none
+                && !st.bank_preview_loaded
+                && !st.bank_preview_in_flight
+                && let Some(user) = username.filter(|u| !u.trim().is_empty())
+            {
+                st.bank_preview_in_flight = true;
+                due.bank_preview = Some(user);
+            }
+        }
+        due
+    };
+    spawn_due_refreshes(bot, shared, due);
+}
+
+fn set_vault_search(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitVaultSearchReq) {
+    let query = sanitize_vault_search(&req.query);
+    let (in_game, state_hidden_tab, game_bank_loaded) = {
+        let s = bot.state.lock();
+        (s.in_game, s.hidden_tab, s.bank_loaded)
+    };
+    let protocol = is_lite_backend();
+    let cockpit_active = protocol || bot.opts().headless_mode;
+    let tab_hidden = is_tab_hidden(protocol, state_hidden_tab);
+    let has_host = bot.flash.has_host();
+    let due = {
+        let mut st = lock(shared);
+        let mut due = DueRefreshes {
+            session_gen: st.session_gen,
+            ..DueRefreshes::default()
+        };
+        let can_read = cockpit_active && st.visible && !tab_hidden && in_game && has_host;
+        match req.container {
+            CockpitVaultContainer::Bag => {
+                if st.bag_search == query && st.bag_loaded && !st.bag_dirty {
+                    return;
+                }
+                st.bag_search = query.clone();
+                st.mark_bag_dirty();
+                if can_read && !st.bag_in_flight {
+                    st.bag_in_flight = true;
+                    st.bag_dirty = false;
+                    due.bag = Some((st.bag_gen, query));
+                }
+            }
+            CockpitVaultContainer::Bank => {
+                if st.bank_search == query && (st.bank_live_loaded || !game_bank_loaded) && !st.bank_dirty {
+                    return;
+                }
+                st.bank_search = query.clone();
+                if game_bank_loaded {
+                    st.mark_bank_dirty();
+                    if can_read && !st.bank_in_flight {
+                        st.bank_in_flight = true;
+                        st.bank_dirty = false;
+                        due.bank = Some((st.bank_gen, query));
+                    }
+                }
+            }
+        }
+        due
+    };
+    spawn_due_refreshes(bot, shared, due);
+}
+
+fn refresh_vault(bot: &Arc<Bot>, shared: &Shared<State>, container: CockpitVaultContainer) {
+    let (in_game, state_hidden_tab, game_bank_loaded, username) = {
+        let s = bot.state.lock();
+        (s.in_game, s.hidden_tab, s.bank_loaded, s.username.clone())
+    };
+    let protocol = is_lite_backend();
+    let cockpit_active = protocol || bot.opts().headless_mode;
+    let tab_hidden = is_tab_hidden(protocol, state_hidden_tab);
+    let has_host = bot.flash.has_host();
+    let due = {
+        let mut st = lock(shared);
+        let mut due = DueRefreshes {
+            session_gen: st.session_gen,
+            ..DueRefreshes::default()
+        };
+        let can_read = cockpit_active && st.visible && !tab_hidden && in_game && has_host;
+        match container {
+            CockpitVaultContainer::Bag => {
+                st.mark_bag_dirty();
+                if can_read && !st.bag_in_flight {
+                    st.bag_in_flight = true;
+                    st.bag_dirty = false;
+                    st.manual_refresh.bag = true;
+                    due.bag = Some((st.bag_gen, st.bag_search.clone()));
+                }
+            }
+            CockpitVaultContainer::Bank => {
+                if game_bank_loaded {
+                    st.mark_bank_dirty();
+                    if can_read && !st.bank_in_flight {
+                        st.bank_in_flight = true;
+                        st.bank_dirty = false;
+                        st.manual_refresh.bank = true;
+                        due.bank = Some((st.bank_gen, st.bank_search.clone()));
+                    }
+                } else if in_game
+                    && !st.bank_preview_in_flight
+                    && let Some(user) = username.filter(|u| !u.trim().is_empty())
+                {
+                    st.bank_error = None;
+                    st.bank_preview_loaded = false;
+                    st.bank_preview_in_flight = true;
+                    due.bank_preview = Some(user);
+                }
+            }
+        }
+        due
+    };
+    spawn_due_refreshes(bot, shared, due);
+}
+
+fn stopped_suffix(stopped_script: Option<&str>) -> String {
+    match stopped_script {
+        Some(name) if !name.trim().is_empty() => format!(" · stopped {name}"),
+        _ => String::new(),
+    }
+}
+
+fn equip_item(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitVaultItemReq) -> Result<(), String> {
+    let area = match req.container {
+        CockpitVaultContainer::Bag => CockpitOutcomeArea::Bag,
+        CockpitVaultContainer::Bank => CockpitOutcomeArea::Bank,
+    };
+    if req.id <= 0 {
+        return fail_outcome(shared, area, "Invalid item ID");
+    }
+    if !req.stop && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+        return fail_outcome(shared, area, "Stop the running script or playlist before changing gear");
+    }
+    let display_name = if req.name.trim().is_empty() {
+        format!("Item {}", req.id)
+    } else {
+        req.name.trim().to_owned()
+    };
+    let session_gen = {
+        let mut st = lock(shared);
+        if st.vault_busy || st.equipping {
+            drop(st);
+            return fail_outcome(shared, area, "Wait for the current gear action to finish");
+        }
+        st.vault_busy = true;
+        st.equipping = true;
+        st.set_outcome(area, format!("Equipping {display_name}…"), CockpitTone::Muted);
+        st.session_gen
+    };
+    let guard = FlagGuard::new(shared.clone(), |s| {
+        s.vault_busy = false;
+        s.equipping = false;
+    });
+    let st = shared.clone();
+    let stop_running = req.stop;
+    let item_id = req.id;
+    crate::turu::spawn_action_for(bot.clone(), "Cockpit equip item", move |bot| {
+        let _guard = guard;
+        if !player::logged_in(bot).unwrap_or(false) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(area, "Not logged in", CockpitTone::Warning);
+            }
+            return Ok(());
+        }
+        if !stop_running && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(
+                    area,
+                    "Stop the running script or playlist before changing gear",
+                    CockpitTone::Warning,
+                );
+            }
+            return Ok(());
+        }
+        if stop_running && bot.scheduler.is_running() {
+            bot.scheduler.stop(bot);
+        }
+        let res = gear::equip(bot, &[NameOrId::Id(item_id)], stop_running);
+        let refreshed_equipped = res
+            .as_ref()
+            .ok()
+            .and_then(|_| inventory::equipped_items(bot).ok())
+            .map(|items| equipped_from_item_bases(&items));
+        let bank_loaded_now = bot.state.lock().bank_loaded;
+        let mut st_guard = lock(&st);
+        if st_guard.session_gen != session_gen {
+            return Ok(());
+        }
+        match res {
+            Ok(report) => {
+                let suffix = stopped_suffix(report.stopped_script.as_deref());
+                let (msg, tint) = if let Some(f) = report.failed.first() {
+                    (format!("{}: {}{suffix}", f.item, f.reason), CockpitTone::Warning)
+                } else if let Some(missing) = report.missing.first() {
+                    (
+                        format!("{missing} isn't in your bag or bank{suffix}"),
+                        CockpitTone::Warning,
+                    )
+                } else if let Some(worn) = report.already_worn.first() {
+                    (format!("{worn} is already equipped{suffix}"), CockpitTone::Muted)
+                } else if let Some(name) = report.equipped.first() {
+                    if report.from_bank.iter().any(|b| b == name) {
+                        (format!("Equipped {name} (from bank){suffix}"), CockpitTone::Success)
+                    } else {
+                        (format!("Equipped {name}{suffix}"), CockpitTone::Success)
+                    }
+                } else {
+                    (format!("Nothing changed{suffix}"), CockpitTone::Muted)
+                };
+                if let Some(equipped) = refreshed_equipped {
+                    st_guard.bag_equipped = equipped;
+                    st_guard.bag_equipped_at_ms = gear::now_ms();
+                }
+                st_guard.invalidate_skills();
+                st_guard.invalidate_loadouts();
+                st_guard.invalidate_fast();
+                st_guard.mark_bag_dirty();
+                if !report.from_bank.is_empty() || bank_loaded_now {
+                    st_guard.mark_bank_dirty();
+                }
+                st_guard.set_outcome(area, msg, tint);
+            }
+            Err(e) => {
+                st_guard.set_outcome(area, format!("Equip failed: {e}"), CockpitTone::Danger);
+            }
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+fn move_vault_item(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitVaultItemReq, to: MoveTo) -> Result<(), String> {
+    let area = match to {
+        MoveTo::Bank => CockpitOutcomeArea::Bag,
+        MoveTo::Bag => CockpitOutcomeArea::Bank,
+    };
+    if req.id <= 0 {
+        return fail_outcome(shared, area, "Invalid item ID");
+    }
+    if !req.stop && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+        return fail_outcome(shared, area, "Stop the running script or playlist before moving items");
+    }
+    let display_name = if req.name.trim().is_empty() {
+        format!("Item {}", req.id)
+    } else {
+        req.name.trim().to_owned()
+    };
+    let verb = match to {
+        MoveTo::Bank => "Banking",
+        MoveTo::Bag => "Withdrawing",
+    };
+    let session_gen = {
+        let mut st = lock(shared);
+        if st.vault_busy || st.equipping {
+            drop(st);
+            return fail_outcome(shared, area, "Wait for the current gear action to finish");
+        }
+        st.vault_busy = true;
+        st.set_outcome(area, format!("{verb} {display_name}…"), CockpitTone::Muted);
+        st.session_gen
+    };
+    let guard = FlagGuard::new(shared.clone(), |s| s.vault_busy = false);
+    let st = shared.clone();
+    let stop_running = req.stop;
+    let item_id = req.id;
+    crate::turu::spawn_action_for(bot.clone(), "Cockpit move vault item", move |bot| {
+        let _guard = guard;
+        if !player::logged_in(bot).unwrap_or(false) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(area, "Not logged in", CockpitTone::Warning);
+            }
+            return Ok(());
+        }
+        if !stop_running && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(
+                    area,
+                    "Stop the running script or playlist before moving items",
+                    CockpitTone::Warning,
+                );
+            }
+            return Ok(());
+        }
+        if stop_running && bot.scheduler.is_running() {
+            bot.scheduler.stop(bot);
+        }
+        let res = vault::move_item(bot, NameOrId::Id(item_id), to, stop_running);
+        let mut st_guard = lock(&st);
+        if st_guard.session_gen != session_gen {
+            return Ok(());
+        }
+        match res {
+            Ok(report) => {
+                let suffix = stopped_suffix(report.stopped_script.as_deref());
+                if report.moved {
+                    let dest = match to {
+                        MoveTo::Bank => "bank",
+                        MoveTo::Bag => "bag",
+                    };
+                    st_guard.mark_bag_dirty();
+                    st_guard.mark_bank_dirty();
+                    st_guard.invalidate_loadouts();
+                    st_guard.set_outcome(
+                        area,
+                        format!("Moved {} to {dest}{suffix}", report.item),
+                        CockpitTone::Success,
+                    );
+                } else {
+                    let msg = report
+                        .message
+                        .unwrap_or_else(|| format!("Couldn't move {}", report.item));
+                    st_guard.set_outcome(area, format!("{msg}{suffix}"), CockpitTone::Warning);
+                }
+            }
+            Err(e) => {
+                st_guard.set_outcome(area, format!("Move failed: {e}"), CockpitTone::Danger);
+            }
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+fn load_bank(bot: &Arc<Bot>, shared: &Shared<State>, stop: bool) -> Result<(), String> {
+    if !stop && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+        return fail_outcome(
+            shared,
+            CockpitOutcomeArea::Bank,
+            "Stop the running script or playlist before loading the bank",
+        );
+    }
+    let session_gen = {
+        let mut st = lock(shared);
+        if st.vault_busy || st.equipping || st.bank_in_flight {
+            drop(st);
+            return fail_outcome(
+                shared,
+                CockpitOutcomeArea::Bank,
+                "Wait for the current bank or gear action to finish",
+            );
+        }
+        st.vault_busy = true;
+        st.bank_in_flight = true;
+        st.bank_failed = false;
+        st.bank_error = None;
+        st.set_outcome(CockpitOutcomeArea::Bank, "Loading bank…", CockpitTone::Muted);
+        st.session_gen
+    };
+    let guard = FlagGuard::new(shared.clone(), |s| {
+        s.vault_busy = false;
+        s.bank_in_flight = false;
+    });
+    let st = shared.clone();
+    crate::turu::spawn_action_for(bot.clone(), "Cockpit load bank", move |bot| {
+        let _guard = guard;
+        if !player::logged_in(bot).unwrap_or(false) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(CockpitOutcomeArea::Bank, "Not logged in", CockpitTone::Warning);
+            }
+            return Ok(());
+        }
+        if !stop && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(
+                    CockpitOutcomeArea::Bank,
+                    "Stop the running script or playlist before loading the bank",
+                    CockpitTone::Warning,
+                );
+            }
+            return Ok(());
+        }
+        if stop && bot.scheduler.is_running() {
+            bot.scheduler.stop(bot);
+        }
+        match gear::load_bank(bot, stop) {
+            Ok((_gear, stopped)) => {
+                // Re-read the latest bank search/gen after `gear::load_bank` finishes so any
+                // search submitted while the bank was opening is honored immediately.
+                let (read_gen, query) = {
+                    let st_guard = lock(&st);
+                    if st_guard.session_gen != session_gen {
+                        return Ok(());
+                    }
+                    (st_guard.bank_gen, st_guard.bank_search.clone())
+                };
+                let q = (!query.is_empty()).then_some(query.as_str());
+                let inv_res = reads::inventory(bot, &[ReadWhich::Bank], q, false);
+                let mut st_guard = lock(&st);
+                if st_guard.session_gen != session_gen {
+                    return Ok(());
+                }
+                let suffix = stopped_suffix(stopped.as_deref());
+                let newer_query_pending = st_guard.bank_gen != read_gen;
+                match inv_res {
+                    Ok(inv) => {
+                        if newer_query_pending {
+                            st_guard.bank_dirty = true;
+                        } else if let Some(bank) = inv.bank {
+                            let mut rows: Vec<CockpitVaultItem> = bank
+                                .items
+                                .iter()
+                                .map(|row| vault_item_from_row(row, CockpitVaultContainer::Bank, false))
+                                .collect();
+                            sort_vault_items(&mut rows);
+                            st_guard.bank_used = bank.used;
+                            st_guard.bank_slots = bank.slots.unwrap_or(0);
+                            st_guard.bank_total = u32::try_from(bank.matched).unwrap_or(u32::MAX);
+                            st_guard.bank_items = rows;
+                            st_guard.bank_as_of = bank.as_of;
+                            st_guard.bank_live_loaded = bank.loaded.unwrap_or(true);
+                            st_guard.bank_dirty = false;
+                            st_guard.bank_failed = false;
+                            st_guard.bank_error = None;
+                        }
+                        st_guard.invalidate_loadouts();
+                        st_guard.set_outcome(
+                            CockpitOutcomeArea::Bank,
+                            format!("Bank loaded{suffix}"),
+                            CockpitTone::Success,
+                        );
+                    }
+                    Err(e) => {
+                        if newer_query_pending {
+                            st_guard.bank_dirty = true;
+                        } else {
+                            st_guard.bank_failed = true;
+                            st_guard.bank_error = Some(format!("Couldn't read bank: {e}"));
+                        }
+                        st_guard.set_outcome(
+                            CockpitOutcomeArea::Bank,
+                            format!("Bank read failed: {e}"),
+                            CockpitTone::Danger,
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let loaded_now = bot.state.lock().bank_loaded;
+                let mut st_guard = lock(&st);
+                if st_guard.session_gen != session_gen {
+                    return Ok(());
+                }
+                // Only latch `bank_failed` and `bank_error` if the bank actually became loaded
+                // (so the Retry banner retries a live bank read); when `!loaded_now`, surface the
+                // failure once in `outcome` directly under the primary `Load bank` button.
+                if loaded_now {
+                    st_guard.bank_failed = true;
+                    st_guard.bank_error = Some(format!("Couldn't load bank: {e}"));
+                } else {
+                    st_guard.bank_error = None;
+                }
+                st_guard.set_outcome(
+                    CockpitOutcomeArea::Bank,
+                    format!("Couldn't load bank: {e}"),
+                    CockpitTone::Danger,
+                );
+            }
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+fn deposit_ac_misc(bot: &Arc<Bot>, shared: &Shared<State>, stop: bool) -> Result<(), String> {
+    let area = match lock(shared).effective_vault_tab() {
+        CockpitVaultTab::Bank => CockpitOutcomeArea::Bank,
+        _ => CockpitOutcomeArea::Bag,
+    };
+    if !stop && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+        return fail_outcome(
+            shared,
+            area,
+            "Stop the running script or playlist before banking AC misc items",
+        );
+    }
+    let session_gen = {
+        let mut st = lock(shared);
+        if st.vault_busy || st.equipping {
+            drop(st);
+            return fail_outcome(shared, area, "Wait for the current gear action to finish");
+        }
+        st.vault_busy = true;
+        st.set_outcome(area, "Banking AC misc items…", CockpitTone::Muted);
+        st.session_gen
+    };
+    let guard = FlagGuard::new(shared.clone(), |s| s.vault_busy = false);
+    let st = shared.clone();
+    crate::turu::spawn_action_for(bot.clone(), "Cockpit deposit AC misc", move |bot| {
+        let _guard = guard;
+        if !player::logged_in(bot).unwrap_or(false) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(area, "Not logged in", CockpitTone::Warning);
+            }
+            return Ok(());
+        }
+        if !stop && (bot.scripts.is_running() || bot.scheduler.is_running()) {
+            let mut st_guard = lock(&st);
+            if st_guard.session_gen == session_gen {
+                st_guard.set_outcome(
+                    area,
+                    "Stop the running script or playlist before banking AC misc items",
+                    CockpitTone::Warning,
+                );
+            }
+            return Ok(());
+        }
+        if stop && bot.scheduler.is_running() {
+            bot.scheduler.stop(bot);
+        }
+        let res = vault::deposit_ac_misc(bot, stop);
+        let mut st_guard = lock(&st);
+        if st_guard.session_gen != session_gen {
+            return Ok(());
+        }
+        match res {
+            Ok(report) => {
+                let suffix = stopped_suffix(report.stopped_script.as_deref());
+                let n = report.banked.len();
+                let (msg, tint) = if n > 0 && report.left > 0 {
+                    let noun = if n == 1 { "item" } else { "items" };
+                    (
+                        format!("Banked {n} AC misc {noun} ({} left — press again){suffix}", report.left),
+                        CockpitTone::Success,
+                    )
+                } else if n > 0 {
+                    let noun = if n == 1 { "item" } else { "items" };
+                    (format!("Banked {n} AC misc {noun}{suffix}"), CockpitTone::Success)
+                } else if report.left > 0 {
+                    (
+                        format!("Couldn't bank remaining {} AC misc items{suffix}", report.left),
+                        CockpitTone::Warning,
+                    )
+                } else {
+                    (format!("No AC misc items to bank{suffix}"), CockpitTone::Muted)
+                };
+                if n > 0 {
+                    st_guard.mark_bag_dirty();
+                    st_guard.mark_bank_dirty();
+                    st_guard.invalidate_loadouts();
+                }
+                st_guard.set_outcome(area, msg, tint);
+            }
+            Err(e) => {
+                st_guard.set_outcome(area, format!("Bank AC misc failed: {e}"), CockpitTone::Danger);
+            }
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+fn save_loadout(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitSaveLoadoutReq) -> Result<(), String> {
+    let name = req.name.trim().to_owned();
+    if name.chars().count() > MAX_LOADOUT_NAME_CHARS {
+        return fail_outcome(
+            shared,
+            CockpitOutcomeArea::Loadouts,
+            format!("Loadout name must be at most {MAX_LOADOUT_NAME_CHARS} characters"),
+        );
+    }
+    if let Some(problem) = loadouts::name_problem(&name) {
+        return fail_outcome(shared, CockpitOutcomeArea::Loadouts, problem);
+    }
+    let streamer_at_start = bot.opts().streamer_mode;
+    let session_gen = {
+        let mut st = lock(shared);
+        if st.saving_loadout {
+            drop(st);
+            return fail_outcome(shared, CockpitOutcomeArea::Loadouts, "Already saving a loadout");
+        }
+        st.saving_loadout = true;
+        st.pending_loadout_overwrite = None;
+        st.set_outcome(
+            CockpitOutcomeArea::Loadouts,
+            format!("Saving \"{name}\"…"),
+            CockpitTone::Muted,
+        );
+        st.session_gen
+    };
+    let guard = FlagGuard::new(shared.clone(), |s| s.saving_loadout = false);
+    let st = shared.clone();
+    let scope = req.scope;
+    let replace = req.replace;
+    crate::turu::spawn_action_for(bot.clone(), "Cockpit save loadout", move |bot| {
+        let _guard = guard;
+        let source = match scope {
+            CockpitLoadoutScope::Account => LoadoutSource::Account,
+            CockpitLoadoutScope::Army => LoadoutSource::Army,
+        };
+        let res = vault::save_loadout(bot, &name, source, replace);
+        let streamer_now = bot.opts().streamer_mode;
+        let mut st_guard = lock(&st);
+        if st_guard.session_gen != session_gen {
+            return Ok(());
+        }
+        match res {
+            Ok(report) if report.saved => {
+                st_guard.pending_loadout_overwrite = None;
+                st_guard.loadout_save_seq = st_guard.loadout_save_seq.wrapping_add(1);
+                st_guard.invalidate_loadouts();
+                let scope_note = if scope == CockpitLoadoutScope::Army {
+                    " (Army)"
+                } else {
+                    ""
+                };
+                st_guard.set_outcome(
+                    CockpitOutcomeArea::Loadouts,
+                    format!("Saved loadout \"{}\"{scope_note}", report.name),
+                    CockpitTone::Success,
+                );
+            }
+            Ok(report) if report.reason.as_deref() == Some("exists") => {
+                if !(streamer_now && !streamer_at_start) {
+                    st_guard.pending_loadout_overwrite = Some(CockpitLoadoutOverwrite {
+                        name: name.clone(),
+                        scope,
+                    });
+                    st_guard.set_outcome(
+                        CockpitOutcomeArea::Loadouts,
+                        format!("Loadout \"{name}\" already exists"),
+                        CockpitTone::Warning,
+                    );
+                }
+            }
+            Ok(report) => {
+                let msg = report.message.unwrap_or_else(|| "Couldn't save loadout".into());
+                st_guard.set_outcome(CockpitOutcomeArea::Loadouts, msg, CockpitTone::Warning);
+            }
+            Err(e) => {
+                st_guard.set_outcome(
+                    CockpitOutcomeArea::Loadouts,
+                    format!("Save failed: {e}"),
                     CockpitTone::Danger,
                 );
             }
@@ -2745,6 +4364,9 @@ fn record_drop_report(shared: &Shared<State>, res: Result<DropOutcome, reads::Re
     let mut guard = lock(shared);
     match res {
         Ok(outcome) => {
+            if !outcome.picked.is_empty() {
+                guard.mark_bag_dirty();
+            }
             let (text, tint) = format_drop_summary(&outcome);
             guard.set_outcome(CockpitOutcomeArea::Drops, text, tint);
         }
@@ -3588,22 +5210,41 @@ mod tests {
     }
 
     #[test]
-    fn narrow_vault_segment_activates_both_vault_and_options_tier2_pollers() {
+    fn narrow_vault_sub_tabs_gate_quests_and_options_separately() {
         let mut st = State {
             layout: CockpitLayout::Wide,
             pane: CockpitPane::Vault,
+            vault_tab: CockpitVaultTab::DropsQuests,
             ..State::default()
         };
         assert!(st.vault_pane_active());
         assert!(!st.options_pane_active(), "Wide keeps Vault and Options separate");
+        assert!(!st.bag_view_active());
+        assert!(!st.bank_view_active());
 
+        // Switching to Bag inside Vault pauses quests polling and activates on-demand Bag.
+        st.vault_tab = CockpitVaultTab::Bag;
+        assert!(!st.vault_pane_active());
+        assert!(st.bag_view_active());
+        assert!(!st.bank_view_active());
+
+        // Wide normalizes CockpitVaultTab::Options back to DropsQuests because Options has its
+        // own top-level chip.
+        st.vault_tab = CockpitVaultTab::Options;
+        assert_eq!(st.effective_vault_tab(), CockpitVaultTab::DropsQuests);
+        assert!(st.vault_pane_active());
+        assert!(!st.options_pane_active());
+
+        // Narrow keeps Drops & Quests, Bag, Bank, and Opts as distinct 4-way sub-tabs.
         st.layout = CockpitLayout::Narrow;
         st.pane = CockpitPane::Vault;
+        st.vault_tab = CockpitVaultTab::DropsQuests;
         assert!(st.vault_pane_active());
-        assert!(
-            st.options_pane_active(),
-            "Narrow merges Vault & Opts into one segment, so both poll lazily"
-        );
+        assert!(!st.options_pane_active());
+
+        st.vault_tab = CockpitVaultTab::Options;
+        assert!(!st.vault_pane_active());
+        assert!(st.options_pane_active());
 
         st.pane = CockpitPane::Overview;
         assert!(!st.vault_pane_active());
@@ -3619,7 +5260,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_set_pane_vault_invalidates_both_quests_and_loadouts_timestamps() {
+    fn narrow_set_pane_options_selects_vault_options_subtab_and_invalidates_loadouts() {
         let bot = Bot::new();
         let shared = STATE.of(&bot);
         {
@@ -3635,12 +5276,693 @@ mod tests {
             }),
         )
         .unwrap();
-        let st = lock(&shared);
-        assert!(st.quests_at.is_none(), "Narrow Vault & Opts must invalidate quests_at");
+        {
+            let st = lock(&shared);
+            assert!(
+                st.quests_at.is_none(),
+                "Narrow Drops & Quests must invalidate quests_at"
+            );
+            assert!(
+                st.loadouts_at.is_some(),
+                "Drops & Quests sub-tab should not needlessly invalidate loadouts_at"
+            );
+        }
+        // Sending SetPane(Options, Narrow) directly must route to Vault -> Options and invalidate loadouts.
+        act(
+            &bot,
+            HeadlessCockpitAct::SetPane(CockpitPaneReq {
+                pane: CockpitPane::Options,
+                layout: CockpitLayout::Narrow,
+            }),
+        )
+        .unwrap();
+        {
+            let st = lock(&shared);
+            assert_eq!(st.pane, CockpitPane::Vault);
+            assert_eq!(st.vault_tab, CockpitVaultTab::Options);
+            assert!(
+                st.loadouts_at.is_none(),
+                "SetPane(Options, Narrow) must invalidate loadouts_at"
+            );
+        }
+        // Reset and verify SetVaultTab(Options) also invalidates loadouts_at.
+        lock(&shared).loadouts_at = Some(Instant::now());
+        act(
+            &bot,
+            HeadlessCockpitAct::SetVaultTab {
+                tab: CockpitVaultTab::Options,
+            },
+        )
+        .unwrap();
         assert!(
-            st.loadouts_at.is_none(),
-            "Narrow Vault & Opts must invalidate loadouts_at"
+            lock(&shared).loadouts_at.is_none(),
+            "Switching to Opts sub-tab must invalidate loadouts_at"
         );
+    }
+
+    #[test]
+    fn m4_vault_actions_deserialize_from_kebab_case_json() {
+        let tab: HeadlessCockpitAct = serde_json::from_str(r#"{"action":"set-vault-tab","tab":"bank"}"#).unwrap();
+        assert_eq!(
+            tab,
+            HeadlessCockpitAct::SetVaultTab {
+                tab: CockpitVaultTab::Bank
+            }
+        );
+        let search: HeadlessCockpitAct =
+            serde_json::from_str(r#"{"action":"set-vault-search","container":"bank","query":"dauntless"}"#).unwrap();
+        assert_eq!(
+            search,
+            HeadlessCockpitAct::SetVaultSearch(CockpitVaultSearchReq {
+                container: CockpitVaultContainer::Bank,
+                query: "dauntless".into(),
+            })
+        );
+        let equip: HeadlessCockpitAct =
+            serde_json::from_str(r#"{"action":"equip-item","container":"bank","id":42,"name":"NSoD","stop":true}"#)
+                .unwrap();
+        assert_eq!(
+            equip,
+            HeadlessCockpitAct::EquipItem(CockpitVaultItemReq {
+                container: CockpitVaultContainer::Bank,
+                id: 42,
+                name: "NSoD".into(),
+                stop: true,
+            })
+        );
+        let load: HeadlessCockpitAct = serde_json::from_str(r#"{"action":"load-bank","stop":false}"#).unwrap();
+        assert_eq!(load, HeadlessCockpitAct::LoadBank { stop: false });
+        let ac_misc: HeadlessCockpitAct = serde_json::from_str(r#"{"action":"deposit-ac-misc","stop":true}"#).unwrap();
+        assert_eq!(ac_misc, HeadlessCockpitAct::DepositAcMisc { stop: true });
+        let save: HeadlessCockpitAct =
+            serde_json::from_str(r#"{"action":"save-loadout","name":"Farm","scope":"army","replace":true}"#).unwrap();
+        assert_eq!(
+            save,
+            HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                name: "Farm".into(),
+                scope: CockpitLoadoutScope::Army,
+                replace: true,
+            })
+        );
+        let dismiss: HeadlessCockpitAct = serde_json::from_str(r#"{"action":"dismiss-loadout-overwrite"}"#).unwrap();
+        assert_eq!(dismiss, HeadlessCockpitAct::DismissLoadoutOverwrite);
+    }
+
+    #[test]
+    fn vault_bag_and_bank_are_strictly_on_demand_with_no_background_polling_or_auto_bank_load() {
+        struct VaultCountingHost {
+            bag_reads: AtomicUsize,
+            bank_reads: AtomicUsize,
+            bank_opens: AtomicUsize,
+        }
+        impl FlashHost for VaultCountingHost {
+            fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
+                if name == "callGameFunction"
+                    && matches!(args.first(), Some(FlashArg::String(p)) if p.contains("Bank") || p.contains("bank"))
+                {
+                    self.bank_opens.fetch_add(1, Ordering::SeqCst);
+                }
+                if name == "getMany"
+                    && let Some(FlashArg::Object(paths)) = args.first()
+                {
+                    let mut map = serde_json::Map::new();
+                    map.insert("bagSlots".into(), serde_json::json!(40));
+                    map.insert("bankSlots".into(), serde_json::json!(100));
+                    map.insert("houseSlots".into(), serde_json::json!(20));
+                    map.insert("bankCount".into(), serde_json::json!(5));
+                    for (k, v) in paths {
+                        if let FlashArg::String(s) = v {
+                            if s == "world.myAvatar.items" {
+                                self.bag_reads.fetch_add(1, Ordering::SeqCst);
+                                map.insert(
+                                    k.clone(),
+                                    serde_json::json!([
+                                        {
+                                            "ItemID": 10,
+                                            "sName": "Legion Revenant",
+                                            "iQty": 1,
+                                            "sType": "Class",
+                                            "sES": "ar",
+                                            "bEquip": 1,
+                                            "EnhLvl": 100,
+                                            "EnhPatternID": 6
+                                        },
+                                        {
+                                            "ItemID": 11,
+                                            "sName": "Necrotic Sword of Doom",
+                                            "iQty": 1,
+                                            "sType": "Sword",
+                                            "sES": "Weapon",
+                                            "bEquip": 0,
+                                            "bCoins": 1,
+                                            "EnhLvl": 100,
+                                            "EnhPatternID": 9,
+                                            "ProcID": 14
+                                        },
+                                        {
+                                            "ItemID": 12,
+                                            "sName": "ArchPaladin",
+                                            "iQty": 1,
+                                            "sType": "Class",
+                                            "sES": "ar",
+                                            "bEquip": 0
+                                        }
+                                    ]),
+                                );
+                            } else if s == "world.bankinfo.items" {
+                                self.bank_reads.fetch_add(1, Ordering::SeqCst);
+                                map.insert(
+                                    k.clone(),
+                                    serde_json::json!([
+                                        {
+                                            "ItemID": 20,
+                                            "sName": "Vainglory Cape",
+                                            "iQty": 1,
+                                            "sType": "Cape",
+                                            "sES": "ba",
+                                            "EnhLvl": 100,
+                                            "EnhPatternID": 24
+                                        }
+                                    ]),
+                                );
+                            }
+                        }
+                    }
+                    return Ok(serde_json::Value::Object(map).to_string());
+                }
+                match name {
+                    "hasInventoryCategories" => Ok("true".into()),
+                    "inventoryBagUsedSlots" => Ok("3".into()),
+                    "isNull" => Ok("false".into()),
+                    "getGameObject" => match args.first() {
+                        Some(FlashArg::String(p)) if p == "world.myAvatar.dataLeaf.intState" => Ok("1".into()),
+                        Some(FlashArg::String(p)) if p == "world.myAvatar.objData.strUsername" => {
+                            Ok(r#""Questwalker""#.into())
+                        }
+                        _ => Ok("1".into()),
+                    },
+                    "snapshot" => {
+                        Ok(r#"{"loggedIn":true,"world":true,"avatar":true,"state":1,"loaded":true,"rank":10}"#.into())
+                    }
+                    _ => Ok("null".into()),
+                }
+            }
+        }
+
+        let bot = Bot::new();
+        let host = Arc::new(VaultCountingHost {
+            bag_reads: AtomicUsize::new(0),
+            bank_reads: AtomicUsize::new(0),
+            bank_opens: AtomicUsize::new(0),
+        });
+        bot.flash.set_host(Some(host.clone()));
+        bot.options.write().headless_mode = true;
+        {
+            let mut s = bot.state.lock();
+            s.game_loaded = true;
+            s.in_game = true;
+            s.hidden_tab = false;
+            s.username = Some("Questwalker".into());
+        }
+
+        // Stay on Drops & Quests: zero Bag or Bank reads!
+        act(
+            &bot,
+            HeadlessCockpitAct::SetPane(CockpitPaneReq {
+                pane: CockpitPane::Vault,
+                layout: CockpitLayout::Wide,
+            }),
+        )
+        .unwrap();
+        let _ = view(&bot);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(host.bag_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(host.bank_reads.load(Ordering::SeqCst), 0);
+
+        // Open Bag: exactly ONE read, populates items with enhancement labels and bankable rules.
+        act(
+            &bot,
+            HeadlessCockpitAct::SetVaultTab {
+                tab: CockpitVaultTab::Bag,
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !view_passive(&bot).vault.bag_loaded && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v = view(&bot);
+        assert!(v.vault.bag_loaded);
+        assert_eq!(v.vault.bag_used, 3);
+        assert_eq!(v.vault.bag_slots, 40);
+        assert_eq!(v.vault.bag_items.len(), 3);
+        let lr = v.vault.bag_items.iter().find(|i| i.id == 10).unwrap();
+        assert!(lr.equipped);
+        assert!(!lr.bankable, "equipped item cannot be banked");
+        assert_eq!(lr.enhancement_label, "Lv 100 Wizard");
+        let nsod = v.vault.bag_items.iter().find(|i| i.id == 11).unwrap();
+        assert_eq!(nsod.enhancement, "Dauntless");
+        assert_eq!(nsod.enhancement_label, "Lv 100 Dauntless");
+        assert!(nsod.bankable);
+        let ap = v.vault.bag_items.iter().find(|i| i.id == 12).unwrap();
+        assert!(!ap.bankable, "class cannot be banked when inventory pools are active");
+        assert!(!ap.bank_disabled_reason.is_empty());
+        assert_eq!(v.vault.equipped.len(), 1);
+        assert_eq!(v.vault.equipped[0].name, "Legion Revenant");
+
+        // Repeated view() calls must NOT trigger extra background Bag reads.
+        let count_after_open = host.bag_reads.load(Ordering::SeqCst);
+        for _ in 0..5 {
+            let _ = view(&bot);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            host.bag_reads.load(Ordering::SeqCst),
+            count_after_open,
+            "Bag must never poll in the background"
+        );
+
+        // Open Bank while bank_loaded == false: NEVER auto-loads bank, zero bank reads!
+        act(
+            &bot,
+            HeadlessCockpitAct::SetVaultTab {
+                tab: CockpitVaultTab::Bank,
+            },
+        )
+        .unwrap();
+        let _ = view(&bot);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(host.bank_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(host.bank_opens.load(Ordering::SeqCst), 0);
+        assert!(!view_passive(&bot).vault.bank_loaded);
+
+        // Once the bank is loaded in session, opening Bank reads it once and supports server search.
+        bot.state.lock().bank_loaded = true;
+        let _ = view(&bot);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !view_passive(&bot).vault.bank_loaded && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let bank_view = view(&bot);
+        assert!(bank_view.vault.bank_loaded);
+        assert_eq!(bank_view.vault.bank_items.len(), 1);
+        assert_eq!(bank_view.vault.bank_items[0].enhancement_label, "Lv 100 Vainglory");
+
+        // Server-side search filters by enhancement name.
+        act(
+            &bot,
+            HeadlessCockpitAct::SetVaultSearch(CockpitVaultSearchReq {
+                container: CockpitVaultContainer::Bank,
+                query: "dauntless".into(),
+            }),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock(&STATE.of(&bot)).bank_in_flight && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let filtered = view_passive(&bot);
+        assert_eq!(filtered.vault.bank_search, "dauntless");
+        assert!(filtered.vault.bank_items.is_empty());
+        assert_eq!(filtered.vault.bank_total, 0);
+    }
+
+    #[test]
+    fn vault_mutations_validate_and_save_loadout_checks_name_and_streamer_clears_overwrite() {
+        let bot = Bot::new();
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::EquipItem(CockpitVaultItemReq {
+                    container: CockpitVaultContainer::Bag,
+                    id: 0,
+                    name: "Bad".into(),
+                    stop: false,
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                    name: "   ".into(),
+                    scope: CockpitLoadoutScope::Account,
+                    replace: false,
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                    name: "x".repeat(MAX_LOADOUT_NAME_CHARS + 1),
+                    scope: CockpitLoadoutScope::Account,
+                    replace: false,
+                })
+            )
+            .is_err()
+        );
+
+        // Enabling Streamer Mode clears pending overwrite and active server-side Bag/Bank searches.
+        {
+            let shared = STATE.of(&bot);
+            let mut st = lock(&shared);
+            st.pending_loadout_overwrite = Some(CockpitLoadoutOverwrite {
+                name: "Questwalker Farm".into(),
+                scope: CockpitLoadoutScope::Account,
+            });
+            st.bag_search = "Questwalker".into();
+            st.bank_search = "dauntless".into();
+        }
+        assert!(view_passive(&bot).vault.pending_loadout_overwrite.is_some());
+        bot.options.write().streamer_mode = true;
+        let scrubbed = view_passive(&bot);
+        assert!(scrubbed.vault.pending_loadout_overwrite.is_none());
+        assert!(scrubbed.vault.bag_search.is_empty());
+        assert!(scrubbed.vault.bank_search.is_empty());
+
+        // Concurrent busy calls must return Err without self-deadlocking `STATE`.
+        lock(&STATE.of(&bot)).vault_busy = true;
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::EquipItem(CockpitVaultItemReq {
+                    container: CockpitVaultContainer::Bag,
+                    id: 10,
+                    name: "Blade".into(),
+                    stop: false,
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::MoveItemToBank(CockpitVaultItemReq {
+                    container: CockpitVaultContainer::Bag,
+                    id: 10,
+                    name: "Blade".into(),
+                    stop: false,
+                })
+            )
+            .is_err()
+        );
+        assert!(act(&bot, HeadlessCockpitAct::LoadBank { stop: false }).is_err());
+        assert!(act(&bot, HeadlessCockpitAct::DepositAcMisc { stop: false }).is_err());
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::EquipLoadout(CockpitEquipReq {
+                    id: "account:Solo".into(),
+                    stop: false,
+                })
+            )
+            .is_err()
+        );
+        lock(&STATE.of(&bot)).vault_busy = false;
+        lock(&STATE.of(&bot)).saving_loadout = true;
+        assert!(
+            act(
+                &bot,
+                HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                    name: "Solo".into(),
+                    scope: CockpitLoadoutScope::Account,
+                    replace: false,
+                })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn vault_mutations_reject_while_script_runs_and_equip_invalidates_skills_and_save_overwrite_round_trips() {
+        let dir = std::env::temp_dir().join(format!("turu-cockpit-m4-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bot = Bot::with_paths(turu_bot::paths::Paths { root: dir.clone() });
+
+        struct M4ActionHost {
+            equipped_class_id: std::sync::atomic::AtomicI64,
+        }
+        impl FlashHost for M4ActionHost {
+            fn call(&self, name: &str, args: Vec<FlashArg>) -> Result<String, HostError> {
+                let items_json = || {
+                    let cur = self.equipped_class_id.load(Ordering::SeqCst);
+                    serde_json::json!([
+                        {
+                            "ItemID": 10,
+                            "sName": "Legion Revenant",
+                            "iQty": 1,
+                            "sType": "Class",
+                            "sES": "ar",
+                            "bEquip": i32::from(cur == 10),
+                            "EnhLvl": 100,
+                            "EnhPatternID": 6
+                        },
+                        {
+                            "ItemID": 20,
+                            "sName": "ArchPaladin",
+                            "iQty": 1,
+                            "sType": "Class",
+                            "sES": "ar",
+                            "bEquip": i32::from(cur == 20),
+                            "EnhLvl": 100,
+                            "EnhPatternID": 9
+                        }
+                    ])
+                    .to_string()
+                };
+                match name {
+                    "isNull" => Ok("false".into()),
+                    "isActionAvailable" => Ok("true".into()),
+                    "selectArrayObjectsWhere" => Ok(items_json()),
+                    "getGameObjectS" => Ok(r#""Questwalker""#.into()),
+                    "callGameFunction" => {
+                        if matches!(args.first(), Some(FlashArg::String(fn_name)) if fn_name == "sfc.sendString")
+                            && matches!(args.get(1), Some(FlashArg::String(pkt)) if pkt.contains("%equipItem%"))
+                        {
+                            self.equipped_class_id.store(20, Ordering::SeqCst);
+                        }
+                        Ok("true".into())
+                    }
+                    "getGameObject" => match args.first() {
+                        Some(FlashArg::String(p)) if p == "world.myAvatar.dataLeaf.intState" => Ok("1".into()),
+                        Some(FlashArg::String(p)) if p == "world.myAvatar.objData.strUsername" => {
+                            Ok(r#""Questwalker""#.into())
+                        }
+                        Some(FlashArg::String(p)) if p == "world.myAvatar.items" => Ok(items_json()),
+                        Some(FlashArg::String(p)) if p.starts_with("world.lock.") => Ok(r#"{"ts":0,"cd":0}"#.into()),
+                        _ => Ok("1".into()),
+                    },
+                    "snapshot" => {
+                        Ok(r#"{"loggedIn":true,"world":true,"avatar":true,"state":1,"loaded":true,"rank":10}"#.into())
+                    }
+                    _ => Ok("null".into()),
+                }
+            }
+        }
+
+        let host = Arc::new(M4ActionHost {
+            equipped_class_id: std::sync::atomic::AtomicI64::new(10),
+        });
+        bot.flash.set_host(Some(host));
+        bot.options.write().headless_mode = true;
+        {
+            let mut s = bot.state.lock();
+            s.game_loaded = true;
+            s.in_game = true;
+            s.username = Some("Questwalker".into());
+        }
+        // Enter the in-game session so subsequent actions share its `session_gen`.
+        let _ = view_passive(&bot);
+
+        // 1. Running script blocks all mutating Vault actions when `stop: false`.
+        let script_path = dir.join("busy.ts");
+        std::fs::write(
+            &script_path,
+            "export default function () { while (true) { bot.sleep(50); } }",
+        )
+        .unwrap();
+        bot.scripts.load(&script_path);
+        turu_bot::script::start_silent(&bot).unwrap();
+        let wait_start = Instant::now();
+        while !bot.scripts.is_running() && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(bot.scripts.is_running());
+
+        for action in [
+            HeadlessCockpitAct::EquipItem(CockpitVaultItemReq {
+                container: CockpitVaultContainer::Bag,
+                id: 20,
+                name: "ArchPaladin".into(),
+                stop: false,
+            }),
+            HeadlessCockpitAct::MoveItemToBank(CockpitVaultItemReq {
+                container: CockpitVaultContainer::Bag,
+                id: 20,
+                name: "ArchPaladin".into(),
+                stop: false,
+            }),
+            HeadlessCockpitAct::MoveItemToBag(CockpitVaultItemReq {
+                container: CockpitVaultContainer::Bank,
+                id: 20,
+                name: "ArchPaladin".into(),
+                stop: false,
+            }),
+            HeadlessCockpitAct::LoadBank { stop: false },
+            HeadlessCockpitAct::DepositAcMisc { stop: false },
+        ] {
+            assert!(
+                act(&bot, action).is_err(),
+                "mutating vault action must reject with stop=false while a script runs"
+            );
+        }
+        turu_bot::script::stop(&bot);
+        let wait_stop = Instant::now();
+        while bot.scripts.is_running() && wait_stop.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 2. EquipItem invalidates 1-5 skills and immediately updates equipped_class / vitals.class_name.
+        {
+            let shared = STATE.of(&bot);
+            let mut st = lock(&shared);
+            st.skills_loaded = true;
+            st.skills_class = Some("Legion Revenant".into());
+        }
+        act(
+            &bot,
+            HeadlessCockpitAct::EquipItem(CockpitVaultItemReq {
+                container: CockpitVaultContainer::Bag,
+                id: 20,
+                name: "ArchPaladin".into(),
+                stop: false,
+            }),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&STATE.of(&bot)).vault_busy && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !lock(&STATE.of(&bot)).skills_loaded,
+            "EquipItem must invalidate cached 1-5 skill bar"
+        );
+        let after_equip = view_passive(&bot);
+        assert_eq!(after_equip.options.equipped_class.as_deref(), Some("ArchPaladin"));
+        assert_eq!(
+            after_equip.vitals.as_ref().and_then(|v| v.class_name.as_deref()),
+            Some("ArchPaladin")
+        );
+
+        // 3. SaveLoadout overwrite lifecycle: first save increments loadout_save_seq, second without
+        //    replace sets pending_loadout_overwrite, Dismiss clears it, replace: true saves again.
+        act(
+            &bot,
+            HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                name: "Solo".into(),
+                scope: CockpitLoadoutScope::Account,
+                replace: false,
+            }),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&STATE.of(&bot)).saving_loadout && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v1 = view_passive(&bot);
+        assert_eq!(v1.vault.loadout_save_seq, 1);
+        assert!(v1.vault.pending_loadout_overwrite.is_none());
+
+        act(
+            &bot,
+            HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                name: "Solo".into(),
+                scope: CockpitLoadoutScope::Account,
+                replace: false,
+            }),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&STATE.of(&bot)).saving_loadout && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v2 = view_passive(&bot);
+        assert_eq!(v2.vault.loadout_save_seq, 1);
+        assert_eq!(
+            v2.vault.pending_loadout_overwrite,
+            Some(CockpitLoadoutOverwrite {
+                name: "Solo".into(),
+                scope: CockpitLoadoutScope::Account,
+            })
+        );
+
+        act(&bot, HeadlessCockpitAct::DismissLoadoutOverwrite).unwrap();
+        assert!(view_passive(&bot).vault.pending_loadout_overwrite.is_none());
+
+        act(
+            &bot,
+            HeadlessCockpitAct::SaveLoadout(CockpitSaveLoadoutReq {
+                name: "Solo".into(),
+                scope: CockpitLoadoutScope::Account,
+                replace: true,
+            }),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&STATE.of(&bot)).saving_loadout && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v3 = view_passive(&bot);
+        assert_eq!(v3.vault.loadout_save_seq, 2);
+        assert!(v3.vault.pending_loadout_overwrite.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_bank_preview_surfaces_enhancement_names_and_caps_at_max_items() {
+        let mut items = Vec::new();
+        for id in 1..=(reads::MAX_INVENTORY_ITEMS as i64 + 10) {
+            items.push(GearItem {
+                id,
+                name: format!("Blade {id}"),
+                category: "Sword".into(),
+                slot: GearSlot::Weapon,
+                equipped: false,
+                place: GearPlace::Bank,
+                enhancement_level: 100,
+                enhancement_pattern_id: 9,
+                proc_id: if id == 1 { 14 } else { 0 },
+                enhancement: if id == 1 { "Dauntless".into() } else { "Lucky".into() },
+            });
+        }
+        let gear = GearFile {
+            username: "Questwalker".into(),
+            saved_at: 1_000,
+            bank_as_of: Some(1_000),
+            items,
+        };
+        let (rows, total, as_of) = cached_bank_preview(&gear, "");
+        assert_eq!(rows.len(), reads::MAX_INVENTORY_ITEMS);
+        assert_eq!(total as usize, reads::MAX_INVENTORY_ITEMS + 10);
+        assert_eq!(as_of, Some(1_000));
+
+        let (dauntless, count, _) = cached_bank_preview(&gear, "dauntless");
+        assert_eq!(count, 1);
+        assert_eq!(dauntless[0].id, 1);
+        assert_eq!(dauntless[0].enhancement_label, "Lv 100 Dauntless");
+
+        let (by_label, label_count, _) = cached_bank_preview(&gear, "Lv 100 Dauntless");
+        assert_eq!(label_count, 1);
+        assert_eq!(by_label[0].id, 1);
+
+        let (by_cat, cat_count, _) = cached_bank_preview(&gear, "sword");
+        assert_eq!(by_cat.len(), reads::MAX_INVENTORY_ITEMS);
+        assert_eq!(cat_count as usize, reads::MAX_INVENTORY_ITEMS + 10);
     }
 
     #[test]

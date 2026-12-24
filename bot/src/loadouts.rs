@@ -287,6 +287,24 @@ pub fn enhancement_name(pattern_id: i64, proc_id: i64) -> &'static str {
     }
 }
 
+/// Enhancement or proc name when recognized (omitting `"Unknown"`).
+pub fn known_enhancement_name(pattern_id: i64, proc_id: i64) -> Option<&'static str> {
+    let name = enhancement_name(pattern_id, proc_id);
+    (name != "Unknown").then_some(name)
+}
+
+/// Compact display label for an item's enhancement (e.g. `"Lv 100 Dauntless"`, `"Dauntless"`,
+/// `"Lv 100"`, or `""` when unenhanced).
+pub fn format_enhancement_label(level: i64, name: &str) -> String {
+    let name = name.trim();
+    match (level > 0, !name.is_empty()) {
+        (true, true) => format!("Lv {level} {name}"),
+        (false, true) => name.to_owned(),
+        (true, false) => format!("Lv {level}"),
+        (false, false) => String::new(),
+    }
+}
+
 /// VibeSkua `ParsePatternID` (Lucky when it doesn't know the name).
 fn parse_pattern_id(name: &str) -> i64 {
     match name.trim() {
@@ -868,6 +886,9 @@ mod tests {
             enhancement_level: 100,
             enhancement_pattern_id: pattern,
             proc_id: proc,
+            enhancement: known_enhancement_name(pattern, proc)
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 

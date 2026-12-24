@@ -299,9 +299,17 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   the cockpit takes the game's clicks, while the bar/rail and tool windows work as usual. Wide
   desktop (`>= 860x420`) shows a pinned vitals/target/location/economy/actions strip over two
   columns (Session telemetry, Quick Move, and Combat & 1-5 Skills on the left; switched `Log`,
-  `Chat`, `Drops & Quests`, and `Options` on the right). Narrow desktop and Android landscape use a
-  compact pinned strip over a 5-segment switcher (`Overview`, `Combat`, `Log`, `Chat`,
-  `Vault & Opts`), with Android collapsing the header via `imePadding` while typing. Logged-out
+  `Chat`, `Vault` with `Drops & Quests` | `Bag` | `Bank` sub-views, and `Options` on the right).
+  Narrow desktop and Android landscape use a compact pinned strip over a 5-segment switcher
+  (`Overview`, `Combat`, `Log`, `Chat`, `Vault & Opts` with `Drops & Quests` | `Bag` | `Bank` |
+  `Opts`), with Android collapsing the header via `imePadding` while typing (including Bag/Bank
+  search and Save Loadout name). Vault `Bag` and `Bank` load strictly on demand (never polled in
+  the background; Bank never auto-loads and shows cached wearables until `Load bank`), display
+  item enhancement names (`Lv 100 Dauntless`, also shared in Army Control's Gear picker and Turu
+  Monitor & Control), support single-item Equip (auto-withdrawing from bank and refreshing the 1–5
+  skill bar), Bank moves, `Bank AC misc`, a compact `Equipped` strip, and inline `Save loadout…`
+  with overwrite confirmation; mutating Vault actions show inline running-script confirmation
+  strips when a script or Scheduler playlist runs. Logged-out
   and disconnected tabs show a centered recovery card (`Log in` / `Log in again`, auto-relogin
   retry state, `Change script…` opening Search Scripts, `Scripts`, `Logs`, and Ruffle-only `Show
   game`, omitted on Headless Lite). Non-active Grid View tiles and small rects (`< 280x220`) keep a
@@ -1078,7 +1086,7 @@ Screens open as panes beside it. The egui rail's icons move to Material Symbols 
 | Feature | Android |
 |---|---|
 | Tabs, Accounts | native (L5a) |
-| Headless Live Cockpit (Headless Ruffle & Headless Lite) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: compact pinned vitals strip, 5-segment `ConnectedChoice`, `imePadding` header collapse, inline confirmations, `Change script…` -> `Page.Search`) |
+| Headless Live Cockpit (Headless Ruffle & Headless Lite) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: compact pinned vitals strip, 5-segment `ConnectedChoice`, Vault `Drops`/`Bag`/`Bank`/`Opts` sub-switch with on-demand Bag/Bank/Equip/Save Loadout & enhancements, `imePadding` header collapse, inline confirmations, `Change script…` -> `Page.Search`) |
 | Script Loader, Search Scripts, Scheduler, Logs, Options (Game, Application, CoreBots), Army Control, Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Daily Tracker, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console, Packet Logger, Spammer, Interceptor | native (L5b) |
 | Army Queue | none (its squads run as processes of their own, which Android can't start) |
 | HotKeys | egui, from More (unused without a keyboard); its model is shell-neutral (`/models/hotkeys`) |

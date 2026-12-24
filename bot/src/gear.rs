@@ -109,11 +109,23 @@ pub struct GearItem {
     pub enhancement_level: i64,
     pub enhancement_pattern_id: i64,
     pub proc_id: i64,
+    /// Enhancement or proc name (`"Dauntless"`, `"Vainglory"`, `"Lucky"`, ...); empty when
+    /// unenhanced or unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub enhancement: String,
 }
 
 impl GearItem {
     /// The item, when it can be worn.
     pub fn from_item(item: &ItemBase, place: Place) -> Option<Self> {
+        let enhancement =
+            if item.enhancement_level > 0 || item.proc_id > 0 || item.enhancement_pattern_id > 0 {
+                crate::loadouts::known_enhancement_name(item.enhancement_pattern_id, item.proc_id)
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            };
         Some(Self {
             id: item.id,
             name: item.name.trim().to_owned(),
@@ -124,7 +136,27 @@ impl GearItem {
             enhancement_level: item.enhancement_level,
             enhancement_pattern_id: item.enhancement_pattern_id,
             proc_id: item.proc_id,
+            enhancement,
         })
+    }
+
+    /// Enhancement or proc name (falling back to `(enhancement_pattern_id, proc_id)` for files
+    /// written before `enhancement` was persisted).
+    pub fn enhancement_name(&self) -> &str {
+        if !self.enhancement.is_empty() {
+            &self.enhancement
+        } else if self.enhancement_level > 0 || self.proc_id > 0 || self.enhancement_pattern_id > 0
+        {
+            crate::loadouts::known_enhancement_name(self.enhancement_pattern_id, self.proc_id)
+                .unwrap_or("")
+        } else {
+            ""
+        }
+    }
+
+    /// Formatted enhancement label (e.g. `"Lv 100 Dauntless"`, `"Lv 100"`, or `""`).
+    pub fn enhancement_label(&self) -> String {
+        crate::loadouts::format_enhancement_label(self.enhancement_level, self.enhancement_name())
     }
 }
 
@@ -179,9 +211,21 @@ pub fn path_for(dir: &Path, username: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
-/// The account's file, if it has one that reads.
+/// The account's file, if it has one that reads. Backfills `enhancement` names from saved
+/// pattern/proc IDs on older files so callers always see recognized enhancement names.
 pub fn read(dir: &Path, username: &str) -> Option<GearFile> {
-    serde_json::from_str(&fs::read_to_string(path_for(dir, username)).ok()?).ok()
+    let mut file: GearFile =
+        serde_json::from_str(&fs::read_to_string(path_for(dir, username)).ok()?).ok()?;
+    for item in &mut file.items {
+        if item.enhancement.is_empty()
+            && (item.enhancement_level > 0 || item.proc_id > 0 || item.enhancement_pattern_id > 0)
+            && let Some(name) =
+                crate::loadouts::known_enhancement_name(item.enhancement_pattern_id, item.proc_id)
+        {
+            item.enhancement = name.to_owned();
+        }
+    }
+    Some(file)
 }
 
 /// Writes a temp file and renames it over the account's file, so readers never see half of it.
@@ -281,6 +325,15 @@ impl GearCache {
         self.logged_in()
             .then(|| self.inner.lock().last.clone())
             .flatten()
+    }
+
+    /// Borrows the last read [`GearFile`] under the cache lock without cloning its item list.
+    pub fn with_last<R>(&self, f: impl FnOnce(Option<&GearFile>) -> R) -> R {
+        if !self.logged_in() {
+            return f(None);
+        }
+        let inner = self.inner.lock();
+        f(inner.last.as_ref())
     }
 
     /// Logged in, as the login and logout events said (no game call).
@@ -721,5 +774,44 @@ mod tests {
              bank); missing: Hollowborn Reaper"
         );
         assert_eq!(EquipReport::default().summary(), "nothing to do");
+    }
+
+    #[test]
+    fn gear_item_populates_and_backfills_enhancement_names() {
+        let weapon = ItemBase {
+            id: 42,
+            name: "Necrotic Sword of Doom".into(),
+            equip_slot: "Weapon".into(),
+            enhancement_level: 100,
+            enhancement_pattern_id: 9,
+            proc_id: 14,
+            ..Default::default()
+        };
+        let gear = GearItem::from_item(&weapon, Place::Bank).unwrap();
+        assert_eq!(gear.enhancement, "Dauntless");
+        assert_eq!(gear.enhancement_label(), "Lv 100 Dauntless");
+
+        let unknown = ItemBase {
+            id: 43,
+            name: "Plain Blade".into(),
+            equip_slot: "Weapon".into(),
+            enhancement_level: 100,
+            enhancement_pattern_id: 999,
+            proc_id: 0,
+            ..Default::default()
+        };
+        let plain = GearItem::from_item(&unknown, Place::Inventory).unwrap();
+        assert!(plain.enhancement.is_empty());
+        assert_eq!(plain.enhancement_label(), "Lv 100");
+
+        // Legacy file without the `enhancement` JSON field backfills from pattern/proc IDs on read.
+        let dir = std::env::temp_dir().join(format!("turu-gear-enh-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = r#"{"username":"Questwalker","savedAt":1,"bankAsOf":1,"items":[{"id":9,"name":"Cape","category":"Cape","slot":"cape","equipped":false,"where":"bank","enhancementLevel":100,"enhancementPatternId":24,"procId":0}]}"#;
+        fs::write(path_for(&dir, "Questwalker"), legacy).unwrap();
+        let loaded = read(&dir, "Questwalker").unwrap();
+        assert_eq!(loaded.items[0].enhancement, "Vainglory");
+        assert_eq!(loaded.items[0].enhancement_label(), "Lv 100 Vainglory");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

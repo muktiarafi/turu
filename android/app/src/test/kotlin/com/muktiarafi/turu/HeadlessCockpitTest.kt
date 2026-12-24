@@ -6,14 +6,21 @@ import com.muktiarafi.turu.models.CockpitEquipReq
 import com.muktiarafi.turu.models.CockpitJoinReq
 import com.muktiarafi.turu.models.CockpitJumpReq
 import com.muktiarafi.turu.models.CockpitLayout
+import com.muktiarafi.turu.models.CockpitLoadoutScope
 import com.muktiarafi.turu.models.CockpitOptionReq
 import com.muktiarafi.turu.models.CockpitOutcome
 import com.muktiarafi.turu.models.CockpitOutcomeArea
 import com.muktiarafi.turu.models.CockpitPane
 import com.muktiarafi.turu.models.CockpitPaneReq
 import com.muktiarafi.turu.models.CockpitQuestCompleteReq
+import com.muktiarafi.turu.models.CockpitSaveLoadoutReq
 import com.muktiarafi.turu.models.CockpitTarget
 import com.muktiarafi.turu.models.CockpitTone
+import com.muktiarafi.turu.models.CockpitVaultContainer
+import com.muktiarafi.turu.models.CockpitVaultItem
+import com.muktiarafi.turu.models.CockpitVaultItemReq
+import com.muktiarafi.turu.models.CockpitVaultSearchReq
+import com.muktiarafi.turu.models.CockpitVaultTab
 import com.muktiarafi.turu.models.CockpitVitals
 import com.muktiarafi.turu.models.HeadlessCockpitAct
 import com.muktiarafi.turu.models.HeadlessCockpitView
@@ -72,6 +79,7 @@ class HeadlessCockpitTest {
             HeadlessCockpitAct.mark_chat_read to "mark-chat-read",
             HeadlessCockpitAct.pickup_all_drops to "pickup-all-drops",
             HeadlessCockpitAct.reject_all_drops to "reject-all-drops",
+            HeadlessCockpitAct.dismiss_loadout_overwrite to "dismiss-loadout-overwrite",
         )
         for ((act, expectedTag) in unitActions) {
             assertEquals(expectedTag, encode(act)["action"]!!.jsonPrimitive.content)
@@ -127,11 +135,60 @@ class HeadlessCockpitTest {
         assertEquals("equip-loadout", equip["action"]!!.jsonPrimitive.content)
         assertEquals("account:Farm", equip["id"]!!.jsonPrimitive.content)
         assertTrue(equip["stop"]!!.jsonPrimitive.boolean)
+
+        val vaultTab = encode(HeadlessCockpitAct.set_vault_tab(CockpitVaultTab.BANK))
+        assertEquals("set-vault-tab", vaultTab["action"]!!.jsonPrimitive.content)
+        assertEquals("bank", vaultTab["tab"]!!.jsonPrimitive.content)
+
+        val vaultSearch = encode(
+            HeadlessCockpitAct.set_vault_search(CockpitVaultSearchReq(CockpitVaultContainer.BANK, "dauntless")),
+        )
+        assertEquals("set-vault-search", vaultSearch["action"]!!.jsonPrimitive.content)
+        assertEquals("bank", vaultSearch["container"]!!.jsonPrimitive.content)
+        assertEquals("dauntless", vaultSearch["query"]!!.jsonPrimitive.content)
+
+        val refreshVault = encode(HeadlessCockpitAct.refresh_vault(CockpitVaultContainer.BAG))
+        assertEquals("refresh-vault", refreshVault["action"]!!.jsonPrimitive.content)
+        assertEquals("bag", refreshVault["container"]!!.jsonPrimitive.content)
+
+        val loadBank = encode(HeadlessCockpitAct.load_bank(stop = true))
+        assertEquals("load-bank", loadBank["action"]!!.jsonPrimitive.content)
+        assertTrue(loadBank["stop"]!!.jsonPrimitive.boolean)
+
+        val equipItem = encode(
+            HeadlessCockpitAct.equip_item(CockpitVaultItemReq(CockpitVaultContainer.BANK, 42L, "NSoD", stop = false)),
+        )
+        assertEquals("equip-item", equipItem["action"]!!.jsonPrimitive.content)
+        assertEquals("bank", equipItem["container"]!!.jsonPrimitive.content)
+        assertEquals(42L, equipItem["id"]!!.jsonPrimitive.long)
+
+        val toBank = encode(
+            HeadlessCockpitAct.move_item_to_bank(CockpitVaultItemReq(CockpitVaultContainer.BAG, 77L, "Cape", stop = true)),
+        )
+        assertEquals("move-item-to-bank", toBank["action"]!!.jsonPrimitive.content)
+        assertEquals(77L, toBank["id"]!!.jsonPrimitive.long)
+
+        val toBag = encode(
+            HeadlessCockpitAct.move_item_to_bag(CockpitVaultItemReq(CockpitVaultContainer.BANK, 77L, "Cape", stop = false)),
+        )
+        assertEquals("move-item-to-bag", toBag["action"]!!.jsonPrimitive.content)
+
+        val acMisc = encode(HeadlessCockpitAct.deposit_ac_misc(stop = false))
+        assertEquals("deposit-ac-misc", acMisc["action"]!!.jsonPrimitive.content)
+
+        val saveLoadout = encode(
+            HeadlessCockpitAct.save_loadout(CockpitSaveLoadoutReq("Boss", CockpitLoadoutScope.ARMY, replace = true)),
+        )
+        assertEquals("save-loadout", saveLoadout["action"]!!.jsonPrimitive.content)
+        assertEquals("Boss", saveLoadout["name"]!!.jsonPrimitive.content)
+        assertEquals("army", saveLoadout["scope"]!!.jsonPrimitive.content)
+        assertTrue(saveLoadout["replace"]!!.jsonPrimitive.boolean)
     }
 
     @Test
     fun androidPaneNormalizationAndImeCollapseRules() {
         assertEquals(5, ANDROID_COCKPIT_PANES.size)
+        assertEquals(4, ANDROID_VAULT_TABS.size)
         assertEquals(CockpitPane.VAULT, normalizeAndroidPane(CockpitPane.OPTIONS))
         assertEquals(CockpitPane.COMBAT, normalizeAndroidPane(CockpitPane.COMBAT))
 
@@ -140,6 +197,74 @@ class HeadlessCockpitTest {
         assertTrue(shouldCollapseHeaderForIme(imeVisible = true, pane = CockpitPane.OVERVIEW, mapFieldFocused = true))
         assertFalse(shouldCollapseHeaderForIme(imeVisible = true, pane = CockpitPane.OVERVIEW, mapFieldFocused = false))
         assertFalse(shouldCollapseHeaderForIme(imeVisible = true, pane = CockpitPane.COMBAT, mapFieldFocused = false))
+        assertTrue(
+            shouldCollapseHeaderForIme(
+                imeVisible = true,
+                pane = CockpitPane.VAULT,
+                mapFieldFocused = false,
+                vaultFieldFocused = true,
+            ),
+        )
+        assertFalse(
+            shouldCollapseHeaderForIme(
+                imeVisible = true,
+                pane = CockpitPane.VAULT,
+                mapFieldFocused = false,
+                vaultFieldFocused = false,
+            ),
+        )
+    }
+
+    @Test
+    fun vaultCategoryAndEnhancementSearchFilterItemsAccurately() {
+        val weapon = CockpitVaultItem(
+            id = 42L,
+            name = "Necrotic Sword of Doom",
+            category = "Sword",
+            slot = "Weapon",
+            quantity = 1L,
+            maxStack = 1L,
+            enhancementLevel = 100L,
+            enhancement = "Dauntless",
+            enhancementLabel = "Lv 100 Dauntless",
+            equipped = false,
+            ac = true,
+            member = false,
+            bankable = true,
+            bankDisabledReason = "",
+        )
+        val cls = CockpitVaultItem(
+            id = 10L,
+            name = "Legion Revenant",
+            category = "Class",
+            slot = "Class",
+            quantity = 1L,
+            maxStack = 1L,
+            enhancementLevel = 100L,
+            enhancement = "Wizard",
+            enhancementLabel = "Lv 100 Wizard",
+            equipped = true,
+            ac = true,
+            member = false,
+            bankable = false,
+            bankDisabledReason = "Equipped: put something else on first",
+        )
+        assertTrue(AndroidVaultCategory.WEARABLE.matches(weapon))
+        assertTrue(AndroidVaultCategory.WEAPON.matches(weapon))
+        assertFalse(AndroidVaultCategory.GEAR.matches(weapon))
+        assertTrue(AndroidVaultCategory.AC.matches(weapon))
+        assertFalse(AndroidVaultCategory.EQUIPPED.matches(weapon))
+        assertTrue(AndroidVaultCategory.CLASS.matches(cls))
+        assertTrue(AndroidVaultCategory.EQUIPPED.matches(cls))
+        assertFalse(AndroidVaultCategory.BANK_PREVIEW.contains(AndroidVaultCategory.AC))
+        assertTrue(AndroidVaultCategory.BANK.contains(AndroidVaultCategory.AC))
+
+        assertTrue(vaultItemMatchesSearch(weapon, "dauntless"))
+        assertTrue(vaultItemMatchesSearch(weapon, "Lv 100 Dauntless"))
+        assertTrue(vaultItemMatchesSearch(weapon, "Sword"))
+        assertTrue(vaultItemMatchesSearch(weapon, "42"))
+        assertTrue(vaultItemMatchesSearch(weapon, "necrotic"))
+        assertFalse(vaultItemMatchesSearch(weapon, "vainglory"))
     }
 
     @Test
@@ -167,8 +292,11 @@ class HeadlessCockpitTest {
 
         panel.follow(tab1)
         assertEquals(CockpitPane.OVERVIEW, panel.activePane)
+        assertEquals(CockpitVaultTab.DROPSQUESTS, panel.activeVaultTab)
         panel.selectPane(CockpitPane.OPTIONS)
         assertEquals(CockpitPane.VAULT, panel.activePane)
+        panel.selectVaultTab(CockpitVaultTab.BANK)
+        assertEquals(CockpitVaultTab.BANK, panel.activeVaultTab)
 
         panel.act(HeadlessCockpitAct.refresh)
         assertEquals("This tab is still starting up", panel.error)
@@ -177,14 +305,17 @@ class HeadlessCockpitTest {
 
         panel.follow(tab2)
         assertEquals(CockpitPane.OVERVIEW, panel.activePane)
+        assertEquals(CockpitVaultTab.DROPSQUESTS, panel.activeVaultTab)
         panel.follow(tab1)
         assertEquals(CockpitPane.VAULT, panel.activePane)
+        assertEquals(CockpitVaultTab.BANK, panel.activeVaultTab)
 
-        // Closing tab 1 and reusing slot ID 1 starts cleanly on Overview.
+        // Closing tab 1 and reusing slot ID 1 starts cleanly on Overview / Drops & Quests.
         panel.retainTabs(setOf(2))
         panel.follow(tab2)
         panel.follow(tab1)
         assertEquals(CockpitPane.OVERVIEW, panel.activePane)
+        assertEquals(CockpitVaultTab.DROPSQUESTS, panel.activeVaultTab)
     }
 
     @Test

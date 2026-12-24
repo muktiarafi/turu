@@ -359,6 +359,95 @@ fn inventory_never_loads_the_bank() {
     );
 }
 
+#[test]
+fn inventory_reports_and_searches_enhancement_names() {
+    let (bot, game, base) = start();
+    bot.state.lock().bank_loaded = true;
+    game.set(
+        "world.bankinfo.items",
+        json!([
+            {
+                "ItemID": 301,
+                "sName": "Necrotic Sword of Doom",
+                "iQty": 1,
+                "sType": "Sword",
+                "sES": "Weapon",
+                "bCoins": 1,
+                "EnhLvl": 100,
+                "EnhPatternID": 9,
+                "ProcID": 14
+            },
+            {
+                "ItemID": 302,
+                "sName": "Vainglory Cloak",
+                "iQty": 1,
+                "sType": "Cape",
+                "sES": "ba",
+                "EnhLvl": 100,
+                "EnhPatternID": 24,
+                "ProcID": 0
+            },
+            {
+                "ItemID": 303,
+                "sName": "Mystery Blade",
+                "iQty": 1,
+                "sType": "Sword",
+                "sES": "Weapon",
+                "EnhLvl": 100,
+                "EnhPatternID": 999,
+                "ProcID": 0
+            },
+            {
+                "ItemID": 304,
+                "sName": "Strange Resource",
+                "iQty": 5,
+                "sType": "Item",
+                "sES": "None",
+                "EnhLvl": 1,
+                "EnhPatternID": 1,
+                "ProcID": 0
+            }
+        ]),
+    );
+
+    let inv: turu_api_types::Inventory = typed(get(&base, "/inventory?container=bank"));
+    let bank = inv.bank.unwrap();
+    assert_eq!(bank.items[0].enhancement, "Dauntless");
+    assert_eq!(bank.items[1].enhancement, "Vainglory");
+    assert_eq!(bank.items[2].enhancement, "");
+    assert_eq!(
+        bank.items[3].enhancement, "",
+        "non-wearable items must not report enhancement names"
+    );
+
+    let filtered: turu_api_types::Inventory =
+        typed(get(&base, "/inventory?container=bank&q=dauntless"));
+    let bank = filtered.bank.unwrap();
+    assert_eq!(bank.matched, 1);
+    assert_eq!(bank.items[0].id, 301);
+
+    let by_label: turu_api_types::Inventory = typed(get(
+        &base,
+        "/inventory?container=bank&q=Lv%20100%20Dauntless",
+    ));
+    let bank = by_label.bank.unwrap();
+    assert_eq!(bank.matched, 1);
+    assert_eq!(bank.items[0].id, 301);
+
+    let by_cat: turu_api_types::Inventory = typed(get(&base, "/inventory?container=bank&q=cape"));
+    let bank = by_cat.bank.unwrap();
+    assert_eq!(bank.matched, 1);
+    assert_eq!(bank.items[0].id, 302);
+
+    let non_wearable_enh: turu_api_types::Inventory =
+        typed(get(&base, "/inventory?container=bank&q=adventurer"));
+    assert_eq!(non_wearable_enh.bank.unwrap().matched, 0);
+
+    let unknown_q: turu_api_types::Inventory =
+        typed(get(&base, "/inventory?container=bank&q=unknown"));
+    assert_eq!(unknown_q.bank.unwrap().matched, 0);
+}
+
 /// The stub the frontend's SWF reader stands in for: map item 5001, for quest 2566.
 fn stub_scanner(_swf: &[u8]) -> Result<Vec<(i64, i64)>, String> {
     Ok(vec![(5001, 2566)])

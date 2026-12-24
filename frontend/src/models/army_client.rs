@@ -64,14 +64,20 @@ pub struct ArmyGearChoice {
     pub worn: bool,
 }
 
-/// "Necrotic Sword (bank)", "Legion Revenant (worn)".
+/// `"Necrotic Sword · Lv 100 Dauntless (bank)"`, `"Legion Revenant · Lv 100 Lucky (worn)"`.
 pub fn item_label(item: &GearItem) -> String {
-    if item.equipped {
-        format!("{} (worn)", item.name)
-    } else if item.place == Place::Bank {
-        format!("{} (bank)", item.name)
-    } else {
+    let enh = item.enhancement_label();
+    let base = if enh.is_empty() {
         item.name.clone()
+    } else {
+        format!("{} · {enh}", item.name)
+    };
+    if item.equipped {
+        format!("{base} (worn)")
+    } else if item.place == Place::Bank {
+        format!("{base} (bank)")
+    } else {
+        base
     }
 }
 
@@ -112,7 +118,17 @@ pub fn gear_view(key: &str, peer: &Peer) -> ArmyGearView {
                 .iter()
                 .map(|&slot| ArmyGearSlot {
                     slot: slot.label().to_owned(),
-                    worn: file.worn(slot).map_or_else(|| "(none)".to_owned(), |i| i.name.clone()),
+                    worn: file.worn(slot).map_or_else(
+                        || "(none)".to_owned(),
+                        |i| {
+                            let enh = i.enhancement_label();
+                            if enh.is_empty() {
+                                i.name.clone()
+                            } else {
+                                format!("{} · {enh}", i.name)
+                            }
+                        },
+                    ),
                     choices: file
                         .for_slot(slot)
                         .into_iter()
@@ -289,8 +305,24 @@ mod tests {
                 enhancement_level: 0,
                 enhancement_pattern_id: 0,
                 proc_id: 0,
+                enhancement: String::new(),
             }),
             "Necrotic Sword (bank)"
+        );
+        assert_eq!(
+            item_label(&GearItem {
+                id: 2,
+                name: "Necrotic Sword".into(),
+                category: "Sword".into(),
+                slot: Slot::Weapon,
+                equipped: false,
+                place: Place::Bank,
+                enhancement_level: 100,
+                enhancement_pattern_id: 9,
+                proc_id: 14,
+                enhancement: "Dauntless".into(),
+            }),
+            "Necrotic Sword · Lv 100 Dauntless (bank)"
         );
         assert_eq!(ago(gear::now_ms()), "just now");
     }

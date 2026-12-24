@@ -48,7 +48,8 @@ const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 const texts = value => (Array.isArray(value) ? value : []).map(String);
 const tidyItem = i => ({
   id: number(i.id), name: String(i.name ?? ""), category: String(i.category ?? ""), slot: String(i.slot ?? "").toLowerCase(),
-  quantity: number(i.quantity), max: number(i.maxStack), level: number(i.enhancementLevel), equipped: i.equipped === true, ac: i.ac === true,
+  quantity: number(i.quantity), max: number(i.maxStack), level: number(i.enhancementLevel), enhancement: String(i.enhancement ?? ""),
+  equipped: i.equipped === true, ac: i.ac === true,
 });
 const tidyNeeds = value => list(value).map(r => ({ name: String(r.name ?? ""), quantity: number(r.quantity), have: number(r.have), temp: r.temp === true }));
 const tidyQuest = q => ({
@@ -211,8 +212,16 @@ function under(b, place, names) {
 }
 const waiting = what => `<div class="waiting" role="status" aria-label="Reading ${what}"><i></i><i></i><i></i></div>`;
 const problem = (name, what) => now.reads[name].problem ? `<p class="said bad" role="status">Couldn't load ${what}: ${esc(sentence(now.reads[name].problem))} <button type="button" class="link" data-again="${name}">Try again</button></p>` : "";
-/** "Sword, AC", and how strong it is. */
-const about = i => [i.category, i.level > 0 && i.slot && `level ${i.level}`, i.ac && "AC"].filter(Boolean).map(esc).join(" · ");
+/** "Lv 100 Dauntless", "Dauntless", "Lv 100", or "" when unenhanced/non-wearable. */
+const enhLabel = i => {
+  if (!i.slot) return "";
+  if (i.level > 0 && i.enhancement) return `Lv ${i.level} ${i.enhancement}`;
+  if (i.enhancement) return i.enhancement;
+  if (i.level > 0) return `Lv ${i.level}`;
+  return "";
+};
+/** "Sword · Lv 100 Dauntless · AC", omitting unknown/unenhanced parts. */
+const about = i => [i.category, enhLabel(i), i.ac && "AC"].filter(Boolean).map(esc).join(" · ");
 const amount = i => i.max > 1 ? `${fmt(i.quantity)} / ${fmt(i.max)}` : i.quantity > 1 ? fmt(i.quantity) : "";
 const row = (b, place, i, acts, names = [], extra = "") => `<li data-key="${esc(place)}"><b>${esc(i.name)}</b><span>${about(i)}${extra}</span><em>${amount(i)}</em><div class="acts">${acts}</div>${under(b, place, names)}</li>`;
 
@@ -222,7 +231,7 @@ const row = (b, place, i, acts, names = [], extra = "") => `<li data-key="${esc(
 function listed(name, items) {
   const f = now.shows[name], q = f.q.trim().toLowerCase(), key = `${f.kind} ${f.order} ${q}`, at = now.listed[name];
   if (at?.items === items && at.key === key) return at.left;
-  const is = KINDS.find(k => k[0] === f.kind)[2], left = items.filter(i => is(i) && (!q || `${i.name} ${i.category}`.toLowerCase().includes(q))).sort(ORDERS[f.order][1]);
+  const is = KINDS.find(k => k[0] === f.kind)[2], left = items.filter(i => is(i) && (!q || `${i.name} ${i.category} ${i.enhancement} ${enhLabel(i)}`.toLowerCase().includes(q) || String(i.id) === q)).sort(ORDERS[f.order][1]);
   now.listed[name] = { items, key, left };
   return left;
 }

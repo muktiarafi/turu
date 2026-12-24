@@ -731,6 +731,7 @@ mod tests {
             enhancement_level: 0,
             enhancement_pattern_id: 9,
             proc_id: 0,
+            enhancement: String::new(),
         }
     }
 

@@ -37,11 +37,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+pub use turu_api_types::ItemRow;
 use turu_api_types::{
-    CellMonsters, ClassRank, Container, FactionRank, IndexItem, IndexedQuest, Inventory, ItemRow,
-    MapInfo, MapItemRow, MapQuestRow, MapShopRow, MonsterRow, QuestIndex, QuestState, Quests,
-    Requirement, Reward, RunInfo, ScriptDetails, ScriptRow, ScriptSearch, Shop, ShopRow, SkillSet,
-    Skills,
+    CellMonsters, ClassRank, Container, FactionRank, IndexItem, IndexedQuest, Inventory, MapInfo,
+    MapItemRow, MapQuestRow, MapShopRow, MonsterRow, QuestIndex, QuestState, Quests, Requirement,
+    Reward, RunInfo, ScriptDetails, ScriptRow, ScriptSearch, Shop, ShopRow, SkillSet, Skills,
 };
 
 /// What the reads need from the app: the Search Scripts repository and the map SWF readers, which
@@ -185,6 +185,7 @@ fn text_of(values: &serde_json::Map<String, Value>, key: &str) -> String {
 
 /// An item as the reads show it.
 pub fn item_row(item: &ItemBase) -> ItemRow {
+    let slot = crate::gear::Slot::of(&item.equip_slot);
     ItemRow {
         id: item.id,
         name: item.name.trim().to_owned(),
@@ -196,9 +197,16 @@ pub fn item_row(item: &ItemBase) -> ItemRow {
         ac: item.coins,
         temp: item.temp,
         enhancement_level: item.enhancement_level,
-        slot: crate::gear::Slot::of(&item.equip_slot)
-            .map(|slot| slot.label().to_owned())
-            .unwrap_or_default(),
+        enhancement: if slot.is_some()
+            && (item.enhancement_level > 0 || item.proc_id > 0 || item.enhancement_pattern_id > 0)
+        {
+            crate::loadouts::known_enhancement_name(item.enhancement_pattern_id, item.proc_id)
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            String::new()
+        },
+        slot: slot.map(|s| s.label().to_owned()).unwrap_or_default(),
     }
 }
 
@@ -314,6 +322,9 @@ pub fn character(bot: &Bot) -> Result<turu_api_types::Character, ReadError> {
 // /inventory
 // ---------------------------------------------------------------------------------------
 
+/// Maximum items returned per container by [`inventory`] unless `full` is `true`.
+pub const MAX_INVENTORY_ITEMS: usize = Container::MAX_ITEMS;
+
 /// The containers `/inventory` reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
@@ -357,12 +368,37 @@ impl Which {
     }
 }
 
-/// `q` matches an item: its name contains it (ignoring case), or it's the item's ID.
+/// `q` matches an item: its name, category, enhancement name, or formatted enhancement label
+/// contains it (ignoring case), or it's the item's ID.
 fn item_matches(item: &ItemBase, q: &str) -> bool {
     let q = q.trim();
-    q.is_empty()
-        || item.name.to_lowercase().contains(&q.to_lowercase())
-        || q.parse::<i64>().is_ok_and(|id| id == item.id)
+    if q.is_empty() {
+        return true;
+    }
+    let q_lower = q.to_lowercase();
+    if item.name.to_lowercase().contains(&q_lower)
+        || item.category.to_lowercase().contains(&q_lower)
+    {
+        return true;
+    }
+    if q.parse::<i64>().is_ok_and(|id| id == item.id) {
+        return true;
+    }
+    if crate::gear::Slot::of(&item.equip_slot).is_some()
+        && (item.enhancement_level > 0 || item.proc_id > 0 || item.enhancement_pattern_id > 0)
+    {
+        let enh =
+            crate::loadouts::known_enhancement_name(item.enhancement_pattern_id, item.proc_id)
+                .unwrap_or("");
+        if !enh.is_empty() && enh.to_lowercase().contains(&q_lower) {
+            return true;
+        }
+        let label = crate::loadouts::format_enhancement_label(item.enhancement_level, enh);
+        if !label.is_empty() && label.to_lowercase().contains(&q_lower) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `GET /inventory`: the containers asked for, their slots and their items (`q` filters them).

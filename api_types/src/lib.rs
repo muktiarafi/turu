@@ -220,6 +220,10 @@ pub struct ItemRow {
     pub ac: bool,
     pub temp: bool,
     pub enhancement_level: i64,
+    /// Enhancement or proc name (`"Dauntless"`, `"Vainglory"`, `"Lucky"`, ...); empty when
+    /// unenhanced or unknown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub enhancement: String,
     /// Where it's worn: `Class`, `Weapon`, `Armor`, `Helm`, `Cape`, `Pet`, `Necklace` or `Ground`;
     /// nothing for an item that can't be worn.
     #[serde(skip_serializing_if = "String::is_empty")]
