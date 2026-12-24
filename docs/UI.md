@@ -1086,11 +1086,34 @@ Screens open as panes beside it. The egui rail's icons move to Material Symbols 
 | Feature | Android |
 |---|---|
 | Tabs, Accounts | native (L5a) |
-| Headless Live Cockpit (Headless Ruffle & Headless Lite) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: compact pinned vitals strip, 5-segment `ConnectedChoice`, Vault `Drops`/`Bag`/`Bank`/`Opts` sub-switch with on-demand Bag/Bank/Equip/Save Loadout & enhancements, `imePadding` header collapse, inline confirmations, `Change script…` -> `Page.Search`) |
+| Headless Live Cockpit (Headless Ruffle & Headless Lite) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: a status column beside one row of tabs and the content, "Headless cockpit" below; on-demand Bag/Bank/Equip/Save Loadout & enhancements, inline confirmations, `Change script…` -> `Page.Search`) |
 | Script Loader, Search Scripts, Scheduler, Logs, Options (Game, Application, CoreBots), Army Control, Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Daily Tracker, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console, Packet Logger, Spammer, Interceptor | native (L5b) |
 | Army Queue | none (its squads run as processes of their own, which Android can't start) |
 | HotKeys | egui, from More (unused without a keyboard); its model is shell-neutral (`/models/hotkeys`) |
 | Grid View | none (a phone has no Grid View) |
+
+**Headless cockpit** (2026-12-25, the owner's choice of layout). A phone held sideways is about 400 dp
+tall, and the first layout stacked the vitals, the tabs and the Vault's own tabs over the content:
+the Bag showed no item and Combat no monster. Now only the tabs stand above the content:
+
+* A **status column** beside the rail (a third of the width, 232 to 320 dp) keeps still while the
+  tabs change: name, state, what needs the user (a waiting prompt, an error; the whole notice is
+  the button), HP, MP, target, place. The run controls hold its foot; Stop's and Log out's
+  questions take their place there, with Cancel where Stop was. With no script loaded it offers
+  Search scripts… instead of a dead Start.
+* **One row of tabs**: Overview, Combat, Log, Chat, Drops, Bag, Bank, Options (the model's `Vault`
+  pane is the last four), as a `ConnectedChoice` with `scroll`: buttons as wide as their labels,
+  scrolling at large text with the chosen one in view.
+* **Rows put their buttons at the end** and options stand two to a line, unless the text size leaves
+  no room. The Bag's and Bank's rarer actions (Save loadout…, Reload bank, Bank AC misc items) are
+  behind their search row's ⋮. A question asked under a row scrolls into view.
+* While typing the tabs step aside, and in the Bag and Bank the filters too, so what the search finds
+  shows over the keyboard; the status column stays. Stop's and Log out's questions put the keyboard
+  away, or their buttons would be squeezed.
+* Combat's five skills stand in one row, or three and two at large text, so no name breaks mid-word.
+* Under 560 dp (split screen) the status goes back above the tabs, as a compact header.
+
+The app still reports `CockpitLayout.NARROW`: it shows one pane at a time, so only that pane polls.
 
 **What L5a needs from the link** (`frontend/src/shell.rs`): that the shell draws the tabs (a field
 of `Tabs` or `Show`) and where the client's rail starts (`rail_top`, apart from the strip's

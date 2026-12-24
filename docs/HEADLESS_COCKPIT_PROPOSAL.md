@@ -22,7 +22,8 @@ and Android (Compose), while keeping headless CPU and battery savings intact.
   primary script/session actions. Below it, desktop wide (`>= 860 px`) splits telemetry + combat/move
   controls beside a switched stream/utility pane (`Log`, `Chat`, `Vault` with `Drops & Quests` |
   `Bag` | `Bank` sub-views, `Options`); Android landscape (~700–860 × 390–430 dp after the 64 dp
-  rail) and narrow desktop (`< 860 px`) use a compact pinned header over a single 5-segment
+  rail; since 2026-12-25 a status column beside eight tabs instead: `docs/UI.md`, "Headless
+  cockpit") and narrow desktop (`< 860 px`) use a compact pinned header over a single 5-segment
   switcher (`Overview`, `Combat`, `Log`, `Chat`, `Vault & Opts` with `Drops` | `Bag` | `Bank` |
   `Opts`).
 * **Grid View tiles stay compact:** non-active tiles and small rects (`< 280 px` wide or
@@ -90,7 +91,7 @@ and Protocol hosts.
 | Surface / breakpoint | Pinned top | Body layout |
 |---|---|---|
 | **Desktop wide** (`>= 860 px` wide, `>= 420 px` tall) | Identity + backend pill, status dot + text (or warning/error banner), Map · Cell · Pad · Server, Class/Rank · Level · Gold/AC, HP & MP bars + Target bar, Script & Session actions (`Start`/`Pause`/`Resume`/`Stop`/`Force Stop`, `Change script…`, `Relogin`/`Log out`, `Show game` on Ruffle) | Two columns below pinned strip:<br>• **Left (~42%):** Session Telemetry (runtime, kills, drops, deaths, quests, relogins, kills/hr, gold/hr & XP/hr rates) + Quick Move bar (Map/Room, Cell/Pad, House, Rest) + Quick Combat (Auto Attack / Auto Hunt, cell monsters list, 1–5 skill buttons)<br>• **Right (~58%):** Switched pane — `Log` \| `Chat` (with unread indicator) \| `Vault` (with pending counts; `Drops & Quests` \| `Bag` \| `Bank` sub-switch, Equip/Bank moves, compact Equipped strip, inline Save Loadout) \| `Options` (daily switches + equipped Class/Loadout quick-switch) |
-| **Android landscape & narrow desktop** (`< 860 px` wide or `< 420 px` tall, `>= 280 × 220`) | Compact pinned strip (~25–30% height): Identity + backend pill, status dot + state, compact HP/MP + Target micro-bars, Map/Cell, primary contextual action | Single full-width 5-segment switcher (`ConnectedChoice` on Android):<br>`Overview` \| `Combat` \| `Log` \| `Chat` \| `Vault & Opts` |
+| **Narrow desktop** (and Android before 2026-12-25: now a status column beside eight tabs, `docs/UI.md`, "Headless cockpit") (`< 860 px` wide or `< 420 px` tall, `>= 280 × 220`) | Compact pinned strip (~25–30% height): Identity + backend pill, status dot + state, compact HP/MP + Target micro-bars, Map/Cell, primary contextual action | Single full-width 5-segment switcher (`ConnectedChoice` on Android):<br>`Overview` \| `Combat` \| `Log` \| `Chat` \| `Vault & Opts` |
 | **Compact / Grid View tile** (`< 280 px` wide or `< 220 px` tall, or `interactive == false`) | None (single centered card) | Icon, character name, status dot + status text, compact backend pill (`Headless` / `Lite`), and one muted map/HP summary line; no buttons, no extra polling |
 
 ### 4. States & edge cases
@@ -129,7 +130,8 @@ and Protocol hosts.
 * **Relogin server rule:** Relogin uses the bot's configured Relogin Server (or a quiet server like
   `Twig` in tests/examples), never hardcoding crowded servers (`Twilly`, `Artix`, `Alteon`).
 * **Android keyboard behavior:** When a text box in `Chat` or `Overview` Quick Move takes focus in
-  landscape, the pinned vitals header steps aside (`imePadding`) so the input field and Send/Join
+  landscape, the tabs step aside (`imePadding`; the status column stays, `docs/UI.md`, "Headless
+  cockpit") so the input field and Send/Join
   button remain clear above the soft keyboard.
 * **Realistic data bounds:** Character/script/map names up to 60+ chars (ellipsized in place, full
   on hover/tap); 0–50 pending drops; 0–25 active quests; 0–15 cell monsters; 100 recent chat lines
@@ -264,7 +266,8 @@ Per `AGENTS.md` and `docs/NATIVE_UI_PROPOSAL.md`:
       `Vault` | `Options`, renaming `Drops & Quests` -> `Vault` with the pending drops + ready
       quests badge); inside `Vault`, a compact 3-way sub-switch selects **`Drops & Quests`**
       (default) | **`Bag` (`used/slots`)** | **`Bank` (`used/slots` or `Not loaded`)**.
-    * Desktop narrow & Android landscape: top-level switcher stays 5 segments (`Overview` |
+    * Desktop narrow (and Android before 2026-12-25, which now has all eight on one row): top-level
+      switcher stays 5 segments (`Overview` |
       `Combat` | `Log` | `Chat` | `Vault & Opts`); inside `Vault & Opts`, a compact 4-way
       sub-switch selects **`Drops & Quests` | `Bag` | `Bank` | `Opts`** so daily switches and
       loadouts stay 1 tap away without scrolling past long item lists on 390 dp screens.

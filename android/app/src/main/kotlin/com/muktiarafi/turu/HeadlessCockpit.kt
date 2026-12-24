@@ -34,7 +34,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +45,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,12 +79,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -135,22 +142,34 @@ private const val CONFIRM_GUARD_MS = 350L
 /** Client-side transport error auto-clear duration (matches the server outcome TTL). */
 private const val CLIENT_ERROR_TTL_MS = 6_000L
 
-/** The 5 segments shown on Android's landscape cockpit (`ConnectedChoice`). */
-internal val ANDROID_COCKPIT_PANES = listOf(
-    CockpitPane.OVERVIEW,
-    CockpitPane.COMBAT,
-    CockpitPane.LOG,
-    CockpitPane.CHAT,
-    CockpitPane.VAULT,
-)
+/** From this width on, the status column stands beside the content; under it (split screen), above. */
+private val BESIDE_MIN_WIDTH = 560.dp
 
-/** The 4 sub-views inside Android's `Vault & Opts` segment (`ConnectedChoice`). */
-internal val ANDROID_VAULT_TABS = listOf(
-    CockpitVaultTab.DROPSQUESTS,
-    CockpitVaultTab.BAG,
-    CockpitVaultTab.BANK,
-    CockpitVaultTab.OPTIONS,
-)
+/** A labelled field's outline starts this far under its top: buttons beside one line up with it. */
+private val FIELD_LABEL_INSET = 8.dp
+
+/**
+ * The cockpit's tabs, all on one row: the model's `Vault` pane is four of them here, so a landscape
+ * phone's height never goes to a second row of tabs.
+ */
+internal enum class CockpitTab(val label: String, val pane: CockpitPane, val vault: CockpitVaultTab? = null) {
+    OVERVIEW("Overview", CockpitPane.OVERVIEW),
+    COMBAT("Combat", CockpitPane.COMBAT),
+    LOG("Log", CockpitPane.LOG),
+    CHAT("Chat", CockpitPane.CHAT),
+    DROPS("Drops", CockpitPane.VAULT, CockpitVaultTab.DROPSQUESTS),
+    BAG("Bag", CockpitPane.VAULT, CockpitVaultTab.BAG),
+    BANK("Bank", CockpitPane.VAULT, CockpitVaultTab.BANK),
+    OPTIONS("Options", CockpitPane.VAULT, CockpitVaultTab.OPTIONS),
+    ;
+
+    companion object {
+        fun of(pane: CockpitPane, vaultTab: CockpitVaultTab): CockpitTab {
+            val shown = normalizeAndroidPane(pane)
+            return entries.first { it.pane == shown && (it.vault == null || it.vault == vaultTab) }
+        }
+    }
+}
 
 internal enum class AndroidVaultCategory(val label: String) {
     ALL("All"),
@@ -482,6 +501,9 @@ private fun barFraction(cur: Long, max: Long): Float =
 /**
  * Landscape-first Headless Live Cockpit shown behind the rail and side panel whenever the active
  * tab runs in Headless Ruffle (`Headless · Standard`) or Headless Lite (`Headless · Lite`).
+ *
+ * A sideways phone is about 400 dp tall, so nothing but the tabs stands above the content: the
+ * vitals and the run controls are a column of their own beside it ([StatusColumn]).
  */
 @Composable
 fun HeadlessCockpit(
@@ -761,56 +783,28 @@ internal fun HeadlessCockpitContent(
                     )
                     val moveTyping = imeVisible && pane == CockpitPane.OVERVIEW && mapFieldFocused
                     BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val headerShowsShowGame = maxWidth >= 820.dp
-                        val compactMoveRow = maxWidth < 520.dp
-                        val compactWhisperRow = maxWidth < 520.dp
+                        val beside = maxWidth >= BESIDE_MIN_WIDTH
+                        val statusWidth = (maxWidth * 0.32f).coerceIn(232.dp, 320.dp)
+                        val contentWidth = if (beside) maxWidth - statusWidth else maxWidth
+                        val compactMoveRow = contentWidth < 500.dp
+                        val compactWhisperRow = contentWidth < 500.dp
+                        // Room for a row's buttons beside its text, at the text size in use.
+                        val wideRows = contentWidth / LocalDensity.current.fontScale >= 400.dp
+                        // Five skills side by side need this much for their names not to break mid-word.
+                        val skillsInOneRow = contentWidth / LocalDensity.current.fontScale >= 480.dp
                         val maxHeaderHeight = (maxHeight * 0.45f).coerceAtLeast(120.dp)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!headerCollapsed) {
-                                PinnedHeader(
-                                    view = view,
-                                    vitals = vitals,
-                                    showGameInHeader = headerShowsShowGame,
-                                    maxHeaderHeight = maxHeaderHeight,
-                                    confirm = confirm,
-                                    confirmReady = confirmReady,
-                                    clientError = clientError,
-                                    onAskConfirm = { confirm = it },
-                                    onDismissConfirm = { confirm = null },
-                                    onAct = { action -> onAct(action) {} },
-                                    onOpenPage = onOpenPage,
-                                    onJumpToLog = { onSelectPane(CockpitPane.LOG) },
-                                )
-                                CockpitSwitcher(
-                                    view = view,
-                                    selected = pane,
-                                    onSelect = onSelectPane,
-                                )
-                            }
-                            Surface(
-                                color = Turu.Card,
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .border(1.dp, Turu.Edge, MaterialTheme.shapes.medium),
-                            ) {
+                        val content = @Composable { modifier: Modifier ->
+                            Box(modifier) {
                                 when (pane) {
                                     CockpitPane.OVERVIEW -> OverviewPane(
                                         view = view,
                                         vitals = vitals,
-                                        showGameInOverview = !headerShowsShowGame,
                                         compactMoveRow = compactMoveRow,
                                         moveMap = moveMap,
                                         moveCell = moveCell,
                                         movePad = movePad,
                                         moveTyping = moveTyping,
-                                        inlineError = clientError.takeIf { headerCollapsed },
+                                        inlineError = clientError.takeIf { headerCollapsed && !beside },
                                         onMoveMapChange = { moveMap = it },
                                         onMoveMapFocus = { mapFieldFocused = it },
                                         onMoveCellChange = { moveCell = it },
@@ -830,6 +824,7 @@ internal fun HeadlessCockpitContent(
                                     )
                                     CockpitPane.COMBAT -> CombatPane(
                                         view = view,
+                                        skillsInOneRow = skillsInOneRow,
                                         vitals = vitals,
                                         onAct = { action -> onAct(action) {} },
                                     )
@@ -843,7 +838,7 @@ internal fun HeadlessCockpitContent(
                                         to = chatTo,
                                         text = chatText,
                                         compactWhisperRow = compactWhisperRow,
-                                        inlineError = clientError.takeIf { headerCollapsed },
+                                        inlineError = clientError.takeIf { headerCollapsed && !beside },
                                         onChannelChange = { chatChannel = it },
                                         onToChange = { chatTo = it },
                                         onTextChange = { chatText = it },
@@ -868,7 +863,8 @@ internal fun HeadlessCockpitContent(
                                     CockpitPane.VAULT, CockpitPane.OPTIONS -> VaultAndOptionsPane(
                                         view = view,
                                         vaultTab = vaultTab,
-                                        headerCollapsed = headerCollapsed,
+                                        wideRows = wideRows,
+                                        searching = imeVisible && searchFieldFocused,
                                         bagSearch = bagSearch,
                                         bagCategory = bagCategory,
                                         bankSearch = bankSearch,
@@ -877,11 +873,10 @@ internal fun HeadlessCockpitContent(
                                         saveLoadoutName = saveLoadoutName,
                                         saveLoadoutScope = saveLoadoutScope,
                                         serverOverwriteReady = serverOverwriteReady,
-                                        inlineError = clientError.takeIf { headerCollapsed },
+                                        inlineError = clientError.takeIf { headerCollapsed && !beside },
                                         questRewards = questRewards,
                                         confirm = confirm,
                                         confirmReady = confirmReady,
-                                        onSelectVaultTab = onSelectVaultTab,
                                         onBagSearchChange = { bagSearch = it.take(128) },
                                         onBagCategoryChange = { bagCategory = it },
                                         onBankSearchChange = { bankSearch = it.take(128) },
@@ -933,6 +928,77 @@ internal fun HeadlessCockpitContent(
                                         onOpenPage = onOpenPage,
                                     )
                                 }
+                            }
+                        }
+                        val tabs = @Composable {
+                            CockpitTabs(
+                                view = view,
+                                selected = CockpitTab.of(pane, vaultTab),
+                                onSelect = { tab ->
+                                    if (tab.vault != null && tab.vault != vaultTab) onSelectVaultTab(tab.vault)
+                                    if (tab.pane != normalizeAndroidPane(pane)) onSelectPane(tab.pane)
+                                },
+                            )
+                        }
+                        if (beside) {
+                            Row(Modifier.fillMaxSize()) {
+                                StatusColumn(
+                                    view = view,
+                                    vitals = vitals,
+                                    confirm = confirm,
+                                    confirmReady = confirmReady,
+                                    clientError = clientError,
+                                    onAskConfirm = { confirm = it },
+                                    onDismissConfirm = { confirm = null },
+                                    onAct = { action -> onAct(action) {} },
+                                    onOpenPage = onOpenPage,
+                                    onJumpToLog = { onSelectPane(CockpitPane.LOG) },
+                                    modifier = Modifier
+                                        .width(statusWidth)
+                                        .fillMaxHeight(),
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .padding(top = 8.dp),
+                                ) {
+                                    if (!headerCollapsed) tabs()
+                                    content(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = 8.dp),
+                            ) {
+                                if (!headerCollapsed) {
+                                    PinnedHeader(
+                                        view = view,
+                                        vitals = vitals,
+                                        maxHeaderHeight = maxHeaderHeight,
+                                        confirm = confirm,
+                                        confirmReady = confirmReady,
+                                        clientError = clientError,
+                                        onAskConfirm = { confirm = it },
+                                        onDismissConfirm = { confirm = null },
+                                        onAct = { action -> onAct(action) {} },
+                                        onOpenPage = onOpenPage,
+                                        onJumpToLog = { onSelectPane(CockpitPane.LOG) },
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    tabs()
+                                }
+                                content(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                )
                             }
                         }
                     }
@@ -1249,14 +1315,13 @@ private fun RecoveryCard(
 }
 
 // -----------------------------------------------------------------------------------------------
-// Mode 2: In-Game Pinned Compact Vitals Header + 5-Segment ConnectedChoice Switcher
+// Mode 2: In-Game Status (a column beside the content, or a header above it) + the Tabs
 // -----------------------------------------------------------------------------------------------
 
 @Composable
 private fun PinnedHeader(
     view: HeadlessCockpitView,
     vitals: CockpitVitals,
-    showGameInHeader: Boolean,
     maxHeaderHeight: Dp,
     confirm: CockpitConfirm?,
     confirmReady: Boolean,
@@ -1281,6 +1346,7 @@ private fun PinnedHeader(
         color = Turu.Card,
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
+            .padding(horizontal = 10.dp)
             .fillMaxWidth()
             .heightIn(max = maxHeaderHeight)
             .border(1.dp, Turu.Edge, MaterialTheme.shapes.medium),
@@ -1342,13 +1408,15 @@ private fun PinnedHeader(
                     }
                 }
 
-                HeaderPrimaryActions(
-                    view = view,
-                    showGameInHeader = showGameInHeader,
-                    onAct = onAct,
-                    onAskStop = { onAskConfirm(CockpitConfirm.StopScript(SystemClock.uptimeMillis())) },
-                    onOpenSearch = { onOpenPage(Page.Search) },
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RunButtons(
+                        view = view,
+                        onAct = onAct,
+                        onAskStop = { onAskConfirm(CockpitConfirm.StopScript(SystemClock.uptimeMillis())) },
+                        onOpenSearch = { onOpenPage(Page.Search) },
+                    )
+                }
+                RefreshButton(view.refreshing) { onAct(HeadlessCockpitAct.refresh) }
             }
 
             // Row 2: Compact HP, MP, and Target micro-bars.
@@ -1357,48 +1425,9 @@ private fun PinnedHeader(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val hpColor = hpBarColor(view.stage, vitals.hp, vitals.hpMax)
-                val hpLabel = if (view.stage == CockpitStage.DEAD || (vitals.hpMax > 0L && vitals.hp <= 0L)) {
-                    "DEAD"
-                } else {
-                    formatHpPair(vitals.hp, vitals.hpMax)
-                }
-                VitalMicroBar(
-                    label = "HP",
-                    valueText = hpLabel,
-                    fraction = if (view.stage == CockpitStage.DEAD) 0f else barFraction(vitals.hp, vitals.hpMax),
-                    fillColor = hpColor,
-                    valueColor = if (view.stage == CockpitStage.DEAD) Turu.Danger else Turu.Text,
-                    modifier = Modifier.weight(1f),
-                )
-                VitalMicroBar(
-                    label = "MP",
-                    valueText = formatHpPair(vitals.mp, vitals.mpMax),
-                    fraction = barFraction(vitals.mp, vitals.mpMax),
-                    fillColor = Turu.Blue,
-                    valueColor = Turu.Text,
-                    modifier = Modifier.weight(0.9f),
-                )
-                val target = vitals.target
-                if (target != null) {
-                    VitalMicroBar(
-                        label = target.name,
-                        valueText = formatHpPair(target.hp, target.hpMax),
-                        fraction = barFraction(target.hp, target.hpMax),
-                        fillColor = Turu.Danger,
-                        valueColor = Turu.Text,
-                        modifier = Modifier.weight(1.25f),
-                    )
-                } else {
-                    VitalMicroBar(
-                        label = "Target",
-                        valueText = "None",
-                        fraction = 0f,
-                        fillColor = Turu.Edge,
-                        valueColor = Turu.Muted,
-                        modifier = Modifier.weight(1.25f),
-                    )
-                }
+                HpBar(view.stage, vitals, Modifier.weight(1f))
+                MpBar(vitals, Modifier.weight(0.9f))
+                TargetBar(vitals, Modifier.weight(1.25f))
             }
 
             // Inline confirmations inside header (zero blocking modals).
@@ -1454,12 +1483,7 @@ private fun PinnedHeader(
             }
 
             // Inline session/script outcome, local transport error, or disabled script reason.
-            val disabledScriptReason = listOfNotNull(
-                view.script.forceStop,
-                view.script.stop,
-                view.script.pause,
-                view.script.start,
-            ).firstOrNull { !it.enabled && it.reason.isNotEmpty() }?.reason
+            val disabledScriptReason = runDisabledReason(view)
             if (headerOutcome != null) {
                 OutcomeLine(headerOutcome)
             }
@@ -1485,142 +1509,401 @@ private fun PinnedHeader(
     }
 }
 
+/** Why the run control on offer is off, unless [RunButtons] offers a script search in its place. */
+private fun runDisabledReason(view: HeadlessCockpitView): String? {
+    if (offersScriptSearch(view)) return null
+    return listOfNotNull(
+        view.script.forceStop,
+        view.script.stop,
+        view.script.pause,
+        view.script.start,
+    ).firstOrNull { !it.enabled && it.reason.isNotEmpty() }?.reason
+}
+
+/** With no script loaded there is nothing to start: the way on is to pick one, as on the rail. */
+private fun offersScriptSearch(view: HeadlessCockpitView): Boolean {
+    val script = view.script
+    return script.forceStop == null && script.stop == null &&
+        (script.start == null || (script.name == null && !script.start.enabled))
+}
+
+/** The script's run controls, each taking [modifier] (a share of the status column's foot). */
 @Composable
-private fun HeaderPrimaryActions(
+private fun RunButtons(
     view: HeadlessCockpitView,
-    showGameInHeader: Boolean,
     onAct: (HeadlessCockpitAct) -> Unit,
     onAskStop: () -> Unit,
     onOpenSearch: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val forceStop = view.script.forceStop
-        val stop = view.script.stop
-        val pause = view.script.pause
-        val start = view.script.start
-
-        when {
-            forceStop != null -> {
-                Button(
-                    onClick = { onAct(HeadlessCockpitAct.script_stop) },
-                    enabled = forceStop.enabled,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Turu.Danger,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Force Stop", maxLines = 1) }
+    val button = modifier.heightIn(min = 48.dp)
+    val padding = PaddingValues(horizontal = 12.dp)
+    val danger = ButtonDefaults.buttonColors(
+        containerColor = Turu.Danger,
+        contentColor = MaterialTheme.colorScheme.onError,
+    )
+    val forceStop = view.script.forceStop
+    val stop = view.script.stop
+    val pause = view.script.pause
+    val start = view.script.start
+    when {
+        offersScriptSearch(view) -> FilledTonalButton(
+            onClick = onOpenSearch,
+            contentPadding = padding,
+            modifier = button,
+        ) { Text("Search scripts…", maxLines = 1) }
+        forceStop != null -> Button(
+            onClick = { onAct(HeadlessCockpitAct.script_stop) },
+            enabled = forceStop.enabled,
+            colors = danger,
+            contentPadding = padding,
+            modifier = button,
+        ) { Text("Force stop", maxLines = 1) }
+        stop != null -> {
+            if (pause != null) {
+                if (view.script.paused) {
+                    Button(
+                        onClick = { onAct(HeadlessCockpitAct.script_resume) },
+                        enabled = pause.enabled,
+                        contentPadding = padding,
+                        modifier = button,
+                    ) { Text("Resume", maxLines = 1) }
+                } else {
+                    FilledTonalButton(
+                        onClick = { onAct(HeadlessCockpitAct.script_pause) },
+                        enabled = pause.enabled,
+                        contentPadding = padding,
+                        modifier = button,
+                    ) { Text("Pause", maxLines = 1) }
+                }
             }
-            stop != null -> {
-                if (pause != null) {
-                    if (view.script.paused) {
-                        Button(
-                            onClick = { onAct(HeadlessCockpitAct.script_resume) },
-                            enabled = pause.enabled,
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Resume", maxLines = 1) }
-                    } else {
-                        FilledTonalButton(
-                            onClick = { onAct(HeadlessCockpitAct.script_pause) },
-                            enabled = pause.enabled,
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Pause", maxLines = 1) }
+            Button(
+                onClick = onAskStop,
+                enabled = stop.enabled,
+                colors = danger,
+                contentPadding = padding,
+                modifier = button,
+            ) { Text("Stop", maxLines = 1) }
+        }
+        start != null -> Button(
+            onClick = { onAct(HeadlessCockpitAct.script_start) },
+            enabled = start.enabled,
+            contentPadding = padding,
+            modifier = button,
+        ) { Text("Start", maxLines = 1) }
+    }
+}
+
+@Composable
+private fun RefreshButton(refreshing: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = !refreshing, modifier = Modifier.size(48.dp)) {
+        if (refreshing) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Turu.Accent)
+        } else {
+            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh cockpit", tint = Turu.Muted)
+        }
+    }
+}
+
+/**
+ * Who, how and where, down the content's side: it keeps still while the tabs change, and while a
+ * field is typed in. What needs the user comes first and the rest scrolls under it; the run
+ * controls hold the foot, where Stop's and Log out's questions take their place.
+ */
+@Composable
+private fun StatusColumn(
+    view: HeadlessCockpitView,
+    vitals: CockpitVitals,
+    confirm: CockpitConfirm?,
+    confirmReady: Boolean,
+    clientError: String?,
+    onAskConfirm: (CockpitConfirm) -> Unit,
+    onDismissConfirm: () -> Unit,
+    onAct: (HeadlessCockpitAct) -> Unit,
+    onOpenPage: (Page) -> Unit,
+    onJumpToLog: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scroll = rememberScrollState()
+    val outcome = view.outcome?.takeIf {
+        it.area == CockpitOutcomeArea.SESSION || it.area == CockpitOutcomeArea.SCRIPT
+    }
+    // News lands at the top: bring it back into view.
+    LaunchedEffect(outcome, clientError, view.waits, view.errorBanner) {
+        if (outcome != null || clientError != null || view.waits != null || view.errorBanner != null) {
+            scroll.animateScrollTo(0)
+        }
+    }
+    Column(
+        modifier
+            .background(Turu.Card)
+            .drawBehind {
+                drawLine(Turu.Edge, Offset(size.width - 1f, 0f), Offset(size.width - 1f, size.height), strokeWidth = 1f)
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = view.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Turu.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    BackendPill(view.backendShort)
+                }
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusDot(view.statusTint.color(), Modifier.align(Alignment.Top).padding(top = 4.dp))
+                    Text(
+                        text = view.statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = view.statusTint.color(),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            RefreshButton(view.refreshing) { onAct(HeadlessCockpitAct.refresh) }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(scroll)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            view.waits?.let { waits ->
+                NoticeCard(
+                    tint = Turu.Warning,
+                    text = "Waiting for you: $waits",
+                    actionLabel = "Open options".takeIf { waits == "Script Options" },
+                    onAction = { onOpenPage(Page.ScriptOptions) },
+                )
+            }
+            view.errorBanner?.let { err ->
+                NoticeCard(tint = Turu.Danger, text = err, actionLabel = "View log", onAction = onJumpToLog)
+            }
+            outcome?.let { OutcomeLine(it) }
+            clientError?.let { err ->
+                Text(err, style = MaterialTheme.typography.bodySmall, color = Turu.Danger)
+            }
+
+            HpBar(view.stage, vitals)
+            MpBar(vitals)
+            TargetBar(vitals)
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val location = formatLocation(vitals)
+                if (location.isNotEmpty()) {
+                    Text(location, style = MaterialTheme.typography.bodySmall, color = Turu.Text)
+                }
+                val economy = formatClassAndEconomy(vitals, view.streamer)
+                if (economy.isNotEmpty()) {
+                    Text(economy, style = MaterialTheme.typography.bodySmall.tabular(), color = Turu.Muted)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            when (confirm) {
+                is CockpitConfirm.StopScript -> FootConfirm(
+                    text = view.script.name?.let { "Stop \"$it\"?" } ?: "Stop the running script?",
+                    confirmLabel = "Stop",
+                    confirmEnabled = confirmReady,
+                    onConfirm = {
+                        onDismissConfirm()
+                        onAct(HeadlessCockpitAct.script_stop)
+                    },
+                    onCancel = onDismissConfirm,
+                )
+                is CockpitConfirm.LogOut -> FootConfirm(
+                    text = "Log out of this session? Any running script will stop.",
+                    confirmLabel = "Log out",
+                    confirmEnabled = confirmReady,
+                    onConfirm = {
+                        onDismissConfirm()
+                        onAct(HeadlessCockpitAct.log_out)
+                    },
+                    onCancel = onDismissConfirm,
+                )
+                else -> {
+                    runDisabledReason(view)?.let { reason ->
+                        Text(
+                            text = reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Turu.Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RunButtons(
+                            view = view,
+                            onAct = onAct,
+                            onAskStop = { onAskConfirm(CockpitConfirm.StopScript(SystemClock.uptimeMillis())) },
+                            onOpenSearch = { onOpenPage(Page.Search) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
-                Button(
-                    onClick = onAskStop,
-                    enabled = stop.enabled,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Turu.Danger,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Stop", maxLines = 1) }
-            }
-            start != null -> {
-                Button(
-                    onClick = { onAct(HeadlessCockpitAct.script_start) },
-                    enabled = start.enabled,
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Start", maxLines = 1) }
-            }
-            else -> {
-                FilledTonalButton(
-                    onClick = onOpenSearch,
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Change script…", maxLines = 1) }
-            }
-        }
-
-        if (showGameInHeader && view.canShowGame) {
-            OutlinedButton(
-                onClick = { onAct(HeadlessCockpitAct.show_game) },
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text("Show game", maxLines = 1) }
-        }
-
-        IconButton(
-            onClick = { onAct(HeadlessCockpitAct.refresh) },
-            enabled = !view.refreshing,
-            modifier = Modifier.size(48.dp),
-        ) {
-            if (view.refreshing) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Turu.Accent)
-            } else {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh cockpit", tint = Turu.Muted)
             }
         }
     }
 }
 
+/** A question in the run controls' place, Cancel where Stop was: a second tap there undoes the first. */
 @Composable
-private fun CockpitSwitcher(
+private fun FootConfirm(
+    text: String,
+    confirmLabel: String,
+    confirmEnabled: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    // Over the keyboard the column is too short for the question and full-height buttons.
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.clearFocus() }
+    Text(text, style = MaterialTheme.typography.bodySmall, color = Turu.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Turu.Danger,
+                contentColor = MaterialTheme.colorScheme.onError,
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp),
+        ) { Text(confirmLabel, maxLines = 1) }
+        OutlinedButton(
+            onClick = onCancel,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp),
+        ) { Text("Cancel", maxLines = 1) }
+    }
+}
+
+/** [InlineBanner] for the status column: too narrow for a button beside the words, so all of it is one. */
+@Composable
+private fun NoticeCard(tint: Color, text: String, actionLabel: String?, onAction: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.5f), MaterialTheme.shapes.small)
+            .then(if (actionLabel != null) Modifier.clickable(role = Role.Button, onClick = onAction) else Modifier)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = Turu.Text,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (actionLabel != null) Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = tint)
+    }
+}
+
+@Composable
+private fun HpBar(stage: CockpitStage, vitals: CockpitVitals, modifier: Modifier = Modifier) {
+    val dead = stage == CockpitStage.DEAD || (vitals.hpMax > 0L && vitals.hp <= 0L)
+    VitalMicroBar(
+        label = "HP",
+        valueText = if (dead) "Dead" else formatHpPair(vitals.hp, vitals.hpMax),
+        fraction = if (dead) 0f else barFraction(vitals.hp, vitals.hpMax),
+        fillColor = hpBarColor(stage, vitals.hp, vitals.hpMax),
+        valueColor = if (dead) Turu.Danger else Turu.Text,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun MpBar(vitals: CockpitVitals, modifier: Modifier = Modifier) {
+    VitalMicroBar(
+        label = "MP",
+        valueText = formatHpPair(vitals.mp, vitals.mpMax),
+        fraction = barFraction(vitals.mp, vitals.mpMax),
+        fillColor = Turu.Blue,
+        valueColor = Turu.Text,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun TargetBar(vitals: CockpitVitals, modifier: Modifier = Modifier) {
+    val target = vitals.target
+    VitalMicroBar(
+        label = target?.name ?: "Target",
+        valueText = target?.let { formatHpPair(it.hp, it.hpMax) } ?: "None",
+        fraction = target?.let { barFraction(it.hp, it.hpMax) } ?: 0f,
+        fillColor = Turu.Danger,
+        valueColor = if (target != null) Turu.Text else Turu.Muted,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CockpitTabs(
     view: HeadlessCockpitView,
-    selected: CockpitPane,
-    onSelect: (CockpitPane) -> Unit,
+    selected: CockpitTab,
+    onSelect: (CockpitTab) -> Unit,
 ) {
     val unread = view.chat.unread.toInt()
-    val vaultCount = view.vault.drops.size + view.vault.quests.count { it.completable }
+    val pending = view.vault.drops.size + view.vault.quests.count { it.completable }
     ConnectedChoice(
-        options = ANDROID_COCKPIT_PANES,
-        selected = normalizeAndroidPane(selected),
+        options = CockpitTab.entries,
+        selected = selected,
         onPick = onSelect,
-        modifier = Modifier.fillMaxWidth(),
-        description = { pane ->
-            when (pane) {
-                CockpitPane.OVERVIEW -> "Overview"
-                CockpitPane.COMBAT -> "Combat"
-                CockpitPane.LOG -> "Log"
-                CockpitPane.CHAT -> if (unread > 0) "Chat, $unread unread" else "Chat"
-                CockpitPane.VAULT, CockpitPane.OPTIONS ->
-                    if (vaultCount > 0) "Vault and Options, $vaultCount pending" else "Vault and Options"
+        scroll = true,
+        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+        description = { tab ->
+            when (tab) {
+                CockpitTab.CHAT -> if (unread > 0) "Chat, $unread unread" else "Chat"
+                CockpitTab.DROPS -> if (pending > 0) "Drops and Quests, $pending pending" else "Drops and Quests"
+                CockpitTab.OPTIONS -> "Options and Loadouts"
+                else -> tab.label
             }
         },
-    ) { pane ->
-        val label = when (pane) {
-            CockpitPane.OVERVIEW -> "Overview"
-            CockpitPane.COMBAT -> "Combat"
-            CockpitPane.LOG -> "Log"
-            CockpitPane.CHAT -> if (unread > 0) "Chat ($unread)" else "Chat"
-            CockpitPane.VAULT, CockpitPane.OPTIONS ->
-                if (vaultCount > 0) "Vault ($vaultCount)" else "Vault & Opts"
+    ) { tab ->
+        val count = when (tab) {
+            CockpitTab.CHAT -> unread
+            CockpitTab.DROPS -> pending
+            else -> 0
         }
         Text(
-            text = label,
+            text = if (count > 0) "${tab.label} ($count)" else tab.label,
             style = MaterialTheme.typography.labelMedium.tabular(),
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1634,7 +1917,6 @@ private fun CockpitSwitcher(
 private fun OverviewPane(
     view: HeadlessCockpitView,
     vitals: CockpitVitals,
-    showGameInOverview: Boolean,
     compactMoveRow: Boolean,
     moveMap: String,
     moveCell: String,
@@ -1655,55 +1937,10 @@ private fun OverviewPane(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(12.dp),
+            .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (!moveTyping) {
-            // Session & script navigation controls.
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onOpenPage(Page.Search) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Change script…") }
-                OutlinedButton(
-                    onClick = { onOpenPage(Page.Scripts) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Scripts") }
-                if (view.canRelog) {
-                    val relogLabel = if (view.reloginServer.isNotEmpty()) {
-                        "Relogin (${view.reloginServer})"
-                    } else {
-                        "Relogin"
-                    }
-                    FilledTonalButton(
-                        onClick = { onAct(HeadlessCockpitAct.relogin) },
-                        enabled = !view.loggingIn,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(relogLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-                if (view.canLogOut) {
-                    OutlinedButton(
-                        onClick = onAskLogOut,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Log out") }
-                }
-                if (showGameInOverview && view.canShowGame) {
-                    OutlinedButton(
-                        onClick = { onAct(HeadlessCockpitAct.show_game) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Show game") }
-                }
-                OutlinedButton(
-                    onClick = { onOpenPage(Page.Stats) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Stats…") }
-            }
-
-            HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
-
             // Session telemetry counters and rates.
             val t = view.telemetry
             Row(
@@ -1714,7 +1951,7 @@ private fun OverviewPane(
                 Text("Session", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
                 Text(
                     text = t.runClock,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace).tabular(),
+                    style = MaterialTheme.typography.bodyMedium.tabular(),
                     color = Turu.Accent,
                 )
                 view.script.name?.let { name ->
@@ -1728,43 +1965,32 @@ private fun OverviewPane(
                     )
                 }
             }
-            val metrics = listOf(
-                "Kills" to formatCompactNumber(t.kills.toLong()),
-                "Drops" to formatCompactNumber(t.drops.toLong()),
-                "Quests" to "${t.questsCompleted}/${t.questsAccepted}",
-                "Deaths" to formatCompactNumber(t.deaths.toLong()),
-                "Relogins" to formatCompactNumber(t.relogins.toLong()),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(Turu.Card)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                for ((label, value) in metrics) {
-                    MetricTile(label, value, Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Metric("Kills", formatCompactNumber(t.kills.toLong()), Modifier.weight(1f))
+                    Metric("Drops", formatCompactNumber(t.drops.toLong()), Modifier.weight(1f))
+                    Metric("Quests", "${t.questsCompleted}/${t.questsAccepted}", Modifier.weight(1f))
+                    Metric("Deaths", formatCompactNumber(t.deaths.toLong()), Modifier.weight(1f))
+                    Metric("Relogins", formatCompactNumber(t.relogins.toLong()), Modifier.weight(1f))
                 }
-            }
-            val rates = buildList {
-                t.killsPerHour?.let { add("$it kills") }
-                t.goldPerHour?.let { add("$it gold") }
-                t.xpPerHour?.let { add("$it XP") }
-            }
-            if (rates.isNotEmpty()) {
-                Text(
-                    text = rates.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace).tabular(),
-                    color = Turu.Muted,
+                val rates = listOfNotNull(
+                    t.killsPerHour?.let { "$it kills" },
+                    t.goldPerHour?.let { "$it gold" },
+                    t.xpPerHour?.let { "$it XP" },
                 )
-            } else {
-                view.script.lastRunText?.let { lastRun ->
-                    Text(lastRun, style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
-                }
+                val note = if (rates.isNotEmpty()) rates.joinToString(" · ") else view.script.lastRunText
+                note?.let { Text(it, style = MaterialTheme.typography.bodySmall.tabular(), color = Turu.Muted) }
             }
-
-            HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
         }
 
         // Quick Move (kept at the same composition slot while typing so focus is never dropped).
-        Text("Quick Move", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1773,7 +1999,7 @@ private fun OverviewPane(
             OutlinedTextField(
                 value = moveMap,
                 onValueChange = onMoveMapChange,
-                placeholder = { Text("map or map-room", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = { Text("Map or map-room", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
                 colors = fieldColors(),
@@ -1786,16 +2012,22 @@ private fun OverviewPane(
             Button(
                 onClick = onJoinMap,
                 enabled = moveMap.isNotBlank(),
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier
+                    .padding(top = FIELD_LABEL_INSET)
+                    .heightIn(min = 48.dp),
             ) { Text("Join") }
             if (!moveTyping && !compactMoveRow) {
                 OutlinedButton(
                     onClick = { onAct(HeadlessCockpitAct.go_home) },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier
+                    .padding(top = FIELD_LABEL_INSET)
+                    .heightIn(min = 48.dp),
                 ) { Text("House") }
                 OutlinedButton(
                     onClick = { onAct(HeadlessCockpitAct.rest) },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier
+                    .padding(top = FIELD_LABEL_INSET)
+                    .heightIn(min = 48.dp),
                 ) { Text("Rest") }
             }
         }
@@ -1849,7 +2081,9 @@ private fun OverviewPane(
                             ),
                         )
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier
+                    .padding(top = FIELD_LABEL_INSET)
+                    .heightIn(min = 48.dp),
                 ) { Text("Jump") }
             }
         }
@@ -1867,6 +2101,52 @@ private fun OverviewPane(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+
+        if (!moveTyping) {
+            HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f))
+            SessionActions(view = view, onAct = onAct, onAskLogOut = onAskLogOut, onOpenPage = onOpenPage)
+        }
+    }
+}
+
+/** The script's pages and the game on one line, the connection on the next. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionActions(
+    view: HeadlessCockpitView,
+    onAct: (HeadlessCockpitAct) -> Unit,
+    onAskLogOut: () -> Unit,
+    onOpenPage: (Page) -> Unit,
+) {
+    val button = Modifier.heightIn(min = 48.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onOpenPage(Page.Search) }, contentPadding = PaddingValues(horizontal = 16.dp), modifier = button) { Text("Change script…") }
+            OutlinedButton(onClick = { onOpenPage(Page.Scripts) }, contentPadding = PaddingValues(horizontal = 16.dp), modifier = button) { Text("Scripts") }
+            OutlinedButton(onClick = { onOpenPage(Page.Stats) }, contentPadding = PaddingValues(horizontal = 16.dp), modifier = button) { Text("Stats…") }
+            if (view.canShowGame) {
+                OutlinedButton(onClick = { onAct(HeadlessCockpitAct.show_game) }, contentPadding = PaddingValues(horizontal = 16.dp), modifier = button) { Text("Show game") }
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (view.canRelog) {
+                FilledTonalButton(
+                    onClick = { onAct(HeadlessCockpitAct.relogin) },
+                    enabled = !view.loggingIn,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    modifier = button,
+                ) {
+                    Text(
+                        text = if (view.reloginServer.isNotEmpty()) "Relogin (${view.reloginServer})" else "Relogin",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (view.canLogOut) {
+                OutlinedButton(onClick = onAskLogOut, contentPadding = PaddingValues(horizontal = 16.dp), modifier = button) { Text("Log out") }
+            }
+        }
     }
 }
 
@@ -1878,29 +2158,17 @@ private fun OverviewPane(
 @Composable
 private fun CombatPane(
     view: HeadlessCockpitView,
+    skillsInOneRow: Boolean,
     vitals: CockpitVitals,
     onAct: (HeadlessCockpitAct) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
+        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "combat_actions") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("Combat & Skills", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
-                    StatePill(
-                        text = if (vitals.inCombat) "In combat" else "Idle",
-                        color = if (vitals.inCombat) Turu.Warning else Turu.Muted,
-                    )
-                    if (view.auto.running) {
-                        view.auto.mode?.let { mode -> StatePill(mode, Turu.Success) }
-                    }
-                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1913,32 +2181,38 @@ private fun CombatPane(
                                 containerColor = Turu.Danger,
                                 contentColor = MaterialTheme.colorScheme.onError,
                             ),
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                         ) { Text("Stop Auto") }
                     } else {
                         FilledTonalButton(
                             onClick = { onAct(HeadlessCockpitAct.auto_attack) },
                             enabled = view.auto.start.enabled,
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                         ) { Text("Auto Attack") }
                         FilledTonalButton(
                             onClick = { onAct(HeadlessCockpitAct.auto_hunt) },
                             enabled = view.auto.start.enabled,
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                         ) { Text("Auto Hunt") }
                     }
                     Button(
                         onClick = { onAct(HeadlessCockpitAct.attack_any) },
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Attack") }
                     OutlinedButton(
                         onClick = { onAct(HeadlessCockpitAct.cancel_target) },
                         enabled = vitals.target != null,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Cancel") }
                     OutlinedButton(
                         onClick = { onAct(HeadlessCockpitAct.leave_combat) },
                         enabled = vitals.inCombat,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Leave") }
                 }
@@ -1949,7 +2223,11 @@ private fun CombatPane(
         }
 
         item(key = "skill_bar") {
-            SkillBarRow(skills = view.combat.skills, onCast = { slot -> onAct(HeadlessCockpitAct.use_skill(slot)) })
+            SkillBar(
+                skills = view.combat.skills,
+                oneRow = skillsInOneRow,
+                onCast = { slot -> onAct(HeadlessCockpitAct.use_skill(slot)) },
+            )
         }
 
         view.outcome?.takeIf { it.area == CockpitOutcomeArea.COMBAT }?.let { outcome ->
@@ -1963,6 +2241,13 @@ private fun CombatPane(
             ) {
                 Text("Cell monsters", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
                 CountChip(view.combat.monsters.size)
+                StatePill(
+                    text = if (vitals.inCombat) "In combat" else "Idle",
+                    color = if (vitals.inCombat) Turu.Warning else Turu.Muted,
+                )
+                if (view.auto.running) {
+                    view.auto.mode?.let { mode -> StatePill(mode, Turu.Success) }
+                }
             }
         }
 
@@ -1985,66 +2270,92 @@ private fun CombatPane(
     }
 }
 
+/** The five skills in a row, or with less room three and two, each on one line. */
 @Composable
-private fun SkillBarRow(skills: List<CockpitSkill>, onCast: (Long) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        for (slotIdx in 1L..5L) {
-            val skill = skills.firstOrNull { it.slot == slotIdx }
-            val empty = skill == null || skill.empty
-            val usable = skill?.usable == true && !empty
-            val name = skill?.name?.takeIf { !empty && it.isNotEmpty() } ?: "Empty"
-            val mana = skill?.mana ?: 0L
-            val borderColor = if (usable) Turu.Edge else Turu.Edge.copy(alpha = 0.45f)
-            val containerColor = if (empty) Turu.Inset else Turu.Panel
-            val desc = if (empty) {
-                "Skill slot $slotIdx, empty"
-            } else {
-                "Skill $slotIdx, $name, $mana mana"
-            }
-            Column(
+private fun SkillBar(skills: List<CockpitSkill>, oneRow: Boolean, onCast: (Long) -> Unit) {
+    val perRow = if (oneRow) 5 else 3
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (slots in (1L..5L).chunked(perRow)) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = 56.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(containerColor)
-                    .border(1.dp, borderColor, MaterialTheme.shapes.small)
-                    .clickable(enabled = !empty, role = Role.Button) { onCast(slotIdx) }
-                    .clearAndSetSemantics { contentDescription = desc }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "$slotIdx",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = if (usable) Turu.Accent else Turu.Muted,
+                for (slot in slots) {
+                    SkillTile(
+                        slot = slot,
+                        skill = skills.firstOrNull { it.slot == slot },
+                        stacked = oneRow,
+                        onCast = { onCast(slot) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
-                    if (!empty && mana > 0L) {
-                        Text(
-                            text = "${mana}m",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Turu.Blue,
-                        )
-                    }
                 }
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (usable) Turu.Text else Turu.Muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (slots.size < perRow) Spacer(Modifier.weight((perRow - slots.size).toFloat()))
             }
+        }
+    }
+}
+
+/** One skill: its slot and mana over its name ([stacked]), or all on one line. */
+@Composable
+private fun SkillTile(
+    slot: Long,
+    skill: CockpitSkill?,
+    stacked: Boolean,
+    onCast: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val empty = skill == null || skill.empty
+    val usable = skill?.usable == true && !empty
+    val name = skill?.name?.takeIf { !empty && it.isNotEmpty() } ?: "Empty"
+    val mana = skill?.mana ?: 0L
+    val desc = if (empty) "Skill slot $slot, empty" else "Skill $slot, $name, $mana mana"
+    val number = @Composable {
+        Text(
+            text = "$slot",
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            color = if (usable) Turu.Accent else Turu.Muted,
+        )
+    }
+    val cost = @Composable {
+        if (!empty && mana > 0L) {
+            Text("${mana}m", style = MaterialTheme.typography.labelSmall.tabular(), color = Turu.Blue)
+        }
+    }
+    val title = @Composable { lines: Int, title: Modifier ->
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (usable) Turu.Text else Turu.Muted,
+            maxLines = lines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = title,
+        )
+    }
+    val tile = modifier
+        .heightIn(min = 48.dp)
+        .clip(MaterialTheme.shapes.small)
+        .background(if (empty) Turu.Panel else Turu.Card)
+        .border(1.dp, if (usable) Turu.Edge else Turu.Edge.copy(alpha = 0.45f), MaterialTheme.shapes.small)
+        .clickable(enabled = !empty, role = Role.Button, onClick = onCast)
+        .clearAndSetSemantics { contentDescription = desc }
+        .padding(horizontal = 6.dp, vertical = 6.dp)
+    if (stacked) {
+        Column(tile, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                number()
+                cost()
+            }
+            title(2, Modifier)
+        }
+    } else {
+        Row(tile, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            number()
+            title(2, Modifier.weight(1f))
+            cost()
         }
     }
 }
@@ -2068,7 +2379,7 @@ private fun MonsterRow(monster: CockpitMonster, onClick: () -> Unit) {
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.small)
-            .background(if (monster.targeted) Turu.AccentTint else Turu.Inset)
+            .background(if (monster.targeted) Turu.AccentTint else Turu.Card)
             .border(1.dp, borderColor, MaterialTheme.shapes.small)
             .clickable(enabled = monster.alive, role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -2104,7 +2415,7 @@ private fun MonsterRow(monster: CockpitMonster, onClick: () -> Unit) {
         }
         Text(
             text = hpText,
-            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace).tabular(),
+            style = MaterialTheme.typography.labelMedium.tabular(),
             color = if (monster.alive) Turu.Text else Turu.Muted,
             maxLines = 1,
         )
@@ -2191,7 +2502,7 @@ private fun LogPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(10.dp),
+            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -2199,7 +2510,7 @@ private fun LogPane(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Script Log",
+                text = "Script log",
                 style = MaterialTheme.typography.titleSmall,
                 color = Turu.Text,
                 modifier = Modifier.weight(1f),
@@ -2301,7 +2612,7 @@ private fun ChatPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(10.dp),
+            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
@@ -2477,7 +2788,7 @@ private fun ChatLineRow(line: CockpitChatLine) {
 }
 
 // -----------------------------------------------------------------------------------------------
-// Pane 5: Vault & Options (4-way sub-switch: Drops & Quests | Bag | Bank | Opts)
+// The model's Vault pane: the Drops, Bag, Bank and Options tabs
 // -----------------------------------------------------------------------------------------------
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2485,7 +2796,8 @@ private fun ChatLineRow(line: CockpitChatLine) {
 private fun VaultAndOptionsPane(
     view: HeadlessCockpitView,
     vaultTab: CockpitVaultTab,
-    headerCollapsed: Boolean,
+    wideRows: Boolean,
+    searching: Boolean,
     bagSearch: String,
     bagCategory: AndroidVaultCategory,
     bankSearch: String,
@@ -2498,7 +2810,6 @@ private fun VaultAndOptionsPane(
     questRewards: Map<Long, Long>,
     confirm: CockpitConfirm?,
     confirmReady: Boolean,
-    onSelectVaultTab: (CockpitVaultTab) -> Unit,
     onBagSearchChange: (String) -> Unit,
     onBagCategoryChange: (AndroidVaultCategory) -> Unit,
     onBankSearchChange: (String) -> Unit,
@@ -2518,48 +2829,9 @@ private fun VaultAndOptionsPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!headerCollapsed) {
-            val dropsBadge = view.vault.drops.size + view.vault.quests.count { it.completable }
-            ConnectedChoice(
-                options = ANDROID_VAULT_TABS,
-                selected = vaultTab,
-                onPick = onSelectVaultTab,
-                modifier = Modifier.fillMaxWidth(),
-                description = { tab ->
-                    when (tab) {
-                        CockpitVaultTab.DROPSQUESTS -> "Drops and Quests"
-                        CockpitVaultTab.BAG -> "Bag"
-                        CockpitVaultTab.BANK -> "Bank"
-                        CockpitVaultTab.OPTIONS -> "Options and Loadouts"
-                    }
-                },
-            ) { tab ->
-                val text = when (tab) {
-                    CockpitVaultTab.DROPSQUESTS -> if (dropsBadge > 0) "Drops ($dropsBadge)" else "Drops"
-                    CockpitVaultTab.BAG -> if (view.vault.bagSlots > 0L) {
-                        "Bag ${view.vault.bagUsed}/${view.vault.bagSlots}"
-                    } else {
-                        "Bag"
-                    }
-                    CockpitVaultTab.BANK -> if (view.vault.bankLoaded && view.vault.bankSlots > 0L) {
-                        "Bank ${view.vault.bankUsed}/${view.vault.bankSlots}"
-                    } else {
-                        "Bank"
-                    }
-                    CockpitVaultTab.OPTIONS -> "Opts"
-                }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
         if (inlineError != null) {
             Text(
                 text = inlineError,
@@ -2573,6 +2845,7 @@ private fun VaultAndOptionsPane(
         when (vaultTab) {
             CockpitVaultTab.DROPSQUESTS -> DropsAndQuestsSubPane(
                 view = view,
+                wideRows = wideRows,
                 questRewards = questRewards,
                 onPickReward = onPickReward,
                 onAct = onAct,
@@ -2584,6 +2857,8 @@ private fun VaultAndOptionsPane(
             CockpitVaultTab.BAG -> VaultContainerSubPane(
                 container = CockpitVaultContainer.BAG,
                 view = view,
+                wideRows = wideRows,
+                searching = searching,
                 search = bagSearch,
                 category = bagCategory,
                 saveLoadoutOpen = saveLoadoutOpen,
@@ -2610,6 +2885,8 @@ private fun VaultAndOptionsPane(
             CockpitVaultTab.BANK -> VaultContainerSubPane(
                 container = CockpitVaultContainer.BANK,
                 view = view,
+                wideRows = wideRows,
+                searching = searching,
                 search = bankSearch,
                 category = bankCategory,
                 saveLoadoutOpen = false,
@@ -2635,6 +2912,7 @@ private fun VaultAndOptionsPane(
             )
             CockpitVaultTab.OPTIONS -> OptionsAndLoadoutsSubPane(
                 view = view,
+                wideRows = wideRows,
                 saveLoadoutOpen = saveLoadoutOpen,
                 saveLoadoutName = saveLoadoutName,
                 saveLoadoutScope = saveLoadoutScope,
@@ -2662,6 +2940,7 @@ private fun VaultAndOptionsPane(
 @Composable
 private fun DropsAndQuestsSubPane(
     view: HeadlessCockpitView,
+    wideRows: Boolean,
     questRewards: Map<Long, Long>,
     onPickReward: (Long, Long) -> Unit,
     onAct: (HeadlessCockpitAct) -> Unit,
@@ -2670,7 +2949,7 @@ private fun DropsAndQuestsSubPane(
 ) {
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "drops_header") {
@@ -2686,23 +2965,26 @@ private fun DropsAndQuestsSubPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Pending Drops", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
+                        Text("Pending drops", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
                         CountChip(view.vault.drops.size)
                     }
                     Button(
                         onClick = { onAct(HeadlessCockpitAct.pickup_all_drops) },
                         enabled = hasDrops,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Pick up all") }
                     OutlinedButton(
                         onClick = { onAct(HeadlessCockpitAct.reject_all_drops) },
                         enabled = hasDrops,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Reject all") }
                     OutlinedButton(
                         onClick = { onOpenPage(Page.CurrentDrops) },
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Current Drops") }
+                    ) { Text("All drops…") }
                 }
                 view.outcome?.takeIf { it.area == CockpitOutcomeArea.DROPS }?.let { OutcomeLine(it) }
             }
@@ -2719,7 +3001,7 @@ private fun DropsAndQuestsSubPane(
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .clip(MaterialTheme.shapes.small)
-                        .background(Turu.Inset)
+                        .background(Turu.Card)
                         .border(1.dp, Turu.Edge.copy(alpha = 0.5f), MaterialTheme.shapes.small)
                         .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2753,7 +3035,7 @@ private fun DropsAndQuestsSubPane(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Active Quests", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
+                    Text("Active quests", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
                     CountChip(view.vault.quests.size)
                 }
                 view.outcome?.takeIf { it.area == CockpitOutcomeArea.QUESTS }?.let { OutcomeLine(it) }
@@ -2770,6 +3052,7 @@ private fun DropsAndQuestsSubPane(
             else -> itemsIndexed(view.vault.quests, key = { i, q -> "quest_${q.id}_$i" }) { _, quest ->
                 QuestRow(
                     quest = quest,
+                    wide = wideRows,
                     selectedRewardId = questRewards[quest.id],
                     onPickReward = { rewardId -> onPickReward(quest.id, rewardId) },
                     onTurnIn = { rewardId ->
@@ -2786,6 +3069,9 @@ private fun DropsAndQuestsSubPane(
 private fun VaultContainerSubPane(
     container: CockpitVaultContainer,
     view: HeadlessCockpitView,
+    wideRows: Boolean,
+    /** The keyboard is up for the search: the list gives its height to what it finds. */
+    searching: Boolean,
     search: String,
     category: AndroidVaultCategory,
     saveLoadoutOpen: Boolean,
@@ -2821,76 +3107,108 @@ private fun VaultContainerSubPane(
         items.filter { category.matches(it) && vaultItemMatchesSearch(it, search) }
     }
     val scriptRunning = view.options.scriptRunningName
+    val askLoadBank = {
+        if (scriptRunning != null) {
+            onAskConfirm(CockpitConfirm.LoadBank(SystemClock.uptimeMillis()))
+        } else {
+            onAct(HeadlessCockpitAct.load_bank(stop = false))
+        }
+    }
+
+    val readyToList = if (isBag) {
+        view.vault.bagLoaded || view.vault.bagItems.isNotEmpty() || view.vault.bagSearch.isNotEmpty()
+    } else {
+        view.vault.bankLoaded || view.vault.bankItems.isNotEmpty() || view.vault.bankSearch.isNotEmpty()
+    }
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Utility bar.
+        // Search and its actions, then what they answered.
         item(key = "vault_util_${container.name}") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                val triggerSearch = {
+                    if (serverFallback) {
+                        onAct(HeadlessCockpitAct.set_vault_search(CockpitVaultSearchReq(container, search.trim())))
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isBag) {
-                        OutlinedButton(
-                            onClick = onToggleSaveLoadout,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(if (saveLoadoutOpen) "Close save" else "Save loadout…") }
+                    if (readyToList) {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = onSearchChange,
+                            placeholder = {
+                                Text("Search name, ID, or enhancement", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = fieldColors(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+                            keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged { onSearchFieldFocus(it.isFocused) },
+                        )
                     } else {
-                        val loadLabel = when {
-                            view.vault.bankLoading -> "Loading bank…"
-                            view.vault.bankLoaded -> "Reload bank"
-                            else -> "Load bank"
-                        }
-                        if (view.vault.bankLoaded) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (scriptRunning != null) {
-                                        onAskConfirm(CockpitConfirm.LoadBank(SystemClock.uptimeMillis()))
-                                    } else {
-                                        onAct(HeadlessCockpitAct.load_bank(stop = false))
-                                    }
-                                },
-                                enabled = !view.vault.busy && !view.vault.bankLoading,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text(loadLabel) }
-                        } else {
-                            Button(
-                                onClick = {
-                                    if (scriptRunning != null) {
-                                        onAskConfirm(CockpitConfirm.LoadBank(SystemClock.uptimeMillis()))
-                                    } else {
-                                        onAct(HeadlessCockpitAct.load_bank(stop = false))
-                                    }
-                                },
-                                enabled = !view.vault.busy && !view.vault.bankLoading,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text(loadLabel) }
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (serverFallback) {
+                        FilledTonalButton(
+                            onClick = triggerSearch,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Search") }
+                    }
+                    if (search.isNotEmpty() || serverSearch.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                onSearchChange("")
+                                if (serverSearch.isNotEmpty()) {
+                                    onAct(HeadlessCockpitAct.set_vault_search(CockpitVaultSearchReq(container, "")))
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Clear") }
+                    }
+                    if (isBag || view.vault.bankLoaded) {
+                        val loading = if (isBag) view.vault.bagLoading else view.vault.bankLoading
+                        IconButton(
+                            onClick = { onAct(HeadlessCockpitAct.refresh_vault(container)) },
+                            enabled = !loading,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            if (loading) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Turu.Accent)
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = if (isBag) "Read the bag again" else "Read the bank again",
+                                    tint = Turu.Muted,
+                                )
+                            }
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
+                    VaultMenu(
+                        isBag = isBag,
+                        bankLoaded = view.vault.bankLoaded,
+                        saveLoadoutOpen = saveLoadoutOpen,
+                        busy = view.vault.busy,
+                        bankLoading = view.vault.bankLoading,
+                        onToggleSaveLoadout = onToggleSaveLoadout,
+                        onLoadBank = askLoadBank,
+                        onDepositAcMisc = {
                             if (scriptRunning != null) {
                                 onAskConfirm(CockpitConfirm.DepositAcMisc(SystemClock.uptimeMillis()))
                             } else {
                                 onAct(HeadlessCockpitAct.deposit_ac_misc(stop = false))
                             }
                         },
-                        enabled = !view.vault.busy,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Bank AC misc") }
-                    if (isBag || view.vault.bankLoaded) {
-                        val loading = if (isBag) view.vault.bagLoading else view.vault.bankLoading
-                        OutlinedButton(
-                            onClick = { onAct(HeadlessCockpitAct.refresh_vault(container)) },
-                            enabled = !loading,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(if (loading) "Reading…" else "Refresh") }
-                    }
+                    )
                 }
 
                 if (!isBag && confirm is CockpitConfirm.LoadBank) {
@@ -2925,7 +3243,14 @@ private fun VaultContainerSubPane(
                     )
                 }
 
-                if (!isBag) {
+                if (isBag && !searching && view.vault.bagSlots > 0L) {
+                    Text(
+                        text = "${view.vault.bagUsed}/${view.vault.bagSlots} bag slots used",
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = Turu.Muted,
+                    )
+                }
+                if (!isBag && !searching) {
                     val bankNote = when {
                         view.vault.bankLoaded -> {
                             val age = view.vault.bankAsOfText?.let { " · loaded $it" } ?: ""
@@ -2941,7 +3266,25 @@ private fun VaultContainerSubPane(
                         }
                         else -> "Bank not loaded. Tap Load bank to open and read your bank on demand."
                     }
-                    Text(bankNote, style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = bankNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Turu.Muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!view.vault.bankLoaded) {
+                            Button(
+                                onClick = askLoadBank,
+                                enabled = !view.vault.busy && !view.vault.bankLoading,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text(if (view.vault.bankLoading) "Loading bank…" else "Load bank") }
+                        }
+                    }
                 }
 
                 val areaMatch = if (isBag) {
@@ -2965,12 +3308,6 @@ private fun VaultContainerSubPane(
             }
         }
 
-        // Compact Equipped strip + inline Save Loadout form (Bag).
-        if (isBag && view.vault.equipped.isNotEmpty()) {
-            item(key = "vault_equipped") {
-                EquippedStrip(view.vault.equipped)
-            }
-        }
         if (isBag && (saveLoadoutOpen || view.vault.pendingLoadoutOverwrite != null)) {
             item(key = "vault_save_loadout") {
                 SaveLoadoutCard(
@@ -2992,11 +3329,14 @@ private fun VaultContainerSubPane(
             }
         }
 
-        val readyToList = if (isBag) {
-            view.vault.bagLoaded || view.vault.bagItems.isNotEmpty() || view.vault.bagSearch.isNotEmpty()
-        } else {
-            view.vault.bankLoaded || view.vault.bankItems.isNotEmpty() || view.vault.bankSearch.isNotEmpty()
+        // What is worn, where it is the subject: under its filter, and under the form that saves it.
+        val showEquipped = category == AndroidVaultCategory.EQUIPPED || saveLoadoutOpen
+        if (isBag && showEquipped && view.vault.equipped.isNotEmpty()) {
+            item(key = "vault_equipped") {
+                EquippedStrip(view.vault.equipped)
+            }
         }
+
         if (!readyToList) {
             if (isBag) {
                 item(key = "bag_unloaded") {
@@ -3010,56 +3350,10 @@ private fun VaultContainerSubPane(
             return@LazyColumn
         }
 
-        // Search row + Category filter chips.
+        // Category filter chips.
         item(key = "vault_search_${container.name}") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val triggerSearch = {
-                    if (serverFallback) {
-                        onAct(HeadlessCockpitAct.set_vault_search(CockpitVaultSearchReq(container, search.trim())))
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = onSearchChange,
-                        placeholder = {
-                            Text("Search name, ID, or enhancement", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
-                        colors = fieldColors(),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-                        keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
-                        modifier = Modifier
-                            .weight(1f)
-                            .onFocusChanged { onSearchFieldFocus(it.isFocused) },
-                    )
-                    if (serverFallback) {
-                        FilledTonalButton(
-                            onClick = triggerSearch,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Search") }
-                    }
-                    if (search.isNotEmpty() || serverSearch.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = {
-                                onSearchChange("")
-                                if (serverSearch.isNotEmpty()) {
-                                    onAct(HeadlessCockpitAct.set_vault_search(CockpitVaultSearchReq(container, "")))
-                                }
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Clear") }
-                    }
-                }
-
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                if (!searching) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(categories, key = { it.name }) { cat ->
                         val selected = category == cat
                         FilterChip(
@@ -3105,6 +3399,7 @@ private fun VaultContainerSubPane(
                 VaultItemCard(
                     container = container,
                     item = item,
+                    wide = wideRows,
                     busy = view.vault.busy,
                     scriptRunningName = scriptRunning,
                     confirm = confirm,
@@ -3118,6 +3413,58 @@ private fun VaultContainerSubPane(
     }
 }
 
+/** The Bag's and Bank's rarer actions, behind their search row's ⋮. */
+@Composable
+private fun VaultMenu(
+    isBag: Boolean,
+    bankLoaded: Boolean,
+    saveLoadoutOpen: Boolean,
+    busy: Boolean,
+    bankLoading: Boolean,
+    onToggleSaveLoadout: () -> Unit,
+    onLoadBank: () -> Unit,
+    onDepositAcMisc: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp)) {
+            Icon(
+                Icons.Rounded.MoreVert,
+                contentDescription = if (isBag) "Bag: save loadout, bank AC misc" else "Bank: reload, bank AC misc",
+                tint = Turu.Muted,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Turu.Card) {
+            if (isBag) {
+                DropdownMenuItem(
+                    text = { Text(if (saveLoadoutOpen) "Close save loadout" else "Save loadout…") },
+                    onClick = {
+                        open = false
+                        onToggleSaveLoadout()
+                    },
+                )
+            } else if (bankLoaded) {
+                DropdownMenuItem(
+                    text = { Text(if (bankLoading) "Loading bank…" else "Reload bank") },
+                    enabled = !busy && !bankLoading,
+                    onClick = {
+                        open = false
+                        onLoadBank()
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Bank AC misc items") },
+                enabled = !busy,
+                onClick = {
+                    open = false
+                    onDepositAcMisc()
+                },
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EquippedStrip(equipped: List<CockpitEquippedSlot>) {
@@ -3125,7 +3472,7 @@ private fun EquippedStrip(equipped: List<CockpitEquippedSlot>) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
+            .background(Turu.Card)
             .border(1.dp, Turu.Edge.copy(alpha = 0.6f), MaterialTheme.shapes.small)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -3186,7 +3533,7 @@ private fun SaveLoadoutCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
+            .background(Turu.Card)
             .border(1.dp, Turu.Accent, MaterialTheme.shapes.small)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3288,11 +3635,40 @@ private fun SaveLoadoutCard(
     }
 }
 
+/** A row's words with its buttons at the end, or under them on a narrow cockpit or at large text. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WordsAndActions(
+    wide: Boolean,
+    words: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    if (wide) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { words() }
+            actions()
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            words()
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) { actions() }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VaultItemCard(
     container: CockpitVaultContainer,
     item: CockpitVaultItem,
+    wide: Boolean,
     busy: Boolean,
     scriptRunningName: String?,
     confirm: CockpitConfirm?,
@@ -3315,43 +3691,44 @@ private fun VaultItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
+            .background(Turu.Card)
             .border(1.dp, Turu.Edge.copy(alpha = 0.5f), MaterialTheme.shapes.small)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = item.name,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Turu.Text,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (item.category.isNotEmpty()) {
-                Text(item.category, style = MaterialTheme.typography.labelSmall, color = Turu.Muted)
-            }
-            if (item.enhancementLabel.isNotEmpty()) {
-                StatePill(item.enhancementLabel, Turu.Accent)
-            }
-            if (stackText.isNotEmpty()) {
+        WordsAndActions(
+            wide = wide,
+            words = {
                 Text(
-                    text = stackText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace).tabular(),
-                    color = Turu.Muted,
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Turu.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-            if (item.ac) StatePill("AC", Turu.Warning)
-            if (item.member) StatePill("Member", Turu.Muted)
-            if (item.equipped) StatePill("Equipped", Turu.Success)
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (item.category.isNotEmpty()) {
+                        Text(item.category, style = MaterialTheme.typography.labelSmall, color = Turu.Muted)
+                    }
+                    if (item.enhancementLabel.isNotEmpty()) {
+                        StatePill(item.enhancementLabel, Turu.Accent)
+                    }
+                    if (stackText.isNotEmpty()) {
+                        Text(
+                            text = stackText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace).tabular(),
+                            color = Turu.Muted,
+                        )
+                    }
+                    if (item.ac) StatePill("AC", Turu.Warning)
+                    if (item.member) StatePill("Member", Turu.Muted)
+                    if (item.equipped) StatePill("Equipped", Turu.Success)
+                }
+            },
         ) {
             if (canEquip) {
                 FilledTonalButton(
@@ -3371,34 +3748,35 @@ private fun VaultItemCard(
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("Equip") }
             }
-            OutlinedButton(
-                onClick = {
-                    if (scriptRunningName != null) {
-                        onAskConfirm(CockpitConfirm.MoveItem(isBag, item.id, item.name, SystemClock.uptimeMillis()))
-                    } else {
-                        val req = CockpitVaultItemReq(container, item.id, item.name, stop = false)
-                        onAct(
-                            if (isBag) {
-                                HeadlessCockpitAct.move_item_to_bank(req)
-                            } else {
-                                HeadlessCockpitAct.move_item_to_bag(req)
-                            },
-                        )
-                    }
-                },
-                enabled = moveEnabled,
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(moveLabel) }
+            if (isBag && !item.bankable && item.bankDisabledReason.isNotEmpty()) {
+                Text(
+                    text = item.bankDisabledReason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Turu.Muted,
+                    modifier = Modifier.widthIn(max = 200.dp),
+                )
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        if (scriptRunningName != null) {
+                            onAskConfirm(CockpitConfirm.MoveItem(isBag, item.id, item.name, SystemClock.uptimeMillis()))
+                        } else {
+                            val req = CockpitVaultItemReq(container, item.id, item.name, stop = false)
+                            onAct(
+                                if (isBag) {
+                                    HeadlessCockpitAct.move_item_to_bank(req)
+                                } else {
+                                    HeadlessCockpitAct.move_item_to_bag(req)
+                                },
+                            )
+                        }
+                    },
+                    enabled = moveEnabled,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(moveLabel) }
+            }
         }
-        if (isBag && !item.bankable && item.bankDisabledReason.isNotEmpty()) {
-            Text(
-                text = item.bankDisabledReason,
-                style = MaterialTheme.typography.bodySmall,
-                color = Turu.Muted,
-            )
-        }
-
         if (confirm is CockpitConfirm.EquipItem && confirm.container == container && confirm.id == item.id) {
             val running = scriptRunningName ?: "the running script"
             InlineConfirmStrip(
@@ -3450,6 +3828,7 @@ private fun VaultItemCard(
 @Composable
 private fun OptionsAndLoadoutsSubPane(
     view: HeadlessCockpitView,
+    wideRows: Boolean,
     saveLoadoutOpen: Boolean,
     saveLoadoutName: String,
     saveLoadoutScope: CockpitLoadoutScope,
@@ -3469,54 +3848,82 @@ private fun OptionsAndLoadoutsSubPane(
 ) {
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "opts_links") {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onOpenPage(Page.GameOptions) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("All options…") }
-                OutlinedButton(
-                    onClick = { onOpenPage(Page.Loadouts) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Loadouts…") }
-            }
-        }
-
         item(key = "options_header") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Daily Game Options", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Daily game options",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Turu.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = { onOpenPage(Page.GameOptions) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("All options…") }
+                }
                 view.outcome?.takeIf { it.area == CockpitOutcomeArea.OPTIONS }?.let { OutcomeLine(it) }
             }
         }
 
-        itemsIndexed(view.options.toggles, key = { i, t -> "opt_${t.key}_$i" }) { _, toggle ->
-            OptionToggleCard(
-                toggle = toggle,
-                view = view,
-                askingPublicRooms = toggle.warnOff && confirm is CockpitConfirm.PublicRoomsOff,
-                confirmReady = confirmReady,
-                onToggle = { nextOn ->
-                    if (toggle.warnOff && !nextOn) {
-                        onAskConfirm(CockpitConfirm.PublicRoomsOff(SystemClock.uptimeMillis()))
-                    } else {
-                        if (toggle.warnOff && nextOn && confirm is CockpitConfirm.PublicRoomsOff) {
-                            onDismissConfirm()
-                        }
-                        onAct(HeadlessCockpitAct.set_option(CockpitOptionReq(toggle.key, nextOn, confirmed = false)))
+        // Two to a line where they fit; the public rooms question takes the whole line under them.
+        itemsIndexed(
+            view.options.toggles.chunked(if (wideRows) 2 else 1),
+            key = { i, line -> "opt_${line.first().key}_$i" },
+        ) { _, line ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (toggle in line) {
+                        OptionToggleCard(
+                            toggle = toggle,
+                            onToggle = { nextOn ->
+                                if (toggle.warnOff && !nextOn) {
+                                    onAskConfirm(CockpitConfirm.PublicRoomsOff(SystemClock.uptimeMillis()))
+                                } else {
+                                    if (toggle.warnOff && confirm is CockpitConfirm.PublicRoomsOff) onDismissConfirm()
+                                    onAct(
+                                        HeadlessCockpitAct.set_option(
+                                            CockpitOptionReq(toggle.key, nextOn, confirmed = false),
+                                        ),
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
                     }
-                },
-                onConfirmPublicRooms = {
-                    onDismissConfirm()
-                    onAct(HeadlessCockpitAct.set_option(CockpitOptionReq(toggle.key, on = false, confirmed = true)))
-                },
-                onCancelPublicRooms = onDismissConfirm,
-            )
+                    if (wideRows && line.size == 1) Spacer(Modifier.weight(1f))
+                }
+                val asked = line.firstOrNull { it.warnOff }?.takeIf { confirm is CockpitConfirm.PublicRoomsOff }
+                if (asked != null) {
+                    val warning = view.options.publicRoomsWarning
+                    InlineConfirmStrip(
+                        tint = Turu.Warning,
+                        text = "${warning.title} ${warning.text}",
+                        confirmLabel = warning.confirm,
+                        cancelLabel = warning.cancel,
+                        confirmEnabled = confirmReady,
+                        onConfirm = {
+                            onDismissConfirm()
+                            onAct(
+                                HeadlessCockpitAct.set_option(
+                                    CockpitOptionReq(asked.key, on = false, confirmed = true),
+                                ),
+                            )
+                        },
+                        onCancel = onDismissConfirm,
+                    )
+                }
+            }
         }
 
         item(key = "divider_loadouts") { HorizontalDivider(color = Turu.Edge.copy(alpha = 0.5f)) }
@@ -3528,12 +3935,16 @@ private fun OptionsAndLoadoutsSubPane(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Class & Loadouts", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
+                    Text("Class and loadouts", style = MaterialTheme.typography.titleSmall, color = Turu.Text)
                     view.options.equippedClass?.let { cls -> StatePill(cls, Turu.Text) }
                     OutlinedButton(
                         onClick = onToggleSaveLoadout,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text(if (saveLoadoutOpen) "Close save" else "Save loadout…") }
+                    OutlinedButton(
+                        onClick = { onOpenPage(Page.Loadouts) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Loadouts…") }
                 }
                 view.outcome?.takeIf { it.area == CockpitOutcomeArea.LOADOUTS }?.let { OutcomeLine(it) }
             }
@@ -3607,6 +4018,7 @@ private fun OptionsAndLoadoutsSubPane(
 @Composable
 private fun QuestRow(
     quest: CockpitQuest,
+    wide: Boolean,
     selectedRewardId: Long?,
     onPickReward: (Long) -> Unit,
     onTurnIn: (Long?) -> Unit,
@@ -3620,31 +4032,31 @@ private fun QuestRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
+            .background(Turu.Card)
             .border(1.dp, Turu.Edge.copy(alpha = 0.5f), MaterialTheme.shapes.small)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = "${quest.name} (#${quest.id})",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Turu.Text,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (quest.progress.isNotEmpty()) {
-            Text(
-                text = quest.progress,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                color = if (quest.completable) Turu.Success else Turu.Muted,
-            )
-        }
-        if (quest.completable) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
+        WordsAndActions(
+            wide = wide,
+            words = {
+                Text(
+                    text = "${quest.name} (#${quest.id})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Turu.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (quest.progress.isNotEmpty()) {
+                    Text(
+                        text = quest.progress,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (quest.completable) Turu.Success else Turu.Muted,
+                    )
+                }
+            },
+        ) {
+            if (quest.completable) {
                 if (pickedId != null) {
                     var menuOpen by remember(quest.id) { mutableStateOf(false) }
                     val pickedName = quest.rewards.firstOrNull { it.id == pickedId }?.name ?: "Reward"
@@ -3653,7 +4065,7 @@ private fun QuestRow(
                             onClick = { menuOpen = true },
                             contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
                             modifier = Modifier
-                                .widthIn(max = 260.dp)
+                                .widthIn(max = 200.dp)
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
@@ -3691,51 +4103,25 @@ private fun QuestRow(
 }
 
 @Composable
-private fun OptionToggleCard(
-    toggle: CockpitOption,
-    view: HeadlessCockpitView,
-    askingPublicRooms: Boolean,
-    confirmReady: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onConfirmPublicRooms: () -> Unit,
-    onCancelPublicRooms: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
+private fun OptionToggleCard(toggle: CockpitOption, onToggle: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
             .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
+            .background(Turu.Card)
             .border(1.dp, Turu.Edge.copy(alpha = 0.5f), MaterialTheme.shapes.small)
+            .toggleable(value = toggle.on, role = Role.Switch, onValueChange = onToggle)
+            .heightIn(min = 56.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(toggle.label, style = MaterialTheme.typography.bodyMedium, color = Turu.Text)
-                if (toggle.description.isNotEmpty()) {
-                    Text(toggle.description, style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
-                }
+        Column(Modifier.weight(1f)) {
+            Text(toggle.label, style = MaterialTheme.typography.bodyMedium, color = Turu.Text)
+            if (toggle.description.isNotEmpty()) {
+                Text(toggle.description, style = MaterialTheme.typography.bodySmall, color = Turu.Muted)
             }
-            Switch(checked = toggle.on, onCheckedChange = onToggle)
         }
-        if (askingPublicRooms) {
-            val warning = view.options.publicRoomsWarning
-            InlineConfirmStrip(
-                tint = Turu.Warning,
-                text = "${warning.title} ${warning.text}",
-                confirmLabel = warning.confirm,
-                cancelLabel = warning.cancel,
-                confirmEnabled = confirmReady,
-                onConfirm = onConfirmPublicRooms,
-                onCancel = onCancelPublicRooms,
-            )
-        }
+        Switch(checked = toggle.on, onCheckedChange = null)
     }
 }
 
@@ -3754,7 +4140,7 @@ private fun LoadoutCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
+            .background(Turu.Card)
             .border(1.dp, Turu.Edge.copy(alpha = 0.5f), MaterialTheme.shapes.small)
             .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -3810,9 +4196,9 @@ private fun LoadoutCard(
 // -----------------------------------------------------------------------------------------------
 
 @Composable
-private fun StatusDot(color: Color) {
+private fun StatusDot(color: Color, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(8.dp)
             .clip(CircleShape)
             .background(color),
@@ -3866,26 +4252,19 @@ private fun CountChip(count: Int) {
 }
 
 @Composable
-private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(Turu.Inset)
-            .border(1.dp, Turu.Edge.copy(alpha = 0.7f), MaterialTheme.shapes.small)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
+private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Turu.Muted,
+            text = value,
+            style = MaterialTheme.typography.titleMedium.tabular(),
+            color = Turu.Text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = value,
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace).tabular(),
-            color = Turu.Text,
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Turu.Muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -3912,7 +4291,7 @@ private fun VitalMicroBar(
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = Turu.Muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3921,7 +4300,7 @@ private fun VitalMicroBar(
             Spacer(Modifier.width(6.dp))
             Text(
                 text = valueText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace).tabular(),
+                style = MaterialTheme.typography.labelMedium.tabular(),
                 color = valueColor,
                 maxLines = 1,
             )
@@ -3995,9 +4374,13 @@ private fun InlineConfirmStrip(
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    // Asked under a row at the list's foot, its buttons would open out of sight.
+    val shown = remember { BringIntoViewRequester() }
+    LaunchedEffect(Unit) { shown.bringIntoView() }
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(shown)
             .clip(MaterialTheme.shapes.small)
             .background(tint.copy(alpha = 0.14f))
             .border(1.dp, tint.copy(alpha = 0.55f), MaterialTheme.shapes.small)

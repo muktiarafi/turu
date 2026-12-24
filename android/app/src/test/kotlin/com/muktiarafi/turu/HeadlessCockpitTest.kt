@@ -186,9 +186,18 @@ class HeadlessCockpitTest {
     }
 
     @Test
+    fun everyPaneAndVaultTabHasItsOwnCockpitTab() {
+        for (tab in CockpitTab.entries) {
+            assertEquals(tab, CockpitTab.of(tab.pane, tab.vault ?: CockpitVaultTab.BANK))
+        }
+        for (vaultTab in CockpitVaultTab.entries) {
+            assertEquals(vaultTab, CockpitTab.of(CockpitPane.VAULT, vaultTab).vault)
+        }
+        assertEquals(CockpitTab.OPTIONS, CockpitTab.of(CockpitPane.OPTIONS, CockpitVaultTab.OPTIONS))
+    }
+
+    @Test
     fun androidPaneNormalizationAndImeCollapseRules() {
-        assertEquals(5, ANDROID_COCKPIT_PANES.size)
-        assertEquals(4, ANDROID_VAULT_TABS.size)
         assertEquals(CockpitPane.VAULT, normalizeAndroidPane(CockpitPane.OPTIONS))
         assertEquals(CockpitPane.COMBAT, normalizeAndroidPane(CockpitPane.COMBAT))
 
