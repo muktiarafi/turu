@@ -77,6 +77,20 @@
               />
               <span>{field.label}</span>
             </label>
+          {:else if field.type === "select"}
+            <label class={field.className}>
+              {field.label}
+              <select
+                name={field.name}
+                value={typeof field.defaultValue === "string"
+                  ? field.defaultValue
+                  : (field.options?.[0]?.value ?? "")}
+              >
+                {#each field.options ?? [] as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            </label>
           {:else}
             <label class={field.className}>
               {field.label}

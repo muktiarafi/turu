@@ -29,6 +29,7 @@ import type {
   MachineSnapshot,
   MachineTrouble,
   MonitorState,
+  VaultTab,
 } from "./types";
 
 const KEY_STORAGE = "turu-monitor-key";
@@ -58,10 +59,15 @@ export interface AskDialogRequest {
   readonly resolve: (accepted: boolean) => void;
 }
 
+export interface FillFieldOption {
+  readonly value: string;
+  readonly label: string;
+}
+
 export interface FillFieldSpec {
   readonly name: string;
   readonly label: string;
-  readonly type: "text" | "checkbox";
+  readonly type: "text" | "checkbox" | "select";
   readonly placeholder?: string;
   readonly required?: boolean;
   readonly pattern?: string;
@@ -69,6 +75,7 @@ export interface FillFieldSpec {
   readonly className?: string;
   readonly priv?: boolean;
   readonly defaultValue?: string | boolean;
+  readonly options?: readonly FillFieldOption[];
 }
 
 export interface FillDialogRequest {
@@ -121,11 +128,13 @@ class MonitorStore {
     measure: MeasureField;
     log: "events" | "script" | "debug";
     scriptsTab: "script" | "playlist";
+    vaultTab: VaultTab;
   }>({
     hours: "1",
     measure: "kills",
     log: "events",
     scriptsTab: "script",
+    vaultTab: "bag",
   });
 
   // No-gains muting (persisted) ------------------------------------------------------------------

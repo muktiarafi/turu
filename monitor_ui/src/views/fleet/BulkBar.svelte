@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "../../components/Icon.svelte";
+  import LoadoutDialog from "../../components/LoadoutDialog.svelte";
   import { commands } from "../../lib/commands.svelte";
   import { plural } from "../../lib/format";
   import {
@@ -15,11 +16,13 @@
   } from "../../lib/model";
   import { picker } from "../../lib/picker.svelte";
   import { monitor } from "../../lib/state.svelte";
+  import { notAllEquipReport } from "../../lib/vault";
 
   let { visible }: { visible: boolean } = $props();
 
   let moreBtnEl: HTMLButtonElement | undefined = $state();
   let moreMenuEl: HTMLDivElement | undefined = $state();
+  let loadoutDialog: LoadoutDialog | undefined = $state();
 
   let primaryActions = $derived(
     BULK_PRIMARY.map((cmd) => ({
@@ -86,7 +89,18 @@
       return;
     }
     if (command === EQUIP_SET) {
-      monitor.toast("Bulk Equip Loadout is coming in Phase 3.");
+      const to = await loadoutDialog?.chooseLoadout(list);
+      if (!to) return;
+      const query = new URLSearchParams({ name: to.name });
+      if (to.stop) query.set("stop", "1");
+      await commands.each(
+        { ...command, label: `Equip ${to.label}` },
+        to.ids.map((id) => ({
+          id,
+          route: `${command.route}?${query}`,
+          missed: notAllEquipReport,
+        })),
+      );
       return;
     }
 
@@ -312,3 +326,5 @@
     </button>
   {/each}
 </div>
+
+<LoadoutDialog bind:this={loadoutDialog} />

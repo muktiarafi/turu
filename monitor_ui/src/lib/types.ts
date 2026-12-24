@@ -345,3 +345,131 @@ export interface SchedulerReply {
   readonly current?: number | null;
   readonly entries: readonly SchedulerEntry[];
 }
+
+export interface MapMonster {
+  readonly cell: string;
+  readonly id: number;
+  readonly name: string;
+}
+
+export interface MapReadData {
+  readonly cells: readonly string[];
+  readonly monsters: readonly MapMonster[];
+}
+
+export interface SkillSlot {
+  readonly slot: number;
+  readonly name: string;
+  readonly empty: boolean;
+}
+
+export type GameOptionsMap = Readonly<Record<string, unknown>>;
+
+export type RawPacketTarget = "server" | "client";
+
+export interface RawPacketHistoryItem {
+  readonly target: RawPacketTarget;
+  readonly kind: string;
+  readonly packet: string;
+}
+
+export type VaultTab = "bag" | "bank" | "drops" | "quests";
+
+export type VaultItemKind =
+  | "all"
+  | "weapon"
+  | "class"
+  | "armor"
+  | "helm"
+  | "cape"
+  | "pet"
+  | "misc"
+  | "ac"
+  | "equipped";
+
+export type VaultSortOrder = "name" | "amount" | "level" | "type";
+
+export interface VaultItem {
+  readonly id: number;
+  readonly name: string;
+  readonly category: string;
+  readonly slot: string;
+  readonly quantity: number;
+  readonly max: number;
+  readonly level: number;
+  readonly enhancement: string;
+  readonly equipped: boolean;
+  readonly ac: boolean;
+}
+
+export interface BankReadData {
+  readonly loaded: boolean;
+  readonly asOf: number;
+  readonly used?: number;
+  readonly slots?: number;
+  readonly items: readonly VaultItem[];
+}
+
+export interface LoadoutItem {
+  readonly name: string;
+  readonly place: string;
+}
+
+export interface LoadoutEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly source: string;
+  readonly worn: boolean;
+  readonly items: readonly LoadoutItem[];
+}
+
+export interface LoadoutsReadData {
+  readonly problems: readonly string[];
+  readonly list: readonly LoadoutEntry[];
+}
+
+export interface DropsReadData {
+  readonly items: readonly VaultItem[];
+  readonly refused: ReadonlySet<number>;
+  readonly temp: readonly VaultItem[];
+  readonly takes: readonly string[];
+  readonly rest: boolean;
+  readonly all: boolean;
+  readonly ac: boolean;
+  readonly none: boolean;
+}
+
+export interface QuestNeed {
+  readonly name: string;
+  readonly quantity: number;
+  readonly have: number;
+  readonly temp: boolean;
+}
+
+export interface QuestReward {
+  readonly id: number;
+  readonly name: string;
+}
+
+export interface QuestEntry {
+  readonly id: number;
+  readonly name: string;
+  readonly level: number;
+  readonly member: boolean;
+  readonly ready: boolean;
+  readonly needs: readonly QuestNeed[];
+  readonly rewards: readonly QuestReward[];
+}
+
+export interface QuestsReadData {
+  readonly list: readonly QuestEntry[];
+  readonly auto: readonly number[];
+}
+
+export interface QuestLookupResult {
+  readonly id: number;
+  readonly name: string;
+  readonly level: number;
+  readonly member: boolean;
+  readonly needs: readonly string[];
+}

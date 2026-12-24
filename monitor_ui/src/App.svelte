@@ -22,7 +22,7 @@
   import { router } from "./lib/router.svelte";
   import { scriptOptions } from "./lib/scriptOptions.svelte";
   import { monitor, VIEWS } from "./lib/state.svelte";
-  import type { BotSection, FleetPage } from "./lib/types";
+  import type { BotSection, FleetPage, VaultTab } from "./lib/types";
   import BotWorkspace from "./views/bot/BotWorkspace.svelte";
   import BulkBar from "./views/fleet/BulkBar.svelte";
   import NeedsBand from "./views/fleet/NeedsBand.svelte";
@@ -480,6 +480,11 @@
       event.preventDefault();
       const next = all[(all.indexOf(tab) + delta + all.length) % all.length];
       next?.focus();
+      const nextVaultTab = next?.dataset.vaultTab as VaultTab | undefined;
+      if (nextVaultTab) {
+        monitor.botLook.vaultTab = nextVaultTab;
+        return;
+      }
       const nextScriptsTab = next?.dataset.scriptsTab as
         | "script"
         | "playlist"

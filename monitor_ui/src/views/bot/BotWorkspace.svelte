@@ -31,9 +31,11 @@
   import { picker } from "../../lib/picker.svelte";
   import { monitor } from "../../lib/state.svelte";
   import type { BotDetail, BotEntry, BotSection } from "../../lib/types";
+  import ControlSection from "./ControlSection.svelte";
   import LogSection from "./LogSection.svelte";
   import OverviewSection from "./OverviewSection.svelte";
   import ScriptsSection from "./ScriptsSection.svelte";
+  import VaultSection from "./VaultSection.svelte";
 
   let {
     bot,
@@ -437,6 +439,10 @@
 
         {#if activeSection === "overview"}
           <OverviewSection {bot} detail={detailForBot} />
+        {:else if activeSection === "control"}
+          <ControlSection {bot} />
+        {:else if activeSection === "vault"}
+          <VaultSection {bot} />
         {:else if activeSection === "scripts"}
           <ScriptsSection {bot} />
         {:else if activeSection === "log"}
@@ -445,8 +451,8 @@
           <section class="empty">
             <h3>{availableSections.find(([id]) => id === activeSection)?.[1]}</h3>
             <p class="quiet">
-              This section is scheduled for Phases 3–4 of the Svelte rewrite
-              (see <code>docs/MONITOR_SVELTE_PROPOSAL.md</code>).
+              This section is scheduled for Phase 4 of the Svelte rewrite (see{" "}
+              <code>docs/MONITOR_SVELTE_PROPOSAL.md</code>).
             </p>
           </section>
         {/if}
