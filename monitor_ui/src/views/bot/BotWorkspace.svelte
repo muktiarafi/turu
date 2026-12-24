@@ -27,10 +27,12 @@
     sectionsOf,
     type CommandDef,
   } from "../../lib/model";
+  import { notify } from "../../lib/notify.svelte";
   import { router } from "../../lib/router.svelte";
   import { picker } from "../../lib/picker.svelte";
   import { monitor } from "../../lib/state.svelte";
   import type { BotDetail, BotEntry, BotSection } from "../../lib/types";
+  import ChatSection from "./ChatSection.svelte";
   import ControlSection from "./ControlSection.svelte";
   import LogSection from "./LogSection.svelte";
   import OverviewSection from "./OverviewSection.svelte";
@@ -208,6 +210,7 @@
   });
 
   let answer = $derived(bot ? commands.answerOf(bot.id) : null);
+  let botMuted = $derived(bot ? notify.isQuiet(bot) : false);
 
   let canFocus = $derived(
     Boolean(
@@ -266,6 +269,11 @@
     void commands.run(b, command, done);
   }
 
+  function toggleQuietFromMenu(b: BotEntry) {
+    if (botMenuEl?.matches(":popover-open")) botMenuEl.hidePopover();
+    notify.toggleQuiet(b);
+  }
+
   function pickBotFromSwitcher(id: string) {
     if (switcherEl?.matches(":popover-open")) switcherEl.hidePopover();
     void router.openBot(id);
@@ -313,6 +321,20 @@
           </span>
         </p>
       </div>
+      {#if notify.telling && botView.bot.snapshot?.name}
+        <button
+          type="button"
+          class="btn sq"
+          data-key="bell"
+          data-do="quiet-bot"
+          aria-pressed={botMuted}
+          aria-label="Mute this bot's notifications"
+          title={botMuted ? "Muted" : "Mute this bot's notifications"}
+          onclick={() => notify.toggleQuiet(botView.bot)}
+        >
+          <Icon name={botMuted ? "belloff" : "bell"} />
+        </button>
+      {/if}
       <button
         bind:this={botMenuBtnEl}
         type="button"
@@ -445,16 +467,10 @@
           <VaultSection {bot} />
         {:else if activeSection === "scripts"}
           <ScriptsSection {bot} />
-        {:else if activeSection === "log"}
-          <LogSection {bot} detail={detailForBot} />
+        {:else if activeSection === "chat"}
+          <ChatSection {bot} />
         {:else}
-          <section class="empty">
-            <h3>{availableSections.find(([id]) => id === activeSection)?.[1]}</h3>
-            <p class="quiet">
-              This section is scheduled for Phase 4 of the Svelte rewrite (see{" "}
-              <code>docs/MONITOR_SVELTE_PROPOSAL.md</code>).
-            </p>
-          </section>
+          <LogSection {bot} detail={detailForBot} />
         {/if}
       </div>
     {/if}
@@ -519,6 +535,15 @@
         <span>{bot.kind === "tab" ? "Close tab" : "Close client"}</span>
       </button>
     {/if}
+    <button
+      type="button"
+      class="item"
+      data-do="quiet-bot"
+      onclick={() => toggleQuietFromMenu(bot)}
+    >
+      <Icon name={botMuted ? "bell" : "belloff"} />
+      <span>{botMuted ? "Unmute notifications" : "Mute notifications"}</span>
+    </button>
     {#if canForget}
       <button
         type="button"
@@ -529,9 +554,6 @@
       >
         <Icon name={FORGET.icon ?? "trash"} /><span>{FORGET.label}</span>
       </button>
-    {/if}
-    {#if !canFocus && !canRestart && !canClose && !canForget}
-      <p>No additional actions available for this bot.</p>
     {/if}
   {/if}
 </div>

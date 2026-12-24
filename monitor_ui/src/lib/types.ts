@@ -473,3 +473,128 @@ export interface QuestLookupResult {
   readonly member: boolean;
   readonly needs: readonly string[];
 }
+
+export type ChatChannel = "zone" | "party" | "guild" | "whisper";
+
+export interface ChatLine {
+  readonly seq: number;
+  readonly at: number;
+  readonly region: ChatChannel;
+  readonly sender: string;
+  readonly to: string;
+  readonly text: string;
+  readonly mine: boolean;
+}
+
+export interface ChatStreamPayload {
+  readonly available?: boolean;
+  readonly lines?: readonly unknown[];
+}
+
+export interface SavedAccount {
+  readonly username: string;
+  readonly displayName: string;
+  readonly label: string;
+  readonly tags: readonly string[];
+  readonly groups: readonly string[];
+  readonly online: boolean;
+}
+
+export interface SavedGroup {
+  readonly name: string;
+  readonly accounts: readonly string[];
+  readonly onlineCount: number;
+  readonly totalCount: number;
+}
+
+export interface HostAccountsReply {
+  readonly available: boolean;
+  readonly accounts: readonly SavedAccount[];
+  readonly groups: readonly SavedGroup[];
+  readonly server: string;
+  readonly mode: string;
+  readonly autoStart: boolean;
+  readonly script: string;
+}
+
+export interface LaunchFailure {
+  readonly username: string;
+  readonly error: string;
+}
+
+export interface LaunchAccountsReply {
+  readonly launched?: readonly string[];
+  readonly skipped?: readonly string[];
+  readonly failed?: readonly LaunchFailure[];
+}
+
+export interface QueueMember {
+  readonly username: string;
+  readonly displayName: string;
+  readonly label: string;
+  readonly scriptPath: string | null;
+  readonly scriptLabel: string;
+  readonly status: string;
+}
+
+export interface QueueStep {
+  readonly name: string;
+  readonly scriptPath: string | null;
+  readonly status: string;
+  readonly accounts: readonly QueueMember[];
+}
+
+export interface QueueConfig {
+  readonly name: string;
+  readonly delayBetweenStepsSeconds: number;
+  readonly delayBetweenLaunchesSeconds: number;
+  readonly timeoutMinutes: number;
+  readonly steps: readonly QueueStep[];
+}
+
+export interface QueueStatus {
+  readonly running: boolean;
+  readonly paused: boolean;
+  readonly canPause: boolean;
+  readonly canResume: boolean;
+  readonly text: string;
+  readonly activeStep: number;
+  readonly progress: number;
+}
+
+export interface ArmyQueueReply {
+  readonly available: boolean;
+  readonly config: QueueConfig;
+  readonly presets: readonly string[];
+  readonly status: QueueStatus;
+}
+
+export interface ButlerFollowing {
+  readonly master: string;
+  readonly summoned: boolean;
+  readonly parked: boolean;
+}
+
+export interface ButlerAccount {
+  readonly username: string;
+  readonly server: string;
+  readonly map: string;
+  readonly cell: string;
+  readonly class: string;
+  readonly attacking: boolean;
+  readonly following: string;
+  readonly script: string;
+  readonly parking: boolean;
+  readonly summoned: boolean;
+  readonly unavailable: string;
+}
+
+export interface ButlerReply {
+  readonly enabled: boolean;
+  readonly username: string;
+  readonly server: string;
+  readonly following: ButlerFollowing | null;
+  readonly followers: readonly string[];
+  readonly accounts: readonly ButlerAccount[];
+  readonly message?: string;
+}

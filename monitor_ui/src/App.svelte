@@ -6,18 +6,22 @@
   import Icon from "./components/Icon.svelte";
   import IconSprite from "./components/IconSprite.svelte";
   import KeyDialog from "./components/KeyDialog.svelte";
+  import NotificationsDialog from "./components/NotificationsDialog.svelte";
   import ScriptPicker from "./components/ScriptPicker.svelte";
   import StartOptionsDialog from "./components/StartOptionsDialog.svelte";
   import ToastStack from "./components/ToastStack.svelte";
   import { HttpError, postHost } from "./lib/api";
   import { commands } from "./lib/commands.svelte";
+  import { botsInSavedGroup } from "./lib/fleetViews";
   import { brief, clock, plural } from "./lib/format";
+  import { launchStore } from "./lib/launch.svelte";
   import {
     goldPerHour,
     machineOf,
     scriptRuns,
     sectionsOf,
   } from "./lib/model";
+  import { notify } from "./lib/notify.svelte";
   import { picker } from "./lib/picker.svelte";
   import { router } from "./lib/router.svelte";
   import { scriptOptions } from "./lib/scriptOptions.svelte";
@@ -25,7 +29,11 @@
   import type { BotSection, FleetPage, VaultTab } from "./lib/types";
   import BotWorkspace from "./views/bot/BotWorkspace.svelte";
   import BulkBar from "./views/fleet/BulkBar.svelte";
+  import ButlerView from "./views/fleet/ButlerView.svelte";
+  import LaunchView from "./views/fleet/LaunchView.svelte";
+  import MachinesView from "./views/fleet/MachinesView.svelte";
   import NeedsBand from "./views/fleet/NeedsBand.svelte";
+  import QueueView from "./views/fleet/QueueView.svelte";
   import RosterView from "./views/fleet/RosterView.svelte";
 
   const BASE_TITLE = "Turu Monitor & Control";
@@ -103,9 +111,17 @@
     });
     // Handle reload if the browser restored a history entry with picker state.
     picker.handlePopState();
+    const stopNotify = notify.init((id) => {
+      if (id == null) {
+        void router.go({ page: "machines" });
+      } else {
+        void router.openBot(id, "log");
+      }
+    });
     const stopStream = monitor.start();
     return () => {
       unregisterLeaveGuard();
+      stopNotify();
       stopRouter();
       stopStream();
     };
@@ -179,6 +195,22 @@
       });
     } else if (!message) {
       lastUpdateFail = "";
+    }
+  });
+
+  // Scan incoming state & 1 s ticks for browser notifications (also when off, so old news never replays).
+  $effect(() => {
+    void monitor.state;
+    void monitor.link;
+    void monitor.nowPerf;
+    void monitor.machineTroubles;
+    untrack(() => notify.tell());
+  });
+
+  // Close visible browser notifications when Streamer Mode turns on.
+  $effect(() => {
+    if (monitor.streamer) {
+      untrack(() => void notify.hide());
     }
   });
 
@@ -265,8 +297,22 @@
     ),
   );
 
+  let savedGroupMatches = $derived(
+    launchStore.savedGroups
+      .map((group) => ({
+        group,
+        matched: botsInSavedGroup(
+          group,
+          launchStore.savedAccounts,
+          monitor.shownBots,
+        ),
+      }))
+      .filter((entry) => entry.matched.length > 0),
+  );
+
   function positionPickMenu(event: ToggleEvent) {
     if (event.newState !== "open" || !pickMenuBtnEl || !pickMenuEl) return;
+    launchStore.keepAccounts(false);
     const at = pickMenuBtnEl.getBoundingClientRect();
     pickMenuEl.style.maxHeight = `${Math.max(120, window.innerHeight - at.bottom - 16)}px`;
     pickMenuEl.style.top = `${at.bottom + 6}px`;
@@ -289,6 +335,19 @@
       const target = spec.slice("machine:".length);
       const matched = monitor.shownBots.filter(
         (b) => b.online && machineOf(b) === target,
+      );
+      const allPicked = matched.every((b) => monitor.picked.has(b.id));
+      for (const b of matched) monitor.setPicked(b.id, !allPicked);
+      return;
+    }
+    if (spec.startsWith("group:")) {
+      const name = spec.slice("group:".length);
+      const group = launchStore.savedGroups.find((g) => g.name === name);
+      if (!group) return;
+      const matched = botsInSavedGroup(
+        group,
+        launchStore.savedAccounts,
+        monitor.shownBots,
       );
       const allPicked = matched.every((b) => monitor.picked.has(b.id));
       for (const b of matched) monitor.setPicked(b.id, !allPicked);
@@ -596,11 +655,10 @@
     type="button"
     data-do="notify"
     aria-haspopup="dialog"
-    aria-label="Notifications"
-    onclick={() =>
-      monitor.toast("Notification preferences arrive in Phase 4.")}
+    aria-label={`Notifications, ${notify.telling ? "on" : "off"}`}
+    onclick={() => notify.openPanel()}
   >
-    <Icon name="belloff" />
+    <Icon name={notify.telling ? "bell" : "belloff"} />
   </button>
   <button
     class="btn sq onbar"
@@ -710,49 +768,25 @@
 
     <div id="launch" hidden={router.place.page !== "launch" || bare}>
       {#if router.place.page === "launch" && !bare}
-        <section class="sheet empty">
-          <h2>Launch</h2>
-          <p>
-            Saved account and group launching is scheduled for Phase 4 of the
-            Svelte rewrite.
-          </p>
-        </section>
+        <LaunchView />
       {/if}
     </div>
 
     <div id="queue" hidden={router.place.page !== "queue" || bare}>
       {#if router.place.page === "queue" && !bare}
-        <section class="sheet empty">
-          <h2>Army Queue</h2>
-          <p>
-            Army Queue orchestration is scheduled for Phase 4 of the Svelte
-            rewrite.
-          </p>
-        </section>
+        <QueueView />
       {/if}
     </div>
 
     <div id="butler" hidden={router.place.page !== "butler" || bare}>
       {#if router.place.page === "butler" && !bare}
-        <section class="sheet empty">
-          <h2>Butler</h2>
-          <p>
-            Butler summoning and following is scheduled for Phase 4 of the
-            Svelte rewrite.
-          </p>
-        </section>
+        <ButlerView />
       {/if}
     </div>
 
     <div id="machines" hidden={router.place.page !== "machines" || bare}>
       {#if router.place.page === "machines" && !bare}
-        <section class="sheet empty">
-          <h2>Machines</h2>
-          <p>
-            Per-machine resource dashboards are scheduled for Phase 4 of the
-            Svelte rewrite.
-          </p>
-        </section>
+        <MachinesView />
       {/if}
     </div>
   </main>
@@ -864,6 +898,18 @@
         </button>
       {/each}
     {/if}
+    {#each savedGroupMatches as { group, matched } (group.name.toLowerCase())}
+      <button
+        type="button"
+        class="item"
+        data-pick-quick={`group:${group.name}`}
+        onclick={() => applyQuickPick(`group:${group.name}`)}
+      >
+        <Icon name="launch" />
+        <span>Group: {group.name}</span>
+        <em>{matched.length}</em>
+      </button>
+    {/each}
     {#if monitor.picked.size > 0}
       <button
         type="button"
@@ -881,6 +927,7 @@
 
 <ScriptPicker />
 <KeyDialog />
+<NotificationsDialog />
 <ConfirmDialog />
 <FillDialog />
 <StartOptionsDialog />

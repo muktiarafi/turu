@@ -211,6 +211,37 @@ main > #machines, main > #launch, main > #queue, main > #butler { margin-top: 0;
 .panel h2 small { font-stretch: 100%; font-size: 13px; }
 .panel h3 { font-size: 16px; }
 .panel > * + * { margin-top: 12px; }
+.search.compact { flex: 0 1 240px; }
+.fleet-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 52px; padding: 8px 0; border-top: 1px solid var(--line); }
+.fleet-list li:last-child { border-bottom: 1px solid var(--line); }
+.fleet-list.compact li { min-height: 44px; padding: 6px 0; }
+.fleet-list li > .said { flex: 1 1 100%; margin: 2px 0 0; }
+.launch-main { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 240px; }
+.launch-main > div { min-width: 0; }
+.launch-main > div > b, .launch-main > div > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.launch-main small .priv { display: inline; }
+.launch-state { flex: 0 0 82px; }
+.launch-meta, .queue-meta { margin-top: 0; }
+.squad.active { border: 1px solid var(--act); }
+.squad-script { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.squad-script > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink2); }
+.squad-script > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-bar { margin-top: 10px; }
+.queue-acts { align-items: center; }
+.inline-select { display: inline-flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 12px; }
+.inline-select select { width: auto; min-width: 150px; font-size: 13px; }
+.queue-member { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; flex: 1 1 200px; min-width: 0; }
+.queue-script { color: var(--ink2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.queue-status { flex: 0 0 auto; }
+.butler-who { color: var(--ink2); }
+.butler-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 14px; border-radius: var(--r); background: var(--tint); }
+.butler-banner p { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.butler-follow { margin-bottom: 0; }
+.butler-follow label { max-width: 320px; }
+.butler-main { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; flex: 1 1 240px; min-width: 0; }
+.butler-main > div:first-child { min-width: 0; }
+.butler-main small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.butler-why { font-size: 12.5px; }
 .sched-list { margin-top: 12px; }
 .sched-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; min-height: 46px; padding: 6px 8px; border-top: 1px solid var(--line); border-radius: var(--r); }
 .sched-row:last-child { border-bottom: 1px solid var(--line); }
@@ -382,6 +413,19 @@ legend { padding: 18px 0 8px; font-weight: 600; font-size: 15px; }
 .vault .title .quiet { flex: 1 1 200px; } .vault .fields { margin-bottom: 0; } .vault .fields label { max-width: 360px; }
 .lacks { flex: 1 1 100%; max-height: 24dvh; overflow-y: auto; color: var(--ink2); } .lacks li { padding: 3px 0; overflow-wrap: anywhere; }
 
+/* Chat: the feed scrolls by itself, with the line to say something under it. A whisper stands out. */
+.section.chat { display: flex; flex-direction: column; height: calc(100% + 12px); min-height: 340px; } .chat > * { flex: none; }
+.chat .feed { display: flex; flex-direction: column; flex: 1 1 0; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; }
+.feed li { display: grid; grid-template-columns: auto 62px minmax(0, 1fr); gap: 0 12px; padding: 7px 10px; border-radius: var(--r); }
+.feed li.whisper { background: var(--tint); } .feed li.whisper + .whisper { margin-top: 2px; }
+.feed em { font-style: normal; color: var(--ink2); } .feed .whisper em { color: var(--sec); font-weight: 600; }
+.feed > * { flex: none; margin-top: auto; } .feed .day { display: block; padding-block: 12px 4px; color: var(--ink2); font-weight: 600; }
+.feed p { overflow-wrap: anywhere; text-wrap: pretty; } .feed time { min-width: 38px; }
+.from { font-weight: 600; text-align: left; } .from:hover { text-decoration: underline; text-underline-offset: 3px; }
+.section .latest { align-self: center; margin-top: 8px; }
+#say { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } #say::before { content: ""; order: 1; flex: 1 1 100%; margin-top: -8px; } #say > :not(.seg) { order: 2; }
+#say .to { flex: 0 1 150px; } #say .text { flex: 1 1 200px; } .chat .said { margin: 0; } .chat .said:not(:empty) { margin-top: 8px; }
+
 /* Diagnostics drawer & logs. */
 .diag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--well); font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .diag-bar .bad { color: var(--bad); font-weight: 600; }
@@ -412,6 +456,7 @@ dialog.wide { width: min(640px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgb(13 18 38 / 45%); }
 dialog h2 { font-size: 18px; margin-bottom: 8px; } dialog p { overflow-wrap: anywhere; max-height: 40dvh; overflow-y: auto; }
 dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { max-height: 46dvh; }
+.notify header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; } .notify h2 { margin: 0; } .notify header .btn { margin: -6px -8px -6px 0; border-color: transparent; }
 .start-opts header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .start-opts h2 { margin: 0; } .start-opts header p { margin-top: 2px; }
 .start-opts header .btn { margin: -6px -8px -6px 0; border-color: transparent; }
@@ -421,6 +466,11 @@ dialog > form > p { margin-bottom: 14px; } dialog .log:not(.section, button) { m
 .start-opts .btn.pri:disabled, .start-opts .btn.pri:disabled:hover { color: var(--ink2); background: none; border-color: var(--line2); }
 .start-opts .ends { flex-wrap: wrap; }
 .start-opts .ends > button:first-child { margin-right: auto; }
+.notify > p { color: var(--ink2); } .notify h3 { margin: 22px 0 8px; font-size: 15px; } .notify p { max-height: none; overflow: visible; }
+#notifyBody { margin-top: 14px; } .notify .acts { margin-top: 10px; } .notify .said { flex: 1 1 200px; margin: 0; }
+.notify .opt select { flex: 0 1 136px; } .notify .opt label { overflow-wrap: anywhere; }
+.own { margin: 0 0 8px 2px; padding-left: 16px; border-left: 1px solid var(--line2); } .own .opt:first-child { border-top: 0; }
+.watch { display: block; margin-top: 4px; padding: 9px 0 4px; font-weight: 500; border-top: 1px solid var(--line); } .watch input { display: block; margin: 6px 0 4px; font-weight: 400; } .watch small { display: block; }
 code { font: 500 12.5px/1.5 ui-monospace, monospace; }
 .ends { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
@@ -535,6 +585,10 @@ code { font: 500 12.5px/1.5 ui-monospace, monospace; }
   .group > h2 small { order: 3; flex: 1 1 100%; } .group > h2 .link { min-height: 32px; }
   .machine { padding: 16px 14px 4px; }
   .panel { padding: 16px 14px; }
+  .launch-main { flex-wrap: wrap; gap: 4px 10px; }
+  .launch-state { flex: 0 0 auto; }
+  .fleet-list li > .acts { width: 100%; justify-content: flex-start; }
+  .inline-select { width: 100%; } .inline-select select { flex: 1 1 auto; }
   .sched-row { grid-template: "num name state" auto "acts acts acts" auto / 22px minmax(0, 1fr) auto; gap: 6px 8px; padding: 8px 4px; }
   .sched-num { grid-area: num; } .sched-name { grid-area: name; } .sched-state { grid-area: state; } .sched-row > .acts { grid-area: acts; }
 
@@ -583,6 +637,7 @@ code { font: 500 12.5px/1.5 ui-monospace, monospace; }
   .chips { flex-wrap: nowrap; margin-inline: -16px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; } .chips button { flex: none; min-height: 44px; }
   .found li > button { padding: 11px 16px; } .found b { font-size: 15px; } .more { padding: 0 16px 14px; } .found .waiting { padding-inline: 16px; }
   #pickerFoot { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); } #pickerFoot .acts { flex: 1 1 100%; } #pickerFoot .acts .btn { flex: 1 1 0; }
+  #say .to { flex: 1 1 100%; } #say .seg { flex: 1 1 100%; } #say .seg button { flex: 1 1 auto; padding-inline: 6px; } .feed li { grid-template-columns: auto 54px minmax(0, 1fr); gap: 0 8px; padding-inline: 8px; }
   .switcher { inset: calc(92px + env(safe-area-inset-top)) 8px auto; width: auto; }
   .log:not(.section, button) { max-height: none; }
 }
