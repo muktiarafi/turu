@@ -627,7 +627,7 @@ fn control(
         let mut always_on = true;
         ui.add_enabled_ui(false, |ui| widgets::switch(ui, &mut always_on))
             .inner
-            .on_disabled_hover_text("Headless Lite tabs have no Flash viewport");
+            .on_disabled_hover_text("No Flash tabs have no game to show");
         return false;
     }
     let warn = entry.warn_off.is_some().then_some(&mut *ask_off);

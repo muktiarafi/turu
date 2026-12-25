@@ -236,7 +236,7 @@ internal fun tabLimitWarning(tabs: Long, gb: Int): String {
     val need = "${gbs(tabs * 2)} to ${gbs(tabs * 4)} GB"
     val phone = if (gb > 0) " of your device's $gb GB RAM (shared with Android and other apps)" else ""
     return "Each Ruffle tab uses about 200 to 400 MB, so $tabs Ruffle tabs need roughly $need$phone. " +
-        "Headless Lite tabs use much less and don't count toward this limit. " +
+        "No Flash tabs use much less and don't count toward this limit. " +
         "If your device runs low on memory, Android may close tabs. Turu will automatically reopen them, log back in, and restart their scripts."
 }
 

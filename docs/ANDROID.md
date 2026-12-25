@@ -10,8 +10,8 @@ How to build, run and check the Android app. The design and the plan are in
 > Android Keystore passwords, thermal cooling, and ADPF performance hints.
 >
 > **Nine slots since 2026-11-22** (`Slot1Service` ... `Slot9Service`, `slots::POOL`): Tab Limit
-> goes up to 9, still 4 by default, and applies to **Ruffle tabs** (`Normal` and `Headless`
-> Standard, ~200-400 MB each). **Headless Lite** (`SlotMode::Protocol`, Flashless) tabs bypass
+> goes up to 9, still 4 by default, and applies to **Ruffle tabs** (Normal and Hidden
+> Game, ~200-400 MB each). **No Flash** (`SlotMode::Protocol`, Flashless) tabs bypass
 > Tab Limit and can use all 9 slots. The shell reads Tab Limit from `settings.json` (again whenever
 > the file changes) and opens no Ruffle tab past it, whichever way the tab is asked for (New tab,
 > Accounts, a slot's egui menus). Raising it above 4 asks first, with the phone's memory beside
@@ -612,7 +612,7 @@ and `/proc/<pid>/stat`; Sentry's tag `tab_processes`: "none", "2 before", "1 unr
 "Tab logs across the exit:" (the tabs' `memory-<pid>.log` or `tabs-<pid>.log` that
 started before it and have an update over a minute after it, so a tab that played on and ended
 before the report was read still shows; `tabs-<pid>.log` only updates on tab state changes, so a
-steady-state Headless Lite tab that also dies before the next open isn't shown there; tag
+steady-state No Flash tab that also dies before the next open isn't shown there; tag
 `tab_logs`). Either makes the exit the window's alone.
 And in Turu (not Turu Mas, whose one process would read as idle should its foreground service fail
 to start) an exit of a process with nothing running in it is reported as idle

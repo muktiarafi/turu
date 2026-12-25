@@ -2577,7 +2577,7 @@ impl<S: SharedSurface> turu_bot::army::queue::QueueTabs for ShellQueueTabs<S> {
             && accounts.headless_backend == HeadlessBackend::Protocol
             && password.as_deref().is_none_or(str::is_empty)
         {
-            return Launched::Failed("Headless Lite needs a saved password".into());
+            return Launched::Failed("No Flash tabs need a saved password".into());
         }
         let server = Some(accounts.server.trim().to_owned()).filter(|s| !s.is_empty());
         let script_path = (!script.is_empty()).then(|| script.to_owned());
@@ -2764,7 +2764,7 @@ impl<S: SharedSurface> turu_bot::monitor::host::HostControl for ShellHostControl
                 && accounts.headless_backend == HeadlessBackend::Protocol
                 && password.as_deref().is_none_or(str::is_empty)
             {
-                failed.push((account.username, "Headless Lite needs a saved password.".into()));
+                failed.push((account.username, "No Flash tabs need a saved password.".into()));
                 continue;
             }
             if accounts.mode == LaunchMode::Window {

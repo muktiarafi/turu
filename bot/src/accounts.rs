@@ -65,7 +65,7 @@ impl LaunchMode {
         match self {
             Self::Tab => "In a tab",
             Self::Window => "In its own window",
-            Self::Headless => "Headless in a tab",
+            Self::Headless => "In a tab (hidden / No Flash)",
         }
     }
 }

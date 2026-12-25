@@ -33,7 +33,8 @@ relogin finds room (without it, Twilly).
 
 ### Backends: `ruffle` (default) vs `protocol` (`turu-headless`)
 
-`--headless` supports two host backends:
+`--headless` supports two host backends (as tabs in the app, they are called **Hidden Game** and
+**No Flash**):
 
 | | `ruffle` (default) | `protocol` (`--backend=protocol` / `turu-headless`) |
 |---|---|---|

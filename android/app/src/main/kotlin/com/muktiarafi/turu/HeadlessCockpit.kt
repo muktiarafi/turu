@@ -500,7 +500,7 @@ private fun barFraction(cur: Long, max: Long): Float =
 
 /**
  * Landscape-first Headless Live Cockpit shown behind the rail and side panel whenever the active
- * tab runs in Headless Ruffle (`Headless · Standard`) or Headless Lite (`Headless · Lite`).
+ * tab runs in Headless Ruffle ("Hidden Game") or Flashless ("No Flash").
  *
  * A sideways phone is about 400 dp tall, so nothing but the tabs stands above the content: the
  * vitals and the run controls are a column of their own beside it ([StatusColumn]).
@@ -1061,7 +1061,7 @@ private fun ConnectingCard(
                     modifier = Modifier.size(30.dp),
                 )
                 Text(
-                    text = tab.label.ifEmpty { if (protocol) "Headless Lite" else "Headless Mode" },
+                    text = tab.label.ifEmpty { if (protocol) "No Flash" else "Hidden Game" },
                     style = MaterialTheme.typography.titleMedium,
                     color = Turu.Text,
                     maxLines = 1,
@@ -1078,7 +1078,7 @@ private fun ConnectingCard(
                     }
                     Text(statusText, style = MaterialTheme.typography.bodyMedium, color = statusColor)
                 }
-                BackendPill(if (protocol) "Headless · Lite" else "Headless · Standard")
+                BackendPill(if (protocol) "No Flash" else "Hidden Game")
                 tab.held?.let { heldReason ->
                     Text(
                         text = heldReason,

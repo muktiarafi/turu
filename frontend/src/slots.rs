@@ -321,7 +321,7 @@ pub struct NativeTabs {
     pub rail_hidden: bool,
     /// Every slot in [`POOL`] is taken: no new tab of any mode can open.
     pub full: bool,
-    /// Tab Limit: how many Ruffle tabs may be open (Headless Lite tabs use up to [`POOL`]).
+    /// Tab Limit: how many Ruffle tabs may be open (No Flash tabs use up to [`POOL`]).
     pub limit: u32,
     /// The most tabs Android supports ([`POOL`]).
     pub most: u32,

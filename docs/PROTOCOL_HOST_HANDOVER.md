@@ -32,7 +32,7 @@ Milestones **M0–M4** from `docs/PROTOCOL_HOST_PROPOSAL.md` are built and merge
     `docker build --target protocol` image — zero `ruffle_core`, `wgpu`, `egui`, `winit`, `cpal`,
     or `fontconfig` dependencies.
   - Desktop/server `turu --headless --backend=protocol` (`app/src/headless.rs::run_protocol`).
-  - Tab/slot `HeadlessBackend::Protocol` ("Lite (No Flash)", `bot/src/startup.rs`).
+  - Tab/slot `HeadlessBackend::Protocol` ("No Flash", `bot/src/startup.rs`).
 - **Tests**: 34 unit tests (`cargo test -p turu_protocol --lib`), 7 tape-replay parity tests
   (`protocol/tests/parity.rs`), and loopback auth/socket driver tests (`protocol/tests/live_driver.rs`,
   `protocol/tests/transport.rs`).

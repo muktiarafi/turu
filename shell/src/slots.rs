@@ -340,7 +340,7 @@ impl SlotShell {
     }
 
     /// Whether another tab with `mode` may open within [`POOL`] and (for Ruffle tabs) Tab Limit.
-    /// Headless Lite (`SlotMode::Protocol`) tabs use a fraction of Ruffle's RAM, so they bypass
+    /// No Flash (`SlotMode::Protocol`) tabs use a fraction of Ruffle's RAM, so they bypass
     /// the Ruffle Tab Limit and are bounded only by [`POOL`].
     pub fn can_open(&self, mode: SlotMode) -> bool {
         if self.records.len() >= POOL as usize {
@@ -941,7 +941,7 @@ mod tests {
             assert!(!shell.open(Vec::new(), None).is_empty());
         }
         let tabs = shell.native_tabs();
-        // Pool still has free slots (for Headless Lite), while Ruffle tabs hit Tab Limit.
+        // Pool still has free slots (for No Flash), while Ruffle tabs hit Tab Limit.
         assert!(!tabs.full);
         assert!(!shell.can_open(SlotMode::Normal));
         assert!(!shell.can_open(SlotMode::Headless));
@@ -974,7 +974,7 @@ mod tests {
         assert!(shell.open(Vec::new(), None).is_empty());
         assert!(shell.open(vec!["--headless".into()], None).is_empty());
 
-        // Headless Lite (Protocol) tabs still open up to POOL (9).
+        // No Flash (Protocol) tabs still open up to POOL (9).
         let proto_args = || vec!["--headless".into(), "--backend=protocol".into()];
         for expected in 5..=POOL as usize {
             assert!(!shell.open(proto_args(), None).is_empty());

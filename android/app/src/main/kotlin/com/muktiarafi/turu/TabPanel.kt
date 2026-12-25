@@ -438,8 +438,8 @@ fun PageBar(
 private fun statusLine(tab: ShellTab): String {
     val where = tab.map?.let { " · $it" }.orEmpty()
     val mode = when {
-        tab.mode == SlotMode.PROTOCOL -> " · Lite"
-        tab.mode == SlotMode.HEADLESS && tab.headlessMode -> " · Headless"
+        tab.mode == SlotMode.PROTOCOL -> " · No Flash"
+        tab.mode == SlotMode.HEADLESS && tab.headlessMode -> " · Hidden Game"
         else -> ""
     }
     val base = when {
@@ -661,7 +661,7 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
         val blockedByRuffleLimit = !tabs.full && tabs.ruffleFull && actions.accounts.loaded && launchMode != SlotMode.PROTOCOL
         if (blockedByRuffleLimit && tabs.raisable) {
             Text(
-                "You've reached your Ruffle Tab Limit (${tabs.limit}). Close a Ruffle tab, raise the limit, or switch to Headless Lite.",
+                "You've reached your Ruffle Tab Limit (${tabs.limit}). Close a Ruffle tab, raise the limit, or switch to No Flash.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Turu.Muted,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),

@@ -765,8 +765,8 @@ impl AccountsWindow {
         let mode = if crate::host::host().launches_processes() {
             if list.mode == LaunchMode::Headless {
                 match list.headless_backend {
-                    HeadlessBackend::Ruffle => "Headless".to_owned(),
-                    HeadlessBackend::Protocol => "Headless Lite".to_owned(),
+                    HeadlessBackend::Ruffle => "Hidden Game".to_owned(),
+                    HeadlessBackend::Protocol => "No Flash".to_owned(),
                 }
             } else {
                 list.mode.label().to_owned()
@@ -834,7 +834,7 @@ impl AccountsWindow {
                     })
                     .response
                     .on_hover_text(
-                        "A tab of this window (normal or headless), or a turu window of its own; \
+                        "A tab of this window (normal, Hidden Game, or No Flash), or a Turu window of its own; \
                          Army Control steers them all",
                     );
                 if self.list.mode != before {
@@ -848,7 +848,7 @@ impl AccountsWindow {
             ui.horizontal(|ui| server_and_where(ui));
         }
         if crate::host::host().launches_processes() && self.list.mode == LaunchMode::Headless {
-            labeled(ui, "Backend", &mut |ui| {
+            labeled(ui, "Mode", &mut |ui| {
                 let before = self.list.headless_backend;
                 ComboBox::from_id_salt("turu_accounts_headless_backend")
                     .selected_text(self.list.headless_backend.label())
@@ -861,8 +861,8 @@ impl AccountsWindow {
                     })
                     .response
                     .on_hover_text(
-                        "Standard (Ruffle) hides the game to save GPU and lets you show the game again; \
-                         Lite (No Flash) runs without Flash for lowest RAM/CPU and requires a saved password",
+                        "Hidden Game hides the game to save GPU, and you can show it again anytime; \
+                         No Flash connects without Flash for the lowest RAM and CPU (no game screen), and needs a saved password",
                     );
                 if self.list.headless_backend != before {
                     self.save();
@@ -1313,7 +1313,7 @@ fn open_tabs(launches: Vec<Launch>, status: &Mutex<Status>, states: &Mutex<Launc
         };
         let logs_in = startup.logs_in();
         if startup.headless && startup.headless_backend == HeadlessBackend::Protocol && !logs_in {
-            let failed = "Headless Lite needs a saved password".to_owned();
+            let failed = "No Flash tabs need a saved password".to_owned();
             let text = format!("{}: {failed}", shown_launch(&launch.username));
             lock(states).set(&launch.username, Launched::Failed(failed));
             set_error(status, text);

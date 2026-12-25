@@ -69,7 +69,7 @@ class TabLimitTest {
     fun tabLimitWarningDistinguishesRuffleFromHeadlessLite() {
         val warning = tabLimitWarning(tabs = 6, gb = 8)
         assertTrue("Ruffle" in warning)
-        assertTrue("Headless Lite" in warning)
+        assertTrue("No Flash" in warning)
         assertTrue("8 GB" in warning)
     }
 }

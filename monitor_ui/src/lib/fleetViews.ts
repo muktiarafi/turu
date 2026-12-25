@@ -61,7 +61,7 @@ function nonNegativeInt(value: unknown, fallback = 0): number {
 export const LAUNCH_MODE_LABELS: Readonly<Record<string, string>> = {
   tab: "In a tab",
   window: "In its own window",
-  headless: "Headless in a tab",
+  headless: "In a tab (hidden / No Flash)",
 };
 
 export function launchModeLabel(mode: string): string {

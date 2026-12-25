@@ -326,7 +326,7 @@ class CrashReportsTest {
             val startedSec = 1_796_020_007_000L
             val exitAt = startedSec + 10_000L
 
-            // Headless Lite slot: only tabs-<pid>.log, updated > 60s past exit.
+            // No Flash slot: only tabs-<pid>.log, updated > 60s past exit.
             val liteTabs = File(dir, "tabs-3001.log")
             liteTabs.writeText(
                 "Turu 0.5.0-beta.1 tabs, process 3001, started 2026-11-30 13:26:47 +0700\n" +

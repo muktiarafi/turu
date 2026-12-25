@@ -54,10 +54,10 @@ data class ShellTabs(
     /** The most tabs Android supports (the slots). */
     val most: Int = SlotShell.SLOTS,
 ) {
-    /** Open tabs running Ruffle (Normal or Headless Standard; excludes Headless Lite). */
+    /** Open tabs running Ruffle (Normal or Hidden Game; excludes No Flash). */
     val ruffleCount: Int get() = tabs.count { it.mode != SlotMode.PROTOCOL }
 
-    /** Whether any open tab runs Headless Lite (`SlotMode.PROTOCOL`). */
+    /** Whether any open tab runs No Flash (`SlotMode.PROTOCOL`). */
     val hasProtocol: Boolean get() = tabs.any { it.mode == SlotMode.PROTOCOL }
 
     /** No more Ruffle tabs can open (either every slot is taken, or Ruffle Tab Limit is reached). */
@@ -66,7 +66,7 @@ data class ShellTabs(
     /** Free slots in `POOL` regardless of mode. */
     val poolFree: Int get() = (most - tabs.size).coerceAtLeast(0)
 
-    /** Tabs of `mode` that can still open (Headless Lite bypasses the Ruffle Tab Limit). */
+    /** Tabs of `mode` that can still open (No Flash bypasses the Ruffle Tab Limit). */
     fun freeFor(mode: SlotMode): Int = if (mode == SlotMode.PROTOCOL) {
         poolFree
     } else {

@@ -197,7 +197,7 @@ private fun Accounts(view: ButlerView, panel: ButlerPanel, modifier: Modifier) {
             if (view.accounts.isEmpty()) {
                 item {
                     Text(
-                        "No other accounts are online. Accounts appear here once logged in on another tab or in headless mode.",
+                        "No other accounts are online. Accounts appear here once logged in on another tab, with or without the game view.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Turu.Muted,
                         modifier = Modifier.padding(16.dp),

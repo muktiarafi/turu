@@ -290,7 +290,7 @@ fun GameOptionsPage(state: ShellState, options: GameOptionsPanel, running: Boole
                     val display = if (lockedHeadless) {
                         o.copy(
                             value = OptionValue.switch(true),
-                            description = "Headless Lite tabs have no Flash viewport",
+                            description = "No Flash tabs have no game to show",
                             differs = false,
                         )
                     } else {

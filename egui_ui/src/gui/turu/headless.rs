@@ -1,7 +1,7 @@
 //! Headless Live Cockpit & Grid View cover (`docs/HEADLESS_COCKPIT_PROPOSAL.md`, M1).
 //!
 //! Renders over the suspended viewport whenever a tab runs in **Headless Ruffle**
-//! (`Headless · Standard`) or **Headless Lite** (`Headless · Lite`, Flashless `turu_protocol`).
+//! ("Hidden Game") or on the Flashless `turu_protocol` ("No Flash").
 //! All state comes from [`crate::models::headless_cockpit`] (never calling Flash on the UI thread)
 //! and all mutations flow through [`headless_cockpit::act`].
 //!
@@ -887,7 +887,7 @@ fn draw_recovery_card(
                                 if view.can_show_game {
                                     buttons.push(
                                         WrapBtn::new("Show game", Kind::Outline, true, "", RecoveryAction::ShowGame)
-                                            .hover("Turn off Headless Mode and show the Flash viewport")
+                                            .hover("Turn off Headless Mode and show the game")
                                             .show_game(),
                                     );
                                 }
@@ -1317,7 +1317,7 @@ fn draw_wrapped_header_actions(
         if view.can_show_game {
             buttons.push(
                 WrapBtn::new("Show game", Kind::Outline, true, "", HeaderBtnAct::ShowGame)
-                    .hover("Turn off Headless Mode and show the Flash viewport")
+                    .hover("Turn off Headless Mode and show the game")
                     .show_game(),
             );
         }
@@ -1349,10 +1349,7 @@ fn draw_show_game_button(ui: &mut Ui, actions: &mut Vec<QueuedAction>, btn_h: f3
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(Id::new(SHOW_GAME_RECT_KEY), resp.rect));
-    if resp
-        .on_hover_text("Turn off Headless Mode and show the Flash viewport")
-        .clicked()
-    {
+    if resp.on_hover_text("Turn off Headless Mode and show the game").clicked() {
         actions.push(QueuedAction::plain(HeadlessCockpitAct::ShowGame));
     }
 }
@@ -5201,12 +5198,12 @@ mod tests {
         HeadlessCockpitView {
             backend,
             backend_label: match backend {
-                CockpitBackend::Standard => "Headless · Standard".into(),
-                CockpitBackend::Lite => "Headless · Lite".into(),
+                CockpitBackend::Standard => "Hidden Game".into(),
+                CockpitBackend::Lite => "No Flash".into(),
             },
             backend_short: match backend {
-                CockpitBackend::Standard => "Headless".into(),
-                CockpitBackend::Lite => "Lite".into(),
+                CockpitBackend::Standard => "Hidden Game".into(),
+                CockpitBackend::Lite => "No Flash".into(),
             },
             title: if streamer { "Tab 1".into() } else { "Questwalker".into() },
             streamer,
@@ -5659,7 +5656,7 @@ mod tests {
         let lite_view = sample_in_game_view(CockpitBackend::Lite, false);
         let out_lite = run_frame(&ctx, vec2(1280.0, 760.0), true, &bot, &lite_view);
         let lite_texts = collect_texts(&out_lite).join("\n");
-        assert!(lite_texts.contains("Headless · Lite"));
+        assert!(lite_texts.contains("No Flash"));
         assert!(!lite_texts.contains("Show game"), "Lite backend must omit Show game");
         assert!(
             ctx.data(|d| d.get_temp::<Rect>(Id::new(SHOW_GAME_RECT_KEY))).is_none(),
@@ -5700,7 +5697,7 @@ mod tests {
         let out = run_frame(&ctx, vec2(340.0, 240.0), false, &bot, &view);
         let texts = collect_texts(&out).join("\n");
         assert!(texts.contains("Questwalker"));
-        assert!(texts.contains("Lite"));
+        assert!(texts.contains("No Flash"));
         assert!(texts.contains("battleon-12345 · HP 3,420/4,000"));
         assert!(!texts.contains("Show game"));
         assert!(!texts.contains("Relogin"));
@@ -5891,7 +5888,7 @@ mod tests {
         view.title = "QuestwalkerOfTheEternalShadowbladeOrder1234567890ABCDEF".into();
         let size = vec2(280.0, 220.0);
         let out = run_frame(&ctx, size, true, &bot, &view);
-        let pill = find_text_rect(&out, "Headless").expect("compact backend pill stays visible beside long title");
+        let pill = find_text_rect(&out, "Hidden Game").expect("compact backend pill stays visible beside long title");
         assert!(
             pill.right() <= size.x,
             "backend pill ({pill:?}) must stay inside 280 px viewport"
@@ -6145,7 +6142,7 @@ mod tests {
         let texts = collect_texts(&out).join("\n");
         assert!(texts.contains("Disconnected · retrying relogin…"));
         assert!(texts.contains("Log in again"));
-        assert!(!texts.contains("Show game"), "Headless Lite must omit Show game");
+        assert!(!texts.contains("Show game"), "No Flash must omit Show game");
     }
 
     #[test]

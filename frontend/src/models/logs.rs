@@ -93,9 +93,9 @@ pub fn clear(bot: &Bot, kind: &str) -> Result<(), String> {
 pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
     let now = chrono::Local::now();
     let mode = if crate::turu::is_protocol_tab() {
-        "Headless Lite (Protocol)"
+        "No Flash (Protocol)"
     } else if crate::turu::headless_tab() {
-        "Headless Standard (Ruffle)"
+        "Hidden Game (Ruffle)"
     } else {
         "Normal (Ruffle)"
     };

@@ -19,9 +19,10 @@
 - **Tuned Flash Engine:** Powered by Ruffle with Mugetsu 2.0.0's AQW patches (DirectX 12, Metal, Vulkan), frame interpolation, Performance Mode, memory limits, and Turu's own clean-room host SWF (`turu.swf`).
 - **Two Android Options:** **Turu** (Ruffle, native Jetpack Compose shell, background foreground service with wake lock and notification controls) and **Turu Mas** (`turumas-*.apk`, powered by the Adobe® AIR® runtime for maximum Flash stability when Ruffle misbehaves).
 
-### Headless & Headless Lite (`turu-headless`)
+### Hidden Game, No Flash & Headless (`turu-headless`)
 - **Windowless Automation:** Run unattended on a Linux VPS, home server, or Docker container with `--headless`—no display, GPU, or Xvfb required.
-- **Headless Lite (No Flash):** Run with `--backend=protocol`, the standalone `turu-headless` binary, the slim Docker target, or directly inside **Headless Lite tabs** on desktop and Android (bypassing Android's Ruffle Tab Limit to use all 9 slots). It speaks AQW's game protocol natively in Rust with zero Flash, GPU, audio, or font dependencies, using a fraction of the RAM and CPU of a full client.
+- **Hidden Game tabs:** The game still runs in Ruffle but stays hidden to save GPU; show it again anytime.
+- **No Flash (formerly Headless Lite):** Open **No Flash tabs** on desktop and Android, or run with `--headless --backend=protocol`, the standalone `turu-headless` binary, or the slim Docker target (bypassing Android's Ruffle Tab Limit to use all 9 slots). It speaks AQW's game protocol natively in Rust with zero Flash, GPU, audio, or font dependencies, using a fraction of the RAM and CPU of a full client.
 
 ### TypeScript Scripting
 - **Zero Compile Step:** Write synchronous TypeScript (no `async`/`await`); types are stripped by `oxc` and executed directly in QuickJS (`rquickjs`).
@@ -55,7 +56,7 @@ Beta builds are available on [Releases](https://github.com/muktiarafi/turu/relea
 | **Windows** | `turu-*-windows-x86_64.zip` | Includes `turu.exe` and `turu-mcp.exe` |
 | **macOS** | `turu-*-macos-universal.zip` | Universal (Apple Silicon + Intel). Not notarized: allow in **System Settings > Privacy & Security**, or run `xattr -dr com.apple.quarantine Turu.app` |
 | **Linux** | `turu-*-linux-x86_64.tar.gz` | Desktop + headless server (`turu` and `turu-mcp`) |
-| **Android (Ruffle)** | `turu-*-android-arm64.apk` | Android 8+, arm64. Up to 9 isolated tabs, Army, Butler, Headless Lite tabs ([docs/ANDROID.md](docs/ANDROID.md)) |
+| **Android (Ruffle)** | `turu-*-android-arm64.apk` | Android 8+, arm64. Up to 9 isolated tabs, Army, Butler, No Flash tabs ([docs/ANDROID.md](docs/ANDROID.md)) |
 | **Android (Turu Mas)** | `turumas-*-android-arm64.apk` | Alternative app running AQW on Adobe® AIR® for Flash stability; opens with the ~1.6 s AIR splash screen ([docs/TURU_MAS.md](docs/TURU_MAS.md)) |
 
 - **Nightly builds:** The [`nightly`](https://github.com/muktiarafi/turu/releases/tag/nightly) release is a rolling development build of `main` for testing. Download it manually—nightlies don't auto-update, and Turu never offers them as updates.
@@ -69,7 +70,7 @@ Beta builds are available on [Releases](https://github.com/muktiarafi/turu/relea
 3. Follow progress in the **SCRIPT LOG**; **Pause** or **Stop** at any time.
 
 ### Headless & Docker
-Run without a window on a server (using either Ruffle or Flashless **Headless Lite**):
+Run without a window on a server (using either Ruffle or **No Flash**):
 
 ```bash
 export TURU_PASSWORD='your-password'
@@ -77,7 +78,7 @@ export TURU_PASSWORD='your-password'
 # Default Ruffle headless backend
 turu --headless --user Questwalker --server Yorumi --run-script farm/GoldFarm --monitor=127.0.0.1:9021
 
-# Flashless wire-protocol backend (Headless Lite)
+# Flashless wire-protocol backend (No Flash)
 turu --headless --backend=protocol --user Questwalker --server Yorumi --run-script farm/GoldFarm
 # or with the standalone slim binary:
 turu-headless --user Questwalker --server Yorumi --run-script farm/GoldFarm
@@ -139,7 +140,7 @@ Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.
 | [Status](docs/STATUS.md) | Implemented features, VibeSkua differences, and known gaps |
 | [UI](docs/UI.md) | Desktop and Android UI layout, theme, and windows |
 | [Scripting](docs/SCRIPTING.md) | Writing TypeScript scripts, handlers, tasks, and events |
-| [Headless](docs/HEADLESS.md) | Windowless mode, Headless Lite, systemd, Docker, Monitor & Control, and HTTP API |
+| [Headless](docs/HEADLESS.md) | Windowless mode, No Flash, systemd, Docker, Monitor & Control, and HTTP API |
 | [MCP](docs/MCP.md) | Connecting AI agents via `turu-mcp`, tools, and safety boundaries |
 | [Android](docs/ANDROID.md) | Android build, slots, background execution, and testing |
 | [Turu Mas](docs/TURU_MAS.md) | Adobe® AIR® Android app build, architecture, and differences |

@@ -336,7 +336,7 @@ fn tab_limit_text_for(limit: usize, max: usize) -> (String, bool) {
     } else if has_lite {
         format!(
             "{limit} Ruffle {} open, as many as your Tab Limit allows. Raise it in Options > Application, close a \
-             Ruffle tab, or use Headless Lite.",
+             Ruffle tab, or use No Flash.",
             if limit == 1 { "tab is" } else { "tabs are" }
         )
     } else {
@@ -634,18 +634,18 @@ mod tests {
                 button: None
             }
         );
-        // Default host (tab_max == 4, as Turu Mas / AIR): generic tab wording, no Ruffle/Headless Lite.
+        // Default host (tab_max == 4, as Turu Mas / AIR): generic tab wording, no Ruffle/No Flash.
         let (text, at_most) = tab_limit_text(4);
         assert!(at_most && text.starts_with("4 tabs are open"));
         let (air_one, air_at_most) = tab_limit_text(1);
         assert!(!air_at_most);
-        assert!(!air_one.contains("Ruffle") && !air_one.contains("Headless Lite"));
+        assert!(!air_one.contains("Ruffle") && !air_one.contains("No Flash"));
         assert_eq!(air_one.split(' ').take(3).collect::<Vec<_>>(), ["1", "tab", "is"]);
 
-        // Android host (tab_max == 9): Ruffle + Headless Lite wording below 9, pool max at 9.
+        // Android host (tab_max == 9): Ruffle + No Flash wording below 9, pool max at 9.
         let (android_four, android_at_most) = tab_limit_text_for(4, 9);
         assert!(!android_at_most);
-        assert!(android_four.contains("4 Ruffle tabs are open") && android_four.contains("Headless Lite"));
+        assert!(android_four.contains("4 Ruffle tabs are open") && android_four.contains("No Flash"));
         let (android_nine, android_full) = tab_limit_text_for(9, 9);
         assert!(android_full && android_nine.starts_with("9 tabs are open"));
 

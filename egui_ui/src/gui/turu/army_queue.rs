@@ -56,7 +56,7 @@ impl QueueTabs for ShellTabs {
             && accounts.headless_backend == turu_bot::accounts::HeadlessBackend::Protocol
             && password.as_deref().is_none_or(str::is_empty)
         {
-            return Launched::Failed("Headless Lite needs a saved password".into());
+            return Launched::Failed("No Flash tabs need a saved password".into());
         }
         let startup = turu_bot::startup::Startup {
             username: Some(account.username.clone()),

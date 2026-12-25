@@ -292,7 +292,7 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   uses VibeSkua's fallback list (plus the current value); Set FPS defaults to 0, shown as
   "Game's", which leaves the frame rate to the game's own FPS setting (VibeSkua: 30, forced at
   every login), and Headless Mode restores the rate the game had before it turned on.
-  While Headless Mode is on (or on a Headless Lite tab), the game area shows the **Headless Live
+  While Headless Mode is on (or on a No Flash tab), the game area shows the **Headless Live
   Cockpit** (`docs/HEADLESS_COCKPIT_PROPOSAL.md`; `egui_ui/src/gui/turu/headless.rs` on desktop
   and Turu Mas, `HeadlessCockpit.kt` in Compose on Android, driven by one shared typed model
   `frontend/src/models/headless_cockpit.rs`) instead of the 2 FPS game: the movie isn't drawn and
@@ -312,11 +312,15 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   strips when a script or Scheduler playlist runs. Logged-out
   and disconnected tabs show a centered recovery card (`Log in` / `Log in again`, auto-relogin
   retry state, `Change script…` opening Search Scripts, `Scripts`, `Logs`, and Ruffle-only `Show
-  game`, omitted on Headless Lite). Non-active Grid View tiles and small rects (`< 280x220`) keep a
+  game`, omitted on No Flash). Non-active Grid View tiles and small rects (`< 280x220`) keep a
   lightweight passive status card (`view_passive`, zero extra polling). Background, hidden,
   minimized/occluded, and non-headless Ruffle tabs perform zero cockpit Tier-1/Tier-2 polls, and
   Streamer Mode scrubs character names, room numbers, gold/AC, chat senders/targets, logs, errors,
   and drafts consistently across desktop and Android.
+  The launch modes are named **Hidden Game** (`SlotMode::Headless`: Ruffle runs, not drawn) and
+  **No Flash** (`SlotMode::Protocol`), "Headless" and "Headless Lite" until 2026-12-25: players
+  don't know the server word. The game option keeps VibeSkua's name, Headless Mode, and the flags,
+  binary and saved settings keep theirs (`--headless`, `turu-headless`).
   Headless Mode is every tab's at once, as VibeSkua's tabbed host sends it to every tab: a tab
   that turns it on or off (Game Options, a HotKey, a script, Army Control, the control API) turns
   it on or off on all, and a new tab gets it as the others have it
@@ -1037,7 +1041,7 @@ Back or a tap on the scrim closes it):
   Close the tab?").
 * At the foot, **New tab**; when Ruffle Tab Limit's tabs are open in a Ruffle launch mode, why
   ("You've reached your Ruffle Tab Limit (4). Close a Ruffle tab, raise the limit, or switch to
-  Headless Lite.") over **Raise Tab Limit** (Headless Lite keeps **New tab** open up to all 9
+  No Flash.") over **Raise Tab Limit** (No Flash keeps **New tab** open up to all 9
   slots, with Blank tab disabled when Ruffle Tab Limit is full), and at the most (9)
   "Close a tab to open another".
 
@@ -1055,7 +1059,7 @@ the egui Accounts window goes on Android, Turu Mas keeps it):
   opens at the login screen). Why a start failed (red) shows under the name ("No tab was free to
   start it in"). A ⋮ menu ("More for <account>"): Edit, Move up, Move down, Remove... (its dialog
   says the saved password goes too). An account in a tab says how that tab runs under its name
-  ("Headless Lite tab"), and ⋮ has Change mode…, opening Launch options (2026-12-11: people looked
+  ("No Flash tab"), and ⋮ has Change mode…, opening Launch options (2026-12-11: people looked
   for the mode on the account).
 * Search in the top bar, and filter chips under it: All, each group, each tag. Under them, what
   every Start uses, on one line after a settings icon ("Start as Normal · Twig · runs <script>"),
@@ -1073,8 +1077,8 @@ the egui Accounts window goes on Android, Turu Mas keeps it):
   Keystore), Display name, Tags. Typing in landscape uses Android's full-screen keyboard field,
   so the form needn't fit above the keyboard. A username already saved: "Hero is already in the
   list" with an "Edit it" link.
-* Launch options, a page of their own from the line above the list: Mode (Normal, Headless,
-  Headless Lite, each explained under it, with "Tabs already open keep their mode: close one and
+* Launch options, a page of their own from the line above the list: Mode (Normal, Hidden Game,
+  No Flash, each explained under it, with "Tabs already open keep their mode: close one and
   Start it again to change it": a tab's mode is fixed when it starts), Server (with its ping where the shell can measure
   it, the names alone otherwise) and the script, from favourites and recent
   (`quick-scripts.json`) or none, and Search scripts… (Search Scripts, picking), with
@@ -1088,7 +1092,7 @@ Screens open as panes beside it. The egui rail's icons move to Material Symbols 
 | Feature | Android |
 |---|---|
 | Tabs, Accounts | native (L5a) |
-| Headless Live Cockpit (Headless Ruffle & Headless Lite) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: a status column beside one row of tabs and the content, "Headless cockpit" below; on-demand Bag/Bank/Equip/Save Loadout & enhancements, inline confirmations, `Change script…` -> `Page.Search`) |
+| Headless Live Cockpit (Hidden Game & No Flash) | native Compose (`HeadlessCockpit.kt`, `/models/headless-cockpit`: a status column beside one row of tabs and the content, "Headless cockpit" below; on-demand Bag/Bank/Equip/Save Loadout & enhancements, inline confirmations, `Change script…` -> `Page.Search`) |
 | Script Loader, Search Scripts, Scheduler, Logs, Options (Game, Application, CoreBots), Army Control, Notification Center, Stats, Current Drops, Skills, Loadouts, Fast Travel, Butler, Cosmetics, Daily Tracker, Script Options, Runtime, Notify Drop, Loader, Grabber, Junk Items, Console, Packet Logger, Spammer, Interceptor | native (L5b) |
 | Army Queue | none (its squads run as processes of their own, which Android can't start) |
 | HotKeys | egui, from More (unused without a keyboard); its model is shell-neutral (`/models/hotkeys`) |
@@ -1284,7 +1288,7 @@ above, and why:
 * **Application Options and CoreBots** (L5b, 2026-11-20), pages of the panel from More > Options.
   Application Options: search and section chips, each setting with its control and saved as it
   changes ("Restart required" under those that need it), Test, Clear Flash Cache (asks first),
-  Tab Limit (applies to Ruffle tabs; Headless Lite tabs bypass it up to all 9 slots; asks first
+  Tab Limit (applies to Ruffle tabs; No Flash tabs bypass it up to all 9 slots; asks first
   when raised above 4, the default: "Allow up to 6 Ruffle tabs?", what that many Ruffle tabs take
   beside the phone's memory, Allow 6 or Keep 4; a dialog only there, not on each tab past 4, which
   would interrupt a repeated action; while above 4 its description says what Android does when

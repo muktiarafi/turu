@@ -295,7 +295,7 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   streams play on as before. An MP3 loaded with `Sound.load` has no length there and completes at
   once (none seen in AQW's cached files).
   The Headless Mode option is separate: it lowers the game's frame rate in either mode, and
-  with a window (and on Headless Lite tabs) it replaces the suspended game area with the
+  with a window (and on No Flash tabs) it replaces the suspended game area with the
   **Headless Live Cockpit** (`docs/HEADLESS_COCKPIT_PROPOSAL.md`, M0–M4: shared typed model
   `frontend/src/models/headless_cockpit.rs` with 3-tier adaptive polling, on-demand Vault
   Bag/Bank/Equip/Save Loadout & item enhancement names shared with Army Control's Gear picker and

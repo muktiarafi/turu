@@ -26,8 +26,8 @@ impl HeadlessBackend {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ruffle => "Standard (Ruffle)",
-            Self::Protocol => "Lite (No Flash)",
+            Self::Ruffle => "Hidden Game",
+            Self::Protocol => "No Flash",
         }
     }
 

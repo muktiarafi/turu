@@ -1,6 +1,6 @@
 //! Headless Live Cockpit (`Model::HeadlessCockpit`, `docs/HEADLESS_COCKPIT_PROPOSAL.md`, M0):
 //! live single-bot operational telemetry and quick controls shown over the viewport while a tab
-//! runs in Headless Ruffle (`Headless · Standard`) or Headless Lite (`Headless · Lite`).
+//! runs in Headless Ruffle ("Hidden Game") or Flashless ("No Flash").
 //!
 //! Both the desktop egui overlay and Android's Compose overlay read [`HeadlessCockpitView`] and
 //! send [`HeadlessCockpitAct`]. Nothing in [`view`] ever calls Flash; background refreshes are
@@ -1222,9 +1222,9 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
     let raw_title = crate::turu::tab_label(bot);
     let title = if raw_title.is_empty() {
         if protocol {
-            "Headless Lite".to_owned()
+            "No Flash".to_owned()
         } else {
-            "Headless Mode".to_owned()
+            "Hidden Game".to_owned()
         }
     } else {
         raw_title
@@ -2000,14 +2000,14 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
     HeadlessCockpitView {
         backend,
         backend_label: if protocol {
-            "Headless · Lite".to_owned()
+            "No Flash".to_owned()
         } else {
-            "Headless · Standard".to_owned()
+            "Hidden Game".to_owned()
         },
         backend_short: if protocol {
-            "Lite".to_owned()
+            "No Flash".to_owned()
         } else {
-            "Headless".to_owned()
+            "Hidden Game".to_owned()
         },
         title,
         streamer,
@@ -2236,7 +2236,7 @@ pub fn act(bot: &Arc<Bot>, action: HeadlessCockpitAct) -> Result<(), String> {
         }
         HeadlessCockpitAct::ShowGame => {
             if is_lite_backend() {
-                return Err("Headless Lite has no Flash viewport to show".into());
+                return Err("No Flash tabs have no game to show".into());
             }
             bot.options.write().headless_mode = false;
         }

@@ -297,7 +297,7 @@ pub fn over_budget_for_slots(reading: &Reading, phone_memory: u64, active_slots:
 }
 
 /// Counts active Ruffle slot processes by scanning `dir` for recently updated `memory-<pid>.log`
-/// files, always counting `self_pid` as at least 1 (Headless Lite slots do not write memory logs).
+/// files, always counting `self_pid` as at least 1 (No Flash slots do not write memory logs).
 /// Clamped to `1..=9`.
 ///
 /// A recently exited/restarted slot's old `memory-<pid>.log` stays fresh for up to `max_age`
@@ -637,7 +637,7 @@ mod tests {
         write_with_mtime("memory-300.log", now - ACTIVE_MEMORY_LOG_MAX_AGE);
         write_with_mtime("memory-302.log", now + Duration::from_secs(30));
 
-        // Excluded: past max_age, beyond CLOCK_SKEW_SLACK, Headless Lite tabs log, bad pid, txt, dir.
+        // Excluded: past max_age, beyond CLOCK_SKEW_SLACK, No Flash tabs log, bad pid, txt, dir.
         write_with_mtime(
             "memory-301.log",
             now - ACTIVE_MEMORY_LOG_MAX_AGE - Duration::from_secs(1),

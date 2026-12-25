@@ -98,7 +98,7 @@ import com.muktiarafi.turu.models.SlotMode
  * An account's row: avatar, its name, the username muted, up to two group or tag chips, and at
  * the end Start or where it is ("On screen", Switch to its tab, "Starting..."; not its tab's
  * number: that's a slot, which the tab list doesn't show). `shown` is the tab on screen. `menu`
- * adds the ⋮ menu (Accounts). `tabMode` is how its open tab runs ("Headless Lite tab"): a tab
+ * adds the ⋮ menu (Accounts). `tabMode` is how its open tab runs ("No Flash tab"): a tab
  * keeps the mode it started in, so the row says it rather than leave the launch line to stand
  * for every tab.
  * With `select` (Accounts) a tap checks it, as Army Control's rows (a long press too): only Start
@@ -486,7 +486,7 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                                     "${left.joinToString(", ") { it.label }} won't start because your Ruffle Tab Limit is ${tabs.limit}."
                             canRaise ->
                                 "You already have ${tabs.ruffleCount} Ruffle ${if (tabs.ruffleCount == 1) "tab" else "tabs"} open, which is your current Tab Limit. " +
-                                    "Raise the limit, switch to Headless Lite, or close a Ruffle tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
+                                    "Raise the limit, switch to No Flash, or close a Ruffle tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                             else ->
                                 "You already have ${tabs.tabs.size} tabs open, the maximum Turu supports. Close a tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                         },
@@ -685,8 +685,8 @@ private fun AccountMenu(
 /** The launch mode's name, as Launch options lists it. */
 fun modeName(mode: SlotMode) = when (mode) {
     SlotMode.NORMAL -> "Normal"
-    SlotMode.HEADLESS -> "Headless"
-    SlotMode.PROTOCOL -> "Headless Lite"
+    SlotMode.HEADLESS -> "Hidden Game"
+    SlotMode.PROTOCOL -> "No Flash"
 }
 
 /**
@@ -815,7 +815,7 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
                 when (list.mode) {
                     SlotMode.NORMAL -> "Shows the game screen as usual."
                     SlotMode.HEADLESS -> "Hides the game to save GPU; tap Show game anytime."
-                    SlotMode.PROTOCOL -> "Runs without Flash for lowest RAM and battery; no game view. Requires a saved password."
+                    SlotMode.PROTOCOL -> "Connects without Flash for the lowest RAM and battery use. No game screen, and doesn't count toward Tab Limit. Needs a saved password."
                 } + " Tabs already open keep their mode: close one and Start it again to change it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Turu.Muted,

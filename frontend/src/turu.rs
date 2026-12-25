@@ -2758,7 +2758,7 @@ mod tests {
         assert!(!headless_mode_for(false, true, false, true, true, false));
         // Normal tab before first login stays uncovered so the login screen is visible.
         assert!(!headless_mode_for(false, false, true, false, false, false));
-        // Headless Standard tab is covered from frame 0.
+        // Hidden Game tab is covered from frame 0.
         assert!(headless_mode_for(false, true, true, false, false, false));
         // Normal tab in Headless Mode stays covered during relogin when `applied` is reset.
         assert!(headless_mode_for(false, false, true, false, true, false));
