@@ -119,7 +119,7 @@ pub fn usage_hour() -> Vec<crate::shell::UsageMinute> {
 /// several threads are busy); `None` without both CPU times.
 pub fn cpu_percent(before: &Reading, now: &Reading, elapsed: Duration) -> Option<f64> {
     let used = now.cpu_time?.checked_sub(before.cpu_time?)?;
-    (!elapsed.is_zero()).then(|| used.as_secs_f64() * 100.0 / elapsed.as_secs_f64())
+    (!elapsed.is_zero()).then_some(used.as_secs_f64() * 100.0 / elapsed.as_secs_f64())
 }
 
 /// One thread's CPU time so far, from `/proc/self/task/<tid>/stat`.
