@@ -6,8 +6,12 @@ name: Release
 # pre-release, and betas are what users run. Another tag with a `-` (alpha, rc) makes a
 # pre-release. Turu's updater goes by the version, not this flag: a beta is a pre-release to it
 # either way (`turu_bot::updates::newest`).
-# Running it by hand (Actions > Release > Run workflow) only builds; the packages are kept as
-# workflow artifacts.
+# Running it by hand (Actions > Release > Run workflow) only builds by default (the packages are
+# kept as workflow artifacts). To publish a fast Android-only hotfix without waiting for desktop
+# or macOS builds, run it by hand with `platforms: android` and `release_tag: v0.5.0-beta.4`:
+# only `test` and `android` run, the release is published with `--latest=false` (so GitHub's
+# Latest badge stays on the previous multi-platform release for desktop visitors), and existing
+# Android users still receive the in-app update prompt from the releases list.
 #
 # Nightly: every night (when main has new commits), or by hand with "Publish as the nightly
 # release" ticked, it builds as `<next version>-nightly.<date>` (0.4.0-nightly.20261118) and
@@ -29,11 +33,22 @@ on:
         description: Publish as the nightly release (replaces the current one)
         type: boolean
         default: false
+      platforms:
+        description: Platforms to build (use android for a fast Android-only release)
+        type: choice
+        default: all
+        options:
+          - all
+          - android
+      release_tag:
+        description: Publish a GitHub release with this tag (e.g. v0.5.0-beta.4; creates the tag on this ref if needed; leave empty for artifact-only build)
+        type: string
+        default: ""
 
 concurrency:
-  group: release-${{ github.ref }}
-  # Let a fresh run on main supersede a stuck one; keep tag releases running to completion.
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: release-${{ inputs.release_tag || github.ref }}
+  # Let a fresh run on main supersede a stuck one; keep tag and manual releases running to completion.
+  cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.release_tag == '' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,6 +63,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+      android_only: ${{ steps.version.outputs.android_only }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       # A nightly build (published as the `nightly` release), and its `CFG_RELEASE_CHANNEL`.
       nightly: ${{ steps.version.outputs.nightly }}
@@ -65,11 +83,52 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY: ${{ github.event_name == 'schedule' || inputs.nightly == true }}
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           nightly=false
           skip=false
+          publish=false
+          tag=""
+          android_only=false
+          [[ "$PLATFORMS" == android ]] && android_only=true
+
+          # Trim surrounding whitespace on manual release_tag input.
+          release_tag="${RELEASE_TAG#"${RELEASE_TAG%%[![:space:]]*}"}"
+          release_tag="${release_tag%"${release_tag##*[![:space:]]}"}"
+
+          if [[ "$NIGHTLY" == true && -n "$release_tag" ]]; then
+            echo "::error::Choose either nightly or release_tag, not both"
+            exit 1
+          fi
+          if [[ "$NIGHTLY" == true && "$android_only" == true ]]; then
+            echo "::error::Nightly builds must include all platforms (an Android-only nightly would remove desktop assets from the rolling nightly release)"
+            exit 1
+          fi
+
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            publish=true
+          elif [[ -n "$release_tag" ]]; then
+            if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || "$release_tag" == *-nightly* ]]; then
+              echo "::error::Invalid release_tag '$release_tag' (expected semver tag like v0.5.0-beta.4, never nightly)"
+              exit 1
+            fi
+            if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::Release $release_tag already exists"
+              exit 1
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag" >/dev/null 2>&1; then
+              existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$release_tag" --jq .sha)
+              if [[ "$existing_sha" != "$GITHUB_SHA" ]]; then
+                echo "::error::Tag $release_tag already points to $existing_sha (this run is on $GITHUB_SHA)"
+                exit 1
+              fi
+            fi
+            tag="$release_tag"
+            version="${tag#v}"
+            publish=true
           elif [[ "$NIGHTLY" == true ]]; then
             nightly=true
             base=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
@@ -95,6 +154,9 @@ jobs:
           channel=stable
           [[ "$nightly" == true ]] && channel=nightly
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+          echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+          echo "android_only=$android_only" | tee -a "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" | tee -a "$GITHUB_OUTPUT"
           echo "nightly=$nightly" | tee -a "$GITHUB_OUTPUT"
           echo "channel=$channel" | tee -a "$GITHUB_OUTPUT"
@@ -139,7 +201,7 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: version
-    if: needs.version.outputs.skip != 'true'
+    if: needs.version.outputs.skip != 'true' && needs.version.outputs.android_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -274,6 +336,7 @@ jobs:
   macos-app:
     name: Build macos-universal
     needs: [version, build]
+    if: needs.version.outputs.skip != 'true' && needs.version.outputs.android_only != 'true'
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
@@ -412,16 +475,17 @@ jobs:
           echo "LIBCLANG_PATH=$(dirname "$libclang")" | tee -a "$GITHUB_ENV"
           printf 'sdk.dir=%s\nndkAbis=arm64-v8a\n' "$ANDROID_HOME" > android/local.properties
 
-      # The release keystore, from the repository's secrets (docs/ANDROID.md). A tag or a nightly
-      # needs it, so every published APK has the same signature and installs over the others; a
-      # run by hand without it is signed with a debug key.
+      # The release keystore, from the repository's secrets (docs/ANDROID.md). A published release
+      # or a nightly needs it, so every published APK has the same signature and installs over the
+      # others; an artifact-only run by hand without it is signed with a debug key.
       - name: Set up signing
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PUBLISH: ${{ needs.version.outputs.publish }}
           NIGHTLY: ${{ needs.version.outputs.nightly }}
         run: |
           if [[ -z "$KEYSTORE" ]]; then
-            if [[ "$GITHUB_REF_TYPE" == tag || "$NIGHTLY" == true ]]; then
+            if [[ "$PUBLISH" == true || "$NIGHTLY" == true ]]; then
               echo "::error::The ANDROID_KEYSTORE secret is missing; a release APK must be signed with it"
               exit 1
             fi
@@ -497,8 +561,17 @@ jobs:
 
   release:
     name: Publish release
-    if: github.ref_type == 'tag'
     needs: [version, test, build, macos-app, android]
+    # Use `always()` because `build` and `macos-app` are intentionally skipped on `android_only` runs.
+    if: >-
+      always() &&
+      needs.version.result == 'success' &&
+      needs.version.outputs.publish == 'true' &&
+      needs.version.outputs.skip != 'true' &&
+      needs.test.result == 'success' &&
+      needs.android.result == 'success' &&
+      (needs.version.outputs.android_only == 'true' ||
+        (needs.build.result == 'success' && needs.macos-app.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -513,16 +586,33 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          ANDROID_ONLY: ${{ needs.version.outputs.android_only }}
         run: |
           ls -l dist
           (cd dist && sha256sum * > SHA256SUMS.txt)
-          flags=(--title "Turu ${{ needs.version.outputs.version }}" --generate-notes)
-          if [[ "${{ needs.version.outputs.prerelease }}" == true ]]; then
+          title="Turu $VERSION"
+          flags=(--generate-notes)
+          if [[ "$ANDROID_ONLY" == true ]]; then
+            title="Turu $VERSION (Android)"
+            flags+=(--notes "Android-only release. Desktop builds (Windows, macOS, Linux) are unchanged; see the Latest release for desktop downloads.")
+          fi
+          flags+=(--title "$title")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            flags+=(--verify-tag)
+          else
+            flags+=(--target "$GITHUB_SHA")
+          fi
+          if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease)
+          elif [[ "$ANDROID_ONLY" == true ]]; then
+            flags+=(--latest=false)
           else
             flags+=(--latest)
           fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}" dist/*
 
   # The nightly build replaces the `nightly` release (and its tag, moved to this commit).
   # Keep the tag `nightly`: shipped clients skip it only because it doesn't parse as a version
