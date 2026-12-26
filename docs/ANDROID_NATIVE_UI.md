@@ -8,20 +8,17 @@ to native Android, how each works, what stays in egui and why, and what was lear
 
 | Piece | Commit | Implementation |
 |---|---|---|
-| The game's text fields as a native field above the keyboard | `1c32e1adb` | `SurfaceField.kt` (was `DialogField.kt`), `game_field.rs` |
+| The game's text fields as a native field above the keyboard | `1c32e1adb` | `NativeField.kt` (was `DialogField.kt` / `SurfaceField.kt`), `game_field.rs` |
 | Turu's own text boxes as a native field; a tap outside closes it | `8174af2e9` | `ui_field.rs` |
 | "Send crash reports?" as a native dialog | `b37f9f790`; since process tabs, `models::prompts` | `PromptsHost.kt` over `models::prompts` |
 | File dialogs through the system picker | `c013aa4c0` (Turu had them before) | `saf.rs` |
-| An update's APK installed by Android's installer, not the browser | `67ec55652` | `PackageUpdate.kt` (shared), `platform.rs` |
-| Drop and script-stopped alerts as notifications | "Alert drops and stopped scripts" (after `67ec55652`) | `Alerts.kt`, `Foreground.kt` (shared), `notify.rs` |
+| An update's APK installed by Android's installer, not the browser | `67ec55652` | `PackageUpdate.kt`, `platform.rs` |
+| Drop and script-stopped alerts as notifications | "Alert drops and stopped scripts" (after `67ec55652`) | `Alerts.kt`, `Foreground.kt`, `notify.rs` |
 
-Shared pieces live in `turu_frontend` (`gui/turu/native_field.rs`, `documents.rs`, the `Host` hooks)
-and in the Gradle module `android/shared` (package `com.muktiarafi.turu.shared`): `NativeField`,
-`CrashQuestion`, `CrashReports`, `CrashUploads`, `Tombstone`, `PackageUpdate`, `Alerts`,
-`Foreground`. Turu's app depends on it (`android/settings.gradle.kts`), keeps its JNI glue,
-activity and service, places the text field via `SurfaceField`, and passes `CRASH_APP` (`CrashApp`)
-from `TuruService.kt`. (The separate `:shared` module originally served the now-retired Turu Mas app
-too; see `docs/archive/TURU_MAS.md`.)
+The Rust side lives in `turu_frontend` (`gui/turu/native_field.rs`, `documents.rs`, the `Host`
+hooks), and the Kotlin side lives directly in `android/app` (package `com.muktiarafi.turu`):
+`NativeField`, `CrashQuestion`, `CrashReports`, `CrashUploads`, `Tombstone`, `PackageUpdate`,
+`Alerts`, and `Foreground` alongside the JNI glue, activity, and slot services.
 
 ## Already native before this
 
@@ -38,7 +35,7 @@ text toolbar or autofill. And the keyboard covers the field being typed in. So w
 the focus, a real Android `EditText` sits just above the keyboard holding what the field holds
 (as AQW's own Android launcher does), and edits go back to the field.
 
-Kotlin's `NativeField` (`:shared`) is that strip: one for the game's
+Kotlin's `NativeField` is that strip: one for the game's
 focused field, one for Turu's text boxes, each with a `FieldTarget` (where edits, Send and Back go) and a `FieldStyle`
 (password, `max` characters, hint, several lines, number). Positions are UTF-16 units on the
 Kotlin side, characters in egui.
@@ -59,15 +56,15 @@ Kotlin side, characters in egui.
   game's field still has the focus).
 * **A tap outside the strip and the keyboard closes both**, as Back does, and still reaches what it
   landed on. `TuruActivity.dispatchTouchEvent` sees every touch on its window first and
-  closes a strip a finger lands outside of (`SurfaceField.touchedOutside`); a tap on the keyboard
+  closes a strip a finger lands outside of (`NativeField.touchedOutside`); a tap on the keyboard
   isn't one, its window is above. With process tabs it hands every other touch to the tab on
-  screen (`SlotShell.touch`), but a gesture that starts on the strip (`SurfaceField.touchedInside`)
+  screen (`SlotShell.touch`), but a gesture that starts on the strip (`NativeField.touchedInside`)
   goes to the views, so a tap moves the cursor and a long press selects (cut, copy, paste): sent to
   the tab, it took the focus off the field and closed the strip.
 
 How the strip is placed:
 
-* **Turu** puts the strip in its own view hierarchy (`SurfaceField`), along the bottom over
+* **Turu** puts the strip in its own view hierarchy (`NativeField`), along the bottom over
   GameActivity's `SurfaceView`, where the game and Turu's windows are drawn: a view over a
   `SurfaceView` draws on top of it, so nothing has to keep clear of the strip. Its bottom padding is
   the keyboard's height from the window's insets (the window stays put: `adjustNothing`). Once it
@@ -163,7 +160,7 @@ hardware Enter reaching the game (its chat took the focus); Home and back drawin
 nothing open sending Turu to the background; Load Script's picker opening and its cancel coming
 back. Choosing a file in the picker wasn't tried.
 
-The strip followed as a view (`SurfaceField`, "How the strip is placed" above): on the same
+The strip followed as a view (`NativeField`, "How the strip is placed" above): on the same
 emulator the game's field and Search Scripts' box typed through it, it sat right above the keyboard,
 Back and a tap outside closed it (the tap reaching the game or the window), and the keys-only
 text view had the focus after. Not tried: Android before 11, where the keyboard's height comes from the deprecated

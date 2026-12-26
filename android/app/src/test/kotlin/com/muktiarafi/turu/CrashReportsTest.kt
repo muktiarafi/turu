@@ -1,10 +1,10 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ApplicationExitInfo
-import com.muktiarafi.turu.shared.CrashReports.TabLog
-import com.muktiarafi.turu.shared.CrashReports.TabProcess
-import com.muktiarafi.turu.shared.CrashReports.WindowTabs
+import com.muktiarafi.turu.CrashReports.TabLog
+import com.muktiarafi.turu.CrashReports.TabProcess
+import com.muktiarafi.turu.CrashReports.WindowTabs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

@@ -90,7 +90,6 @@ public class Options {
     /** Lag Killer: the world isn't drawn. The `LagKiller` module does this and keeps it so. */
     private function killLag(enable:*):void {
         lagKiller = isOn(enable);
-        syncVisualFlags();
         if (!disableFX && !lagKiller) {
             restoreShowAnimations();
         }
@@ -98,10 +97,6 @@ public class Options {
         if (lagKiller) {
             apply();
         }
-    }
-
-    private function syncVisualFlags():void {
-        host.setVisualFlags(disableFX, lagKiller);
     }
 
     private function restoreShowAnimations():void {
@@ -176,7 +171,6 @@ public class Options {
                 break;
             case "DisableFX":
                 disableFX = on;
-                syncVisualFlags();
                 if (!on) {
                     restoreFX();
                 }
@@ -217,7 +211,6 @@ public class Options {
             case "LagKiller":
                 // Off shows the world again even when it wasn't on (a stopping script does that).
                 lagKiller = on;
-                syncVisualFlags();
                 if (!disableFX && !lagKiller) {
                     restoreShowAnimations();
                 }

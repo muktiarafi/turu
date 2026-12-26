@@ -10,8 +10,8 @@ plugins {
 
 android {
     namespace = "com.muktiarafi.turu"
-    // Compose 1.13 (BOM 2026.11.01, Material 3 1.5.0) needs compileSdk 37.1. Only this module:
-    // `shared` stays on 36. targetSdk stays 36 (no behaviour change).
+    // Compose 1.13 (BOM 2026.11.01, Material 3 1.5.0) needs compileSdk 37.1.
+    // targetSdk stays 36 (no behaviour change).
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
@@ -81,8 +81,6 @@ kotlin {
 
 dependencies {
     implementation(project(":rustls-platform-verifier"))
-    // Shared Android support code: crash records and uploads, the crash question, the native text field.
-    implementation(project(":shared"))
     // TuruActivity's base (android-activity's `game-activity` feature).
     implementation(libs.gamesActivity)
     implementation(libs.appcompat)

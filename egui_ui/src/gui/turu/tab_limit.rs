@@ -1,4 +1,4 @@
-//! The Tab Limit (Turu on Android, Turu Mas: `Host::limits_tabs`): a new tab asked for with the
+//! The Tab Limit (Turu on Android: `Host::limits_tabs`): a new tab asked for with the
 //! tab strip's "+", Army > New Tab or Accounts' "In a tab" while as many tabs are open as
 //! Options > Application > Tab Limit allows isn't opened, and the notice saying why is one of
 //! `models::prompts` (drawn by `prompt.rs`, or a native shell).

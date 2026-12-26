@@ -4,9 +4,6 @@
 //! tab is `turu-args.txt`'s (phase 4's restart). The file is written when a tab opens or closes
 //! and when what it holds changes (the notification thread looks every 2 s); never a password:
 //! a reopened tab logs in with the account's saved one, if any, else at the login screen.
-//!
-//! Turu's Android app (`android/`) and Turu Mas (`air/`) both keep their tabs here, each in its
-//! own data folder.
 
 use crate::turu::{self, TabRequest};
 use serde_json::{Value, json};

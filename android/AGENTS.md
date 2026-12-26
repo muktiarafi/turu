@@ -42,5 +42,5 @@ Build, emulator and pitfalls: `docs/ANDROID.md`. What is native and why:
 ## Test
 
 ```bash
-./gradlew :app:testDebugUnitTest :shared:testDebugUnitTest   # the generated Kotlin types decode every model's view as Rust writes it; exit reports
+./gradlew :app:testDebugUnitTest   # the generated Kotlin types decode every model's view as Rust writes it; exit reports
 ```

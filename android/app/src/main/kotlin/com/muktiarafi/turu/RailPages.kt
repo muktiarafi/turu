@@ -99,7 +99,6 @@ import com.muktiarafi.turu.models.Control
 import com.muktiarafi.turu.models.JumpAct
 import com.muktiarafi.turu.models.MenuItem
 import com.muktiarafi.turu.models.SlotMode
-import com.muktiarafi.turu.shared.CrashUploads
 
 /** Why a control is off, under it (a touch screen has no tooltips). */
 @Composable

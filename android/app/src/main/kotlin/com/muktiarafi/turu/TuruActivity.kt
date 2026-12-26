@@ -30,14 +30,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
 import com.muktiarafi.turu.models.TabRequest
-import com.muktiarafi.turu.shared.CrashQuestion
-import com.muktiarafi.turu.shared.CrashReports
-import com.muktiarafi.turu.shared.CrashUploads
-import com.muktiarafi.turu.shared.FieldStyle
-import com.muktiarafi.turu.shared.FieldTarget
-import com.muktiarafi.turu.shared.Foreground
-import com.muktiarafi.turu.shared.NativeField
-import com.muktiarafi.turu.shared.PackageUpdate
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -53,8 +45,8 @@ import kotlin.concurrent.thread
 class TuruActivity : GameActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Start crash uploads and kick off background exit-report collection early.
-        CrashUploads.start(applicationContext, CRASH_APP)
-        CrashReports.collect(applicationContext, CRASH_APP)
+        CrashUploads.start(applicationContext)
+        CrashReports.collect(applicationContext)
         super.onCreate(savedInstanceState)
         // Before it resumes: alerts wait while it's on screen, the install confirmation shows on it.
         Foreground.watch(this)
@@ -130,7 +122,7 @@ class TuruActivity : GameActivity() {
     }
 
     /** The game's focused text field, above the keyboard (`game_field.rs`). */
-    private val gameField = SurfaceField(this, object : FieldTarget {
+    private val gameField = NativeField(this, object : FieldTarget {
         override fun edited(text: String, start: Int, end: Int) {
             shell?.fieldEdited(SlotShell.GAME, text, start, end)
         }
@@ -145,7 +137,7 @@ class TuruActivity : GameActivity() {
     })
 
     /** Turu's focused text box (egui's), above the keyboard (`ui_field.rs`). */
-    private val uiField = SurfaceField(this, object : FieldTarget {
+    private val uiField = NativeField(this, object : FieldTarget {
         override fun edited(text: String, start: Int, end: Int) {
             shell?.fieldEdited(SlotShell.UI, text, start, end)
         }
@@ -160,7 +152,7 @@ class TuruActivity : GameActivity() {
     })
 
     /**
-     * Shows a [SurfaceField] for the game's focused text field: its `text`, `start`..`end` selected
+     * Shows a [NativeField] for the game's focused text field: its `text`, `start`..`end` selected
      * (UTF-16 units), a password or not, `max` characters at most (0: no limit). Called on the
      * engine thread (`screen.rs`).
      */
@@ -168,18 +160,18 @@ class TuruActivity : GameActivity() {
         runOnUiThread { gameField.show(text, start, end, FieldStyle(password, max, "Type in the game")) }
     }
 
-    /** The game changed its focused field: its [SurfaceField] shows it. Called on the engine thread. */
+    /** The game changed its focused field: its [NativeField] shows it. Called on the engine thread. */
     fun updateGameField(text: String, start: Int, end: Int) {
         runOnUiThread { gameField.update(text, start, end) }
     }
 
-    /** No game field has the focus now: its [SurfaceField] goes. Called on the engine thread. */
+    /** No game field has the focus now: its [NativeField] goes. Called on the engine thread. */
     fun hideGameField() {
         runOnUiThread { gameField.hide() }
     }
 
     /**
-     * Shows a [SurfaceField] for Turu's focused text box: its `text`, `start`..`end` selected
+     * Shows a [NativeField] for Turu's focused text box: its `text`, `start`..`end` selected
      * (UTF-16 units), its `kind` (0 a line, 1 a password, 2 several lines, 3 a number) and `hint`.
      * Called on the engine thread (`ui_field.rs`).
      */
@@ -188,18 +180,18 @@ class TuruActivity : GameActivity() {
         runOnUiThread { uiField.show(text, start, end, style) }
     }
 
-    /** Turu's focused text box changed: its [SurfaceField] shows it. Called on the engine thread. */
+    /** Turu's focused text box changed: its [NativeField] shows it. Called on the engine thread. */
     fun updateUiField(text: String, start: Int, end: Int) {
         runOnUiThread { uiField.update(text, start, end) }
     }
 
-    /** None of Turu's text boxes has the focus now: its [SurfaceField] goes. Called on the engine thread. */
+    /** None of Turu's text boxes has the focus now: its [NativeField] goes. Called on the engine thread. */
     fun hideUiField() {
         runOnUiThread { uiField.hide() }
     }
 
     /**
-     * Gives GameActivity's surface the focus again once a [SurfaceField] is gone: its text input is
+     * Gives GameActivity's surface the focus again once a [NativeField] is gone: its text input is
      * what the keyboard types into for egui's own text boxes (`ui::soft_keyboard`).
      */
     fun focusSurface() {
@@ -207,7 +199,7 @@ class TuruActivity : GameActivity() {
     }
 
     /**
-     * A finger down outside a [SurfaceField] that's up closes it, as Back does; the touch still
+     * A finger down outside a [NativeField] that's up closes it, as Back does; the touch still
      * goes on to what it landed on (the game, or Turu's windows). With process tabs, a gesture that
      * starts on the field is the field's (the views'); every other goes to the tab on screen.
      */
@@ -355,7 +347,7 @@ class TuruActivity : GameActivity() {
     var shell: SlotShell? = null
         private set
 
-    /** Process tabs: whether the gesture under way started on a [SurfaceField] ([dispatchTouchEvent]). */
+    /** Process tabs: whether the gesture under way started on a [NativeField] ([dispatchTouchEvent]). */
     private var touchOnField = false
 
     override fun onNewIntent(intent: Intent) {

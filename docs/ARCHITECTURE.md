@@ -120,8 +120,6 @@ egui_ui/                 crate `turu_egui`: the egui UI over `turu_frontend` (it
   src/client_screen.rs   a client's screen: the game and the egui UI drawn into the shell's surfaces
 android/                 crate `turu_android` (cdylib, empty off Android) and the Gradle app that
                          loads it: `docs/ANDROID.md`
-  shared/                shared Kotlin library module (`:shared`: crash records and uploads, the
-                         crash question, the text field above the keyboard, package updates)
 shell/                   crate `turu_shell`: the shells' logic without a window. The desktop's
                          (`desktop` feature: the tabs' clients and their restarts, the tab list,
                          Grid View, the pictures on the shell's GPU, pacing, dialogs asked for,

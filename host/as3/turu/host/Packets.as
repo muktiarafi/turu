@@ -6,8 +6,8 @@ package turu.host {
  * - `pext`: every extension response, as JSON (`params.type`, `params.dataObj`).
  * - `packet`: every packet the client sends, read from SmartFox's debug messages, so `debug`
  *   is kept on (the game's own packet logger turns it off). SmartFox's client is sealed, so its
- *   sends can't be wrapped from here. On the Ruffle builds the player reports the packets
- *   instead (docs/HOST_SWF_PROPOSAL.md, R5); this capture serves Turu Mas.
+ *   sends can't be wrapped from here. On Ruffle the player reports the packets instead
+ *   (docs/HOST_SWF_PROPOSAL.md, R5); this fallback stays available via `setPacketCapture(true)`.
  * - `connectionLost`.
  *
  * The client may make a new SmartFox client; [frame] follows it.
@@ -32,10 +32,6 @@ public class Packets {
         this.host = host;
     }
 
-    private function active():Boolean {
-        return capture && !host.capturesPackets();
-    }
-
     /** `setPacketCapture(on)`: whether this SWF reports packets (off when the player does). */
     public function setCapture(on:*):void {
         capture = on === true || on == "true";
@@ -50,7 +46,7 @@ public class Packets {
         if (now !== sfc) {
             listen(now);
         }
-        if (active()) {
+        if (capture) {
             if (!now.debug) {
                 now.debug = true;
                 forcedDebug = true;
@@ -75,7 +71,7 @@ public class Packets {
     }
 
     private function onExtension(event:Object):void {
-        if (!active()) {
+        if (!capture) {
             return;
         }
         host.call("pext", [JSON.stringify({type: event.type, params: event.params})]);
@@ -86,7 +82,7 @@ public class Packets {
     }
 
     private function onDebugMessage(event:Object):void {
-        if (!active()) {
+        if (!capture) {
             return;
         }
         var message:String = String(event.params.message);

@@ -1,4 +1,4 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -11,8 +11,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 /**
  * "Send crash reports?", asked once at first start with Android's own dialog, next to the
  * notification and battery questions. The Rust side decides when and says what
- * (`turu_frontend`'s `logs.rs`, `Host::ask_crash_uploads`) and keeps the answer. In Turu Mas
- * the dialog, a window of its own, has AIR's focus while it's up: asked once, at first start.
+ * (`turu_frontend`'s `logs.rs`, `Host::ask_crash_uploads`) and keeps the answer.
  */
 object CrashQuestion {
     /**

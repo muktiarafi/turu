@@ -1,4 +1,4 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import io.sentry.Hint
 import io.sentry.SentryEvent
@@ -331,7 +331,6 @@ class CrashUploadsTest {
             event = tombstoneFromExceptionValue(),
             hint = deferHint,
             currentProcTag = "main",
-            clientTag = null,
             packageName = "com.muktiarafi.turu",
             nowMs = ts + 5_000L,
         )
@@ -351,13 +350,11 @@ class CrashUploadsTest {
             event = ownEvent,
             hint = ownHint,
             currentProcTag = "c2",
-            clientTag = "air",
             packageName = "com.muktiarafi.turu",
             nowMs = ts + 6_000L,
         )
         assertNotNull(uploadedByOwner)
         assertEquals("c2", uploadedByOwner!!.getTag("process"))
-        assertEquals("air", uploadedByOwner.getTag("client"))
 
         // After the grace window, `main` sees the same tombstone: must be dropped by dedup using the hint timestamp.
         val afterGraceHint = HintUtils.createWithTypeCheckHint(NativeCrashExit { ts })
@@ -366,7 +363,6 @@ class CrashUploadsTest {
             event = tombstoneFromExceptionValue(),
             hint = afterGraceHint,
             currentProcTag = "main",
-            clientTag = null,
             packageName = "com.muktiarafi.turu",
             nowMs = ts + CrashUploads.OTHER_PROCESS_GRACE_MS + 1_000L,
         )
@@ -390,7 +386,6 @@ class CrashUploadsTest {
             event = abandoned,
             hint = Hint(),
             currentProcTag = "main",
-            clientTag = null,
             packageName = "com.muktiarafi.turu",
             nowMs = abandonedTs + CrashUploads.OTHER_PROCESS_GRACE_MS,
         )
@@ -417,20 +412,18 @@ class CrashUploadsTest {
                 override fun timestamp() = ts
             },
         )
-        // Cold cache (no process/client tags yet) + lookup resolves ANR to `:c1` after grace window.
+        // Cold cache (no process tag yet) + lookup resolves ANR to `:c1` after grace window.
         val result = CrashUploads.prepareBeforeSend(
             exitsFile = exitsFile,
             event = anrEvent,
             hint = anrHint,
             currentProcTag = "main",
-            clientTag = "air",
             packageName = "com.muktiarafi.turu",
             lookupExitProcess = { kind, at -> if (kind == "anr" && at == ts) "c1" else null },
             nowMs = ts + CrashUploads.OTHER_PROCESS_GRACE_MS,
         )
         assertNotNull(result)
         assertEquals("c1", result!!.getTag("process"))
-        assertEquals("air", result.getTag("client"))
 
         // Second attempt for the same ANR is deduplicated.
         assertNull(
@@ -439,25 +432,22 @@ class CrashUploadsTest {
                 event = anrEvent,
                 hint = anrHint,
                 currentProcTag = "c1",
-                clientTag = "air",
                 packageName = "com.muktiarafi.turu",
                 nowMs = ts + CrashUploads.OTHER_PROCESS_GRACE_MS,
             ),
         )
 
-        // Regular event with missing process/client tags gets backfilled.
+        // Regular event with missing process tag gets backfilled.
         val regular = CrashUploads.buildMessageEvent("hello", SentryLevel.INFO, listOf("fp"))
         val kept = CrashUploads.prepareBeforeSend(
             exitsFile = exitsFile,
             event = regular,
             hint = Hint(),
             currentProcTag = "main",
-            clientTag = "air",
             packageName = "com.muktiarafi.turu",
         )
         assertNotNull(kept)
         assertEquals("main", kept!!.getTag("process"))
-        assertEquals("air", kept.getTag("client"))
     }
 
     @Test
@@ -489,5 +479,16 @@ class CrashUploadsTest {
         assertEquals(64, lines.size)
         assertEquals("tombstone ${nextTs + 7}", lines.first())
         assertEquals("tombstone ${nextTs + 70}", lines.last())
+    }
+
+    @Test
+    fun parseConsentHandlesRealSettingsShapes() {
+        assertTrue(CrashUploads.parseConsent("""{"sendCrashReports":true,"other":123}"""))
+        assertFalse(CrashUploads.parseConsent("""{"sendCrashReports":false}"""))
+        // Default AppSettings serializes Option<bool>::None as null.
+        assertFalse(CrashUploads.parseConsent("""{"sendCrashReports":null,"tabLimit":4}"""))
+        assertFalse(CrashUploads.parseConsent("""{"tabLimit":4}"""))
+        assertFalse(CrashUploads.parseConsent("""{}"""))
+        assertFalse(CrashUploads.parseConsent("not json"))
     }
 }

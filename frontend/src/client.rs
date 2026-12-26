@@ -6,7 +6,7 @@
 //! A [`Client`] is a handle over the process's state, which stays where it was (`crate::turu`'s
 //! statics): it is cheap to copy, every copy is the same client, and the free functions it
 //! wraps still work. A process has one client: a desktop tab's (`turu --client`), `--headless`,
-//! an Android slot, or Turu Mas with its several tabs.
+//! or an Android slot.
 //!
 //! What a shell reads crosses as JSON already; in process, [`Client::act`] takes a model's typed
 //! actions (`<Name>Act`) and [`Client::view`] answers the view as the control API does
@@ -18,7 +18,6 @@ use crate::turu::{self, TabId, TabRequest};
 use serde_json::Value;
 use std::sync::Arc;
 use turu_bot::Bot;
-use turu_bot::startup::Startup;
 
 /// The process's client: a handle over its state ([`client`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +73,7 @@ impl Client {
         turu::active_tab()
     }
 
-    /// Every tab and its bot, in order (one, except in Turu Mas).
+    /// Every tab and its bot, in order (one per process).
     pub fn tabs(self) -> Vec<(TabId, Arc<Bot>)> {
         turu::tabs()
     }
@@ -82,21 +81,6 @@ impl Client {
     /// A tab's bot; `None` once it was closed.
     pub fn tab_bot(self, tab: TabId) -> Option<Arc<Bot>> {
         turu::tab_bot(tab)
-    }
-
-    /// Adds a tab with a new bot; its player is the frontend's to make ([`Client::request_tab`]).
-    pub fn add_tab(self, startup: Startup) -> (TabId, Arc<Bot>) {
-        turu::add_tab(startup)
-    }
-
-    /// Removes a tab; its bot, if it was there.
-    pub fn remove_tab(self, tab: TabId) -> Option<Arc<Bot>> {
-        turu::remove_tab(tab)
-    }
-
-    /// Shows a tab; false if there is no such tab.
-    pub fn set_active_tab(self, tab: TabId) -> bool {
-        turu::set_active_tab(tab)
     }
 
     /// Asks the frontend for a tab (a new one, closing one, ...); false if none listens.
@@ -222,6 +206,7 @@ fn answered(status: u16, body: Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::models::scripts::ScriptsAct;
+    use turu_bot::startup::Startup;
 
     /// Answers the few game calls a script makes, as `bot/tests/runtime.rs`'s fake does.
     struct FakeGame;

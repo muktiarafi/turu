@@ -23,14 +23,14 @@ use turu_bot::startup::{HeadlessBackend, Startup};
 
 /// How long after a shell last read the view egui still leaves the dialogs to it.
 const SHELL_FRESH: Duration = Duration::from_secs(3);
-/// The most tabs Options > Application > Tab Limit allows (`Host::tab_max`).
+/// The most Ruffle tabs Options > Application > Tab Limit allows (`slots::RUFFLE_MOST`).
 pub fn tab_max() -> i32 {
-    crate::host::host().tab_max()
+    crate::slots::RUFFLE_MOST as i32
 }
 
-/// The most tabs open at once whatever their mode (`Host::tab_pool`).
+/// The most tabs open at once whatever their mode (`slots::POOL`).
 fn tab_pool() -> i32 {
-    crate::host::host().tab_pool()
+    crate::slots::POOL as i32
 }
 
 static SHELL_READ: Mutex<Option<Instant>> = Mutex::new(None);
@@ -317,7 +317,7 @@ pub fn tab_refusal(protocol: bool) -> Option<&'static str> {
 /// [`tab_refusal`]'s words, given the `hit` limit: Tab Limit isn't to blame for a full pool it
 /// doesn't count.
 fn tab_refusal_for(hit: usize, caps: TabCaps) -> &'static str {
-    if caps.pool > caps.ruffle && hit >= caps.pool {
+    if hit >= caps.pool {
         "every tab is in use"
     } else {
         "the Tab Limit is reached"
@@ -363,17 +363,11 @@ fn tab_limit_text_for(limit: usize, caps: TabCaps) -> (String, bool) {
             "{limit} Ruffle tabs are open, the most Turu runs at once. Close a Ruffle tab to open another, or use No \
              Flash."
         )
-    } else if caps.pool > caps.ruffle {
+    } else {
         format!(
             // Not "{limit} are open": more may be, from before Tab Limit was lowered.
             "You've reached your Ruffle Tab Limit ({limit}). Raise it in Options > Application, close a Ruffle tab, or \
              use No Flash."
-        )
-    } else {
-        format!(
-            "{limit} {} open, as many as your Tab Limit allows. Raise it in Options > Application, or close a tab \
-             first.",
-            if limit == 1 { "tab is" } else { "tabs are" }
         )
     };
     (text, at_most)
@@ -664,29 +658,18 @@ mod tests {
                 button: None
             }
         );
-        // Default host (tab_max == 4, as Turu Mas / AIR): generic tab wording, no Ruffle/No Flash.
-        let (text, at_most) = tab_limit_text(4);
-        assert!(at_most && text.starts_with("4 tabs are open"));
-        let (air_one, air_at_most) = tab_limit_text(1);
-        assert!(!air_at_most);
-        assert!(!air_one.contains("Ruffle") && !air_one.contains("No Flash"));
-        assert_eq!(air_one.split(' ').take(3).collect::<Vec<_>>(), ["1", "tab", "is"]);
-
-        // Android host: Ruffle + No Flash wording below the most Ruffle tabs (9), no Raise Tab
-        // Limit at it, and every tab named once the pool (20) is full.
-        let android = TabCaps {
-            ruffle: crate::slots::RUFFLE_MOST as usize,
-            pool: crate::slots::POOL as usize,
-        };
-        let (android_four, android_at_most) = tab_limit_text_for(4, android);
+        // Ruffle + No Flash wording below the most Ruffle tabs (9), no Raise Tab Limit at it, and
+        // every tab named once the pool (20) is full.
+        let (android_four, android_at_most) = tab_limit_text(4);
         assert!(!android_at_most);
         assert!(android_four.contains("Ruffle Tab Limit (4)") && android_four.contains("No Flash"));
-        let (android_nine, nine_at_most) = tab_limit_text_for(9, android);
+        let (android_nine, nine_at_most) = tab_limit_text(9);
         assert!(nine_at_most && android_nine.starts_with("9 Ruffle tabs are open"));
         assert!(android_nine.contains("No Flash"));
-        let (android_full, full_at_most) = tab_limit_text_for(20, android);
+        let (android_full, full_at_most) = tab_limit_text(20);
         assert!(full_at_most && android_full.starts_with("20 tabs are open"));
 
+        let android = TabCaps::now();
         // blocking_limit_for: Ruffle hits Tab Limit at 4, Protocol bypasses it up to the pool.
         assert_eq!(blocking_limit_for(4, 4, 4, android, false), Some(4));
         assert_eq!(blocking_limit_for(4, 4, 4, android, true), None);
@@ -703,11 +686,6 @@ mod tests {
         assert_eq!(tab_refusal_for(4, android), "the Tab Limit is reached");
         assert_eq!(tab_refusal_for(9, android), "the Tab Limit is reached");
         assert_eq!(tab_refusal_for(20, android), "every tab is in use");
-        // Single-limit fallback (tab_max == 4).
-        let single = TabCaps { ruffle: 4, pool: 4 };
-        assert_eq!(tab_refusal_for(4, single), "the Tab Limit is reached");
-        assert_eq!(blocking_limit_for(2, 2, 2, single, false), Some(2));
-        assert_eq!(blocking_limit_for(4, 4, 4, single, false), Some(4));
     }
 
     #[test]

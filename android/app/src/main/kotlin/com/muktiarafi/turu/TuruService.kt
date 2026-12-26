@@ -1,20 +1,5 @@
 package com.muktiarafi.turu
 
-import com.muktiarafi.turu.shared.Alerts
-import com.muktiarafi.turu.shared.CrashApp
-import com.muktiarafi.turu.shared.CrashReports
-import com.muktiarafi.turu.shared.CrashUploads
-
-/** What Turu's crash records and uploads say about it (the shared module's `CrashApp`). */
-internal val CRASH_APP = CrashApp(
-    name = "Turu",
-    sentryDsn = BuildConfig.SENTRY_DSN,
-    release = "turu-android",
-    client = null,
-    memoryHint = "One game client uses about 400 MB. Closing other apps while Turu runs helps.",
-    processTabs = true,
-)
-
 /**
  * The statics the Rust side calls in every process (the shell's and each slot's): crash reports,
  * alerts and the GPU's warnings. Until M6 it was also the foreground service that ran the tabs in

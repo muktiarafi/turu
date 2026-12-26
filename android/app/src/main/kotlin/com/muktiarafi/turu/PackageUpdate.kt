@@ -1,4 +1,4 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import android.app.Activity
 import android.app.PendingIntent
@@ -31,7 +31,7 @@ object PackageUpdate {
     const val CANCELLED = 1
     const val FAILED = 2
 
-    private const val ACTION = "com.muktiarafi.turu.shared.PACKAGE_INSTALL"
+    private const val ACTION = "com.muktiarafi.turu.PACKAGE_INSTALL"
 
     /** What gets the outcome of the install in progress. */
     @Volatile
@@ -47,11 +47,11 @@ object PackageUpdate {
      * Installs the APK at `path`, deleting it once it's in the session. `done` gets [INSTALLED],
      * [CANCELLED] or [FAILED] with Android's message, on the main thread. Null when the session
      * was committed, else why not. From any thread but the main one (it copies the file).
-     * `context` is the activity on screen, which shows Android's confirmation.
+     * Android's confirmation shows on [Foreground.activity] (tracked from `TuruActivity.onCreate`).
      */
     fun install(context: Context, path: String, done: (Int, String?) -> Unit): String? = try {
         val app = context.applicationContext
-        Foreground.watch(app, context as? Activity)
+        Foreground.watch(app)
         watch(app)
         val file = File(path)
         val installer = app.packageManager.packageInstaller

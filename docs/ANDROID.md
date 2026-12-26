@@ -162,8 +162,7 @@ How to build, run and check the Android app. The design and the plan are in
 | `android/src/restart.rs` | the script started by hand, kept in the data folder's `android-restart.txt` while it runs (its options storage, the account and server; the password, when Accounts hasn't it, with the Keystore's key), run again when the service comes back without an activity after a kill (`turu-args.txt`'s own script wins). |
 | `android/src/notify.rs` | `TuruService`'s native methods (start the engine, the notification's Start, Pause and Stop) and the status it shows (a line per tab with several), sent every 2 s when it changed; alerts (a watched drop, a stopped script) as notifications of their own (`alert`, docs/ANDROID_NATIVE_UI.md, "Alerts"). |
 | `frontend/src/saved_tabs.rs` | `android-tabs.json`: the tabs after the first, written when they change and reopened when the engine starts. |
-| `android/app/` | the Gradle app module: manifest (landscape), `TuruActivity` (a GameActivity, AndroidX's: full screen, Back to the background, asks once for notifications and battery optimisation, starts the service), `TuruService` (the foreground service: starts the engine, also alone after a kill; the notification; the wake lock), the `cargoNdk` task that builds the crate into `app/src/main/jniLibs/`. |
-| `android/shared/` | Gradle module `:shared` (package `com.muktiarafi.turu.shared`): Android support library (`docs/ANDROID_NATIVE_UI.md`): `CrashReports` and `Tombstone` (how earlier runs ended), `CrashUploads` (Sentry), `CrashQuestion` ("Send crash reports?"), `NativeField` (the text field above the keyboard; Turu's is `SurfaceField`), and `CrashApp` (`TuruService.kt`). |
+| `android/app/` | the Gradle app module: manifest (landscape), `TuruActivity` (a GameActivity, AndroidX's: full screen, Back to the background, asks once for notifications and battery optimisation, starts the service), `TuruService` (JNI statics), `SlotService` / `SlotShell` (process tabs), `CrashReports` / `Tombstone` / `CrashUploads` / `CrashQuestion`, `NativeField` (text field above the keyboard), `PackageUpdate`, `Alerts`, `Foreground`, and the `cargoNdk` task that builds the crate into `app/src/main/jniLibs/`. |
 | `android/rustls-platform-verifier/` | Gradle module building the Kotlin half of `rustls-platform-verifier` (HTTPS certificate checks against Android's trust store) from the submodule `android/vendor/rustls-platform-verifier`. |
 | `frontend/src/engine.rs`, `frontend/src/players.rs` | the windowless player loop with its tabs (shared with the desktop's `--headless`, one tab there), and the tabs' players and thread state (shared with the desktop's window). |
 
@@ -182,7 +181,7 @@ sdkmanager --sdk_root=$HOME/Library/Android/sdk "platform-tools" "build-tools;36
 ```
 
 The app compiles against Android 37.1 (Compose 1.13 and Material 3 1.5 need it; targetSdk stays
-36); `shared` and the verifier compile against 36.
+36); the verifier compiles against 36.
 
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android && cargo install cargo-ndk --locked

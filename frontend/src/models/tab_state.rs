@@ -1,5 +1,5 @@
 //! A model's state that belongs to a tab but isn't the bot's (what a popup picked, what was read
-//! for it): one value per bot, dropped with the bot. Turu Mas has several bots in one process.
+//! for it): one value per bot, dropped with the bot (also keeps concurrent unit tests isolated).
 
 use std::sync::{Arc, Mutex, Weak};
 use turu_bot::Bot;

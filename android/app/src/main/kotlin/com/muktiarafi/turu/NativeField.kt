@@ -1,8 +1,8 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
-import android.app.Activity
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.Editable
@@ -19,10 +19,12 @@ import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 /** Where a [NativeField]'s edits go: the game's focused text field, or Turu's own text box. */
@@ -50,27 +52,24 @@ data class FieldStyle(
  * A text field being typed in, as a real Android text field just above the soft keyboard (as
  * AQW's own Android launcher does): the keyboard covers the field, and a native one gets
  * Android's own caret, selection handles, text toolbar (Cut, Copy, Paste, Select all, Translate,
- * Share), suggestions, autocorrect, autofill and clipboard. Each app has one for the game's text
+ * Share), suggestions, autocorrect, autofill and clipboard. Turu has one for the game's text
  * fields and one for Turu's own text boxes (egui's).
  *
  * The Rust side shows it when a field takes the focus, with that field's text and selection
- * (Turu: `game_field.rs`, `ui_field.rs`; Turu Mas: the host SWF's `gameTyping`, `overlay.rs`),
- * and keeps it in step when the field changes. Each edit here goes to [target]; the keyboard's
- * Send (or Enter) presses Enter there; Back ends typing: the field loses the focus.
+ * (`game_field.rs`, `ui_field.rs`), and keeps it in step when the field changes. Each edit here
+ * goes to [target]; the keyboard's Send (or Enter) presses Enter there; Back or a tap outside
+ * ends typing and the field loses the focus.
  *
- * This builds the strip (the field and its count, in Turu's colours with the app's `accent`);
- * each app puts it on screen its own way ([attach], [detach]): Turu as a view over its
- * GameActivity's SurfaceView, Turu Mas as a view right of the rail (a window of its own
- * would take AIR's focus). See docs/ANDROID_NATIVE_UI.md.
+ * Placed as a view along the bottom of [activity], over GameActivity's SurfaceView, with bottom
+ * padding matching the keyboard's height from window insets (`adjustNothing`). See
+ * docs/ANDROID_NATIVE_UI.md.
  */
-abstract class NativeField(
-    val activity: Activity,
+internal class NativeField(
+    private val activity: TuruActivity,
     private val target: FieldTarget,
-    private val accent: Int,
 ) {
     /** The strip while it's up: the field and its count. */
-    protected var bar: LinearLayout? = null
-        private set
+    private var bar: LinearLayout? = null
     private var edit: Field? = null
     private var count: TextView? = null
     private var max = 0
@@ -83,11 +82,57 @@ abstract class NativeField(
     /** Setting what the field's owner holds: not an edit to send back. */
     private var fromOwner = false
 
-    /** Puts the strip on screen (along the bottom, above the keyboard). */
-    protected abstract fun attach(bar: LinearLayout)
+    /** Puts the strip on screen along the bottom, above the keyboard and clear of camera cutouts. */
+    private fun attach(bar: LinearLayout) {
+        bar.setOnApplyWindowInsetsListener { view, insets ->
+            val keyboard = keyboardHeight(insets)
+            keyboardMoved(keyboard)
+            val (cutoutLeft, cutoutRight) = cutoutInsets(insets)
+            view.setPadding(dp(16) + cutoutLeft, dp(4), dp(16) + cutoutRight, dp(4) + keyboard)
+            insets
+        }
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val place = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM,
+        )
+        content.addView(bar, place)
+        bar.requestApplyInsets()
+    }
 
     /** Takes the strip off screen, `field` its text field (the keyboard goes with it). */
-    protected abstract fun detach(bar: LinearLayout, field: EditText?)
+    private fun detach(bar: LinearLayout, field: EditText?) {
+        val methods = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        methods.hideSoftInputFromWindow(bar.windowToken, 0)
+        field?.clearFocus()
+        (bar.parent as? ViewGroup)?.removeView(bar)
+        // What the keyboard types into when no field is up.
+        activity.focusSurface()
+    }
+
+    /**
+     * Whether a finger down at `x`, `y` (on the screen) missed the field while it's up: then it
+     * closes, as Back does ([TuruActivity.dispatchTouchEvent]).
+     */
+    fun touchedOutside(x: Float, y: Float): Boolean {
+        val bar = bar ?: return false
+        if (!bar.isLaidOut) return false
+        return !area(bar).contains(x.toInt(), y.toInt())
+    }
+
+    /**
+     * Whether a finger down at `x`, `y` (on the screen) landed on the field while it's up: then the
+     * touch is the field's (moving the cursor, selecting, the text toolbar), not the game's
+     * ([TuruActivity.dispatchTouchEvent]).
+     */
+    fun touchedInside(x: Float, y: Float): Boolean {
+        val bar = bar ?: return false
+        if (!bar.isLaidOut) return false
+        return area(bar).contains(x.toInt(), y.toInt())
+    }
+
+    private fun area(bar: LinearLayout): Rect = Rect().also { bar.getGlobalVisibleRect(it) }
 
     /** Shows the field with `text`, `start`..`end` selected (UTF-16 units, as the owner's). */
     fun show(text: String, start: Int, end: Int, style: FieldStyle) {
@@ -127,16 +172,16 @@ abstract class NativeField(
         field.setTextColor(TEXT)
         field.setHintTextColor(MUTED)
         field.hint = style.hint
-        field.highlightColor = accent and 0x00FFFFFF or 0x66000000
+        field.highlightColor = ACCENT and 0x00FFFFFF or 0x66000000
         field.background = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             field.textCursorDrawable = GradientDrawable().apply {
-                setColor(accent)
+                setColor(ACCENT)
                 setSize(dp(2), 0)
             }
-            field.textSelectHandle?.setTint(accent)
-            field.textSelectHandleLeft?.setTint(accent)
-            field.textSelectHandleRight?.setTint(accent)
+            field.textSelectHandle?.setTint(ACCENT)
+            field.textSelectHandleLeft?.setTint(ACCENT)
+            field.textSelectHandleRight?.setTint(ACCENT)
         }
         field.setOnEditorActionListener { _, editorAction, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
@@ -177,12 +222,12 @@ abstract class NativeField(
         attach(bar)
         field.requestFocus()
         field.post {
+            if (edit !== field) return@post
             // Laid out now: the text scrolled to the caret at the field's real width.
-            edit?.let { set(it.text.toString(), it.selectionStart, it.selectionEnd) }
+            set(field.text.toString(), field.selectionStart, field.selectionEnd)
             field.scrollTo(0, 0)
             field.bringPointIntoView(field.selectionEnd)
-            val methods = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            methods.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+            WindowCompat.getInsetsController(activity.window, field).show(WindowInsetsCompat.Type.ime())
         }
     }
 
@@ -252,7 +297,7 @@ abstract class NativeField(
      * navigation Back reaches the keyboard alone, which hides itself and never passes it to the
      * field ([Field.onKeyPreIme]), and the keyboard's own hide key does the same.
      */
-    protected fun keyboardMoved(height: Int) {
+    private fun keyboardMoved(height: Int) {
         val up = height > 0
         if (keyboardUp && !up && bar != null) {
             activity.window.decorView.post { if (bar != null) close() }
@@ -260,7 +305,7 @@ abstract class NativeField(
         keyboardUp = up
     }
 
-    protected fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
     /**
      * An EditText that says when its selection moves (the owner's caret follows), and closes on
@@ -286,14 +331,12 @@ abstract class NativeField(
     }
 
     companion object {
-        // Turu's egui colours (`egui_ui/src/gui/turu/theme.rs`); the accent is each app's.
+        // Turu's egui colours (`egui_ui/src/gui/turu/theme.rs`).
         private val CARD = Color.rgb(24, 27, 37)
         private val TEXT = Color.rgb(232, 234, 242)
         private val MUTED = Color.rgb(140, 146, 166)
         private val DANGER = Color.rgb(0xEF, 0x44, 0x44)
-
-        /** Turu's accent (violet), as `theme.rs`'s `ACCENT`. */
-        val TURU_ACCENT = Color.rgb(0x7C, 0x6C, 0xF0)
+        private val ACCENT = Color.rgb(0x7C, 0x6C, 0xF0)
 
         /** The soft keyboard's height in `insets`, 0 while it's down. */
         fun keyboardHeight(insets: WindowInsets): Int {

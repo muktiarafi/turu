@@ -242,19 +242,9 @@ impl Host for AndroidHost {
         false
     }
 
-    // A phone's memory holds two or three clients (Options > Application > Tab Limit).
+    // A phone's memory holds two or three Ruffle clients (Options > Application > Tab Limit).
     fn limits_tabs(&self) -> bool {
         true
-    }
-
-    // Ruffle tabs: Tab Limit (4 by default) keeps them to fewer.
-    fn tab_max(&self) -> i32 {
-        turu_frontend::slots::RUFFLE_MOST as i32
-    }
-
-    // A tab in each of the manifest's slots, Ruffle or No Flash.
-    fn tab_pool(&self) -> i32 {
-        turu_frontend::slots::POOL as i32
     }
 
     // A phone's screen is too small for the tiles (the engine ignores `TabRequest::Grid`).

@@ -279,7 +279,7 @@ jobs:
           cargo ndk -t arm64-v8a clippy --locked -p turu_android --all-targets \
             -- -D warnings -A clippy::redundant_clone
 
-  # Compiles Android's Kotlin (app + shared) and runs its JVM unit tests (including
+  # Compiles Android's Kotlin (app) and runs its JVM unit tests (including
   # GeneratedTypesTest, which decodes Rust's sample views into the types turu-typegen generates).
   # Doesn't run cargoNdk: build.gradle.kts attaches that only to JNI packaging tasks.
   android-kotlin:
@@ -319,7 +319,7 @@ jobs:
 
       - name: Compile Kotlin and run unit tests
         working-directory: android
-        run: ./gradlew --no-daemon :app:compileDebugKotlin :shared:compileDebugKotlin :app:testDebugUnitTest :shared:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest
 
   # bot/assets/turu.swf, Turu's host SWF, is built from host/as3 (turu_host) and committed, so a
   # Rust-only build needs no Java: check it is what the source builds.

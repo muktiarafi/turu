@@ -32,5 +32,3 @@ dependencyResolutionManagement {
 rootProject.name = "Turu"
 include(":app")
 include(":rustls-platform-verifier")
-// Crash reporting, update install, alerts, and native text field library.
-include(":shared")

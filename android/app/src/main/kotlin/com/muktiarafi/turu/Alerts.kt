@@ -1,4 +1,4 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -42,7 +42,7 @@ object Alerts {
 
     /**
      * Makes the channels and keeps the app's context and the notifications' small `icon`. From
-     * the foreground service's `onCreate` (both apps). `firstId`: the first notification ID, apart
+     * the foreground service's `onCreate`. `firstId`: the first notification ID, apart
      * for each of the app's processes that posts alerts (a process tab's slot), so that one's
      * alerts don't replace another's.
      */

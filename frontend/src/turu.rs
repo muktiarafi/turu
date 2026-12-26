@@ -113,6 +113,7 @@ impl TabId {
 struct Tabs {
     list: Vec<(TabId, Arc<Bot>)>,
     active: TabId,
+    #[cfg(test)]
     next: u64,
 }
 
@@ -125,6 +126,7 @@ fn tabs_lock() -> std::sync::MutexGuard<'static, Option<Tabs>> {
         Tabs {
             list: vec![(TabId(0), bot)],
             active: TabId(0),
+            #[cfg(test)]
             next: 1,
         }
     });
@@ -166,9 +168,9 @@ pub fn tab_bot(tab: TabId) -> Option<Arc<Bot>> {
     tabs().into_iter().find(|(id, _)| *id == tab).map(|(_, bot)| bot)
 }
 
-/// Adds a tab with a new bot (its player is the event loop's job: [`request_tab`]). With a
-/// login, the bot logs in once its game has loaded, as with `--user`.
-pub fn add_tab(startup: Startup) -> (TabId, Arc<Bot>) {
+/// Adds an isolated tab with a new bot for unit tests that run concurrently in one process.
+#[cfg(test)]
+pub(crate) fn add_tab(startup: Startup) -> (TabId, Arc<Bot>) {
     let bot = Bot::new();
     watch_alerts(&bot);
     bot.scripts.set_interactive(!headless());
@@ -231,8 +233,9 @@ fn script_stopped_alert(tab: &str, end: &turu_bot::script::RunEnd) -> (String, S
     (title.to_owned(), text)
 }
 
-/// Removes the tab (never the last one): stops its script and Auto Attack/Hunt.
-pub fn remove_tab(tab: TabId) -> Option<Arc<Bot>> {
+/// Removes a test tab (never the last one): stops its script and Auto Attack/Hunt.
+#[cfg(test)]
+pub(crate) fn remove_tab(tab: TabId) -> Option<Arc<Bot>> {
     let removed = {
         let mut tabs = tabs_lock();
         let tabs = tabs.as_mut().expect("made by tabs_lock");
@@ -262,21 +265,6 @@ pub fn close_butlers() {
         turu_bot::butler::close(&bot);
     }
     turu_bot::tape::finish_all();
-}
-
-/// Makes the tab the active one; false when there's no such tab. The others' games slow down
-/// once in game (VibeSkua's tabbed host throttles hidden tabs: `options::apply`).
-pub fn set_active_tab(tab: TabId) -> bool {
-    let mut tabs = tabs_lock();
-    let tabs = tabs.as_mut().expect("made by tabs_lock");
-    if !tabs.list.iter().any(|(id, _)| *id == tab) {
-        return false;
-    }
-    tabs.active = tab;
-    for (id, bot) in &tabs.list {
-        bot.state.lock().hidden_tab = *id != tab;
-    }
-    true
 }
 
 /// One of the shell's tabs, as a client's tab strip shows it (docs/TAB_PROCESSES_PROPOSAL.md, M5):
@@ -752,8 +740,7 @@ const HEADLESS_MODE_SYNC: Duration = Duration::from_millis(250);
 /// Keeps Headless Mode (the game option) the same on every tab, as VibeSkua's tabbed host sends it
 /// to every tab (`BroadcastOption`). A tab that turns it on or off (Game Options, a HotKey, a
 /// script, Army Control, the control API) turns it on or off on all; a tab that opens gets it as
-/// the others have it. On Turu Mas the tabs share AIR's one stage, whose 2 FPS and LOW quality are
-/// every tab's anyway. Once, on a thread of its own.
+/// the others have it. Once, on a thread of its own.
 pub fn start_headless_mode_sync() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {

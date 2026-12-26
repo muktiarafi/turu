@@ -469,7 +469,7 @@ pub enum ToShell {
         top: f32,
     },
     /// Android: a text box has the focus: the shell shows its native text field above the keyboard
-    /// (`SurfaceField`) with this text and selection (UTF-16 units). A game field has `max`
+    /// (`NativeField`) with this text and selection (UTF-16 units). A game field has `max`
     /// characters at most (0: no limit); Turu's say `hint`, `lines` (several) or `number`.
     FieldShow {
         field: FieldId,

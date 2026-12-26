@@ -34,8 +34,6 @@ import com.muktiarafi.turu.models.FieldId
 import com.muktiarafi.turu.models.ShellAction
 import com.muktiarafi.turu.models.SlotMessage
 import com.muktiarafi.turu.models.TabRequest
-import com.muktiarafi.turu.shared.CrashUploads
-import com.muktiarafi.turu.shared.PackageUpdate
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap

@@ -1,53 +1,57 @@
 package turu.host {
 import flash.display.DisplayObject;
 import flash.display.Loader;
+import flash.display.Stage;
+import flash.display.StageScaleMode;
+import flash.external.ExternalInterface;
+import flash.net.URLRequest;
 
 /**
- * What `turu.swf` needs from whatever runs it: the bot's calls in and out, loading a SWF, and
- * putting the game on screen. [ExternalHost] is Ruffle's (desktop and Android), through
- * `ExternalInterface` (docs/HOST_SWF_PROPOSAL.md, R4).
+ * What `turu.swf` needs from the player (Ruffle on desktop and Android): registering and calling
+ * `ExternalInterface` callbacks, loading a SWF, and putting the game on stage.
  */
 public class Host {
-    public function Host() {
+    private var stage:Stage;
+    /** The game on screen, taken off by reference when another replaces it. */
+    private var shown:DisplayObject;
+
+    public function Host(stage:Stage) {
+        this.stage = stage;
     }
 
     /** Lets the bot call `fn` by `name`. */
     public function addCallback(name:String, fn:Function):void {
-        throw new Error("Host.addCallback");
+        ExternalInterface.addCallback(name, fn);
     }
 
     /** Tells the bot of an event, with `args` as the call's arguments. */
     public function call(name:String, args:Array):void {
-        throw new Error("Host.call");
+        if (ExternalInterface.available) {
+            ExternalInterface.call.apply(ExternalInterface, [name].concat(args));
+        }
     }
 
-    /** A loader the host made, loading `url` (on AIR: through Turu's cache, patched for AIR). */
+    /** Creates a Loader loading `url`. */
     public function load(url:String):Loader {
-        throw new Error("Host.load");
+        // No LoaderContext: as VibeSkua's, the game gets a domain under this SWF's.
+        var loader:Loader = new Loader();
+        loader.load(new URLRequest(url));
+        return loader;
     }
 
     /** Puts `game` on screen in place of `main` (the host SWF's root) and any earlier game. */
     public function show(main:DisplayObject, game:DisplayObject):void {
-        throw new Error("Host.show");
-    }
-
-    /** Whether this tab is on screen: keys are its own only then. */
-    public function isShown():Boolean {
-        return true;
-    }
-
-    /** Whether the stage is this SWF's alone, to set its frame rate, scale and alignment. */
-    public function ownsStage():Boolean {
-        return true;
-    }
-
-    /** Whether the host captures SmartFox packets directly (Turu Mas's patched SmartFoxClient). */
-    public function capturesPackets():Boolean {
-        return false;
-    }
-
-    /** Reports Disable FX and Lag Killer state to a shared-stage host so ABC guards can short-circuit early. */
-    public function setVisualFlags(disableFX:Boolean, lagKiller:Boolean):void {
+        if (main.parent == stage) {
+            stage.removeChild(main);
+        }
+        if (shown != null && shown != game && shown.parent == stage) {
+            stage.removeChild(shown);
+        }
+        shown = game;
+        stage.addChild(game);
+        stage.scaleMode = StageScaleMode.SHOW_ALL;
+        // Centred: VibeSkua's TOP leaves all the empty space under the game.
+        stage.align = "";
     }
 }
 }

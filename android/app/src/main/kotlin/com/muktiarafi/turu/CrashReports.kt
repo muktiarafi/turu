@@ -1,4 +1,4 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
@@ -24,11 +24,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * How the last runs ended, from Android's own record (ActivityManager's historical exit
  * reasons, Android 11 and later): a report in the data folder's `crash/` for each exit the app
- * didn't ask for, so a crash (the engine's, or AIR's runtime's in Turu Mas), a hang, a low-memory
+ * didn't ask for, so a crash, a hang, a low-memory
  * kill or a battery saver's kill is known after the fact without logcat. Native crashes come with
  * their tombstone (Android 12 and later), read by [Tombstone], plus the raw file next to the
- * report. The engine's memory log of that process (`crash/memory-<pid>.log`, Turu's
- * `android/src/memory.rs`; Turu Mas keeps none) is added to its report, and the logs of older
+ * report. The engine's memory log of that process (`crash/memory-<pid>.log`,
+ * `android/src/memory.rs`) is added to its report, and the logs of older
  * processes are then deleted. The Rust side lists the reports (Diagnostics > Logs > Crashes,
  * `turu_frontend::crash_reports`) and shows a notice for new ones. Runs once per process on a
  * background thread (so startup callbacks never block Android's main thread), after
@@ -48,11 +48,10 @@ object CrashReports {
     /** An ANR's trace can be several MB; the start has the main thread. */
     private const val MAX_TRACE_BYTES = 512 * 1024
 
-    private val collected = AtomicBoolean(false)
+    private const val APP_NAME = "Turu"
+    private const val MEMORY_HINT = "One game client uses about 400 MB. Closing other apps while Turu runs helps."
 
-    /** The app the reports are about ([collect]). */
-    @Volatile
-    private var app = CrashApp("Turu", "", "turu", null, "")
+    private val collected = AtomicBoolean(false)
 
     /** Floor for plausible epoch-ms timestamps (2020-01-01 UTC, before Android 11). */
     internal const val MIN_VALID_EPOCH_MS = 1_577_836_800_000L
@@ -78,23 +77,22 @@ object CrashReports {
     }
 
     /**
-     * Writes reports for the exits of `app` since the last call (in an earlier process). Runs on a
-     * background thread so `TuruActivity.onCreate` and `SlotService.onCreate` never block Android's
-     * main thread on cross-process file locks, exit-trace I/O, or `SharedPreferences.commit()`
-     * (Sentry TURU-ANDROID-1A).
+     * Writes reports for earlier process exits since the last call. Runs on a background thread so
+     * `TuruActivity.onCreate` and `SlotService.onCreate` never block Android's main thread on
+     * cross-process file locks, exit-trace I/O, or `SharedPreferences.commit()` (Sentry
+     * TURU-ANDROID-1A).
      *
      * When [recordSlotStart] is true (called from `SlotService.onCreate`), records this slot's
      * start timestamp (`crash/slot-<pid>.started`) on the same background thread *before* taking
      * `collect.lock` or collecting exits, avoiding both main-thread I/O and intra-process races.
      */
-    fun collect(context: Context, app: CrashApp, recordSlotStart: Boolean = false) {
+    fun collect(context: Context, recordSlotStart: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return
         }
         if (!collected.compareAndSet(false, true)) {
             return
         }
-        this.app = app
         val appContext = context.applicationContext ?: context
         val slotPid = if (recordSlotStart) android.os.Process.myPid() else -1
         val slotStartedAt = if (recordSlotStart) System.currentTimeMillis() else -1L
@@ -592,16 +590,14 @@ object CrashReports {
             val tabs = tabsText?.let(::tabCounts)
             // The window's process: whether its tabs' processes outlived it, from those running now
             // and from their logs.
-            val window = app.processTabs && exit.processName == context.packageName
+            val window = exit.processName == context.packageName
             val windowTabs = if (window) {
                 WindowTabs(tabProcesses(context, activities, dir, exit), tabLogsAcross(dir, exit.pid, exit.timestamp))
             } else {
                 null
             }
             val windowAlone = windowTabs != null && windowEndedAlone(exit, windowTabs)
-            // Not in Turu Mas: its one process plays under a foreground service it starts at launch, but
-            // should that start fail it would play cached, and its kills would read as idle.
-            val idle = app.processTabs && !windowAlone && idle(exit.reason, exit.importance, tabs?.first, windowTabs)
+            val idle = !windowAlone && idle(exit.reason, exit.importance, tabs?.first, windowTabs)
             val kind = when {
                 windowAlone -> ExitKind.WINDOW_ALONE
                 idle -> ExitKind.IDLE
@@ -702,8 +698,7 @@ object CrashReports {
          * Whether Turu's window alone was closed: the activity's process (process tabs' shell) ended
          * by a kill, not a crash, while a tab's process that started before it still runs. Android
          * closes the shell, which has no foreground service, on its own in the background (2% of a core
-         * at most, TURU-ANDROID-D), and the tabs play on. Never in Turu Mas, which has one process
-         * ([CrashApp.processTabs]).
+         * at most, TURU-ANDROID-D), and the tabs play on.
          */
         private fun windowEndedAlone(exit: ApplicationExitInfo, tabs: WindowTabs): Boolean {
             when (exit.reason) {
@@ -765,18 +760,18 @@ object CrashReports {
 
         /** The report's hint when only the window was closed ([windowEndedAlone]). */
         private fun windowHint(): String =
-            "${app.name}'s tabs kept running: Android closed only its window in the background, which opens again " +
+            "$APP_NAME's tabs kept running: Android closed only its window in the background, which opens again " +
                 "when you come back. Nothing was lost."
 
         /** The report's hint when nothing ran in the process ([idle]). */
         private fun idleHint(): String =
-            "Nothing was running in ${app.name}: Android clears apps left in the background when it needs " +
+            "Nothing was running in $APP_NAME: Android clears apps left in the background when it needs " +
                 "the memory, or a cleaner did. Nothing was lost."
 
         private fun summary(exit: ApplicationExitInfo, kind: ExitKind = ExitKind.RUNNING): String {
             val description = exit.description
             val detail = if (!description.isNullOrEmpty()) " ($description)" else ""
-            val turu = if (kind == ExitKind.WINDOW_ALONE) "${app.name}'s window" else app.name
+            val turu = if (kind == ExitKind.WINDOW_ALONE) "$APP_NAME's window" else APP_NAME
             if (kind == ExitKind.IDLE) {
                 val why = if (exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY) " (low memory)" else detail
                 return "Android cleared $turu from the background while nothing ran in it$why"
@@ -805,7 +800,7 @@ object CrashReports {
 
         /** What the person can do about it, when there is something. */
         private fun hint(exit: ApplicationExitInfo): String? =
-            hintFor(exit.reason, app.name, app.memoryHint)
+            hintFor(exit.reason, APP_NAME, MEMORY_HINT)
 
         private fun appendDevice(context: Context, activities: ActivityManager, report: StringBuilder) {
             report.append("Phone: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (")
@@ -819,13 +814,13 @@ object CrashReports {
                 .append(" MB)").append(if (activities.isLowRamDevice) ", a low-RAM phone" else "").append('\n')
             try {
                 val info = context.packageManager.getPackageInfo(context.packageName, 0)
-                report.append(app.name).append(": ").append(info.versionName).append(" (").append(info.longVersionCode).append(")\n")
+                report.append(APP_NAME).append(": ").append(info.versionName).append(" (").append(info.longVersionCode).append(")\n")
             } catch (_: Exception) {
                 // The report is still useful without it.
             }
             val power = context.getSystemService(PowerManager::class.java)
             report.append("Battery optimisation: ")
-                .append(if (power.isIgnoringBatteryOptimizations(context.packageName)) "off for ${app.name}" else "on")
+                .append(if (power.isIgnoringBatteryOptimizations(context.packageName)) "off for $APP_NAME" else "on")
                 .append(", background restricted: ").append(if (activities.isBackgroundRestricted) "yes" else "no")
                 .append(" (now)\n")
         }

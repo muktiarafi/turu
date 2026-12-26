@@ -16,8 +16,6 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.muktiarafi.turu.models.DiagnosticReport
-import com.muktiarafi.turu.shared.CrashReports
-import com.muktiarafi.turu.shared.CrashUploads
 import java.io.File
 import kotlin.concurrent.thread
 

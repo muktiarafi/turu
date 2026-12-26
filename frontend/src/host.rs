@@ -88,23 +88,10 @@ pub trait Host: Send + Sync {
     }
 
     /// Whether the tabs are limited by Options > Application > Tab Limit (`AppSettings::tab_limit`):
-    /// on a phone, whose memory holds two or three game clients.
+    /// on Android, where Ruffle tabs count up to `slots::RUFFLE_MOST` and No Flash tabs can take
+    /// the rest up to `slots::POOL`.
     fn limits_tabs(&self) -> bool {
         false
-    }
-
-    /// The most tabs Tab Limit allows, where [`Self::limits_tabs`]: Turu's Android app, whose
-    /// Tab Limit counts Ruffle tabs only, goes to `slots::RUFFLE_MOST`; Turu Mas keeps its tabs in
-    /// one process.
-    fn tab_max(&self) -> i32 {
-        4
-    }
-
-    /// The most tabs open at once whatever their mode, where [`Self::limits_tabs`]: above
-    /// [`Self::tab_max`] where No Flash tabs, which Tab Limit doesn't count, may take the rest
-    /// (Turu's Android app: a slot process for each, `slots::POOL`).
-    fn tab_pool(&self) -> i32 {
-        self.tab_max()
     }
 
     /// Options > Application saved another Tab Limit. Where each tab is a process of its own

@@ -79,7 +79,7 @@ public class Main extends MovieClip {
         patchTrim();
         // The client's errors too: they pass up through its Loader to this SWF's.
         loaderInfo.uncaughtErrorEvents.addEventListener(UncaughtErrorEvent.UNCAUGHT_ERROR, onUncaughtError);
-        host = new ExternalHost(stageRef);
+        host = new Host(stageRef);
         packets = new Packets(host);
         background = new Background(host, gameOf);
         events = new Events(host, gameOf);
@@ -185,7 +185,7 @@ public class Main extends MovieClip {
      */
     private function loadClient(frameRate:* = undefined):void {
         var fps:Number = Number(frameRate);
-        if (fps > 0 && host.ownsStage()) {
+        if (fps > 0) {
             stageRef.frameRate = fps;
         }
         if (loading) {
@@ -325,7 +325,7 @@ public class Main extends MovieClip {
 
     /** The game's Bank key (`litePreference.data.keys.Bank`) opens the bank, unless typing. */
     private function onKeyDown(event:KeyboardEvent):void {
-        if (game == null || !host.isShown()) {
+        if (game == null) {
             return;
         }
         var focus:TextField = stageRef.focus as TextField;

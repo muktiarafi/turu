@@ -1,4 +1,4 @@
-package com.muktiarafi.turu.shared
+package com.muktiarafi.turu
 
 import android.app.ActivityManager
 import android.app.Application
@@ -24,7 +24,8 @@ import io.sentry.hints.NativeCrashExit
 import io.sentry.protocol.Message
 import io.sentry.protocol.SentryId
 import io.sentry.util.HintUtils
-import org.json.JSONObject
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -36,19 +37,19 @@ import java.util.concurrent.TimeUnit
 /**
  * Crash reports sent to Turu's developers through Sentry, once the user said yes (the question
  * the app asks once, and Options > Application's switch: `sendCrashReports` in `settings.json`).
- * Sentry catches Java and native crashes as they happen, the engine's and (in Turu Mas) AIR's
- * runtime's alike (its NDK part, so a phone that keeps tombstones to itself still reports), reads
- * tombstones and ANRs from Android's exit records, and sends them at the next start. A Rust
- * panic's message goes with the native crash its abort makes ([panicked]); exits Sentry doesn't
- * catch (low memory, a battery saver's kill) go as [CrashReports]' reports ([exit]).
+ * Sentry catches Java and native crashes as they happen (its NDK part, so a phone that keeps
+ * tombstones to itself still reports), reads tombstones and ANRs from Android's exit records, and
+ * sends them at the next start. A Rust panic's message goes with the native crash its abort makes
+ * ([panicked]); exits Sentry doesn't catch (low memory, a battery saver's kill) go as
+ * [CrashReports]' reports ([exit]).
  *
- * Only builds made with a DSN have it ([CrashApp.sentryDsn]: Turu's `SENTRY_DSN`, Turu Mas's
- * `TURU_MAS_SENTRY_DSN`): without one, [available] is false, nothing starts and the question
- * isn't asked. Sentry sends no personal data (`sendDefaultPii` off: no IP address, no account),
- * no screenshots and no logs.
+ * Only builds made with a DSN (`BuildConfig.SENTRY_DSN`) have it: without one, [available] is
+ * false, nothing starts and the question isn't asked. Sentry sends no personal data
+ * (`sendDefaultPii` off: no IP address, no account), no screenshots and no logs.
  */
 object CrashUploads {
     private const val TAG = "turu"
+    private const val RELEASE_PREFIX = "turu-android"
     private const val SYNC_TIMEOUT_MS = 5_000L
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val exitsLock = Any()
@@ -56,23 +57,18 @@ object CrashUploads {
     @Volatile
     private var context: Context? = null
 
-    /** The app ([start]). */
-    @Volatile
-    private var app: CrashApp? = null
-
     @Volatile
     private var started = false
 
-    /** Whether this build can send crash reports (known once [start] ran). */
-    fun available(): Boolean = app?.sentryDsn?.isNotEmpty() == true
+    /** Whether this build can send crash reports. */
+    fun available(): Boolean = BuildConfig.SENTRY_DSN.isNotEmpty()
 
-    /** Starts Sentry for `app` if the user said yes. Once per process, before the engine starts. */
+    /** Starts Sentry if the user said yes. Once per process, before the engine starts. */
     @Synchronized
-    fun start(appContext: Context, app: CrashApp) {
+    fun start(appContext: Context) {
         if (context != null) {
             return
         }
-        this.app = app
         val context = appContext.applicationContext
         this.context = context
         if (available() && consented(context)) {
@@ -408,12 +404,10 @@ object CrashUploads {
     }
 
     private fun init(context: Context) {
-        val app = app ?: return
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         val code = PackageInfoCompat.getLongVersionCode(info)
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val procTag = processTag(processName(context))
-        val clientTag = app.client
         val exitsFile = File(context.filesDir, "sentry-exits.txt")
         val packageName = context.packageName
         val lookupExitProcess: (String, Long) -> String? = { kind, at ->
@@ -424,9 +418,9 @@ object CrashUploads {
             }
         }
         SentryAndroid.init(context) { options ->
-            options.dsn = app.sentryDsn
+            options.dsn = BuildConfig.SENTRY_DSN
             // As the engine's version (`turu::VERSION`) and the release workflow's symbols.
-            options.release = app.release + "@" + info.versionName
+            options.release = RELEASE_PREFIX + "@" + info.versionName
             options.dist = code.toString()
             options.environment = if (debug) "debug" else "release"
             // Isolate Sentry's disk cache (persisted scope, NDK outbox, envelope cache) per process
@@ -434,7 +428,6 @@ object CrashUploads {
             options.cacheDirPath = cacheDir(context.cacheDir, procTag).absolutePath
             // Set process-global tags in options before async integrations (Tombstone/ANR) run, so
             // they are never raced by post-init `Sentry.setTag(...)` calls.
-            clientTag?.let { options.setTag("client", it) }
             options.setTag("process", procTag)
             // No IP address and no user data: Sentry's `sendDefaultPii`, off by default, left so.
             options.isAttachScreenshot = false
@@ -451,7 +444,6 @@ object CrashUploads {
                     event = event,
                     hint = hint,
                     currentProcTag = procTag,
-                    clientTag = clientTag,
                     packageName = packageName,
                     lookupExitProcess = lookupExitProcess,
                 )
@@ -470,16 +462,10 @@ object CrashUploads {
         event: SentryEvent,
         hint: Hint,
         currentProcTag: String,
-        clientTag: String?,
         packageName: String,
         lookupExitProcess: (kind: String, at: Long) -> String? = { _, _ -> null },
         nowMs: Long = System.currentTimeMillis(),
     ): SentryEvent? {
-        // Backfill process-global tags when a cold per-process cacheDir has no persisted
-        // `options/tags.json` yet for backfillable tombstone/ANR events.
-        if (clientTag != null && event.getTag("client") == null) {
-            event.setTag("client", clientTag)
-        }
         val kind = event.exceptions?.firstNotNullOfOrNull { it.mechanism?.type?.let(EXIT_MECHANISMS::get) }
         if (kind != null) {
             val at = exitTimestamp(event, hint)
@@ -672,11 +658,22 @@ object CrashUploads {
                 .getOrDefault(context.packageName)
         }
 
+    @Serializable
+    private data class CrashConsent(val sendCrashReports: Boolean? = null)
+
+    private val settingsJson = Json { ignoreUnknownKeys = true }
+
+    internal fun parseConsent(json: String): Boolean = try {
+        settingsJson.decodeFromString<CrashConsent>(json).sendCrashReports == true
+    } catch (_: Exception) {
+        false
+    }
+
     /** `sendCrashReports` in the data folder's settings.json (Turu's `AppSettings`). */
     private fun consented(context: Context): Boolean {
         val settings = File(context.getExternalFilesDir(null) ?: context.filesDir, "settings.json")
         return try {
-            JSONObject(settings.readText()).optBoolean("sendCrashReports", false)
+            parseConsent(settings.readText())
         } catch (_: Exception) {
             // No settings yet: not asked yet.
             false

@@ -38,7 +38,6 @@ import com.muktiarafi.turu.models.PromptView
 import com.muktiarafi.turu.models.PromptsAct
 import com.muktiarafi.turu.models.PromptsView
 import com.muktiarafi.turu.models.RailAct
-import com.muktiarafi.turu.shared.CrashReports
 import kotlinx.serialization.json.Json
 
 /**
