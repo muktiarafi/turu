@@ -1091,6 +1091,8 @@ differences" and the list below say otherwise:
   untarget-self and untarget-dead) and `SkipCutscenes` (version 8: the overlay off, the world
   shown again unless Lag Killer, a pending cutscene cancelled) are re-applied every 100 ms like
   Hide Players, and so is `LagKiller` (version 9: the world kept hidden; off shows it again).
+  `InfiniteRange` off gives each skill its own range back (since 2026-12-26; the one-shot
+  `infiniteRange()` remembers none, as VibeSkua's).
 - `questStates(ids)` (version 9): for each quest, `world.isQuestInProgress` and its
   `world.questTree` entry in one call (`{"<id>": {inProgress, quest}}`), for the registered-quest
   loop.

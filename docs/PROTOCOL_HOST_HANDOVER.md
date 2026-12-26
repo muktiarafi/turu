@@ -220,6 +220,7 @@ server (`Twig`).
 - **Reference**: `host/as3/turu/host/Options.as:299-309`, `host/as3/turu/host/Combat.as:406-420`.
 - **Problem**: `Options.as` re-applies `InfiniteRange` every 100 ms because AQW resets skill `range` values on every `sAct` (login and class switches). `WorldState::apply_sact` overwrites `self.active_skills[slot] = next` without re-applying `range = 20000`, and `apply_infinite_range` only updates `active_skills` (omitting `passive_skills`, which `Combat.as::infiniteRange` also sets to `20000`).
 - **Fix**: Update `apply_infinite_range()` to set `"range": 20000` on every object in `self.active_skills` and `self.passive_skills`, and call it at the end of `apply_sact` and `seia` whenever `self.enabled_mods.contains("InfiniteRange")`.
+- **Since 2026-12-26**: the module goes through `keep_infinite_range`, which remembers each skill's own range by slot, and `modDisable` gives them back (`end_infinite_range`), as `Options.as` does. The one-shot `infiniteRange` remembers none.
 
 #### P0-5. Expose `world.invTree` and mirror `EnhID` to `iEnh`
 

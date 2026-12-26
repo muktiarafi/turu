@@ -2764,9 +2764,23 @@ fn infinite_range_applies_to_passives_and_persists_across_sact_seia_and_equip() 
         "20000"
     );
 
-    // `modDisable("InfiniteRange")` allows subsequent `sAct` and `seia` to restore server ranges.
+    // `modDisable("InfiniteRange")` gives the ranges back at once, and `sAct` and `seia` set the
+    // server's again.
     host.call("modDisable", vec!["InfiniteRange".into()])
         .unwrap();
+    assert_eq!(
+        host.call("getGameObject", vec!["world.actions.active.0.range".into()])
+            .unwrap(),
+        "301"
+    );
+    assert_eq!(
+        host.call(
+            "getGameObject",
+            vec!["world.actions.passive.0.range".into()]
+        )
+        .unwrap(),
+        "500"
+    );
     host.apply_packet(&sact_pkt(301, 500));
     assert_eq!(
         host.call("getGameObject", vec!["world.actions.active.0.range".into()])
@@ -2800,6 +2814,127 @@ fn infinite_range_applies_to_passives_and_persists_across_sact_seia_and_equip() 
             .unwrap(),
         "301"
     );
+}
+
+#[test]
+fn infinite_range_off_gives_each_skill_its_own_range_back() {
+    let host = ProtocolHost::new(Arc::new(RecordingSink::default()));
+    let sact = |skills: serde_json::Value| {
+        wire::parse(
+            &json!({ "t": "xt", "b": { "r": 7, "o": {
+                "cmd": "sAct", "actions": { "active": skills, "passive": [] }
+            } } })
+            .to_string(),
+        )
+    };
+    let seia = |range: i64| {
+        wire::parse(
+            &json!({ "t": "xt", "b": { "r": 7, "o": {
+                "cmd": "seia", "iRes": 1, "o": { "range": range, "cd": 6000, "tgt": "h" }
+            } } })
+            .to_string(),
+        )
+    };
+    let switch = |on: bool| {
+        let callback = if on { "modEnable" } else { "modDisable" };
+        host.call(callback, vec!["InfiniteRange".into()]).unwrap();
+    };
+    let range = |slot: usize| {
+        host.world().read().active_skills[slot]
+            .get("range")
+            .cloned()
+    };
+
+    // Skills of different ranges, and one that has none.
+    host.apply_packet(&sact(json!([
+        { "ref": "aa", "nam": "Auto Attack", "range": 301 },
+        { "ref": "a1", "nam": "Bolt", "range": 650 },
+        { "ref": "a2", "nam": "Heal" }
+    ])));
+    host.apply_packet(&seia(400));
+    // Twice on: the ranges remembered are still the skills' own.
+    switch(true);
+    switch(true);
+    for slot in [0, 1, 2, 5] {
+        assert_eq!(range(slot), Some(json!(20_000)), "slot {slot}");
+    }
+    switch(false);
+    assert_eq!(range(0), Some(json!(301)));
+    assert_eq!(range(1), Some(json!(650)));
+    assert_eq!(range(2), None);
+    assert_eq!(range(5), Some(json!(400)));
+
+    // A new class and a new potion effect while it's on: theirs come back, not the old ones.
+    switch(true);
+    host.apply_packet(&sact(json!([
+        { "ref": "aa", "nam": "Auto Attack", "range": 310 },
+        { "ref": "a1", "nam": "Reach", "range": 20_000 }
+    ])));
+    host.apply_packet(&seia(500));
+    switch(false);
+    assert_eq!(range(0), Some(json!(310)));
+    assert_eq!(range(1), Some(json!(20_000)), "its own range");
+    assert_eq!(range(5), Some(json!(500)));
+
+    // A new class keeps the potion, and with it the potion's own range.
+    let auto_attack =
+        |range: i64| sact(json!([{ "ref": "aa", "nam": "Auto Attack", "range": range }]));
+    switch(true);
+    host.apply_packet(&auto_attack(320));
+    switch(false);
+    assert_eq!(range(0), Some(json!(320)));
+    assert_eq!(range(5), Some(json!(500)));
+
+    // A potion effect whose own range is 20000 keeps it, not the potion's before.
+    switch(true);
+    host.apply_packet(&seia(20_000));
+    switch(false);
+    assert_eq!(range(5), Some(json!(20_000)));
+
+    // The same after equipping an item, which has no range until its effect comes.
+    let equip = || {
+        let item = BTreeMap::from([
+            ("ItemID".to_owned(), FlashArg::Number(5949.0)),
+            (
+                "sName".to_owned(),
+                FlashArg::String("Scroll of Enrage".into()),
+            ),
+        ]);
+        host.call(
+            "callGameFunction",
+            vec!["world.equipUseableItem".into(), FlashArg::Object(item)],
+        )
+        .unwrap();
+    };
+    switch(true);
+    equip();
+    host.apply_packet(&seia(20_000));
+    switch(false);
+    assert_eq!(range(5), Some(json!(20_000)));
+    switch(true);
+    equip();
+    switch(false);
+    assert_eq!(range(5), None);
+
+    // It stays on through a relogin, and is turned off only in game: the new login's ranges.
+    switch(true);
+    host.apply_disconnected("disconnected");
+    host.apply_packet(&auto_attack(330));
+    switch(false);
+    assert_eq!(range(0), Some(json!(330)));
+
+    // Off while logged out: nothing to give back.
+    switch(true);
+    host.apply_disconnected("disconnected");
+    switch(false);
+    assert!(host.world().read().active_skills.is_empty());
+
+    // The one-shot call remembers nothing.
+    host.apply_packet(&auto_attack(340));
+    host.call("infiniteRange", vec![]).unwrap();
+    switch(true);
+    switch(false);
+    assert_eq!(range(0), Some(json!(20_000)));
 }
 
 #[test]

@@ -663,9 +663,6 @@ impl ProtocolHost {
                     if item_id > 0 {
                         let pkt = {
                             let mut w = self.world.write();
-                            if w.active_skills.len() < 6 {
-                                w.active_skills.resize(6, Value::Null);
-                            }
                             let arg_s_link = inv_cat::val_str(item.get("sLink")).to_owned();
                             let arg_s_meta = inv_cat::val_str(item.get("sMeta")).to_owned();
                             let cooling = w.potion_cooldown(now);
@@ -691,13 +688,11 @@ impl ProtocolHost {
                                 obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
                                 obj.entry("cd".to_owned()).or_insert_with(|| json!(2000));
                             }
-                            w.active_skills[5] = skill;
+                            w.set_potion_skill(skill);
                             if cooling.is_none() {
                                 w.clear_skill_tracking(5);
                             }
-                            if w.enabled_mods.contains("InfiniteRange") {
-                                w.apply_infinite_range();
-                            }
+                            w.keep_infinite_range();
                             // AQW's `World.equipUseableItem` marks the consumable `bEquip = 1`
                             // locally and sends `%xt%zm%geia%<room>%<sLink>%<sMeta>%<ItemID>%`
                             // to bind it to action slot `i1`.
@@ -1370,7 +1365,7 @@ impl FlashHost for ProtocolHost {
                     "InfiniteRange" => {
                         let mut w = self.world.write();
                         w.enabled_mods.insert(module.to_string());
-                        w.apply_infinite_range();
+                        w.keep_infinite_range();
                     }
                     "UntargetLite" => {
                         let mut w = self.world.write();
@@ -1389,6 +1384,9 @@ impl FlashHost for ProtocolHost {
                 let still_aggro = {
                     let mut w = self.world.write();
                     w.enabled_mods.remove(module.as_ref());
+                    if module == "InfiniteRange" {
+                        w.end_infinite_range();
+                    }
                     w.is_aggro_enabled()
                 };
                 if matches!(module.as_ref(), "AggroMonsters" | "AggroAllMonsters") {

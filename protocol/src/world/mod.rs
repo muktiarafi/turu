@@ -162,6 +162,9 @@ pub struct WorldState {
     pub target_player_uid: Option<i64>,
     pub active_skills: Vec<Value>,
     pub passive_skills: Vec<Value>,
+    /// The ranges Infinite Range took the place of, by slot, to give back when it's turned off.
+    active_ranges: skills::SavedRanges,
+    passive_ranges: skills::SavedRanges,
     pub gcd_ts: i64,
     /// Unscaled global cooldown (the client's `world.GCDO`); see [`Self::effective_gcd_ms`].
     pub gcd_ms: i64,
@@ -322,6 +325,8 @@ impl WorldState {
             target_player_uid: None,
             active_skills: Vec::new(),
             passive_skills: Vec::new(),
+            active_ranges: BTreeMap::new(),
+            passive_ranges: BTreeMap::new(),
             gcd_ts: 0,
             gcd_ms: 1500,
             slow_down_ts: 0,
@@ -440,8 +445,7 @@ impl WorldState {
         self.mon_auras.clear();
         self.player_hud_auras.clear();
         self.mon_hud_auras.clear();
-        self.active_skills.clear();
-        self.passive_skills.clear();
+        self.clear_skills();
         self.gcd_ts = 0;
         self.slow_down_ts = 0;
         self.base_haste = 0.0;
@@ -729,8 +733,7 @@ impl WorldState {
             self.uo_tree.clear();
             self.player_auras.clear();
             self.player_hud_auras.clear();
-            self.active_skills.clear();
-            self.passive_skills.clear();
+            self.clear_skills();
             self.skill_act_ids = [None; 6];
             self.skill_prev_ts = [0; 6];
             self.potion_locked_at = None;

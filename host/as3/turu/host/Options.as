@@ -16,7 +16,7 @@ import flash.utils.getTimer;
  * which the engine did on every options pass before. Magnetise and the aggro modules act only
  * while you're logged in and alive, the aggro ones every 250 ms (the engine's pass, so the server
  * gets the packets as often as before). An enabled module is re-applied every 100 ms (new avatars, a new map), and turning it
- * off restores what it changed, which VibeSkua's Disable FX doesn't.
+ * off restores what it changed, which VibeSkua's Disable FX and Infinite Range don't.
  */
 public class Options {
     private static const EVERY_MS:int = 100;
@@ -32,6 +32,8 @@ public class Options {
     /** Infinite Range: every skill reaches across the map (the game resets ranges on a class
      * change, so it's kept applied). */
     private var infiniteRange:Boolean = false;
+    /** Infinite Range: each skill's own `range`, to give back. */
+    private var savedRanges:Dictionary = new Dictionary(true);
     /** Lite's "untarget self" and "untarget dead" kept on, as Turu always wants them. */
     private var untargetLite:Boolean = false;
     /** Skip Cutscenes (a skipped cutscene leaves the world hidden: it's shown again unless Lag
@@ -190,6 +192,9 @@ public class Options {
                 break;
             case "InfiniteRange":
                 infiniteRange = on;
+                if (!on) {
+                    restoreRanges();
+                }
                 break;
             case "UntargetLite":
                 untargetLite = on;
@@ -281,6 +286,7 @@ public class Options {
                 var active:* = w.actions.active;
                 for (var i:int = 0; active != null && i < 6; i++) {
                     if (active[i] != null && active[i].range != 20000) {
+                        savedRanges[active[i]] = active[i].range;
                         active[i].range = 20000;
                     }
                 }
@@ -431,6 +437,23 @@ public class Options {
             }
         }
         savedFX = new Dictionary(true);
+    }
+
+    /** Gives the skills their own ranges back (VibeSkua's keep reaching across the map until the
+     * game sends them again, at a class change or a login). */
+    private function restoreRanges():void {
+        for (var skill:* in savedRanges) {
+            // Another range: the game has set it since.
+            if (skill.range != 20000) {
+                continue;
+            }
+            if (savedRanges[skill] === undefined) {
+                delete skill.range;
+            } else {
+                skill.range = savedRanges[skill];
+            }
+        }
+        savedRanges = new Dictionary(true);
     }
 
     private function restoreSolid():void {

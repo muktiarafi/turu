@@ -5,12 +5,40 @@ use super::inv_cat::{val_i64, val_str};
 use super::{WorldState, opt_i64, val_f64};
 use crate::wire;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 /// How long an equipped potion waits for its `seia` (`World.testAction`).
 const POTION_LOCK_MS: i64 = 5_000;
 
 /// Skill range applied by `infiniteRange` / `modEnable("InfiniteRange")` (matches `Combat.as`).
 pub const INFINITE_RANGE: i64 = 20_000;
+
+/// Skills' own ranges by slot; `None`: the skill had none.
+pub(super) type SavedRanges = BTreeMap<usize, Option<Value>>;
+
+fn save_ranges(skills: &[Value], saved: &mut SavedRanges) {
+    for (slot, skill) in skills.iter().enumerate() {
+        if skill.is_object() && val_i64(skill.get("range")) != INFINITE_RANGE {
+            saved.insert(slot, skill.get("range").cloned());
+        }
+    }
+}
+
+fn restore_ranges(skills: &mut [Value], saved: &mut SavedRanges) {
+    for (slot, range) in std::mem::take(saved) {
+        let Some(skill) = skills.get_mut(slot).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        // Another range: it was set since.
+        if val_i64(skill.get("range")) != INFINITE_RANGE {
+            continue;
+        }
+        match range {
+            Some(range) => skill.insert("range".into(), range),
+            None => skill.remove("range"),
+        };
+    }
+}
 
 impl WorldState {
     /// `stu`: your stats, among them haste and the mana cost multiplier.
@@ -67,6 +95,9 @@ impl WorldState {
                     obj.remove("OldCD");
                 }
                 obj.insert("isOK".into(), json!(true));
+                if patch.contains_key("range") {
+                    self.active_ranges.remove(&5);
+                }
                 for (k, v) in patch {
                     if !matches!(k.as_str(), "nam" | "ref" | "desc" | "typ") {
                         obj.insert(k.clone(), v.clone());
@@ -76,9 +107,7 @@ impl WorldState {
             if cooling.is_none() {
                 self.clear_skill_tracking(5);
             }
-            if self.enabled_mods.contains("InfiniteRange") {
-                self.apply_infinite_range();
-            }
+            self.keep_infinite_range();
         }
     }
 
@@ -128,6 +157,7 @@ impl WorldState {
                     obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
                 }
                 self.active_skills[slot] = next;
+                self.active_ranges.remove(&slot);
                 if !same_skill {
                     self.clear_skill_tracking(slot);
                 }
@@ -135,10 +165,9 @@ impl WorldState {
         }
         if let Some(passive) = acts.get("passive").and_then(Value::as_array) {
             self.passive_skills = passive.clone();
+            self.passive_ranges.clear();
         }
-        if self.enabled_mods.contains("InfiniteRange") {
-            self.apply_infinite_range();
-        }
+        self.keep_infinite_range();
     }
 
     /// Sets `"range": 20000` on every active and passive skill object (matches `Combat.as::infiniteRange`).
@@ -152,6 +181,40 @@ impl WorldState {
                 obj.insert("range".into(), json!(INFINITE_RANGE));
             }
         }
+    }
+
+    /// While the Infinite Range module is on: applies it, remembering the ranges it takes the
+    /// place of for [`Self::end_infinite_range`].
+    pub fn keep_infinite_range(&mut self) {
+        if !self.enabled_mods.contains("InfiniteRange") {
+            return;
+        }
+        save_ranges(&self.active_skills, &mut self.active_ranges);
+        save_ranges(&self.passive_skills, &mut self.passive_ranges);
+        self.apply_infinite_range();
+    }
+
+    /// The Infinite Range module turned off: the skills get their own ranges back (matches
+    /// `Options.as`).
+    pub fn end_infinite_range(&mut self) {
+        restore_ranges(&mut self.active_skills, &mut self.active_ranges);
+        restore_ranges(&mut self.passive_skills, &mut self.passive_ranges);
+    }
+
+    /// Puts `skill` in the potion's slot.
+    pub fn set_potion_skill(&mut self, skill: Value) {
+        if self.active_skills.len() < 6 {
+            self.active_skills.resize(6, Value::Null);
+        }
+        self.active_skills[5] = skill;
+        self.active_ranges.remove(&5);
+    }
+
+    pub(super) fn clear_skills(&mut self) {
+        self.active_skills.clear();
+        self.passive_skills.clear();
+        self.active_ranges.clear();
+        self.passive_ranges.clear();
     }
 
     /// Processes a standalone `cmd: "sars"` packet or an element of `ct.sarsa`.
