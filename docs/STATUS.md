@@ -24,6 +24,9 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   more pictures a second (docs/ANDROID.md, "Misdrawing"); no Mali or Adreno was measured.
   With OpenGL the compute blur is off on computers too, unlike in Mugetsu: no computer was seen to
   crash, but OpenGL is what is left where nothing else starts. `RUFFLE_BLUR_SUMS=1` turns it on.
+  On a Mac the window's colours stay untagged: wgpu-hal 30.0.2 marks them as sRGB, which is more
+  accurate but looked washed out next to every earlier Turu on a wide-colour (P3) display (saturation
+  ~13% lower at the login screen). ruffle-aqw's `patches/wgpu-hal/src/metal/surface.rs` has it.
   New files next to the program: `no-piles`,
   `color-glows`, `eager-lists`, `cache-verify`, `replay-verify`.
   Smaller, for the same reason: "Parse a shape when it's first used" (only the trimmed record
