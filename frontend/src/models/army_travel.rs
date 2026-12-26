@@ -709,7 +709,12 @@ mod tests {
         assert!(travel.location("gone").is_none());
     }
 
+    /// Answers and counts the calls Army Travel makes: on its worker, or on the test's own thread.
+    /// The bot's own threads (its timer, Butler's broadcast) ask too, whenever they get a turn: they
+    /// get a timeout, which leaves the bot's state as it is, or the count and `in_game` would
+    /// depend on how fast the test runs.
     struct CountingHost {
+        test: std::thread::ThreadId,
         calls: std::sync::atomic::AtomicUsize,
         reply: Mutex<String>,
     }
@@ -717,6 +722,7 @@ mod tests {
     impl CountingHost {
         fn new(reply: impl Into<String>) -> Self {
             Self {
+                test: std::thread::current().id(),
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 reply: Mutex::new(reply.into()),
             }
@@ -725,6 +731,10 @@ mod tests {
 
     impl turu_bot::FlashHost for CountingHost {
         fn call(&self, _name: &str, _args: Vec<turu_bot::FlashArg>) -> Result<String, turu_bot::HostError> {
+            let thread = std::thread::current();
+            if thread.id() != self.test && thread.name() != Some("Turu Army Travel") {
+                return Err(turu_bot::HostError::Timeout);
+            }
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(lock(&self.reply).clone())
         }
