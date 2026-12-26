@@ -372,10 +372,14 @@ fn drain(aura: Option<&AuraView>) -> (Option<f32>, Color32) {
         return (None, TEXT);
     };
     let share = (duration > 0.0).then(|| (left / duration).clamp(0.0, 1.0));
-    let color = if left <= FADING {
+    (share, drain_color(left))
+}
+
+/// The colour of a bar for an aura with `left` seconds to go.
+pub(super) fn drain_color(left: f32) -> Color32 {
+    if left <= FADING {
         WARNING
     } else {
         TEXT.gamma_multiply(0.7)
-    };
-    (share, color)
+    }
 }

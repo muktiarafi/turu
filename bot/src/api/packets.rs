@@ -107,6 +107,7 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                     bot.target_auras.on_monsters(monsters);
                 }
             }
+            monster_hud_combat(bot, data);
             bot.control.fire(Topics::COMBAT);
         }
         // A player arriving (their whole entry) or their max HP changing with their gear.
@@ -181,6 +182,10 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             }
             if bot.target_auras.is_active() {
                 bot.target_auras
+                    .on_auras(std::slice::from_ref(data), std::time::Instant::now());
+            }
+            if bot.monster_hud.is_active() {
+                bot.monster_hud
                     .on_auras(std::slice::from_ref(data), std::time::Instant::now());
             }
         }
@@ -362,6 +367,20 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
     }
 }
 
+/// `ct`/`cb` for the Monster HUD: the taunts on the room's monsters, then their HP (so a monster
+/// dying in the packet dies with its taunt).
+fn monster_hud_combat(bot: &Bot, data: &Value) {
+    if !bot.monster_hud.is_active() {
+        return;
+    }
+    if let Some(auras) = data.get("a").and_then(Value::as_array) {
+        bot.monster_hud.on_auras(auras, std::time::Instant::now());
+    }
+    if let Some(monsters) = data.get("m").and_then(Value::as_object) {
+        bot.monster_hud.on_monsters(monsters);
+    }
+}
+
 /// `ct`: our HP at 0 is a death; the counter attack animation / aura is a counter attack.
 fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
     if bot.vitals.is_active()
@@ -377,11 +396,7 @@ fn on_combat_tick(bot: &Arc<Bot>, data: &Value) {
             bot.target_auras.on_monsters(monsters);
         }
     }
-    if bot.monster_hud.is_active()
-        && let Some(monsters) = data.get("m").and_then(Value::as_object)
-    {
-        bot.monster_hud.on_monsters(monsters);
-    }
+    monster_hud_combat(bot, data);
     let username = bot.state.lock().username.clone();
     let me = username.and_then(|name| {
         let players = data.get("p")?.as_object()?;

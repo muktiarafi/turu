@@ -4,10 +4,12 @@
 //!
 //! * `moveToArea`: a new room, its monsters (`monBranch`: HP, max, state; `monmap`: their cells;
 //!   `mondef`: their names) and your cell (your `uoBranch` entry);
-//! * `ct`'s `m`: a monster's HP, its death (`intHP` 0 or `intState` 0);
+//! * `ct`/`cb`'s `m`: a monster's HP, its death (`intHP` 0 or `intState` 0);
 //! * `mtls` (JSON and string): a monster's HP and max, its respawn;
 //! * the `moveToCell` you send, and your own `uotls` with a `strFrame`: your cell;
-//! * the `gar` you send: the monster you attack.
+//! * the `gar` you send: the monster you attack;
+//! * `ct`/`cb`'s `a` list (and the same entries sent alone): Focus, the aura of a taunt, coming on
+//!   and off each monster, kept here so it shows with the Target Auras HUD off.
 //!
 //! Monsters of one name in your cell are a group (the two Grace Crystals): [`MonsterHud::snapshot`]
 //! gives their HP gap while all live, and how long since the first one died while another still
@@ -18,6 +20,7 @@
 
 use crate::Bot;
 use crate::error::BotResult;
+use crate::target_auras::{FOCUS, GRACE, aura_items, aura_monsters, ends, float};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -58,6 +61,42 @@ struct Entry {
     died: Option<Instant>,
     /// Where it stands across the screen (`pMC.x`), read once per cell.
     x: Option<f64>,
+    /// The last Focus put on it in this fight; `None` when nobody taunted it.
+    focus: Option<Focus>,
+}
+
+/// A taunt's Focus on a monster.
+#[derive(Debug, Clone, Copy)]
+struct Focus {
+    since: Instant,
+    /// Seconds, as the packet said (`dur`); 0 without a countdown.
+    duration: f64,
+    /// When an `aura-` took it off.
+    off: Option<Instant>,
+}
+
+impl Focus {
+    /// When it came off: by an `aura-`, or by its time running out if none came.
+    fn ended(&self, now: Instant) -> Option<Instant> {
+        self.off
+            .or_else(|| ends(self.since, self.duration).filter(|end| *end + GRACE <= now))
+    }
+
+    fn view(&self, now: Instant) -> FocusView {
+        match self.ended(now) {
+            Some(at) => FocusView::Off {
+                ago: now.saturating_duration_since(at),
+            },
+            None => FocusView::On {
+                time: ends(self.since, self.duration).map(|end| {
+                    let of = end - self.since;
+                    // A frame's `now` can be just before the packet's.
+                    let left = end.saturating_duration_since(now).min(of);
+                    FocusTime { left, of }
+                }),
+            },
+        }
+    }
 }
 
 impl Entry {
@@ -67,7 +106,8 @@ impl Entry {
 
     /// `intHP`, `intHPMax`, `intState` from a packet or a read. Dying keeps when; coming back
     /// (a respawn after a wipe) forgets it. A monster comes back whole: a state alone brings
-    /// its HP back to its max.
+    /// its HP back to its max. Out of combat (`intState` neither 0 nor 2) or back to life, its
+    /// Focus is forgotten: that fight is over.
     fn apply(&mut self, fields: &Map<String, Value>, now: Instant) {
         let was_dead = self.dead();
         let hp = num(fields.get("intHP"));
@@ -88,9 +128,15 @@ impl Entry {
             None if hp.is_some_and(|hp| hp > 0) && self.state == Some(0) => self.state = Some(1),
             None => {}
         }
+        if num(fields.get("intState")).is_some_and(|state| state != 0 && state != 2) {
+            self.focus = None;
+        }
         match (was_dead, self.dead()) {
             (false, true) => self.died = Some(now),
-            (true, false) => self.died = None,
+            (true, false) => {
+                self.died = None;
+                self.focus = None;
+            }
             _ => {}
         }
     }
@@ -130,12 +176,21 @@ impl Table {
     }
 
     /// You are in `cell`: another cell's places are read anew, and the game drops your target.
+    /// Taunts are forgotten: those cast while you are away may not reach you. Your cell becoming
+    /// known, or coming in another case, isn't a move.
     fn set_cell(&mut self, cell: &str) {
-        if self.cell.as_deref() != Some(cell) {
-            self.place_tries = 0;
-            self.target = None;
-            self.cell = Some(cell.to_owned());
+        match &self.cell {
+            Some(old) if old.eq_ignore_ascii_case(cell) => return,
+            Some(_) => {
+                self.place_tries = 0;
+                self.target = None;
+                for monster in &mut self.monsters {
+                    monster.focus = None;
+                }
+            }
+            None => {}
         }
+        self.cell = Some(cell.to_owned());
     }
 }
 
@@ -162,6 +217,26 @@ pub struct MonsterView {
     pub dead: bool,
     /// The monster you attack.
     pub target: bool,
+    /// Its taunt; `None` when nobody taunted it in this fight.
+    pub focus: Option<FocusView>,
+}
+
+/// A monster's Focus, the aura of a taunt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusView {
+    /// `time` is `None` for one sent without a duration.
+    On { time: Option<FocusTime> },
+    /// It came off `ago`, and nobody put it back.
+    Off { ago: Duration },
+    /// The monster died: nothing to cover, but its line keeps its place so the rows don't move.
+    Dead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusTime {
+    pub left: Duration,
+    /// How long it lasts in all.
+    pub of: Duration,
 }
 
 /// Monsters of one name in your cell: `rows[first..first + len]`.
@@ -285,7 +360,51 @@ impl MonsterHud {
         };
     }
 
-    /// `ct`'s `m` object: each monster's changed `intHP`, `intState`.
+    /// `ct`/`cb`'s `a` entries, or an aura packet sent alone: Focus coming on or off the room's
+    /// monsters. Reckless, which Scroll of Enrage puts on with it, outlasts it and isn't a taunt.
+    pub fn on_auras(&self, entries: &[Value], now: Instant) {
+        if !self.is_active() {
+            return;
+        }
+        let mut table = self.table.lock();
+        for entry in entries {
+            let on = match entry.get("cmd").and_then(Value::as_str) {
+                Some("aura+" | "aura++") => true,
+                Some("aura-" | "aura--") => false,
+                _ => continue,
+            };
+            let Some(aura) = aura_items(entry).iter().find(|a| {
+                a.get("nam")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(FOCUS))
+            }) else {
+                continue;
+            };
+            // An `aura-` with stacks left only lowers them.
+            if !on && num(aura.get("stk")).is_some_and(|stacks| stacks > 0) {
+                continue;
+            }
+            for id in aura_monsters(entry) {
+                let Some(monster) = table.get_mut(id).filter(|m| !m.dead()) else {
+                    continue;
+                };
+                if on {
+                    monster.focus = Some(Focus {
+                        since: now,
+                        duration: float(aura.get("dur")).unwrap_or(0.0),
+                        off: None,
+                    });
+                } else if let Some(focus) = &mut monster.focus
+                    && focus.ended(now).is_none()
+                {
+                    // One already off keeps when: a late `aura-` would reset the gap.
+                    focus.off = Some(now);
+                }
+            }
+        }
+    }
+
+    /// `ct`/`cb`'s `m` object: each monster's changed `intHP`, `intState`.
     pub fn on_monsters(&self, monsters: &Map<String, Value>) {
         if !self.is_active() {
             return;
@@ -421,6 +540,7 @@ impl MonsterHud {
                         state: kept.and_then(|k| k.state),
                         died: kept.and_then(|k| k.died),
                         x: kept.and_then(|k| k.x),
+                        focus: kept.and_then(|k| k.focus),
                     };
                     let mut fields = Map::new();
                     fields.insert("intHP".into(), m.hp.into());
@@ -574,6 +694,10 @@ impl MonsterHud {
                     max_hp: m.max_hp,
                     dead: m.dead(),
                     target: table.target == Some(m.map_id),
+                    focus: m.focus.map(|focus| match m.dead() {
+                        true => FocusView::Dead,
+                        false => focus.view(now),
+                    }),
                 });
             }
         }
@@ -851,6 +975,122 @@ mod tests {
                 higher: None
             }
         );
+    }
+
+    /// Scroll of Enrage as it comes: Focus and the longer Reckless in one entry (caster made up).
+    fn enrage(target: &str) -> Value {
+        json!({"cmd": "aura+", "tInf": target, "cInf": "p:70171", "auras": [
+            {"nam": "Reckless", "dur": 10, "t": "s"},
+            {"nam": "Focus", "dur": 6, "t": "s", "isNew": true}
+        ]})
+    }
+
+    fn focus_off(target: &str) -> Value {
+        json!({"cmd": "aura-", "tInf": target, "aura": {"nam": "Focus"}})
+    }
+
+    fn focus(hud: &MonsterHud, now: Instant) -> Vec<Option<FocusView>> {
+        let view = hud.snapshot(now).unwrap();
+        view.rows.iter().map(|r| r.focus).collect()
+    }
+
+    fn on(left: u64) -> Option<FocusView> {
+        Some(FocusView::On {
+            time: Some(FocusTime {
+                left: Duration::from_secs(left),
+                of: Duration::from_secs(6),
+            }),
+        })
+    }
+
+    fn off(ago: u64) -> Option<FocusView> {
+        Some(FocusView::Off {
+            ago: Duration::from_secs(ago),
+        })
+    }
+
+    #[test]
+    fn each_monster_has_its_own_focus_and_the_gap_after_it() {
+        let hud = gramiel();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        hud.on_auras(&[enrage("m:2")], start);
+        assert_eq!(focus(&hud, at(2)), [None, on(4), None]);
+        // The other crystal, and one entry for two monsters.
+        hud.on_auras(&[enrage("m:3,m:1")], at(3));
+        assert_eq!(focus(&hud, at(4)), [on(5), on(2), on(5)]);
+        // Reckless going, or stacks lowered, isn't the taunt coming off.
+        hud.on_auras(
+            &[
+                json!({"cmd": "aura-", "tInf": "m:2", "aura": {"nam": "Reckless"}}),
+                json!({"cmd": "aura-", "tInf": "m:2", "aura": {"nam": "Focus", "stk": 1}}),
+            ],
+            at(4),
+        );
+        assert_eq!(focus(&hud, at(4))[1], on(2));
+        hud.on_auras(&[focus_off("m:2")], at(5));
+        // A late second one doesn't restart the gap.
+        hud.on_auras(&[focus_off("m:2")], at(7));
+        assert_eq!(focus(&hud, at(8))[1], off(3));
+        // No `aura-` came for the others: their time ran out at 9 s.
+        assert_eq!(focus(&hud, at(12)), [off(3), off(7), off(3)]);
+        // Taunted again, as the packets do it: off and on in one.
+        hud.on_auras(&[focus_off("m:2"), enrage("m:2")], at(12));
+        assert_eq!(focus(&hud, at(12))[1], on(6));
+    }
+
+    #[test]
+    fn a_focus_ends_with_the_fight_and_a_dead_monster_keeps_its_line() {
+        let hud = gramiel();
+        let now = Instant::now();
+        hud.on_auras(&[enrage("m:1,m:2,m:3")], now);
+        tick(&hud, json!({"2": {"intHP": 0, "intState": 0}}));
+        // Late for a dead monster.
+        hud.on_auras(&[enrage("m:2")], now);
+        assert_eq!(focus(&hud, now), [on(6), Some(FocusView::Dead), on(6)]);
+        // HP alone, or still in combat, keeps it; out of combat or back to life forgets it.
+        tick(
+            &hud,
+            json!({"1": {"intHP": 7000000}, "3": {"intHP": 390, "intState": 2}}),
+        );
+        assert_eq!(focus(&hud, now)[0], on(6));
+        assert_eq!(focus(&hud, now)[2], on(6));
+        hud.on_monster_text("3", "intHP:400,intState:1");
+        hud.on_monster_text("2", "intHP:400");
+        assert_eq!(focus(&hud, now), [on(6), None, None]);
+        // Dead without a taunt, a late one gives it no line.
+        tick(&hud, json!({"2": {"intHP": 0, "intState": 0}}));
+        hud.on_auras(&[enrage("m:2")], now);
+        assert_eq!(focus(&hud, now)[1], None);
+        // One it never saw put on says nothing when it goes.
+        hud.on_auras(&[focus_off("m:3")], now);
+        assert_eq!(focus(&hud, now)[2], None);
+        hud.on_my_cell("Enter");
+        hud.on_my_cell("Boss");
+        assert_eq!(focus(&hud, now), [None, None, None]);
+    }
+
+    #[test]
+    fn a_cell_named_in_another_case_or_found_late_keeps_the_focus() {
+        let hud = gramiel();
+        let now = Instant::now();
+        hud.on_auras(&[enrage("m:2")], now);
+        hud.on_attack("aa>m:2");
+        hud.on_my_cell("boss");
+        assert_eq!(focus(&hud, now), [None, on(6), None]);
+        assert!(hud.snapshot(now).unwrap().rows[1].target);
+        // The room came without your cell: a taunt before it is known stays.
+        hud.table.lock().cell = None;
+        hud.on_my_cell("Boss");
+        assert_eq!(focus(&hud, now), [None, on(6), None]);
+    }
+
+    #[test]
+    fn a_frame_just_before_the_packet_shows_no_more_than_the_whole_focus() {
+        let hud = gramiel();
+        let frame = Instant::now();
+        hud.on_auras(&[enrage("m:2")], frame + Duration::from_millis(2));
+        assert_eq!(focus(&hud, frame)[1], on(6));
     }
 
     #[test]

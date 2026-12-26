@@ -39,9 +39,12 @@ use std::time::{Duration, Instant};
 /// scroll puts on with it, outlasts Focus and would hide those gaps, so it stays in its caster's
 /// list.
 pub const PINS: &[Pin] = &[Pin {
-    label: "Focus",
-    auras: &["Focus"],
+    label: FOCUS,
+    auras: &[FOCUS],
 }];
+
+/// The aura of a taunt (Scroll of Enrage): the monster attacks who cast it.
+pub const FOCUS: &str = "Focus";
 
 /// A [`PINS`] line.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +56,7 @@ pub struct Pin {
 /// An aura lasting this long or longer has no countdown (boss mechanics come with 7200 s).
 const PERMANENT: f64 = 3600.0;
 /// A timed aura is dropped this long after its time ran out if no `aura-` came.
-const GRACE: Duration = Duration::from_millis(750);
+pub(crate) const GRACE: Duration = Duration::from_millis(750);
 
 /// Shows or hides the Target Auras HUD (Application options' `showTargetAuras`, saved at once).
 pub fn set_shown(bot: &Bot, on: bool) {
@@ -111,9 +114,13 @@ struct Live {
 
 impl Live {
     fn ends(&self) -> Option<Instant> {
-        (self.duration > 0.0 && self.duration < PERMANENT)
-            .then(|| self.since + Duration::from_secs_f64(self.duration))
+        ends(self.since, self.duration)
     }
+}
+
+/// When an aura put on at `since` for `duration` seconds runs out; `None` without a countdown.
+pub(crate) fn ends(since: Instant, duration: f64) -> Option<Instant> {
+    (duration > 0.0 && duration < PERMANENT).then(|| since + Duration::from_secs_f64(duration))
 }
 
 #[derive(Debug, Default)]
@@ -351,14 +358,7 @@ impl TargetAuras {
             let Some(cmd) = entry.get("cmd").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(target_spec) = entry.get("tInf").and_then(Value::as_str) else {
-                continue;
-            };
-            let ids: Vec<i64> = target_spec
-                .split(',')
-                .filter_map(|part| id_ref(part.trim()))
-                .filter_map(|(kind, id)| (kind == 'm').then_some(id))
-                .collect();
+            let ids = aura_monsters(entry);
             if ids.is_empty() {
                 continue;
             }
@@ -900,8 +900,20 @@ fn update_monster(table: &mut Table, id: i64, fields: &Map<String, Value>) {
     }
 }
 
+/// The map IDs of the monsters an aura entry is about (`tInf`: `m:2`, or comma-separated).
+pub(crate) fn aura_monsters(entry: &Value) -> Vec<i64> {
+    entry
+        .get("tInf")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|part| id_ref(part.trim()))
+        .filter_map(|(kind, id)| (kind == 'm').then_some(id))
+        .collect()
+}
+
 /// The aura objects carried by an aura packet (`"auras": [...]` or `"aura": {...}`).
-fn aura_items(entry: &Value) -> &[Value] {
+pub(crate) fn aura_items(entry: &Value) -> &[Value] {
     if let Some(arr) = entry.get("auras").and_then(Value::as_array) {
         arr.as_slice()
     } else if let Some(one) = entry.get("aura").filter(|v| v.is_object()) {
@@ -991,7 +1003,7 @@ fn name_of(info: &Map<String, Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn float(value: Option<&Value>) -> Option<f64> {
+pub(crate) fn float(value: Option<&Value>) -> Option<f64> {
     let value = value?;
     value
         .as_f64()

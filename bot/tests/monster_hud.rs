@@ -6,7 +6,7 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use turu_bot::monster_hud::{CellView, GroupState};
+use turu_bot::monster_hud::{CellView, FocusView, GroupState};
 use turu_bot::player_packets::Direction;
 use turu_bot::{Bot, FlashArg, FlashHost, HostError};
 
@@ -141,6 +141,50 @@ fn packets_keep_the_crystals_gap_and_time_the_first_break() {
         view.groups[0].state,
         GroupState::Broke { ago: Some(_) }
     ));
+}
+
+/// Taunts reach the HUD from `ct`, `cb` and an aura packet sent alone, with Target Auras off.
+#[test]
+fn a_taunt_shows_on_its_crystal_with_target_auras_off() {
+    let (bot, _) = bot();
+    assert!(!bot.target_auras.is_active());
+    receive(&bot, ROOM);
+    send(&bot, "%xt%zm%moveToCell%1%Boss%Left%");
+    let focus = |ready: fn(&[Option<FocusView>]) -> bool| {
+        let rows = |v: &Option<CellView>| -> Vec<Option<FocusView>> {
+            v.iter().flat_map(|v| &v.rows).map(|r| r.focus).collect()
+        };
+        let view = view_when(&bot, |v| {
+            let rows = rows(v);
+            rows.len() == 3 && ready(&rows)
+        });
+        let rows = rows(&view);
+        assert!(rows.len() == 3 && ready(&rows), "{rows:?}");
+    };
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"ct","m":{"2":{"intHP":390,"intState":2}},"a":[{"cmd":"aura+","tInf":"m:2","cInf":"p:70171","auras":[{"nam":"Focus","dur":6,"t":"s"}]}]}}}"#,
+    );
+    focus(|f| matches!(f, [None, Some(FocusView::On { time: Some(_) }), None]));
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"cb","m":{"3":{"intState":2}},"a":[{"cmd":"aura+","tInf":"m:3","cInf":"p:70171","auras":[{"nam":"Focus","dur":6,"t":"s"}]}]}}}"#,
+    );
+    focus(|f| matches!(f[2], Some(FocusView::On { .. })));
+    receive(
+        &bot,
+        r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"aura-","tInf":"m:2","aura":{"nam":"Focus"}}}}"#,
+    );
+    focus(|f| {
+        matches!(
+            f,
+            [
+                None,
+                Some(FocusView::Off { .. }),
+                Some(FocusView::On { .. })
+            ]
+        )
+    });
 }
 
 #[test]

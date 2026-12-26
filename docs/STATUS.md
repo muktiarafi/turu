@@ -1625,14 +1625,23 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   10 s, then a quiet "broke" (two monsters of one name in a farming cell die apart all the time).
   They are called Left and Right (Middle for three) by where they stand, read once per cell
   (`world.monsters[i].pMC.x`, only the paired monsters'; up to 5 tries while one isn't drawn yet),
-  else by map ID ("#2"). Your target (the `gar` you send) has a tint and a strong name. A click on a
+  else by map ID ("#2"). A monster someone taunted (Focus, from Scroll of Enrage; not Reckless,
+  which outlasts it) gets a second line in its row (2026-12-26): "Focus" with a draining bar and the
+  seconds left, yellow in its last 2 s, then "Focus off" and the seconds since, in red for 10 s and
+  then quiet, so an uncovered crystal shows while you attack the other. The line comes at a
+  monster's first Focus and stays (empty once it dies) until it leaves combat or respawns, or you
+  change cell, so each monster moves the rows once a fight at most; a monster nobody taunted has
+  none. It follows `ct`/`cb`'s `a` list and lone aura packets itself, so it works with Target Auras
+  off; a Focus put on before the HUD was switched on shows from the next cast. The captures only
+  have Focus on a single boss (`m:1`): on two crystals it is tested with made-up packets.
+  Your target (the `gar` you send) has a tint and a strong name. A click on a
   living monster's row targets it (`combat::attack` by map ID, through `spawn_action`); a running
   script may switch back on its next attack. It can be dragged (saved, `monsterHudPos`), and a
   double-click on its header puts it back; it starts on the right, below where Target Auras start
   (two thirds down). On a touch screen each row is 48 points high, a finger's. It follows the
   packets: `moveToArea` (`monmap` cells, `mondef` names, `monBranch` HP, your `uoBranch` entry's
-  cell), `ct`'s `m`, `mtls` (JSON and string: a respawn after a wipe), the `moveToCell` you send and
-  your own `uotls`' `strFrame`; dead monsters keep their row. The game is read (`getMonsters`,
+  cell), `ct`/`cb`'s `m`, `mtls` (JSON and string: a respawn after a wipe), the `moveToCell` you send
+  and your own `uotls`' `strFrame`; dead monsters keep their row. The game is read (`getMonsters`,
   `world.strFrame`, at most once a second) when it is switched on in a room, a packet names a
   monster it doesn't know, you come back to life, a `respawnMon` comes, or a string `mtls` of a
   shape it doesn't know. A monster coming back with only its state is put back at its max HP; your
