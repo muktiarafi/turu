@@ -42,7 +42,7 @@ before merging:
 | Job | What | Run it locally |
 |---|---|---|
 | Rebased on main | branch contains `main`, no merge commits | `git rebase origin/main` |
-| Submodules pushed | `ruffle` and `scripts` point at commits on their branches (`aqw`, `main`) | push the submodule first |
+| Submodules pushed | `ruffle` and `scripts` point at commits on their branches in `.gitmodules` (`next-base-3.0.0`, `main`) | push the submodule first |
 | Format | `bot/`, `api_types/`, `mcp/`, `protocol/`, `shell/`, `frontend/`, `egui_ui/` and `android/` with `cargo fmt` (the shell's, the frontend's and the UI's `rustfmt.toml`: `max_width = 120`), the app's own files with `max_width = 120` | see below |
 | Clippy | `turu_bot`, `turu_frontend`, `turu_egui`, `turu_shell`, `turu`, `turu_api_types`, `turu_mcp`, `turu_protocol`, tests included; any warning fails, Ruffle's crates' too | see below |
 | Clippy (Android) | `turu_android` for arm64, with the crates it builds; any warning fails | see below (NDK, cargo-ndk, libclang: docs/ANDROID.md) |
@@ -127,9 +127,11 @@ The new base is built in ruffle-aqw first
 "Updating to a newer Ruffle or Mugetsu"): the old base frozen as `aqw-<base>`, Mugetsu re-applied on
 the new Ruffle on a work branch (formatted before Turu's commits go on top), the old `aqw` joined in
 with `git merge -s ours`, `aqw` fast-forwarded and the release tagged. Its published history is
-never rewritten: other projects depend on it, and Turu's old commits pin its commits. Then, here:
+never rewritten: other projects depend on it, and Turu's old commits pin its commits. For Mugetsu
+3.0.0 `aqw` was left on 2.0.0, as those projects follow it: Turu uses the work branch,
+`next-base-3.0.0`, and `.gitmodules` names it. Then, here:
 
-1. Bump the `ruffle/` submodule.
+1. Bump the `ruffle/` submodule, and its branch in `.gitmodules` if that changed (CI checks it).
 2. Port what changed in ruffle-aqw's `desktop/` into `app/`
    (`git -C ruffle diff <old>..<new> -- desktop`).
 3. Bring the root `Cargo.toml`'s `[workspace.dependencies]`, `[patch.crates-io]` and profiles in

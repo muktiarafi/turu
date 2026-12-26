@@ -49,7 +49,7 @@ The full map is `docs/ARCHITECTURE.md`, "Repository layout". Each crate is `turu
 | `api_types/`, `mcp/` | the control API's replies; the MCP server |
 | `monitor_ui/` | Svelte 5 + TypeScript source for Turu Monitor & Control, built into `bot/assets/monitor/dist/` |
 | `host/` | Turu's host SWF, `turu.swf`, from AS3 |
-| `ruffle/` | submodule ruffle-aqw, branch `aqw`: Ruffle with Mugetsu's patches |
+| `ruffle/` | submodule ruffle-aqw, branch `next-base-3.0.0`: Ruffle with Mugetsu's patches |
 | `scripts/` | submodule turu-scripts: the TypeScript scripts |
 
 Sibling checkouts, read-only references: `../VibeSkua` (C# source of truth for behaviour:
@@ -112,8 +112,9 @@ Docker and release builds: `CONTRIBUTING.md`). Data lives in `dirs::data_dir()/T
   they match). Write the AS3 from `docs/VIBESKUA_SPEC.md`, not from VibeSkua's source.
 * **`ruffle/`** is for fixes that belong in the player: a missing or wrong Flash API, its
   performance, or AQW behaviour Turu can't reach from outside. Turu's own logic stays here. Mark
-  changes there `AQW build:` / `Turu:`. Its published history is never rewritten: `aqw` only
-  fast-forwards, with no force push on any branch or tag.
+  changes there `AQW build:` / `Turu:`. Its published history is never rewritten: branches
+  only fast-forward, with no force push on any branch or tag. `aqw` stays on Mugetsu 2.0.0 for the
+  other projects that depend on it: Turu's changes go to `next-base-3.0.0`.
 * **Submodules** (`ruffle/`, `scripts/`): commit there first, then bump the pointer here.
 * Match the surrounding code's style. Upstream Ruffle files keep their conventions; mark Turu
   changes in them with `// Turu:` comments.
