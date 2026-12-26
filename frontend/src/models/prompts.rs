@@ -257,9 +257,7 @@ pub fn answer_crash_upload_question(answer: Option<bool>) {
         return;
     };
     let bot = crate::turu::bot();
-    let mut settings = bot.settings.read().clone();
-    settings.send_crash_reports = Some(on);
-    *bot.settings.write() = settings;
+    bot.settings.write().send_crash_reports = Some(on);
     bot.save_settings();
     crate::host::host().set_crash_uploads(on);
 }

@@ -166,6 +166,8 @@ impl SlotShell {
         if let Some(on) = self.crash_uploads {
             actions.push(Action::Send(slot, ToClient::CrashUploads { on }));
         }
+        // Another tab may have saved one while no shell ran to pass it on.
+        actions.push(Action::Send(slot, ToClient::TabLimitSaved));
         actions
     }
 
@@ -291,6 +293,13 @@ impl SlotShell {
                 );
                 actions
             }
+            // The shell's own is read from the file before any message (`slot_shell.rs`).
+            ToShell::TabLimitSaved => self
+                .live
+                .keys()
+                .filter(|&&other| other != slot)
+                .map(|&other| Action::Send(other, ToClient::TabLimitSaved))
+                .collect(),
             ToShell::Usage { usage } => vec![Action::Usage(slot, usage)],
             ToShell::UsageHour { minutes } => vec![Action::UsageHour(slot, minutes)],
             _ => Vec::new(),
@@ -1311,6 +1320,25 @@ mod tests {
             shell.message(3, ToShell::HeadlessMode { on: true }).is_empty(),
             "Protocol slot must not broadcast HeadlessMode to normal slots"
         );
+    }
+
+    #[test]
+    fn a_saved_tab_limit_reaches_the_other_slots() {
+        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        shell.connected(1, &hello());
+        shell.open(vec!["--headless".into(), "--backend=protocol".into()], None);
+        shell.open(Vec::new(), None);
+        // Each reads it as it connects: it may have changed while no shell ran.
+        for slot in [2, 3] {
+            let actions = shell.connected(slot, &hello());
+            assert!(
+                actions.contains(&Action::Send(slot, ToClient::TabLimitSaved)),
+                "{actions:?}"
+            );
+        }
+        // The tab that saved it isn't told; No Flash tabs are, as their menus open Ruffle tabs too.
+        let told: Vec<_> = [1, 2].map(|slot| Action::Send(slot, ToClient::TabLimitSaved)).into();
+        assert_eq!(shell.message(3, ToShell::TabLimitSaved), told);
     }
 
     #[test]

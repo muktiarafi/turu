@@ -1366,6 +1366,7 @@ impl<S: SharedSurface> Shell<S> {
             | ToShell::Usage { .. }
             | ToShell::UsageHour { .. }
             | ToShell::CrashUploads { .. }
+            | ToShell::TabLimitSaved
             | ToShell::Unknown => {}
         }
     }

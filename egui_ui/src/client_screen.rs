@@ -920,6 +920,7 @@ impl ClientScreen {
             | ToClient::Usage
             | ToClient::UsageHour
             | ToClient::CrashUploads { .. }
+            | ToClient::TabLimitSaved
             | ToClient::Unknown => {}
         }
         if self.shown.is_some() && !self.events.is_empty() {

@@ -493,8 +493,15 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeFromShell<'local>(
                     if let Err(e) = TuruService::set_crash_uploads(env, on) {
                         tracing::warn!("Slot {:?}: couldn't update crash uploads: {e}", slot());
                     }
-                    for (_, tab_bot) in turu::tabs() {
+                    // A tab not made yet (here and below) reads the settings file as it is.
+                    for (_, tab_bot) in turu::tabs_made() {
                         tab_bot.settings.write().send_crash_reports = Some(on);
+                    }
+                }
+                // Another tab saved a new Tab Limit: this one's menus and Options go by it too.
+                Ok(ToClient::TabLimitSaved) => {
+                    for (_, tab_bot) in turu::tabs_made() {
+                        tab_bot.reload_tab_limit();
                     }
                 }
                 // What the soft keyboard committed without keys (voice, an emoji).

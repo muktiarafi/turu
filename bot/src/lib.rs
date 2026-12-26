@@ -378,4 +378,24 @@ impl Bot {
             Err(e) => tracing::warn!("Couldn't save the application settings: {e}"),
         }
     }
+
+    /// Takes up the Tab Limit another process saved in `settings.json`, unless this bot has one of
+    /// its own still to save. It counts as read from the file, so the next [`Self::save_settings`]
+    /// doesn't write it back over a later one.
+    pub fn reload_tab_limit(&self) {
+        const KEY: &str = "tabLimit";
+        let mut base = self.settings_base.lock();
+        let Some(saved) = self.paths.load_settings() else {
+            return;
+        };
+        let mut settings = self.settings.write();
+        // Not in a file that never had it: every process then goes by the default.
+        let last = base.get(KEY).cloned();
+        let last = last.unwrap_or_else(|| AppSettings::default().tab_limit.into());
+        if last != settings.tab_limit {
+            return;
+        }
+        settings.tab_limit = saved.tab_limit;
+        base[KEY] = saved.tab_limit.into();
+    }
 }

@@ -107,6 +107,10 @@ pub trait Host: Send + Sync {
         self.tab_max()
     }
 
+    /// Options > Application saved another Tab Limit. Where each tab is a process of its own
+    /// (Turu's Android app), the others and the shell read it again (`Bot::reload_tab_limit`).
+    fn tab_limit_saved(&self) {}
+
     /// Whether Grid View (every tab at once) is offered: the nav bar's Grid. Where it's false
     /// the button is hidden and the frontend ignores `TabRequest::Grid`.
     fn has_grid_view(&self) -> bool {

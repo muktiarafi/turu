@@ -543,6 +543,31 @@ fn vibeskua_entries() -> Vec<Entry> {
     ]
 }
 
+/// Applies `settings`, as Options > Application changed them, and saves them. `tab_limit_before`
+/// is their Tab Limit before the edit: one the edit left alone stays as `bot` has it now, as
+/// another process's may have come in since the copy was made (`Bot::reload_tab_limit`).
+pub fn save_settings(bot: &Arc<Bot>, mut settings: AppSettings, tab_limit_before: i32) {
+    let tab_limit_changed = settings.tab_limit != tab_limit_before;
+    {
+        let mut live = bot.settings.write();
+        if !tab_limit_changed {
+            settings.tab_limit = live.tab_limit;
+        }
+        *live = settings.clone();
+    }
+    crate::turu::apply_monitor(&settings);
+    for (_, tab_bot) in crate::turu::tabs() {
+        if !Arc::ptr_eq(&tab_bot, bot) {
+            *tab_bot.settings.write() = settings.clone();
+        }
+    }
+    bot.save_settings();
+    // Once it's in the file, which the others read.
+    if tab_limit_changed {
+        crate::host::host().tab_limit_saved();
+    }
+}
+
 /// Applies Relogin Try Delay and Relogin Watchdog now and saves them, leaving the other saved
 /// options as they are (those wait for the Game window's Save).
 pub fn save_relogin_options(bot: &Arc<Bot>, edited: &BotOptions) {
@@ -794,6 +819,7 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
     let wrong = || format!("not a value for {label}: {value}");
     let platform = crate::host::host();
     let mut settings = bot.settings.read().clone();
+    let tab_limit = settings.tab_limit;
     let mut options = bot.options.read().clone();
     let (mut settings_changed, mut options_changed) = (false, false);
     let mut crash_uploads = None;
@@ -856,10 +882,7 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
         _ => return Err(format!("{label} is an action, not an option")),
     }
     if settings_changed {
-        crate::turu::apply_monitor(&settings);
-        crate::turu::apply_settings_to_tabs(&settings);
-        *bot.settings.write() = settings;
-        bot.save_settings();
+        save_settings(bot, settings, tab_limit);
     }
     if let Some(on) = crash_uploads {
         platform.set_crash_uploads(on);
@@ -938,6 +961,31 @@ pub fn act(bot: &Arc<Bot>, act: AppOptionsAct) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_another_option_keeps_a_tab_limit_that_came_in_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = || turu_bot::paths::Paths {
+            root: dir.path().to_owned(),
+        };
+        let (bot, other) = (Bot::with_paths(paths()), Bot::with_paths(paths()));
+        // Options edits a copy, and another process's Tab Limit comes in before it's saved.
+        let mut edited = bot.settings.read().clone();
+        let before = edited.tab_limit;
+        edited.grandpa_mode = !edited.grandpa_mode;
+        other.settings.write().tab_limit = 6;
+        other.save_settings();
+        bot.reload_tab_limit();
+        save_settings(&bot, edited.clone(), before);
+        let saved = paths().load_settings().unwrap();
+        assert_eq!((saved.tab_limit, saved.grandpa_mode), (6, edited.grandpa_mode));
+
+        // An edit of Tab Limit itself is saved.
+        let mut edited = bot.settings.read().clone();
+        edited.tab_limit = 3;
+        save_settings(&bot, edited, 6);
+        assert_eq!(paths().load_settings().unwrap().tab_limit, 3);
+    }
 
     #[test]
     fn freeze_animations_sets_views_and_rejects_invalid_keys() {

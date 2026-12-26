@@ -154,6 +154,13 @@ pub fn tabs() -> Vec<(TabId, Arc<Bot>)> {
     tabs_lock().as_ref().expect("made by tabs_lock").list.clone()
 }
 
+/// [`tabs`], or none before the first is made, which this doesn't do: for a thread that may run
+/// while the process still starts (Android's service, on the shell's messages).
+pub fn tabs_made() -> Vec<(TabId, Arc<Bot>)> {
+    let tabs = TABS.lock().unwrap_or_else(|e| e.into_inner());
+    tabs.as_ref().map(|tabs| tabs.list.clone()).unwrap_or_default()
+}
+
 /// The tab's bot; `None` once it was closed.
 pub fn tab_bot(tab: TabId) -> Option<Arc<Bot>> {
     tabs().into_iter().find(|(id, _)| *id == tab).map(|(_, bot)| bot)
@@ -1758,7 +1765,7 @@ pub fn apply_monitor(settings: &turu_bot::settings::AppSettings) {
 
 /// Copies `settings` into every in-process tab's bot so per-tab in-game settings (such as
 /// Freeze Animations) reach open background tabs too.
-pub fn apply_settings_to_tabs(settings: &turu_bot::settings::AppSettings) {
+fn apply_settings_to_tabs(settings: &turu_bot::settings::AppSettings) {
     for (_, tab_bot) in tabs() {
         *tab_bot.settings.write() = settings.clone();
     }

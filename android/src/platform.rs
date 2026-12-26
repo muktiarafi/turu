@@ -262,6 +262,12 @@ impl Host for AndroidHost {
         false
     }
 
+    fn tab_limit_saved(&self) {
+        if crate::slots::slot().is_some() {
+            crate::slots::to_shell(ToShell::TabLimitSaved);
+        }
+    }
+
     // No Options > HotKeys: a phone has no keyboard to bind, and the window only took room.
     fn has_hotkeys(&self) -> bool {
         false

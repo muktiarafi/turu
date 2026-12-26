@@ -11,7 +11,9 @@ use egui::{RichText, ScrollArea, Ui, vec2};
 use turu_bot::settings::AppSettings;
 use turu_bot::webhooks::Notice;
 
-use crate::models::application_options::{Entry, Field, Section, description, entries, save_relogin_options};
+use crate::models::application_options::{
+    Entry, Field, Section, description, entries, save_relogin_options, save_settings,
+};
 use turu_frontend::cooling::Switch;
 
 pub struct ApplicationOptionsWindow {
@@ -97,6 +99,7 @@ impl ApplicationOptionsWindow {
         });
 
         let mut settings = bot.settings.read().clone();
+        let tab_limit = settings.tab_limit;
         let mut options = bot.options.read().clone();
         let mut settings_changed = false;
         let mut options_changed = false;
@@ -428,10 +431,7 @@ impl ApplicationOptionsWindow {
 
         self.entries = entries;
         if settings_changed {
-            crate::turu::apply_monitor(&settings);
-            crate::turu::apply_settings_to_tabs(&settings);
-            *bot.settings.write() = settings;
-            bot.save_settings();
+            save_settings(&bot, settings, tab_limit);
         }
         if let Some(on) = crash_uploads {
             crate::host::host().set_crash_uploads(on);

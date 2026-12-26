@@ -1,6 +1,7 @@
 //! `settings.json` written by several processes (docs/TAB_PROCESSES_PROPOSAL.md, M5): each saves
 //! what it changed without undoing the others'.
 
+use turu_bot::Bot;
 use turu_bot::paths::Paths;
 use turu_bot::settings::AppSettings;
 
@@ -34,6 +35,57 @@ fn two_writers_keep_each_others_changes() {
     // The first saving again with nothing new doesn't undo the second's change.
     let (again, _) = paths.merge_settings(&first_base, &after_first).unwrap();
     assert_eq!(again.starting_frame_rate, second.starting_frame_rate);
+}
+
+#[test]
+fn a_tab_limit_saved_elsewhere_is_taken_up_and_not_written_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = || Paths {
+        root: dir.path().to_owned(),
+    };
+    let (one, other) = (Bot::with_paths(paths()), Bot::with_paths(paths()));
+    let save = |bot: &Bot, limit| {
+        bot.settings.write().tab_limit = limit;
+        bot.save_settings();
+    };
+    save(&one, 6);
+    assert_eq!(other.settings.read().tab_limit, 4);
+    other.reload_tab_limit();
+    assert_eq!(other.settings.read().tab_limit, 6);
+
+    // One the other wasn't told of stays when it saves something else.
+    save(&one, 8);
+    other.settings.write().grandpa_mode = true;
+    other.save_settings();
+    assert_eq!(paths().load_settings().unwrap().tab_limit, 8);
+
+    // A change of its own, not saved yet, isn't undone.
+    save(&one, 5);
+    other.settings.write().tab_limit = 9;
+    other.reload_tab_limit();
+    assert_eq!(other.settings.read().tab_limit, 9);
+    other.save_settings();
+    assert_eq!(paths().load_settings().unwrap().tab_limit, 9);
+}
+
+#[test]
+fn a_tab_limit_is_taken_up_where_the_file_had_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = || Paths {
+        root: dir.path().to_owned(),
+    };
+    std::fs::write(paths().settings_file(), r#"{"grandpaMode": false}"#).unwrap();
+    let (one, other) = (Bot::with_paths(paths()), Bot::with_paths(paths()));
+    // What the other last read has no Tab Limit once it saved something else.
+    other.settings.write().grandpa_mode = true;
+    other.save_settings();
+    one.settings.write().tab_limit = 6;
+    one.save_settings();
+    other.reload_tab_limit();
+    assert_eq!(other.settings.read().tab_limit, 6);
+    other.settings.write().grandpa_mode = false;
+    other.save_settings();
+    assert_eq!(paths().load_settings().unwrap().tab_limit, 6);
 }
 
 #[test]

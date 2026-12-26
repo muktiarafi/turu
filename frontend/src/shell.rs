@@ -212,6 +212,10 @@ pub enum ToClient {
     /// Android: another tab turned Send Crash Reports on or off (`ToShell::CrashUploads`): update
     /// this slot's Sentry state and in-memory setting.
     CrashUploads { on: bool },
+    /// Android: another tab saved a new Tab Limit ([`ToShell::TabLimitSaved`]), or may have before
+    /// this one connected: read it from `settings.json`. No value comes with it, so messages that
+    /// cross can't leave a tab with an older one.
+    TabLimitSaved,
     /// A message this client doesn't know.
     #[serde(other)]
     Unknown,
@@ -524,6 +528,9 @@ pub enum ToShell {
     /// first-start question): the shell updates its own Sentry state and passes it on to the other
     /// tabs (`ToClient::CrashUploads`).
     CrashUploads { on: bool },
+    /// Android: this tab saved a new Tab Limit (Options > Application): the shell reads it from
+    /// `settings.json` for its tab list, and tells the other tabs ([`ToClient::TabLimitSaved`]).
+    TabLimitSaved,
     /// Android: this tab's process reading, the answer to [`ToClient::Usage`].
     Usage { usage: ProcessUsage },
     /// Android: this tab's last hour, a reading a minute, oldest first: the answer to

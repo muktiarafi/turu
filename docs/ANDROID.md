@@ -19,7 +19,9 @@ How to build, run and check the Android app. The design and the plan are in
 > Android 10 and 11): 20 tabs and their summary take 21, so on those two, alerts (drops, stopped
 > scripts) past the fourth left unread aren't shown. The shell reads Tab Limit from `settings.json` (again whenever
 > the file changes) and opens no Ruffle tab past it, whichever way the tab is asked for (New tab,
-> Accounts, a slot's egui menus). Raising it above 4 asks first, with the phone's memory beside
+> Accounts, a slot's egui menus). The slot that saves a new one says so (`ToShell::TabLimitSaved`),
+> so New tab and Accounts follow at once, and the other slots, told by the shell, read it again too
+> (`Bot::reload_tab_limit`). Raising it above 4 asks first, with the phone's memory beside
 > what the Ruffle tabs take (docs/UI.md, "Application Options and CoreBots"). Turu Mas stays at 4:
 > its tabs share one process (`Host::tab_max`). Checked on the emulator (`-gpu host`, 6 GB AVD,
 > blank tabs at

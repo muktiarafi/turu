@@ -257,6 +257,10 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeFromSlot<'local>(
             let json = json.try_to_string(env)?;
             let answer = match serde_json::from_str::<ToShell>(&json) {
                 Ok(message) => {
+                    // Read again whatever its time says: two saves can share one.
+                    if matches!(message, ToShell::TabLimitSaved) {
+                        *TAB_LIMIT_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
                     // A hello first: the activity sends a slot that's (back) up the window's insets
                     // and the display's refresh rate before anything else.
                     let hello = match &message {
