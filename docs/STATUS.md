@@ -22,6 +22,8 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   `RUFFLE_NO_PILES`): on the one phone measured (Xclipse 940) the compute blur crashes OpenGL ES
   and gains nothing with Vulkan, and piles cost the GPU ~8% more in a lighter room, with no
   more pictures a second (docs/ANDROID.md, "Misdrawing"); no Mali or Adreno was measured.
+  With OpenGL the compute blur is off on computers too, unlike in Mugetsu: no computer was seen to
+  crash, but OpenGL is what is left where nothing else starts. `RUFFLE_BLUR_SUMS=1` turns it on.
   New files next to the program: `no-piles`,
   `color-glows`, `eager-lists`, `cache-verify`, `replay-verify`.
   Smaller, for the same reason: "Parse a shape when it's first used" (only the trimmed record

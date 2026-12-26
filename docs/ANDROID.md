@@ -505,10 +505,11 @@ brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off; two of Mugetsu 3.0.0's
 Android, below), and it should then be turned off for that GPU alone.
 
 **Compute blur and piles** (Mugetsu 3.0.0; `android/src/lib.rs` turns both off). `--env
-RUFFLE_NO_BLUR_SUMS`, without a value, turns the first on, and the debug log's `Drawing:` line says
-whether the GPU got it. `--env RUFFLE_NO_PILES` lets the renderer time both ways and choose;
-`--env RUFFLE_PILES=1` with it always draws in piles. Measured on 2026-12-26 on a Galaxy S24 FE
-(Xclipse 940), the only phone tried: this says nothing about Mali or Adreno.
+RUFFLE_NO_BLUR_SUMS`, without a value, turns the first on (with OpenGL ES, `--env
+RUFFLE_BLUR_SUMS=1` as well: ruffle-aqw leaves it off there on every platform), and the debug log's
+`Drawing:` line says whether the GPU got it. `--env RUFFLE_NO_PILES` lets the renderer time both
+ways and choose; `--env RUFFLE_PILES=1` with it always draws in piles. Measured on 2026-12-26 on a
+Galaxy S24 FE (Xclipse 940), the only phone tried: this says nothing about Mali or Adreno.
 
 * **OpenGL ES** (ANGLE on Samsung's Vulkan, driver 24.1.307): the compute blur stops the tab with a
   SIGSEGV in `libGLESv2_samsung.so`, under `glDispatchCompute`, 4 times out of 4, 3 of them at the
