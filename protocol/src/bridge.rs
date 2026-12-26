@@ -523,9 +523,15 @@ impl ProtocolHost {
                 return "null".into();
             }
             "world.acceptQuest" => {
-                let id = arg_i64(args, 0).to_string();
+                let id_num = arg_i64(args, 0);
+                let id = id_num.to_string();
                 let pkt = {
                     let mut w = self.world.write();
+                    // Match `Game*.swf`: calling `acceptQuest` for a quest already in progress is
+                    // a no-op and sends no duplicate packet.
+                    if w.is_quest_in_progress(id_num) {
+                        return "null".into();
+                    }
                     let pkt = wire::xt("acceptQuest", &[id.as_str()], w.cur_room);
                     w.on_outgoing(&pkt, now);
                     pkt
@@ -918,6 +924,10 @@ pub fn check_server_eligibility(server: &Value, login: &Value) -> Result<(), &'s
 
 impl FlashHost for ProtocolHost {
     fn player_packets(&self) -> bool {
+        true
+    }
+
+    fn async_outgoing_packets(&self) -> bool {
         true
     }
 
@@ -1892,5 +1902,52 @@ mod tests {
         .unwrap();
         assert!(sink.events.lock().is_empty());
         assert_eq!(sink.sent.lock().last().unwrap(), "%xt%zm%mv%42%320%240%12%");
+    }
+
+    #[test]
+    fn accept_quest_is_noop_when_already_in_progress() {
+        let sink = Arc::new(RecordingSink::default());
+        let host = ProtocolHost::new(sink.clone());
+        host.world().write().cur_room = 42;
+
+        host.call(
+            "callGameFunction",
+            vec![
+                FlashArg::String("world.acceptQuest".into()),
+                8543_i64.into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(*sink.sent.lock(), vec!["%xt%zm%acceptQuest%42%8543%"]);
+
+        // Second accept while already in progress sends no duplicate packet.
+        host.call(
+            "callGameFunction",
+            vec![
+                FlashArg::String("world.acceptQuest".into()),
+                8543_i64.into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(sink.sent.lock().len(), 1);
+
+        // After abandoning, accept sends a fresh packet.
+        host.call(
+            "callGameFunction",
+            vec![
+                FlashArg::String("world.abandonQuest".into()),
+                8543_i64.into(),
+            ],
+        )
+        .unwrap();
+        host.call(
+            "callGameFunction",
+            vec![
+                FlashArg::String("world.acceptQuest".into()),
+                8543_i64.into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(sink.sent.lock().len(), 2);
     }
 }

@@ -5,7 +5,7 @@
 
 use crate::api::NameOrId;
 use crate::models::ItemBase;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// A `tryQuestComplete` sent, for the log of its outcome (Turu).
@@ -15,6 +15,20 @@ pub(crate) struct TurnInSent {
     pub at: crate::control::ClockTime,
     /// Another quest's turn-in sent before it, and how long before.
     pub after: Option<(i64, Duration)>,
+}
+
+/// An `acceptQuest` sent, awaiting the server's `cmd: "acceptQuest"` reply (Turu).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AcceptSent {
+    /// On the bot's clock.
+    pub at: crate::control::ClockTime,
+}
+
+/// The latest server `cmd: "acceptQuest"` reply seen for a quest (Turu).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AcceptReply {
+    pub seq: u64,
+    pub accepted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -35,6 +49,16 @@ pub struct GameState {
         HashMap<i64, (Option<crate::control::ClockTime>, crate::control::ClockTime)>,
     /// Turn-ins the server hasn't answered (`ccqr`) yet, by quest.
     pub(crate) unanswered_turn_ins: HashMap<i64, TurnInSent>,
+    /// Accepts the server hasn't answered (`cmd: "acceptQuest"`) yet, by quest.
+    pub(crate) unanswered_accepts: HashMap<i64, AcceptSent>,
+    /// Accepts the server explicitly refused (`cmd: "acceptQuest"` with `bSuccess == 0`) while
+    /// the client may still keep its optimistic `status = "p"`.
+    pub(crate) refused_accepts: HashSet<i64>,
+    /// Latest server `cmd: "acceptQuest"` reply per quest (monotonic `seq` + `bSuccess != 0`).
+    pub(crate) accept_replies: HashMap<i64, AcceptReply>,
+    /// Quests the server has acknowledged accepting in this session (cleared on `ccqr`,
+    /// refusal, abandon, logout, disconnect, or login).
+    pub(crate) server_accepted_quests: HashSet<i64>,
     /// The quest and time of the last `tryQuestComplete` sent.
     pub(crate) last_turn_in: Option<(i64, crate::control::ClockTime)>,
     /// When the last `acceptQuest` or `tryQuestComplete` was sent, by anyone (scripts, the
@@ -168,11 +192,22 @@ impl GameState {
         }
     }
 
+    /// Clears session-scoped quest accept and turn-in tracking (disconnect, logout, login).
+    pub(crate) fn clear_quest_tracking(&mut self) {
+        self.unanswered_turn_ins.clear();
+        self.last_turn_in = None;
+        self.unanswered_accepts.clear();
+        self.refused_accepts.clear();
+        self.accept_replies.clear();
+        self.server_accepted_quests.clear();
+    }
+
     /// Forgets what belongs to the last session (drops, bank, applied options).
     pub fn reset_session(&mut self) {
         self.drops.clear();
         self.refused_drops.clear();
         self.pickups_sent.clear();
+        self.clear_quest_tracking();
         self.bank_loaded = false;
         self.bank_loaded_at = None;
         self.afk = false;

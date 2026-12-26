@@ -225,8 +225,10 @@ fn timer(weak: Weak<Bot>) {
                 state.ever_in_game = true;
             }
             if !in_game && was {
-                // The session ended: its drops are gone (its guild roster too, below).
+                // The session ended: its drops and quest state are gone (its guild roster too,
+                // below).
                 state.drops.clear();
+                state.clear_quest_tracking();
             }
             if in_game && !was {
                 // A new login re-arms auto-relogin. VibeSkua clears it on every tick in game,

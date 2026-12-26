@@ -52,6 +52,7 @@ mod monster_hud;
 mod notifications;
 mod player_packets;
 mod protocol_audit;
+mod quest_accept;
 mod reads;
 mod replay;
 mod reputation_auras;

@@ -141,8 +141,23 @@ fn flash_dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
     let flash = &bot.flash;
     match name {
         "call" => {
-            let rest = args.0.iter().skip(1).cloned().map(Into::into).collect();
-            ok(flash.call(args.str(0)?, rest)?)
+            let cb = args.str(0)?;
+            let rest: Vec<crate::FlashArg> =
+                args.0.iter().skip(1).cloned().map(Into::into).collect();
+            let abandon_id = (cb == "callGameFunction"
+                && args.0.get(1).and_then(Value::as_str) == Some("world.abandonQuest"))
+            .then(|| packets::num(args.0.get(2)))
+            .flatten();
+            if let Some(id) = abandon_id {
+                bot.state.lock().server_accepted_quests.remove(&id);
+            }
+            let out = flash.call(cb, rest)?;
+            if let Some(id) = abandon_id {
+                let mut state = bot.state.lock();
+                state.unanswered_accepts.remove(&id);
+                state.refused_accepts.remove(&id);
+            }
+            ok(out)
         }
         "get" => ok(flash.get_opt::<Value>(args.str(0)?)?),
         "getStatic" => ok(flash.get_static::<Value>(args.str(0)?)?),
@@ -168,8 +183,22 @@ fn flash_dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
             ok(flash.get_many(&paths)?)
         }
         "callGameFunction" => {
-            let rest = args.0.iter().skip(1).cloned().map(Into::into).collect();
-            ok(flash.call_game_function_json::<Value>(args.str(0)?, rest)?)
+            let func = args.str(0)?;
+            let rest: Vec<crate::FlashArg> =
+                args.0.iter().skip(1).cloned().map(Into::into).collect();
+            let abandon_id = (func == "world.abandonQuest")
+                .then(|| packets::num(args.0.get(1)))
+                .flatten();
+            if let Some(id) = abandon_id {
+                bot.state.lock().server_accepted_quests.remove(&id);
+            }
+            let out = flash.call_game_function_json::<Value>(func, rest)?;
+            if let Some(id) = abandon_id {
+                let mut state = bot.state.lock();
+                state.unanswered_accepts.remove(&id);
+                state.refused_accepts.remove(&id);
+            }
+            ok(out)
         }
         _ => Err(BotError::UnknownMethod(format!("flash.{name}"))),
     }

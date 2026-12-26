@@ -725,9 +725,11 @@ pub fn quests(bot: &Bot, ids: &[i64]) -> Result<Quests, ReadError> {
     let mut missing: Vec<i64> = Vec::new();
     let mut note = None;
     if unique.is_empty() {
-        found = quests::tree(bot)?
+        let tree = quests::tree(bot)?;
+        let hidden = quests::unacknowledged_quest_ids(bot);
+        found = tree
             .into_iter()
-            .filter(Quest::active)
+            .filter(|q| q.active() && !hidden.contains(&q.id))
             .collect();
     } else {
         for &id in &unique {
@@ -813,14 +815,15 @@ pub fn quests(bot: &Bot, ids: &[i64]) -> Result<Quests, ReadError> {
                 .map(|r| (r.id, r.name.clone(), r.quantity)),
             reward_rates(values.get(&format!("reward{}", quest.id))),
         );
+        let in_progress = quests::is_in_progress(bot, quest.id)?;
         states.push(QuestState {
             id: quest.id,
             name: quest.name.trim().to_owned(),
             level: quest.level,
             member: quest.upgrade,
             once: quest.once,
-            in_progress: quests::is_in_progress(bot, quest.id)?,
-            completable: quest.completable(),
+            in_progress,
+            completable: in_progress && quest.completable(),
             unlocked,
             completed_before,
             daily_done,

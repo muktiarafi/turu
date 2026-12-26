@@ -1045,6 +1045,12 @@ impl WorldFake {
                     self.in_progress.lock().insert(id);
                     let room = self.get("world.curRoom").unwrap_or(json!(1));
                     self.queue(sim::sent(format!("%xt%zm%acceptQuest%{room}%{id}%")));
+                    self.queue(sim::pext(json!({
+                        "cmd": "acceptQuest",
+                        "bSuccess": 1,
+                        "QuestID": id,
+                        "msg": "success",
+                    })));
                 }
             }
             "callGameFunction" if text(0) == "world.abandonQuest" => {

@@ -95,6 +95,15 @@ impl Flash {
             .is_some_and(|h| h.player_packets())
     }
 
+    /// Whether outgoing packets reach `on_socket` asynchronously after a Flash call returns
+    /// ([`FlashHost::async_outgoing_packets`]).
+    pub fn async_outgoing_packets(&self) -> bool {
+        self.host
+            .read()
+            .as_ref()
+            .is_some_and(|h| h.async_outgoing_packets())
+    }
+
     /// What turu.swf said of itself when the client was loaded; `None` before, or for a host
     /// without `hostInfo` (the tests' fake games).
     pub fn host_info(&self) -> Option<Arc<HostInfo>> {

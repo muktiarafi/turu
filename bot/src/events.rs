@@ -338,6 +338,7 @@ pub(crate) fn on_flash_call(bot: &Arc<Bot>, name: &str, args: Vec<Value>) {
             bot.logs
                 .debug
                 .push("Flash socket connection lost event received.");
+            bot.state.lock().clear_quest_tracking();
             bot.events.emit(BotEvent::ConnectionLost);
             forget_shared_reads(bot);
             bot.control.fire(Topics::SESSION);

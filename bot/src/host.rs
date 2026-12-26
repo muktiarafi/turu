@@ -109,6 +109,14 @@ pub trait FlashHost: Send + Sync {
         false
     }
 
+    /// Whether outgoing packets from Flash calls (such as `world.acceptQuest`) reach
+    /// [`crate::Bot::on_socket`] asynchronously after [`FlashHost::call`] returns
+    /// (`turu_protocol`'s paced outbound queue). Default `false` (Ruffle/Flash writes
+    /// synchronously during the call).
+    fn async_outgoing_packets(&self) -> bool {
+        false
+    }
+
     /// A SWF the game has loaded from a URL whose path ends in `path` (a map file such as
     /// `ChiralValley/town-Mobius-21Feb14.swf`), as an uncompressed SWF file; `None` when
     /// none is loaded or the host can't tell.

@@ -423,7 +423,7 @@ pub fn for_quest_complete(bot: &Bot, id: i64, timeout: i64) -> BotResult<bool> {
         for_true_on(
             bot,
             Topics::QUESTS | Topics::SESSION,
-            || Ok(!player::playing(bot)? || !quests::is_in_progress(bot, id)?),
+            || Ok(!player::playing(bot)? || !quests::client_in_progress(bot, id)?),
             None,
             timeout,
             WAIT_SLEEP / 2,

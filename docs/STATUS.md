@@ -1742,6 +1742,23 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   after `checkCompletion`'s. `complete` also waits up to 1 s more for a late `ccqr` instead of
   letting `ensureComplete` send the turn-in again. Checked live with KingsEcho (no "Please slow
   down" in those spots); `bot/tests/ensure_complete.rs` covers the turn-in spacing.
+- **`quests.accept` waits for the server's acknowledgement and clears dropped accepts**
+  (2026-12-26, `bot/src/api/quests.rs`, `bot/src/api/packets.rs`, `bot/src/state.rs`): AQW's
+  client (`Game*.swf` and `turu_protocol`) marks `questTree[id].status = "p"` optimistically as
+  soon as `world.acceptQuest` runs, before the server replies. When the server dropped an
+  `acceptQuest` packet ("Please slow down", lag, or an AQW Lite `bReaccept` right after a
+  turn-in) or refused it (`bSuccess: 0`), the client could still report `isQuestInProgress == true`
+  while the server never accepted the quest, so quests requiring quest-gated drops farmed forever
+  without ever reaching `ensureComplete`. Turu now tracks outgoing `acceptQuest` packets and server
+  `cmd: "acceptQuest"` replies (`bSuccess`): `isInProgress` / `canComplete` / `active` /
+  `questStates` / `/quests` hide quests whose accept is unacknowledged or refused, `quests.accept`
+  waits up to 2.7 s for the server's reply (woken immediately when it arrives), logs refusals, and
+  abandons (`world.abandonQuest`) any optimistic client-side accept that gets no reply or was
+  refused so `ensureAccept` and registered quest loops can retry cleanly. `ensureComplete` also
+  resolves any unacknowledged/refused accept before turning in and returns `false` if re-accepting
+  fails. VibeSkua trusts `world.isQuestInProgress` immediately. Tested with a fake game
+  (`bot/tests/quest_accept.rs`) and all 7 recorded tapes; not yet verified live against a real
+  server drop.
 - **`ensureComplete` recovers a lost accept:** when none of its `questAcceptAndCompleteTries`
   turn-ins gets a `ccqr` while the quest still shows in progress, it abandons the quest, loads
   it, accepts it again (`ActionDelay * 2` apart) and tries one more round. A refused turn-in

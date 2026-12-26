@@ -3,20 +3,25 @@
 use super::inventory::{self, Container};
 use super::{Args, NameOrId, map, ok, player, wait};
 use crate::Bot;
-use crate::control::ClockTime;
+use crate::control::{ClockTime, Topics};
 use crate::error::{BotError, BotResult};
 use crate::events::BotEvent;
 use crate::models::Quest;
 use crate::skills::{Worker, nap};
+use crate::state::AcceptReply;
 use parking_lot::Mutex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// VibeSkua `RegisterCompleteInterval`.
 const REGISTER_COMPLETE_INTERVAL: u64 = 2000;
+
+/// How long [`accept`] waits for the server's `cmd: "acceptQuest"` reply before treating an
+/// optimistic client-side accept as dropped and abandoning it so it can be retried.
+const ACCEPT_ACK_WAIT: Duration = Duration::from_millis(2700);
 
 /// [`load`] doesn't ask the server again for a quest it asked for less than this long ago. The
 /// reply takes ~300 ms, and CoreBots' `ensureLoad` (like VibeSkua's) calls `Load` every 100 ms
@@ -283,6 +288,7 @@ fn quest_states(bot: &Bot, ids: &[i64]) -> BotResult<Option<HashMap<i64, QuestSt
     let Ok(answer) = serde_json::from_str::<serde_json::Map<String, Value>>(raw.trim()) else {
         return Ok(None);
     };
+    let hidden = unacknowledged_quest_ids(bot);
     let mut states = HashMap::new();
     for &id in ids {
         let Some(entry) = answer.get(&id.to_string()) else {
@@ -299,7 +305,8 @@ fn quest_states(bot: &Bot, ids: &[i64]) -> BotResult<Option<HashMap<i64, QuestSt
                 q
             })
             .filter(|q| q.id == id);
-        let in_progress = entry.get("inProgress").and_then(Value::as_bool) == Some(true);
+        let in_progress =
+            entry.get("inProgress").and_then(Value::as_bool) == Some(true) && !hidden.contains(&id);
         states.insert(id, QuestState { in_progress, quest });
     }
     Ok(Some(states))
@@ -328,13 +335,23 @@ fn complete_registered(
     let delay = bot.opts().action_delay.max(0) as u64;
     let accept_again = |quest: i64| -> BotResult<()> {
         wait::for_action_cooldown(bot, "acceptQuest", 40)?;
-        let accepted = accept(bot, quest)?;
+        if cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let accepted = accept_cancellable(bot, quest, Some(cancel))?;
+        if cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
         shared
             .registry
             .lock()
             .accept_cooldowns
             .insert(quest, bot.control.now());
-        let in_progress = wait_cancellable(bot, 20, cancel, || is_in_progress(bot, quest))?;
+        let in_progress = if accepted {
+            wait_cancellable(bot, 20, cancel, || is_in_progress(bot, quest))?
+        } else {
+            false
+        };
         tracing::debug!(
             "Quest Thread: accepted quest {quest} (accept: {accepted}, in progress: {in_progress})"
         );
@@ -549,16 +566,100 @@ pub fn ensure_load(bot: &Bot, id: i64) -> BotResult<Option<Quest>> {
 
 // Shared with other modules (wait, kill). Signatures are fixed.
 
-/// `world.isQuestInProgress(id)`.
-pub fn is_in_progress(bot: &Bot, id: i64) -> BotResult<bool> {
+/// Raw `world.isQuestInProgress(id)` as reported by the client (may be optimistically true
+/// before the server replies to `acceptQuest`).
+pub(crate) fn client_in_progress(bot: &Bot, id: i64) -> BotResult<bool> {
     let raw = bot
         .flash
         .call_game_function_raw("world.isQuestInProgress", vec![id.into()])?;
     Ok(crate::flash::parse_bool(&raw))
 }
 
+/// Whether the last `%xt%zm%acceptQuest%` sent for `id` has not yet received a server
+/// `cmd: "acceptQuest"` reply.
+pub(crate) fn accept_unanswered(bot: &Bot, id: i64) -> bool {
+    bot.state.lock().unanswered_accepts.contains_key(&id)
+}
+
+/// Whether the server explicitly refused (`bSuccess == 0`) the last accept for `id`.
+fn accept_refused(bot: &Bot, id: i64) -> bool {
+    bot.state.lock().refused_accepts.contains(&id)
+}
+
+/// Whether `id` has an unacknowledged or explicitly refused accept in flight/lingering.
+fn accept_pending_or_refused(bot: &Bot, id: i64) -> bool {
+    let state = bot.state.lock();
+    state.unanswered_accepts.contains_key(&id) || state.refused_accepts.contains(&id)
+}
+
+/// Snapshot of quest IDs that are currently awaiting an accept reply or were refused by the
+/// server (so active/in-progress reads hide optimistic client-side `status = "p"`).
+pub(crate) fn unacknowledged_quest_ids(bot: &Bot) -> HashSet<i64> {
+    let state = bot.state.lock();
+    state
+        .unanswered_accepts
+        .keys()
+        .chain(&state.refused_accepts)
+        .copied()
+        .collect()
+}
+
+fn accept_reply(bot: &Bot, id: i64) -> AcceptReply {
+    bot.state
+        .lock()
+        .accept_replies
+        .get(&id)
+        .copied()
+        .unwrap_or_default()
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Acquire))
+}
+
+/// Clears a client-side optimistic accept that the server never acknowledged (or refused),
+/// so `world.acceptQuest` will send a fresh packet on the next attempt.
+///
+/// Keeps `id` in `unanswered_accepts`/`refused_accepts` until `world.abandonQuest` finishes so
+/// concurrent readers cannot observe a transient false `is_in_progress == true` window.
+fn abandon_unacknowledged(bot: &Bot, id: i64, cancel: Option<&AtomicBool>) -> BotResult<()> {
+    bot.state.lock().server_accepted_quests.remove(&id);
+    bot.flash
+        .call_game_function("world.abandonQuest", vec![id.into()])?;
+    let gone = match cancel {
+        Some(c) => wait_cancellable(bot, 10, c, || Ok(!client_in_progress(bot, id)?))?,
+        None => wait::until(bot, || Ok(!client_in_progress(bot, id)?), 10)?,
+    };
+    if gone || !client_in_progress(bot, id)? {
+        let mut state = bot.state.lock();
+        state.unanswered_accepts.remove(&id);
+        state.refused_accepts.remove(&id);
+    }
+    Ok(())
+}
+
+/// `world.isQuestInProgress(id)`.
+///
+/// Turu: returns `false` while an outgoing `acceptQuest` for `id` is still awaiting the server's
+/// `cmd: "acceptQuest"` reply or was explicitly refused (`bSuccess: 0`). AQW's client marks
+/// `status = "p"` optimistically as soon as `world.acceptQuest` runs, so if the server drops or
+/// refuses the packet, reporting `true` would make callers skip retrying and farm forever for
+/// quest-gated drops that never drop.
+pub fn is_in_progress(bot: &Bot, id: i64) -> BotResult<bool> {
+    if accept_pending_or_refused(bot, id) {
+        return Ok(false);
+    }
+    client_in_progress(bot, id)
+}
+
 /// The quest's turn-in requirements are met (`status == "c"` in `world.questTree`).
+///
+/// Turu: returns `false` when the quest's accept has not been acknowledged (or was refused) by
+/// the server, even if the client already set `status = "c"` optimistically.
 pub fn can_complete(bot: &Bot, id: i64) -> BotResult<bool> {
+    if accept_pending_or_refused(bot, id) {
+        return Ok(false);
+    }
     Ok(get(bot, id)?.is_some_and(|q| q.completable()))
 }
 
@@ -584,14 +685,177 @@ fn space_quest_packet(bot: &Bot) -> BotResult<()> {
     Ok(())
 }
 
+/// Handles a quest whose accept was refused (`bSuccess: 0`): abandons any lingering
+/// client-side optimistic status, or clears `refused_accepts` when the client (such as
+/// `turu_protocol`) already cleared `status` itself.
+fn clear_refused_accept(bot: &Bot, id: i64, cancel: Option<&AtomicBool>) -> BotResult<()> {
+    if client_in_progress(bot, id)? {
+        abandon_unacknowledged(bot, id, cancel)?;
+    } else {
+        bot.state.lock().refused_accepts.remove(&id);
+    }
+    Ok(())
+}
+
+fn stop_waiting(bot: &Bot, cancel: Option<&AtomicBool>) -> bool {
+    cancelled(cancel) || bot.should_exit()
+}
+
 /// VibeSkua `Accept(id)`: waits for the `acceptQuest` cooldown, accepts and waits (14
 /// tries) until it's in progress.
+///
+/// Turu: AQW's client (`Game*.swf`, and `turu_protocol`) marks `questTree[id].status = "p"`
+/// optimistically before the server replies. If the server drops or refuses the packet, the client
+/// can still report it in progress while quest-gated drops never drop. When a packet was sent (or
+/// [`crate::FlashHost::async_outgoing_packets`] is true for a quest not already acknowledged by
+/// the server), wait up to [`ACCEPT_ACK_WAIT`] for the server's reply; if none arrives or the
+/// server refuses (`bSuccess: 0`), abandon any stale client-side quest and return `false` so
+/// `ensureAccept` / callers can retry cleanly.
 pub fn accept(bot: &Bot, id: i64) -> BotResult<bool> {
+    accept_cancellable(bot, id, None)
+}
+
+fn accept_cancellable(bot: &Bot, id: i64, cancel: Option<&AtomicBool>) -> BotResult<bool> {
+    // An earlier accept (e.g. AQW Lite's `bReaccept` or a prior caller) is still awaiting a
+    // server reply. Wait out the rest of its ack window before deciding it was dropped, so we
+    // don't abandon a reply that is still on the wire.
+    let earlier_sent_at = bot.state.lock().unanswered_accepts.get(&id).map(|s| s.at);
+    if let Some(sent_at) = earlier_sent_at {
+        let remaining = ACCEPT_ACK_WAIT.saturating_sub(bot.control.now().since(sent_at));
+        let tries = remaining.as_millis().div_ceil(u128::from(wait::WAIT_SLEEP)) as i64;
+        if tries > 0 {
+            wait::until_on(
+                bot,
+                Topics::QUESTS | Topics::SESSION,
+                || Ok(cancelled(cancel) || !player::playing(bot)? || !accept_unanswered(bot, id)),
+                tries,
+            )?;
+        }
+        if stop_waiting(bot, cancel) || !player::playing(bot)? {
+            return Ok(false);
+        }
+        if !accept_unanswered(bot, id)
+            && !accept_refused(bot, id)
+            && accept_reply(bot, id).accepted
+            && client_in_progress(bot, id)?
+        {
+            return Ok(true);
+        }
+        if accept_unanswered(bot, id) {
+            bot.note(format!(
+                "Quest {id}: no acceptQuest reply from the server for an earlier accept; \
+                 abandoning it before accepting again."
+            ));
+            abandon_unacknowledged(bot, id, cancel)?;
+        }
+    }
+
+    if stop_waiting(bot, cancel) {
+        return Ok(false);
+    }
+
+    // If a previous accept was explicitly refused (`bSuccess: 0`), clear any lingering optimistic
+    // client state so `world.acceptQuest` will actually send a fresh packet.
+    if accept_refused(bot, id) && player::playing(bot)? {
+        clear_refused_accept(bot, id, cancel)?;
+    }
+
+    if stop_waiting(bot, cancel) {
+        return Ok(false);
+    }
+
     wait::for_action_cooldown(bot, "acceptQuest", 40)?;
+    if stop_waiting(bot, cancel) {
+        return Ok(false);
+    }
     space_quest_packet(bot)?;
+    if stop_waiting(bot, cancel) {
+        return Ok(false);
+    }
+
+    let (already_acked, reply_before) = {
+        let state = bot.state.lock();
+        (
+            state.server_accepted_quests.contains(&id),
+            state.accept_replies.get(&id).copied().unwrap_or_default(),
+        )
+    };
+    let started = bot.control.now();
+
     bot.flash
         .call_game_function("world.acceptQuest", vec![id.into()])?;
-    wait::for_quest_accept(bot, id, 14)?;
+
+    // Wait up to 14 × 50 ms (700 ms, matching `wait::for_quest_accept`), exiting early if the
+    // server explicitly replies (including `bSuccess: 0` refusal) or the caller cancels.
+    wait::for_true_on(
+        bot,
+        Topics::QUESTS | Topics::SESSION,
+        || {
+            Ok(cancelled(cancel)
+                || !player::playing(bot)?
+                || accept_reply(bot, id).seq != reply_before.seq
+                || is_in_progress(bot, id)?)
+        },
+        None,
+        14,
+        wait::WAIT_SLEEP / 2,
+    )?;
+
+    if stop_waiting(bot, cancel) || !player::playing(bot)? {
+        return Ok(false);
+    }
+
+    let reply = accept_reply(bot, id);
+    if reply.seq != reply_before.seq {
+        if !reply.accepted {
+            clear_refused_accept(bot, id, cancel)?;
+        }
+        return Ok(reply.accepted && client_in_progress(bot, id)?);
+    }
+
+    // Did we send an accept packet (or queue one on an async-outbox host like `turu_protocol`
+    // where `Direction::Sent` arrives after `world.acceptQuest` returns) that hasn't received a
+    // server reply yet?
+    let expecting_ack =
+        accept_unanswered(bot, id) || (bot.flash.async_outgoing_packets() && !already_acked);
+    if expecting_ack && client_in_progress(bot, id)? {
+        let remaining = ACCEPT_ACK_WAIT.saturating_sub(bot.control.now().since(started));
+        let tries = (remaining.as_millis().div_ceil(u128::from(wait::WAIT_SLEEP)) as i64).max(1);
+        wait::until_on(
+            bot,
+            Topics::QUESTS | Topics::SESSION,
+            || {
+                Ok(cancelled(cancel)
+                    || !player::playing(bot)?
+                    || (!accept_unanswered(bot, id)
+                        && accept_reply(bot, id).seq != reply_before.seq)
+                    || !client_in_progress(bot, id)?)
+            },
+            tries,
+        )?;
+
+        if stop_waiting(bot, cancel) || !player::playing(bot)? {
+            return Ok(false);
+        }
+
+        let reply = accept_reply(bot, id);
+        if reply.seq != reply_before.seq {
+            if !reply.accepted {
+                clear_refused_accept(bot, id, cancel)?;
+            }
+            return Ok(reply.accepted && client_in_progress(bot, id)?);
+        }
+
+        if client_in_progress(bot, id)? {
+            bot.note(format!(
+                "Quest {id}: no acceptQuest reply from the server while the client shows it in \
+                 progress; abandoning it so it can be accepted again."
+            ));
+            abandon_unacknowledged(bot, id, cancel)?;
+            return Ok(false);
+        }
+    }
+
     is_in_progress(bot, id)
 }
 
@@ -600,12 +864,20 @@ pub fn accept(bot: &Bot, id: i64) -> BotResult<bool> {
 /// wasn't in progress, or still is.
 pub fn abandon(bot: &Bot, id: i64) -> BotResult<bool> {
     bot.quests.unregister(&[id]);
-    if !is_in_progress(bot, id)? {
+    let tracked = accept_pending_or_refused(bot, id);
+    if !tracked && !client_in_progress(bot, id)? {
         return Ok(false);
     }
+    bot.state.lock().server_accepted_quests.remove(&id);
     bot.flash
         .call_game_function("world.abandonQuest", vec![id.into()])?;
-    wait::until(bot, || Ok(!is_in_progress(bot, id)?), 20)
+    let gone = wait::until(bot, || Ok(!client_in_progress(bot, id)?), 20)?;
+    if gone {
+        let mut state = bot.state.lock();
+        state.unanswered_accepts.remove(&id);
+        state.refused_accepts.remove(&id);
+    }
+    Ok(gone)
 }
 
 /// VibeSkua `Accept(params ids)`: each one, sleeping `actionDelay` after it.
@@ -650,14 +922,14 @@ pub fn complete(bot: &Bot, id: i64, item_id: i64, special: bool) -> BotResult<bo
     // Turu: the reply often takes longer than those 10 tries (0.5 s); wait for it rather than
     // let `ensureComplete` send the turn-in again (a second packet the server drops, or answers
     // for a quest already turned in).
-    if is_in_progress(bot, id)? && turn_in_unanswered(bot, id) {
+    if client_in_progress(bot, id)? && turn_in_unanswered(bot, id) {
         wait::until(
             bot,
-            || Ok(!turn_in_unanswered(bot, id) && !is_in_progress(bot, id)?),
+            || Ok(!turn_in_unanswered(bot, id) && !client_in_progress(bot, id)?),
             10,
         )?;
     }
-    Ok(!is_in_progress(bot, id)?)
+    Ok(!accept_pending_or_refused(bot, id) && !client_in_progress(bot, id)?)
 }
 
 /// VibeSkua `EnsureComplete(id, itemId, special)`: up to `questAcceptAndCompleteTries`.
@@ -669,6 +941,12 @@ pub fn complete(bot: &Bot, id: i64, item_id: i64, special: bool) -> BotResult<bo
 /// never got out. VibeSkua has no such recovery.
 pub fn ensure_complete(bot: &Bot, id: i64, item_id: i64, special: bool) -> BotResult<bool> {
     if id != 0 {
+        // Turu: if an accept (e.g. AQW Lite's `bReaccept`) is still unacknowledged or was refused,
+        // resolve/re-accept it first instead of treating `is_in_progress == false` as a completed
+        // turn-in.
+        if accept_pending_or_refused(bot, id) && !ensure_accept(bot, id)? {
+            return Ok(false);
+        }
         let (tries, delay) = {
             let o = bot.opts();
             (
@@ -681,18 +959,20 @@ pub fn ensure_complete(bot: &Bot, id: i64, item_id: i64, special: bool) -> BotRe
                 if !turn_in_unanswered(bot, id) {
                     break;
                 }
-                reaccept(bot, id, tries, delay)?;
+                if !reaccept(bot, id, tries, delay)? {
+                    return Ok(false);
+                }
             }
             for _ in 0..tries {
                 complete(bot, id, item_id, special)?;
-                if !is_in_progress(bot, id)? {
+                if !accept_pending_or_refused(bot, id) && !client_in_progress(bot, id)? {
                     return Ok(true);
                 }
                 bot.sleep(delay)?;
             }
         }
     }
-    Ok(!is_in_progress(bot, id)?)
+    Ok(!accept_pending_or_refused(bot, id) && !client_in_progress(bot, id)?)
 }
 
 /// Whether the quest's last `tryQuestComplete` is still waiting for its `ccqr` (a refused
@@ -703,20 +983,20 @@ fn turn_in_unanswered(bot: &Bot, id: i64) -> bool {
 
 /// Turu: abandons the quest, reloads it and accepts it again (the steps of CoreBots' stuck
 /// check for registered quests), `ActionDelay * 2` apart so none is dropped as too soon.
-fn reaccept(bot: &Bot, id: i64, tries: i32, delay: u64) -> BotResult<()> {
+/// Returns whether the re-accept succeeded.
+fn reaccept(bot: &Bot, id: i64, tries: i32, delay: u64) -> BotResult<bool> {
     bot.note(format!(
         "Quest {id}: no reply to {tries} turn-ins while it shows in progress; abandoning it and \
          accepting it again."
     ));
     bot.sleep(delay * 2)?;
-    bot.flash
-        .call_game_function("world.abandonQuest", vec![id.into()])?;
+    abandon_unacknowledged(bot, id, None)?;
     bot.sleep(delay * 2)?;
     load(bot, &[id])?;
     bot.sleep(delay * 2)?;
-    accept(bot, id)?;
+    let accepted = accept(bot, id)?;
     bot.sleep(delay)?;
-    Ok(())
+    Ok(accepted)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -906,10 +1186,14 @@ fn ids(args: &Args, i: usize) -> Vec<i64> {
 pub fn dispatch(bot: &Arc<Bot>, name: &str, args: Args) -> BotResult<Value> {
     match name {
         "tree" => ok(tree(bot)?),
-        "active" => ok(tree(bot)?
-            .into_iter()
-            .filter(Quest::active)
-            .collect::<Vec<_>>()),
+        "active" => {
+            let quests = tree(bot)?;
+            let hidden = unacknowledged_quest_ids(bot);
+            ok(quests
+                .into_iter()
+                .filter(|q| q.active() && !hidden.contains(&q.id))
+                .collect::<Vec<_>>())
+        }
         "registered" => ok(bot.quests.registered()),
         "load" => ok(load(bot, &ids(&args, 0))?),
         "ensureLoad" => ok(ensure_load(bot, args.i64(0)?)?),

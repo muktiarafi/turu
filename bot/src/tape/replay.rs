@@ -29,7 +29,7 @@ use crate::player_packets::Direction;
 use crate::script::ScriptStatus;
 use parking_lot::Mutex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -292,6 +292,12 @@ struct State {
     segment: usize,
     /// How many of its own recorded answers in the segment the script has read, by [`key`].
     consumed: HashMap<String, usize>,
+    /// Server `acceptQuest` replies recorded after `limit` (in older tapes recorded before
+    /// `quests::accept` waited for them), scheduled at their recorded timestamp so waiting for
+    /// them doesn't deadlock behind the next script send.
+    early_replies: Vec<(usize, u64)>,
+    /// Line indexes already delivered via `early_replies`, skipped when `pass` reaches them.
+    delivered_early: HashSet<usize>,
     background_sends: usize,
     unchecked_sends: usize,
     missing_reads: Vec<String>,
@@ -389,6 +395,8 @@ impl ReplayHost {
                 script_began: false,
                 segment: 0,
                 consumed: HashMap::new(),
+                early_replies: Vec::new(),
+                delivered_early: HashSet::new(),
                 background_sends: 0,
                 unchecked_sends: 0,
                 missing_reads: Vec::new(),
@@ -702,10 +710,20 @@ impl ReplayHost {
     }
 
     /// When the next line comes: `None` at the position's stop (the script's next send) or the
-    /// tape's end.
+    /// tape's end, unless an early `acceptQuest` reply is still pending.
     fn next_due(&self) -> Option<ClockTime> {
         let state = self.state.lock();
-        (state.pos < state.limit).then(|| self.paced(&state, line_t(&self.tape.lines[state.pos])))
+        let next_pos = (state.pos < state.limit)
+            .then(|| self.paced(&state, line_t(&self.tape.lines[state.pos])));
+        let next_early = state
+            .early_replies
+            .iter()
+            .map(|&(_, t)| self.paced(&state, t))
+            .min();
+        match (next_pos, next_early) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Moves the position up to `to`, returning the lines to deliver.
@@ -714,13 +732,18 @@ impl ReplayHost {
         state.pos = state.pos.max(to);
         self.tape.lines[from..to]
             .iter()
-            .filter(|l| {
+            .enumerate()
+            .filter_map(|(offset, l)| {
+                let idx = from + offset;
+                if state.delivered_early.remove(&idx) {
+                    return None;
+                }
                 matches!(
                     l,
                     Line::Event { .. } | Line::Sent { .. } | Line::Received { .. }
                 )
+                .then(|| l.clone())
             })
-            .cloned()
             .collect()
     }
 
@@ -738,10 +761,96 @@ impl ReplayHost {
             while to < state.limit && self.paced(&state, line_t(&self.tape.lines[to])) <= now {
                 to += 1;
             }
-            self.pass(&mut state, to)
+            let mut lines = self.pass(&mut state, to);
+            let mut remaining = Vec::new();
+            for (idx, t) in std::mem::take(&mut state.early_replies) {
+                if idx < state.pos {
+                    continue;
+                }
+                if self.paced(&state, t) <= now {
+                    if state.delivered_early.insert(idx) {
+                        lines.push(self.tape.lines[idx].clone());
+                    }
+                } else {
+                    remaining.push((idx, t));
+                }
+            }
+            state.early_replies = remaining;
+            lines
         };
         self.deliver(bot, &lines);
         true
+    }
+
+    /// Older tapes recorded before `quests::accept` waited for the server's `cmd: "acceptQuest"`
+    /// reply have that reply after the script's next send (`state.limit`). Schedule it (and any
+    /// matching outgoing `acceptQuest` packet that also sits past `state.limit`) at its recorded
+    /// timestamp so waiting for the reply doesn't starve behind `state.limit` or reorder `Sent`
+    /// after `Received`. Returns whether anything was scheduled.
+    fn schedule_early_accept_reply(
+        &self,
+        state: &mut State,
+        send_idx: usize,
+        args: &[Value],
+    ) -> bool {
+        if args.first().and_then(Value::as_str) != Some("world.acceptQuest") {
+            return false;
+        }
+        let Some(quest_id) = crate::api::packets::num(args.get(1)) else {
+            return false;
+        };
+        let send_t = line_t(&self.tape.lines[send_idx]);
+        let limit = state.limit.min(self.tape.lines.len());
+        let search_start = (send_idx + 1).min(limit);
+        if self.tape.lines[search_start..limit]
+            .iter()
+            .any(|l| is_accept_reply(l, quest_id, self.socket))
+        {
+            return false;
+        }
+        let mut seen_sent = self.tape.lines[search_start..limit]
+            .iter()
+            .any(|l| is_accept_sent(l, quest_id, self.socket));
+        let mut early_sent: Option<(usize, u64)> = None;
+        for (offset, line) in self.tape.lines[limit..].iter().enumerate() {
+            let t = line_t(line);
+            if t.saturating_sub(send_t) > 10_000 {
+                break;
+            }
+            // Don't cross another accept/abandon for this quest or a session boundary.
+            if is_accept_boundary(line, quest_id, self.socket) {
+                break;
+            }
+            if is_accept_sent(line, quest_id, self.socket) {
+                if seen_sent {
+                    // A second outgoing accept (e.g. `bReaccept` or raw packet): stop here so
+                    // this attempt cannot steal its reply.
+                    break;
+                }
+                seen_sent = true;
+                early_sent = Some((limit + offset, t));
+                continue;
+            }
+            if is_accept_reply(line, quest_id, self.socket) {
+                let mut scheduled = false;
+                if let Some((sent_idx, sent_t)) = early_sent
+                    && !state.delivered_early.contains(&sent_idx)
+                    && !state.early_replies.iter().any(|&(i, _)| i == sent_idx)
+                {
+                    state.early_replies.push((sent_idx, sent_t));
+                    scheduled = true;
+                }
+                let idx = limit + offset;
+                if !state.delivered_early.contains(&idx)
+                    && !state.early_replies.iter().any(|&(i, _)| i == idx)
+                {
+                    state.early_replies.push((idx, t));
+                    scheduled = true;
+                }
+                return scheduled;
+            }
+        }
+        false
     }
 
     fn deliver(&self, bot: &Arc<Bot>, lines: &[Line]) {
@@ -990,6 +1099,13 @@ impl ReplayHost {
                 Some(&i) if same_send(&self.tape.lines[i], name, args) => {
                     state.thread_next.insert(thread, next + 1);
                     state.background_sends += 1;
+                    let scheduled = name == "callGameFunction"
+                        && i < state.limit
+                        && self.schedule_early_accept_reply(&mut state, i, args);
+                    drop(state);
+                    if scheduled {
+                        self.moved_on();
+                    }
                     answer_of(&self.tape.lines[i])
                 }
                 expected => {
@@ -1017,6 +1133,9 @@ impl ReplayHost {
                     .copied()
                     .unwrap_or(self.tape.lines.len());
                 state.anchor = (self.now(), line_t(&self.tape.lines[i]));
+                if name == "callGameFunction" {
+                    self.schedule_early_accept_reply(&mut state, i, args);
+                }
                 drop(state);
                 self.moved_on();
                 if let Some(bot) = self.bot.lock().upgrade() {
@@ -1154,6 +1273,74 @@ fn line_t(line: &Line) -> u64 {
         | Line::Received { t, .. }
         | Line::Note { t, .. } => *t,
     }
+}
+
+/// Whether `line` is a quest-accept boundary (`world.acceptQuest` / `world.abandonQuest` for
+/// `quest_id`, or a session logout / login).
+fn is_accept_boundary(line: &Line, quest_id: i64, socket: bool) -> bool {
+    match line {
+        Line::Call { name, args, .. } if name == "callGameFunction" => {
+            matches!(
+                args.first().and_then(Value::as_str),
+                Some("world.acceptQuest" | "world.abandonQuest")
+            ) && args.get(1).and_then(|v| crate::api::packets::num(Some(v))) == Some(quest_id)
+        }
+        Line::Sent { text, .. } if socket => is_logout_packet(text),
+        Line::Event { name, args, .. } if !socket && name == "packet" => args
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(is_logout_packet),
+        Line::Received { text, .. } if socket => text.starts_with("%xt%loginResponse%"),
+        Line::Event { name, args, .. } if !socket && name == "pext" => args
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("\"loginResponse\"")),
+        _ => false,
+    }
+}
+
+fn is_logout_packet(text: &str) -> bool {
+    let mut parts = text.split('%').filter(|p| !p.is_empty());
+    matches!(
+        (parts.nth(2), parts.nth(1)),
+        (Some("cmd"), Some("logout")) | (Some("eLO" | "eLO2" | "eSL" | "eSL2"), _)
+    )
+}
+
+/// Whether `line` is an outgoing `%xt%zm%acceptQuest%...%<quest_id>%` packet on the active
+/// channel (`Line::Sent` for socket tapes, `Event("packet")` otherwise).
+fn is_accept_sent(line: &Line, quest_id: i64, socket: bool) -> bool {
+    let text = match line {
+        Line::Sent { text, .. } if socket => text.as_str(),
+        Line::Event { name, args, .. } if !socket && name == "packet" => {
+            args.first().and_then(Value::as_str).unwrap_or_default()
+        }
+        _ => return false,
+    };
+    let mut parts = text.split('%').filter(|p| !p.is_empty());
+    parts.nth(2) == Some("acceptQuest")
+        && parts.nth(1).and_then(|s| s.parse::<i64>().ok()) == Some(quest_id)
+}
+
+/// Whether `line` is a server `cmd: "acceptQuest"` reply for `quest_id` on the active channel
+/// (`Line::Received` for socket tapes, `Event("pext")` otherwise).
+fn is_accept_reply(line: &Line, quest_id: i64, socket: bool) -> bool {
+    let data = match line {
+        Line::Received { text, .. } if socket => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|v| v.pointer("/b/o").cloned()),
+        Line::Event { name, args, .. } if !socket && name == "pext" => args
+            .first()
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v.pointer("/params/dataObj").cloned()),
+        _ => None,
+    };
+    let Some(data) = data else {
+        return false;
+    };
+    data.get("cmd").and_then(Value::as_str) == Some("acceptQuest")
+        && crate::api::packets::num(data.get("QuestID")) == Some(quest_id)
 }
 
 /// A read's line for position `at`: the latest of `lines` (not empty) at or before it, else the
@@ -1529,5 +1716,121 @@ mod tests {
             "packet:moveToCell"
         );
         assert_eq!(label("walkTo", &[json!(1), json!(2)]), "walkTo");
+    }
+
+    #[test]
+    fn early_accept_lookahead_orders_sent_before_reply_filters_channel_and_stops_at_boundaries() {
+        let send_accept = |n: u64, t: u64, id: i64| Line::Call {
+            n,
+            t,
+            thread: Some("Script Thread".into()),
+            name: "callGameFunction".into(),
+            args: vec![json!("world.acceptQuest"), json!(id)],
+            answer: Some("null".into()),
+            error: None,
+            run_ms: Some(0.0),
+        };
+        let next_send = |n: u64, t: u64| Line::Call {
+            n,
+            t,
+            thread: Some("Script Thread".into()),
+            name: "callGameFunction".into(),
+            args: vec![json!("world.setSpawnPoint"), json!("r2"), json!("Left")],
+            answer: Some("null".into()),
+            error: None,
+            run_ms: Some(0.0),
+        };
+        let pext_reply = |n: u64, t: u64, id: i64| {
+            Line::Event {
+            n,
+            t,
+            name: "pext".into(),
+            args: vec![Value::String(
+                json!({"params": {"type": "json", "dataObj": {"cmd": "acceptQuest", "QuestID": id, "bSuccess": 1}}})
+                    .to_string(),
+            )],
+        }
+        };
+        let sock_sent = |n: u64, t: u64, id: i64| Line::Sent {
+            n,
+            t,
+            socket: 1,
+            text: format!("%xt%zm%acceptQuest%5%{id}%"),
+        };
+        let sock_reply = |n: u64, t: u64, id: i64| {
+            Line::Received {
+            n,
+            t,
+            socket: 1,
+            text: json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "acceptQuest", "QuestID": id, "bSuccess": 1}}})
+                .to_string(),
+        }
+        };
+        let make_tape = |lines: Vec<Line>| Tape {
+            header: super::super::Header {
+                format: super::super::FORMAT,
+                turu: String::new(),
+                started_unix_ms: 0,
+                from_world: true,
+                options: Value::Null,
+                scrubbed: true,
+            },
+            end: Some(super::super::End {
+                t: 1000,
+                lines: lines.len() as u64,
+                dropped: 0,
+                unanswered: Vec::new(),
+            }),
+            lines,
+            missing: Vec::new(),
+            truncated: false,
+        };
+
+        // 1. Socket tape: ignores `pext` lines and schedules `Sent` (idx 3) before `Received` (idx 4)
+        // when both sit after `limit` (idx 2).
+        let lines = vec![
+            send_accept(0, 100, 4247),
+            pext_reply(1, 105, 4247), // ignored on socket tape
+            next_send(2, 110),        // limit = 2
+            sock_sent(3, 115, 4247),
+            sock_reply(4, 250, 4247),
+        ];
+        let host = ReplayHost::new(make_tape(lines), ReplayOptions::default()).unwrap();
+        let mut state = host.state.lock();
+        state.limit = 2;
+        assert!(host.schedule_early_accept_reply(
+            &mut state,
+            0,
+            &[json!("world.acceptQuest"), json!(4247)]
+        ));
+        assert_eq!(state.early_replies, vec![(3, 115), (4, 250)]);
+        drop(state);
+
+        // 2. Boundary: stops at `world.abandonQuest` and does not steal a later reply.
+        let lines = vec![
+            send_accept(0, 100, 4247),
+            sock_sent(1, 105, 4247),
+            next_send(2, 110),
+            Line::Call {
+                n: 3,
+                t: 200,
+                thread: Some("Script Thread".into()),
+                name: "callGameFunction".into(),
+                args: vec![json!("world.abandonQuest"), json!(4247)],
+                answer: Some("null".into()),
+                error: None,
+                run_ms: Some(0.0),
+            },
+            sock_reply(4, 300, 4247),
+        ];
+        let host = ReplayHost::new(make_tape(lines), ReplayOptions::default()).unwrap();
+        let mut state = host.state.lock();
+        state.limit = 2;
+        assert!(!host.schedule_early_accept_reply(
+            &mut state,
+            0,
+            &[json!("world.acceptQuest"), json!(4247)]
+        ));
+        assert!(state.early_replies.is_empty());
     }
 }

@@ -11,7 +11,7 @@ use crate::control::Topics;
 use crate::counter_attack::{self, Change};
 use crate::events::{BotEvent, Work};
 use crate::models::{ItemBase, ShopInfo};
-use crate::state::TurnInSent;
+use crate::state::{AcceptSent, TurnInSent};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -289,10 +289,25 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
         }
         "ccqr" => {
             let quest_id = num(data.get("QuestID")).unwrap_or_default();
-            let sent = bot.state.lock().unanswered_turn_ins.remove(&quest_id);
+            let succeeded = num(data.get("bSuccess")) == Some(1);
+            let (sent, turn_in_pair) = {
+                let mut state = bot.state.lock();
+                let sent = state.unanswered_turn_ins.remove(&quest_id);
+                if succeeded {
+                    state.stats.quests_completed += 1;
+                    // Do NOT remove `unanswered_accepts`: on Ruffle (`player_packets`),
+                    // `Game*.swf`'s `ccqr` handler runs before `on_socket(Direction::Received)`,
+                    // so an AQW Lite `bReaccept` sent inside `ccqr` has already inserted its fresh
+                    // `unanswered_accepts` entry before this handler executes.
+                    state.refused_accepts.remove(&quest_id);
+                    state.server_accepted_quests.remove(&quest_id);
+                    (sent, None)
+                } else {
+                    (sent, state.turn_ins_sent.get(&quest_id).copied())
+                }
+            };
             let after = sent.as_ref().map(after_text).unwrap_or_default();
-            if num(data.get("bSuccess")) == Some(1) {
-                bot.state.lock().stats.quests_completed += 1;
+            if succeeded {
                 tracing::debug!("ccqr: quest {quest_id} turned in{after}");
                 bot.logs
                     .debug
@@ -301,8 +316,7 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             } else {
                 // Turu: a refused turn-in was silent, which left scripts' watchdogs guessing
                 // ("completable without a turn-in").
-                let sent = bot.state.lock().turn_ins_sent.get(&quest_id).copied();
-                let apart = match sent {
+                let apart = match turn_in_pair {
                     Some((Some(earlier), latest)) => format!(
                         "; its last two attempts were sent {} ms apart",
                         latest.since(earlier).as_millis()
@@ -322,7 +336,40 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
             }
             bot.control.fire(Topics::QUESTS);
         }
-        "getQuests" | "getQuests2" | "acceptQuest" | "updateQuest" => {
+        "acceptQuest" => {
+            let quest_id = num(data.get("QuestID")).unwrap_or_default();
+            // Absent `bSuccess` counts as accepted (matches `protocol/src/world/quests.rs` and
+            // `bot/tests/event_waits.rs`).
+            let accepted = data
+                .get("bSuccess")
+                .is_none_or(|v| num(Some(v)).is_some_and(|n| n != 0));
+            if quest_id > 0 {
+                let mut state = bot.state.lock();
+                state.unanswered_accepts.remove(&quest_id);
+                let entry = state.accept_replies.entry(quest_id).or_default();
+                entry.seq = entry.seq.wrapping_add(1);
+                entry.accepted = accepted;
+                if accepted {
+                    state.refused_accepts.remove(&quest_id);
+                    state.server_accepted_quests.insert(quest_id);
+                } else {
+                    state.server_accepted_quests.remove(&quest_id);
+                    state.refused_accepts.insert(quest_id);
+                }
+            }
+            if accepted {
+                tracing::debug!("acceptQuest: quest {quest_id} accepted");
+            } else {
+                let mut reply = data.to_string();
+                reply.truncate(300);
+                tracing::debug!("acceptQuest: quest {quest_id} refused: {reply}");
+                bot.note(format!(
+                    "Quest {quest_id}: the server refused the accept. Reply: {reply}"
+                ));
+            }
+            bot.control.fire(Topics::QUESTS);
+        }
+        "getQuests" | "getQuests2" | "updateQuest" => {
             bot.control.fire(Topics::QUESTS);
         }
         "turnIn" => {
@@ -668,21 +715,39 @@ pub fn on_packet_sent(bot: &Arc<Bot>, packet: &str) {
         "getQuests" => bot.state.lock().last_get_quests = Some(bot.control.now()),
         "acceptQuest" => {
             let quest_id = part(4).parse().unwrap_or_default();
-            {
+            let now = bot.control.now();
+            let unanswered = {
                 let mut state = bot.state.lock();
                 state.stats.quests_accepted += 1;
-                state.last_quest_packet = Some(bot.control.now());
+                state.last_quest_packet = Some(now);
+                if quest_id > 0 {
+                    state.refused_accepts.remove(&quest_id);
+                    state
+                        .unanswered_accepts
+                        .insert(quest_id, AcceptSent { at: now })
+                } else {
+                    None
+                }
+            };
+            // Turu: an accept the server drops without a reply leaves the client showing the quest
+            // in progress while quest-gated drops never drop.
+            if let Some(sent) = unanswered {
+                bot.note(format!(
+                    "Quest {quest_id}: no reply to the accept sent {} ms before this one.",
+                    now.since(sent.at).as_millis()
+                ));
             }
             bot.events.emit(BotEvent::QuestAccepted { quest_id });
         }
         // An auto-relogin's own logout.
-        "cmd" if part(4) == "logout" && bot.servers.is_relogging() => {}
+        "cmd" if part(4) == "logout" && bot.servers.is_relogging() => {
+            bot.state.lock().clear_quest_tracking();
+        }
         "cmd" if part(4) == "logout" => {
             let intentional = {
                 let mut state = bot.state.lock();
                 state.drops.clear();
-                state.unanswered_turn_ins.clear();
-                state.last_turn_in = None;
+                state.clear_quest_tracking();
                 state.intentional_logout
             };
             bot.events.emit(BotEvent::Logout);
