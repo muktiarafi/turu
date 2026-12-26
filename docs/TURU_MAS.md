@@ -29,11 +29,15 @@ The name: *mas*, from *emas*, is Javanese for gold, with *turu*, sleep; hence it
 * Army > Accounts keeps passwords as Turu on Android does: encrypted with a key in the Android
   Keystore, in the app's internal storage (not the shared data folder; not Turu's), so an
   account opened in a tab logs in by itself.
-* Updates: as Turu on Android, it checks the releases at start and every 6 hours (Options >
-  Application) and shows Update in the bar; the window's Download & install fetches Turu Mas's
-  APK, checks it against the release's sums and hands it to Android's installer, which installs it
-  over the app (on Android 12+ without asking, once installs from Turu Mas are allowed) (same signature, so data stays; docs/ANDROID_NATIVE_UI.md, "Updates").
-  A release without a Turu Mas APK (those before it) offers its release page instead.
+* **Deprecation / Updates:** Turu Mas is being discontinued now that the main Android app (Ruffle)
+  runs on almost all devices. On launch (once per run, when no script is running) and through the
+  rail's **Get Turu** item, it prompts users to switch to the main Turu app (`com.muktiarafi.turu`):
+  its updater (`turu_bot::updates`, `Target::TuruMasArm64`) now fetches the latest
+  `turu-<version>-android-arm64.apk`, checks it against `SHA256SUMS.txt` and hands it to Android's
+  installer (`PackageUpdate.kt` with `targetPackage = "com.muktiarafi.turu"`) to install alongside
+  Turu Mas (or opens Turu directly when already installed). Once this transition release has
+  shipped, future releases can stop publishing `turumas-*.apk` and the transition build will keep
+  offering the latest main Turu APK.
 * Crash reports (Sentry) are sent only if you say yes at first start, as in Turu; change it in
   Options > Application. [PRIVACY.md](../PRIVACY.md) says what's sent.
 
@@ -85,8 +89,10 @@ The release workflow's `turu-mas` job (`.github/workflows/release.yml`) builds i
 with Turu's other packages and publishes `turumas-<version>-android-arm64.apk` in the same
 release. The name doesn't start with `turu-`: Turu's updater takes any
 `turu-*-android-arm64.apk` as Turu's own APK, and installed versions already work that way.
-Turu Mas's own updater looks for `turumas-*` (`turu_bot::updates`: the engine calls
-`set_turu_mas`, so `Target::current()` is `TuruMasArm64` and `app_name()` "Turu Mas").
+Earlier Turu Mas builds looked for `turumas-*`, so shipping this transition release as
+`turumas-<version>-android-arm64.apk` delivers the migration notice to existing users; from this
+build onward, `Target::TuruMasArm64` fetches `turu-*-android-arm64.apk` instead, so future
+releases can drop the `turu-mas` job.
 The nightly build puts its `turumas-<version>-android-arm64.apk` in the rolling `nightly`
 release too, with the same version code as Turu's (`build.sh`: stage 8, between rc and the
 release); it doesn't check for updates.

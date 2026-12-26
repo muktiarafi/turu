@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -41,7 +42,15 @@ object Bridge {
     var context: FREContext? = null
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var activity: Activity? = null
+
+    /** Captures the process's application context so background checks work without an activity. */
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
     /** AIR's view (moved by [gameInsets]) and Turu's over it. */
     private var airView: View? = null
@@ -271,6 +280,7 @@ object Bridge {
      * overlay of its own (the old one went with the old activity), and becomes [activity].
      */
     fun attachOverlay(activity: Activity) {
+        appContext = activity.applicationContext
         this.activity = activity
         nativeVisible(true)
         if (!following) {
@@ -412,15 +422,45 @@ object Bridge {
     @JvmStatic
     external fun nativeCrashUploadsAnswer(answer: Int)
 
+    /** The main Turu Android app package: Turu Mas is being discontinued and points users here. */
+    private const val MAIN_APP_PACKAGE = "com.muktiarafi.turu"
+
     /**
-     * Installs an update's APK at `path` with Android's installer ([PackageUpdate]); the outcome
+     * Installs the main Turu APK at `path` with Android's installer ([PackageUpdate]); the outcome
      * goes to [nativePackageInstalled]. Null when it started, else why not. From the update's
      * thread (`platform.rs`).
      */
     @JvmStatic
     fun installPackage(path: String): String? {
-        val activity = activity ?: return "open Turu Mas to install the update"
-        return PackageUpdate.install(activity, path) { status, message -> nativePackageInstalled(status, message) }
+        val activity = activity ?: return "open Turu Mas to install Turu"
+        return PackageUpdate.install(activity, path, targetPackage = MAIN_APP_PACKAGE) { status, message ->
+            nativePackageInstalled(status, message)
+        }
+    }
+
+    /** Whether the main Turu app (`com.muktiarafi.turu`) is installed on this device. */
+    @JvmStatic
+    fun mainAppInstalled(): Boolean {
+        val ctx = appContext ?: activity?.applicationContext ?: return false
+        return runCatching {
+            ctx.packageManager.getLaunchIntentForPackage(MAIN_APP_PACKAGE) != null
+        }.onFailure { Log.w("turu", "Couldn't check whether Turu is installed: $it") }
+            .getOrDefault(false)
+    }
+
+    /** Opens the main Turu app (`com.muktiarafi.turu`) if installed; false otherwise. */
+    @JvmStatic
+    fun openMainApp(): Boolean {
+        val ctx = activity ?: appContext ?: return false
+        return try {
+            val intent = ctx.packageManager.getLaunchIntentForPackage(MAIN_APP_PACKAGE) ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w("turu", "Couldn't open Turu: $e")
+            false
+        }
     }
 
     /** How Android's installer ended [installPackage]'s install ([PackageUpdate]'s status). */

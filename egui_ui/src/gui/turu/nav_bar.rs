@@ -1412,9 +1412,11 @@ impl NavBar {
         let status = bot.scripts.status();
         let cells = run_cells(&bot, status);
         let update = turu_bot::updates::state();
+        let migrating = turu_bot::updates::is_turu_mas();
+        let has_update = update.available.is_some() || migrating;
         // As the bar's button: phones have no Grid View (`Host::has_grid_view`).
         let grid = crate::host::host().has_grid_view() && crate::turu::tab_strip_count() > 1;
-        let fit = rail_fit(ui.available_height(), update.available.is_some(), grid);
+        let fit = rail_fit(ui.available_height(), has_update, grid);
 
         if fit.symbol {
             ui.add_space((RAIL_SYMBOL_ROW - RAIL_SYMBOL_SIZE) / 2.0 - 2.0);
@@ -1430,9 +1432,10 @@ impl NavBar {
 
         // Menu: every menu, then what didn't get a place of its own. Its badge says an update
         // waits in it.
-        let menu_lead = match (&update.available, fit.update) {
-            (Some(_), false) => update_lead(&update.install),
-            _ => Lead::None,
+        let menu_lead = if has_update && !fit.update {
+            update_lead(&update.install)
+        } else {
+            Lead::None
         };
         let menu = rail_item(ui, RailIcon::Menu, "Menu", menu_lead, |response| {
             Popup::is_id_open(&response.ctx, Popup::default_response_id(response))
@@ -1447,10 +1450,23 @@ impl NavBar {
                 // Taller than a phone held sideways: it scrolls.
                 let room = ui.ctx().content_rect().height() - 24.0;
                 egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
-                    if let (Some(release), false) = (&update.available, fit.update)
-                        && item(ui, &format!("Update to {}", release.version))
-                    {
-                        windows.client_update = true;
+                    if has_update && !fit.update {
+                        let label = if migrating {
+                            "Switch to Turu".to_owned()
+                        } else if let Some(release) = &update.available {
+                            format!("Update to {}", release.version)
+                        } else {
+                            "Update".to_owned()
+                        };
+                        if item(ui, &label) {
+                            windows.client_update = true;
+                            if migrating {
+                                crate::models::prompts::dismiss_mas_migration();
+                                if update.available.is_none() {
+                                    crate::turu::check_client_updates_now();
+                                }
+                            }
+                        }
                     }
                     folded(ui, windows, menus(), folded_bank);
                     ui.separator();
@@ -1491,10 +1507,17 @@ impl NavBar {
             }
         }
 
-        if let (Some(_), true) = (&update.available, fit.update) {
+        if has_update && fit.update {
             let shown = windows.client_update;
-            if rail_item(ui, RailIcon::Update, "Update", update_lead(&update.install), |_| shown).clicked() {
+            let label = if migrating { "Get Turu" } else { "Update" };
+            if rail_item(ui, RailIcon::Update, label, update_lead(&update.install), |_| shown).clicked() {
                 windows.client_update = !windows.client_update;
+                if windows.client_update && migrating {
+                    crate::models::prompts::dismiss_mas_migration();
+                    if update.available.is_none() {
+                        crate::turu::check_client_updates_now();
+                    }
+                }
             }
         }
         if matches!(update.install, turu_bot::updates::Install::Busy(_)) {
@@ -1690,7 +1713,7 @@ fn start_quick_script(bot: &Arc<turu_bot::Bot>, path: &std::path::Path) {
 fn update_lead(install: &turu_bot::updates::Install) -> Lead {
     match install {
         turu_bot::updates::Install::Busy(_) => Lead::Spinner,
-        turu_bot::updates::Install::OnQuit(_) => Lead::Dot(SUCCESS),
+        turu_bot::updates::Install::OnQuit(_) | turu_bot::updates::Install::Installed => Lead::Dot(SUCCESS),
         turu_bot::updates::Install::Failed(_) => Lead::Dot(DANGER),
         turu_bot::updates::Install::Idle => Lead::Dot(ACCENT),
     }

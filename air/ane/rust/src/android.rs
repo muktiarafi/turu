@@ -487,6 +487,9 @@ pub extern "C" fn Java_com_muktiarafi_turu_air_Bridge_nativePackageInstalled<'lo
             Ok(Some(message.try_to_string(env)?))
         })
         .resolve::<jni::errors::LogErrorAndDefault>();
+    if status == 0 {
+        crate::platform::clear_main_app_installed_cache();
+    }
     turu_frontend::turu::package_install_finished(status, message);
 }
 
@@ -568,7 +571,7 @@ fn start_engine(root: PathBuf) {
     static ENGINE: Once = Once::new();
     ENGINE.call_once(|| {
         turu_bot::paths::set_default_root(root.clone());
-        // Client updates look for Turu Mas's APK, not Turu's, and name it.
+        // Marks this build as Turu Mas so its updater redirects users to the main Turu app.
         turu_bot::updates::set_turu_mas();
         let _ = CRASH_DIR.set(turu_bot::paths::Paths::new().crash_dir());
         let spawned = std::thread::Builder::new()
@@ -618,8 +621,8 @@ fn engine(root: &Path) {
         unsafe { std::env::set_var("TURU_PERF_LOG", seconds) };
     }
     turu::start_perf_log(None);
-    // At start and every 6 hours (Options > Application): a newer Turu Mas shows Update in the
-    // bar, whose button downloads its APK and hands it to Android's installer.
+    // At start and every 6 hours (Options > Application): fetches the latest main Turu APK so
+    // users can switch away from Turu Mas via Get Turu / Switch to Turu.
     turu::start_client_updates();
     // The notification's state and buttons (`TuruAirService`).
     crate::notify::start_updates();

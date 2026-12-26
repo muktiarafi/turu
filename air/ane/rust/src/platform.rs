@@ -7,8 +7,31 @@ use crate::host::BRIDGE;
 use crate::java::Bridge;
 use jni::Env;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use turu_frontend::crash_reports::{SHARE_BYTES, shareable};
 use turu_frontend::host::{Alert, Answer, FileDialog, Host, Question};
+
+/// Cached result of `Bridge.mainAppInstalled()` so per-frame UI reads don't perform a synchronous
+/// `PackageManager` Binder IPC on every draw frame. A generation counter prevents an in-flight
+/// read from overwriting a newer invalidation.
+struct MainAppCache {
+    generation: u64,
+    entry: Option<(Instant, bool)>,
+}
+
+static MAIN_APP_INSTALLED: Mutex<MainAppCache> = Mutex::new(MainAppCache {
+    generation: 0,
+    entry: None,
+});
+const MAIN_APP_CHECK_EVERY: Duration = Duration::from_secs(2);
+
+/// Drops the cached `mainAppInstalled` check (called when an install finishes or launch fails).
+pub(crate) fn clear_main_app_installed_cache() {
+    let mut cache = MAIN_APP_INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.entry = None;
+}
 
 pub(crate) struct AirHost;
 
@@ -160,5 +183,55 @@ impl Host for AirHost {
             })
             .map_err(|e| e.to_string())?;
         error.map_or(Ok(()), Err)
+    }
+
+    fn main_app_installed(&self) -> bool {
+        let generation = {
+            let cache = MAIN_APP_INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, installed)) = cache.entry
+                && at.elapsed() < MAIN_APP_CHECK_EVERY
+            {
+                return installed;
+            }
+            cache.generation
+        };
+        let Some(vm) = BRIDGE.get() else {
+            return false;
+        };
+        let installed = crate::android::attach(vm, |env: &mut Env| -> jni::errors::Result<bool> {
+            match Bridge::main_app_installed(env) {
+                Ok(installed) => Ok(installed),
+                Err(e) => {
+                    env.exception_clear();
+                    Err(e)
+                }
+            }
+        })
+        .unwrap_or(false);
+        let mut cache = MAIN_APP_INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.generation == generation {
+            cache.entry = Some((Instant::now(), installed));
+        }
+        installed
+    }
+
+    fn open_main_app(&self) -> bool {
+        let Some(vm) = BRIDGE.get() else {
+            return false;
+        };
+        let opened = crate::android::attach(vm, |env: &mut Env| -> jni::errors::Result<bool> {
+            match Bridge::open_main_app(env) {
+                Ok(opened) => Ok(opened),
+                Err(e) => {
+                    env.exception_clear();
+                    Err(e)
+                }
+            }
+        })
+        .unwrap_or(false);
+        if !opened {
+            clear_main_app_installed_cache();
+        }
+        opened
     }
 }

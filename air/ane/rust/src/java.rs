@@ -43,6 +43,8 @@ jni::bind_java_type! {
             yes: JString,
         ) -> jboolean,
         static fn install_package(path: JString) -> JString,
+        static fn main_app_installed() -> jboolean,
+        static fn open_main_app() -> jboolean,
         static fn alert(kind: jint, title: JString, text: JString),
         static fn open_document(mime_types: JString, folder: JString) -> jboolean,
         static fn create_document(mime_type: JString, file_name: JString) -> jboolean,

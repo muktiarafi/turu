@@ -883,12 +883,19 @@ fn check_client_updates_now_blocking() {
         tracing::warn!("Couldn't check for Turu updates: {e}");
     }
     if let Some(release) = updates::record_check(result) {
-        let message = format!(
-            "Update available: {} {} (you have {VERSION}): {}",
-            updates::app_name(),
-            release.version,
-            release.html_url
-        );
+        let message = if updates::is_turu_mas() {
+            format!(
+                "Turu Mas is being discontinued. Switch to Turu {}: {}",
+                release.version, release.html_url
+            )
+        } else {
+            format!(
+                "Update available: {} {} (you have {VERSION}): {}",
+                updates::app_name(),
+                release.version,
+                release.html_url
+            )
+        };
         tracing::info!("{message}");
         bot().log(format!("[Updates] {message}"));
     }
@@ -1016,7 +1023,12 @@ fn install_package() -> Result<String, String> {
         return Err("this app can't install its updates".into());
     }
     let release = updates::available().ok_or("no update available")?;
-    let name = updates::app_name();
+    // Turu Mas downloads and installs the main Turu app, not another Turu Mas build.
+    let name = if updates::is_turu_mas() {
+        "Turu"
+    } else {
+        updates::app_name()
+    };
     if !release.installable() {
         return Err(format!("{name} {} has no APK", release.version));
     }
@@ -1061,12 +1073,13 @@ fn install_package() -> Result<String, String> {
     Ok(format!("installing {name} {version}"))
 }
 
-/// How Android's installer ended [`install_update`]'s install, as both apps' `PackageUpdate.kt`
-/// reports it: `status` 0 installed (Android usually stops the app before), 1 cancelled by the
-/// user, 2 failed (with Android's `message`). Called on any thread.
-pub fn package_install_finished(status: i32, message: Option<String>) {
-    use turu_bot::updates::{self, Install};
-    let install = match status {
+fn package_install_outcome(status: i32, message: Option<String>, is_turu_mas: bool) -> turu_bot::updates::Install {
+    use turu_bot::updates::Install;
+    match status {
+        0 if is_turu_mas => {
+            tracing::info!("Turu is installed");
+            Install::Installed
+        }
         0 => {
             tracing::info!("The update is installed");
             Install::Busy("Installed: open the app again…".into())
@@ -1080,8 +1093,16 @@ pub fn package_install_finished(status: i32, message: Option<String>) {
             tracing::error!("Android couldn't install the update: {why}");
             Install::Failed(why)
         }
-    };
-    updates::update_state(|s| s.install = install);
+    }
+}
+
+/// How Android's installer ended [`install_update`]'s install, as both apps' `PackageUpdate.kt`
+/// reports it: `status` 0 installed (Android usually stops the app before; Turu Mas installs the
+/// separate main Turu app and keeps running), 1 cancelled by the user, 2 failed (with Android's
+/// `message`). Called on any thread.
+pub fn package_install_finished(status: i32, message: Option<String>) {
+    let install = package_install_outcome(status, message, turu_bot::updates::is_turu_mas());
+    turu_bot::updates::update_state(|s| s.install = install);
 }
 
 /// Puts an update kept by Update when I quit in place; the app calls it once its window closed.
@@ -2855,5 +2876,17 @@ mod tests {
             butler_follow: true,
             ..Default::default()
         }));
+    }
+
+    #[test]
+    fn package_install_outcome_distinguishes_turu_mas_side_by_side_install() {
+        use turu_bot::updates::Install;
+        assert_eq!(package_install_outcome(0, None, true), Install::Installed);
+        assert!(matches!(package_install_outcome(0, None, false), Install::Busy(_)));
+        assert_eq!(package_install_outcome(1, None, true), Install::Idle);
+        assert_eq!(
+            package_install_outcome(2, Some("blocked".into()), true),
+            Install::Failed("blocked".into())
+        );
     }
 }

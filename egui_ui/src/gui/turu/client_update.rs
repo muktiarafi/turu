@@ -11,10 +11,10 @@ use egui::{Align, Context, Layout, RichText, Spinner, Ui, vec2};
 use std::time::Duration;
 use turu_bot::updates;
 
-/// The window's title (and egui id): "Update Turu", or "Update Turu Mas".
+/// The window's title (and egui id): "Update Turu", or "Switch to Turu" on Turu Mas.
 pub fn title() -> &'static str {
-    if updates::app_name() == "Turu Mas" {
-        "Update Turu Mas"
+    if updates::is_turu_mas() {
+        "Switch to Turu"
     } else {
         "Update Turu"
     }
@@ -25,19 +25,165 @@ pub fn show(ctx: &Context, open: &mut bool) {
         return;
     }
     let view = client_update::view();
-    if view.release.is_none() {
+    if view.release.is_none() && !view.migrating {
         *open = false;
         return;
     }
-    super::window(ctx, title(), [400.0, 250.0], 2)
+    let size = if view.migrating { [440.0, 360.0] } else { [400.0, 250.0] };
+    super::window(ctx, title(), size, 2)
         .open(open)
         .resizable(false)
-        .show(ctx, |ui| contents(ui, &view));
+        .show(ctx, |ui| {
+            if view.migrating {
+                migration_contents(ui, &view);
+            } else {
+                contents(ui, &view);
+            }
+        });
     if view.status.as_ref().is_some_and(|s| s.step == UpdateStep::Working) {
         ctx.request_repaint_after(Duration::from_millis(200));
     } else {
-        // A script that stops enables Download & restart.
+        // A script that stops enables Download & restart (and detects an external Turu install).
         ctx.request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+/// Turu Mas's deprecation window: guides the user to install or open the main Turu Android app.
+fn migration_contents(ui: &mut Ui, view: &ClientUpdateView) {
+    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let heading = match &view.release {
+            Some(release) => format!("{} {}", view.app, release.version),
+            None => view.app.clone(),
+        };
+        ui.label(RichText::new(heading).size(17.0).strong().color(TEXT));
+        ui.label(
+            RichText::new("Turu Mas is being discontinued. Switch to the main Turu app for all future updates.")
+                .color(TEXT),
+        );
+        let channel = view
+            .release
+            .as_ref()
+            .filter(|r| r.prerelease)
+            .map_or("", |_| " · pre-release");
+        ui.label(
+            RichText::new(format!("You have Turu Mas {}{channel}", view.current))
+                .size(widgets::small_label_size() + 1.0)
+                .color(MUTED),
+        );
+        if let Some(release) = &view.release {
+            ui.add_space(2.0);
+            if ui.link("Release notes").on_hover_text(&release.notes_url).clicked() {
+                crate::host::host().open_url(&release.notes_url);
+            }
+        }
+    });
+
+    show_status(ui, view);
+
+    let height = widgets::target(28.0, 44.0);
+    let working = view.status.as_ref().is_some_and(|s| s.step == UpdateStep::Working);
+    ui.add_space(2.0);
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), height),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            if view.main_app_installed {
+                if widgets::button(ui, "Open Turu", Kind::Primary, true, vec2(115.0, height), "").clicked() {
+                    crate::host::host().open_main_app();
+                }
+                if view.way == InstallWay::Package {
+                    if widgets::button(
+                        ui,
+                        &view.install_label,
+                        Kind::Normal,
+                        view.install.enabled,
+                        vec2(190.0, height),
+                        &view.install.reason,
+                    )
+                    .clicked()
+                    {
+                        start(false);
+                    }
+                } else if !view.link_url.is_empty()
+                    && widgets::button(ui, &view.link_label, Kind::Normal, true, vec2(165.0, height), "").clicked()
+                {
+                    crate::host::host().open_url(&view.link_url);
+                }
+                if view.release.is_none()
+                    && !updates::this_is_nightly()
+                    && widgets::button(
+                        ui,
+                        "Check again",
+                        Kind::Normal,
+                        !working,
+                        vec2(105.0, height),
+                        if working { "Checking for Turu" } else { "" },
+                    )
+                    .clicked()
+                {
+                    crate::turu::check_client_updates_now();
+                }
+            } else if view.way == InstallWay::Package {
+                if widgets::button(
+                    ui,
+                    &view.install_label,
+                    Kind::Primary,
+                    view.install.enabled,
+                    vec2(190.0, height),
+                    &view.install.reason,
+                )
+                .clicked()
+                {
+                    start(false);
+                }
+            } else {
+                if !view.link_url.is_empty()
+                    && widgets::button(ui, &view.link_label, Kind::Primary, true, vec2(165.0, height), "").clicked()
+                {
+                    crate::host::host().open_url(&view.link_url);
+                }
+                if view.release.is_none()
+                    && !updates::this_is_nightly()
+                    && widgets::button(
+                        ui,
+                        "Check again",
+                        Kind::Normal,
+                        !working,
+                        vec2(110.0, height),
+                        if working { "Checking for Turu" } else { "" },
+                    )
+                    .clicked()
+                {
+                    crate::turu::check_client_updates_now();
+                }
+            }
+        },
+    );
+    if !view.footnote.is_empty() {
+        ui.label(
+            RichText::new(&view.footnote)
+                .size(widgets::small_label_size())
+                .color(MUTED),
+        );
+    }
+}
+
+fn show_status(ui: &mut Ui, view: &ClientUpdateView) {
+    let Some(status) = &view.status else {
+        return;
+    };
+    match status.step {
+        UpdateStep::Working => {
+            ui.horizontal(|ui| {
+                ui.add(Spinner::new().size(14.0).color(TEXT));
+                ui.label(RichText::new(&status.text).color(TEXT));
+            });
+        }
+        UpdateStep::Waiting => note(ui, &status.text, SUCCESS),
+        UpdateStep::Failed => note(ui, &status.text, DANGER),
+        UpdateStep::Held => note(ui, &status.text, MUTED),
     }
 }
 
@@ -77,19 +223,7 @@ fn contents(ui: &mut Ui, view: &ClientUpdateView) {
         }
         InstallWay::Package | InstallWay::InPlace => {}
     }
-    if let Some(status) = &view.status {
-        match status.step {
-            UpdateStep::Working => {
-                ui.horizontal(|ui| {
-                    ui.add(Spinner::new().size(14.0).color(TEXT));
-                    ui.label(RichText::new(&status.text).color(TEXT));
-                });
-            }
-            UpdateStep::Waiting => note(ui, &status.text, SUCCESS),
-            UpdateStep::Failed => note(ui, &status.text, DANGER),
-            UpdateStep::Held => note(ui, &status.text, MUTED),
-        }
-    }
+    show_status(ui, view);
     let height = widgets::target(28.0, 40.0);
     ui.add_space(2.0);
     ui.allocate_ui_with_layout(

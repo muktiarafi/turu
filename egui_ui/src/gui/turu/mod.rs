@@ -645,11 +645,20 @@ impl TuruUi {
                 tab.windows.application_options = true;
                 let id = egui::Id::new(("turu_window", "Application Options"));
                 ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+                ctx.request_repaint();
             }
             Some(prompt::Opens::CrashReport(name)) => {
                 let tab = self.active();
                 tab.logs.show_report(&name);
                 tab.windows.logs = true;
+                ctx.request_repaint();
+            }
+            Some(prompt::Opens::ClientUpdate) => {
+                let tab = self.active();
+                tab.windows.client_update = true;
+                let id = egui::Id::new(("turu_window", client_update::title()));
+                ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+                ctx.request_repaint();
             }
             None => {}
         }

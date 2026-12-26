@@ -46,6 +46,7 @@ class TuruAirExtension : FREExtension {
                 // activity, already on screen, is.
                 Foreground.watch(activity, activity)
                 Alerts.init(activity.applicationContext, activity.applicationInfo.icon)
+                Bridge.init(activity.applicationContext)
                 Bridge.nativeStart(activity.applicationContext, dir.absolutePath)
                 Bridge.attachOverlay(activity)
                 Prompts.askOnce(activity)

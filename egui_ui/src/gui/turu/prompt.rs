@@ -17,6 +17,8 @@ pub enum Opens {
     CrashReport(String),
     /// Options > Application, at Tab Limit.
     TabLimit,
+    /// Switch to Turu / Update Turu window (Turu Mas deprecation prompt).
+    ClientUpdate,
 }
 
 /// Shows the prompt waiting for the tab on screen, if any; what the answer opens.
@@ -29,7 +31,7 @@ pub fn show(ctx: &Context) -> Option<Opens> {
     // Turu Mas asks "Send crash reports?" with Android's own dialog, once a run; it answers
     // through `answer_crash_upload_question`.
     if prompt.id == "uploads" && crate::host::host().ask_crash_uploads(&prompts::crash_upload_question()) {
-        prompts::answer_crash_upload_question(None);
+        prompts::begin_crash_upload_question();
         return None;
     }
     let (clicked, closed) = dialog(ctx, &prompt);
@@ -40,6 +42,7 @@ pub fn show(ctx: &Context) -> Option<Opens> {
     match answer.open.as_str() {
         "crashes" if !answer.report.is_empty() => Some(Opens::CrashReport(answer.report)),
         "app_options" => Some(Opens::TabLimit),
+        "client_update" => Some(Opens::ClientUpdate),
         _ => None,
     }
 }

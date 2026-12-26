@@ -49,20 +49,31 @@ object PackageUpdate {
      * [CANCELLED] or [FAILED] with Android's message, on the main thread. Null when the session
      * was committed, else why not. From any thread but the main one (it copies the file).
      * `context` is the activity on screen, which shows Android's confirmation.
+     *
+     * `targetPackage` defaults to this app (self-update). Pass another package name (e.g., Turu
+     * Mas installing the main Turu app) to install a sibling package instead; Android always asks
+     * for confirmation in that case.
      */
-    fun install(context: Context, path: String, done: (Int, String?) -> Unit): String? = try {
+    fun install(
+        context: Context,
+        path: String,
+        targetPackage: String? = null,
+        done: (Int, String?) -> Unit,
+    ): String? = try {
         val app = context.applicationContext
+        val selfUpdate = targetPackage == null || targetPackage == app.packageName
         Foreground.watch(app, context as? Activity)
         watch(app)
         val file = File(path)
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(app.packageName)
+        params.setAppPackageName(targetPackage ?: app.packageName)
         params.setSize(file.length())
         // Android 12+: an app updating itself, with REQUEST_INSTALL_PACKAGES and a recent target
         // SDK, may install without Android's confirmation. Android decides; when it still wants
         // one, the session reports STATUS_PENDING_USER_ACTION as before and [receiver] shows it.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        // Installing a separate package always asks the user.
+        if (selfUpdate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)

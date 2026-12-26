@@ -720,34 +720,40 @@ fn report_status(ui: &mut Ui, settings: &AppSettings) {
 /// The last client update check: when, and what it found.
 fn client_update_status(ui: &mut Ui) {
     let state = turu_bot::updates::state();
+    let migrating = turu_bot::updates::is_turu_mas();
+    let target = if migrating {
+        "Turu"
+    } else {
+        turu_bot::updates::app_name()
+    };
     let (text, color) = if turu_bot::updates::this_is_nightly() {
         (format!("{}.", turu_bot::updates::NIGHTLY_NO_UPDATES), MUTED)
     } else if state.checking {
-        (format!("Checking for a new {}…", turu_bot::updates::app_name()), MUTED)
+        (format!("Checking for a new {target}…"), MUTED)
     } else if let Some(error) = &state.error {
-        (
-            format!("Couldn't check for a new {}: {error}", turu_bot::updates::app_name()),
-            DANGER,
-        )
+        (format!("Couldn't check for a new {target}: {error}"), DANGER)
     } else if let Some(release) = &state.available {
-        (
+        let message = if migrating {
             format!(
-                "{} {} is available: open Update in the bar",
-                turu_bot::updates::app_name(),
+                "Turu {} is available: Turu Mas is being discontinued; open Get Turu (or Menu > Switch to Turu) to switch",
                 release.version
-            ),
-            SUCCESS,
-        )
+            )
+        } else {
+            format!("{target} {} is available: open Update in the bar", release.version)
+        };
+        (message, SUCCESS)
     } else if let Some(at) = state.checked_at {
-        (
+        let message = if migrating {
+            format!("No Turu release found (checked at {})", at.format("%H:%M"))
+        } else {
             format!(
                 "{} {} is the newest (checked at {})",
                 turu_bot::updates::app_name(),
                 crate::turu::VERSION,
                 at.format("%H:%M")
-            ),
-            MUTED,
-        )
+            )
+        };
+        (message, MUTED)
     } else {
         return;
     };

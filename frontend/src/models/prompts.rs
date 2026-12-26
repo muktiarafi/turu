@@ -169,6 +169,9 @@ pub const PRIVACY_POLICY_URL: &str = "https://github.com/muktiarafi/turu/blob/ma
 
 /// "Send crash reports?" was closed without an answer: not again this run.
 static UPLOADS_DISMISSED: AtomicBool = AtomicBool::new(false);
+/// Android's native "Send crash reports?" dialog (`Host::ask_crash_uploads`) is currently on
+/// screen: hold lower-priority egui modals until it answers so two dialogs don't stack.
+static UPLOADS_ASKING: AtomicBool = AtomicBool::new(false);
 /// When the saved settings were last read for another process's answer.
 static UPLOADS_LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
 /// How often the saved settings are read for it.
@@ -232,10 +235,18 @@ pub fn crash_upload_question() -> crate::host::Question {
     }
 }
 
+/// Marks that the system's native "Send crash reports?" dialog was shown and is waiting for an
+/// answer (`Host::ask_crash_uploads`), so egui neither asks again nor stacks another modal behind it.
+pub fn begin_crash_upload_question() {
+    UPLOADS_DISMISSED.store(true, Ordering::Relaxed);
+    UPLOADS_ASKING.store(true, Ordering::Relaxed);
+}
+
 /// The answer to "Send crash reports?": `Some(on)` is kept in `settings.json`
 /// (`send_crash_reports`) and turns the uploads on or off now; `None` (closed without one) asks
 /// again at the next start. From a shell's dialog, egui's or the system's (any thread).
 pub fn answer_crash_upload_question(answer: Option<bool>) {
+    UPLOADS_ASKING.store(false, Ordering::Relaxed);
     let Some(on) = answer else {
         UPLOADS_DISMISSED.store(true, Ordering::Relaxed);
         return;
@@ -389,6 +400,70 @@ pub fn answer_tip(tip: &Tip, turn_on: bool) {
     graphics_tips::answered();
 }
 
+// --- Turu Mas deprecation notice -------------------------------------------------------------
+
+/// "Switch to Turu" was dismissed or acted on for this run of Turu Mas.
+static MAS_MIGRATION_DISMISSED: AtomicBool = AtomicBool::new(false);
+
+/// Dismisses the once-per-launch "Switch to Turu" prompt (e.g., when the user already opened the
+/// window from the rail or Menu).
+pub fn dismiss_mas_migration() {
+    MAS_MIGRATION_DISMISSED.store(true, Ordering::Relaxed);
+}
+
+fn mas_migration_prompt(main_app_installed: bool) -> PromptView {
+    if main_app_installed {
+        PromptView {
+            id: "mas-migration".into(),
+            title: "Switch to Turu".into(),
+            text: "Turu Mas is being discontinued, and Turu is already installed on this device. \
+                   All future updates go to Turu."
+                .into(),
+            note: "Once you've moved your accounts and settings over, you can uninstall Turu Mas.".into(),
+            buttons: vec!["Later".into(), "Open Turu".into()],
+            long: false,
+            link: String::new(),
+            link_url: String::new(),
+        }
+    } else {
+        PromptView {
+            id: "mas-migration".into(),
+            title: "Switch to Turu".into(),
+            text: "Turu Mas is being discontinued. The main Turu app now runs smoothly on almost all \
+                   Android devices and is where all future updates will go."
+                .into(),
+            note: "Turu installs alongside Turu Mas as a separate app. Accounts, settings and scripts \
+                   don't transfer automatically; Search Scripts will re-download your scripts."
+                .into(),
+            buttons: vec!["Later".into(), "Download Turu".into()],
+            long: false,
+            link: String::new(),
+            link_url: String::new(),
+        }
+    }
+}
+
+fn mas_migration_waiting_for(
+    is_mas: bool,
+    dismissed: bool,
+    uploads_asking: bool,
+    script_active: bool,
+    any_running: bool,
+) -> bool {
+    is_mas && !dismissed && !uploads_asking && !script_active && !any_running
+}
+
+fn mas_migration_waiting(bot: &Bot) -> bool {
+    !cfg!(test)
+        && mas_migration_waiting_for(
+            turu_bot::updates::is_turu_mas(),
+            MAS_MIGRATION_DISMISSED.load(Ordering::Relaxed),
+            UPLOADS_ASKING.load(Ordering::Relaxed),
+            bot.scripts.status().is_active(),
+            crate::turu::any_script_running(),
+        )
+}
+
 // --- the view --------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -490,22 +565,27 @@ pub fn current(bot: &Arc<Bot>) -> Option<PromptView> {
             link_url: String::new(),
         });
     }
-    let tip = graphics_tips::pending()?;
-    let (title, text, note) = tip_texts(&tip);
-    let (id, buttons) = match tip {
-        Tip::QualityLow { .. } => ("tip:quality", vec!["OK".to_owned()]),
-        Tip::PerformanceMode { .. } => ("tip:performance", vec!["Not now".to_owned(), "Turn on".to_owned()]),
-    };
-    Some(PromptView {
-        id: id.into(),
-        title: title.into(),
-        text,
-        note: note.into(),
-        buttons,
-        long: false,
-        link: String::new(),
-        link_url: String::new(),
-    })
+    if let Some(tip) = graphics_tips::pending() {
+        let (title, text, note) = tip_texts(&tip);
+        let (id, buttons) = match tip {
+            Tip::QualityLow { .. } => ("tip:quality", vec!["OK".to_owned()]),
+            Tip::PerformanceMode { .. } => ("tip:performance", vec!["Not now".to_owned(), "Turn on".to_owned()]),
+        };
+        return Some(PromptView {
+            id: id.into(),
+            title: title.into(),
+            text,
+            note: note.into(),
+            buttons,
+            long: false,
+            link: String::new(),
+            link_url: String::new(),
+        });
+    }
+    if mas_migration_waiting(bot) {
+        return Some(mas_migration_prompt(crate::host::host().main_app_installed()));
+    }
+    None
 }
 
 /// The view, for a shell: reading it takes the dialogs from egui for a few seconds.
@@ -608,6 +688,18 @@ pub fn answer_prompt(bot: &Arc<Bot>, id: &str, button: Option<usize>) -> Result<
                 answer_tip(&tip, main(button));
             }
         }
+        "mas-migration" => {
+            MAS_MIGRATION_DISMISSED.store(true, Ordering::Relaxed);
+            if main(button) {
+                let platform = crate::host::host();
+                if !(platform.main_app_installed() && platform.open_main_app()) {
+                    if turu_bot::updates::available().is_none() {
+                        crate::turu::check_client_updates_now();
+                    }
+                    open = "client_update";
+                }
+            }
+        }
         other => return Err(format!("no prompt {other}")),
     }
     answered(window, open, report)
@@ -655,6 +747,30 @@ mod tests {
         assert_eq!(blocking_limit_for(5, 0, 4, 9, false), None);
         assert_eq!(blocking_limit_for(9, 4, 4, 9, true), Some(9));
         assert_eq!(blocking_limit_for(9, 4, 4, 9, false), Some(9));
+
+        // Turu Mas deprecation prompt: Download Turu when not installed, Open Turu when installed,
+        // and gating rules (only Turu Mas, not dismissed, not behind native crash dialog, no script).
+        assert!(mas_migration_waiting_for(true, false, false, false, false));
+        assert!(!mas_migration_waiting_for(false, false, false, false, false));
+        assert!(!mas_migration_waiting_for(true, true, false, false, false));
+        assert!(!mas_migration_waiting_for(true, false, true, false, false));
+        assert!(!mas_migration_waiting_for(true, false, false, true, false));
+        assert!(!mas_migration_waiting_for(true, false, false, false, true));
+
+        let download = mas_migration_prompt(false);
+        assert_eq!(download.id, "mas-migration");
+        assert_eq!(download.buttons, ["Later", "Download Turu"]);
+        assert!(download.note.contains("alongside Turu Mas"));
+        let installed = mas_migration_prompt(true);
+        assert_eq!(installed.id, "mas-migration");
+        assert_eq!(installed.buttons, ["Later", "Open Turu"]);
+        assert!(installed.note.contains("uninstall Turu Mas"));
+
+        // Native crash-upload dialog holds off mas-migration until answered.
+        begin_crash_upload_question();
+        assert!(UPLOADS_ASKING.load(Ordering::Relaxed));
+        answer_crash_upload_question(None);
+        assert!(!UPLOADS_ASKING.load(Ordering::Relaxed));
     }
 
     #[test]
