@@ -19,7 +19,10 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   the guard against dividing by an alpha of 0 (white on Mali Vulkan) that Turu's shaders have.
   `host::DEFAULT_ON` turns on `cache-reduction`, `lazy-shapes` and `snapshot-filters` too; on
   Android the compute blur and the blends drawn in piles stay off (`RUFFLE_NO_BLUR_SUMS`,
-  `RUFFLE_NO_PILES`) until they're measured on phones. New files next to the program: `no-piles`,
+  `RUFFLE_NO_PILES`): on the one phone measured (Xclipse 940) the compute blur crashes OpenGL ES
+  and gains nothing with Vulkan, and piles cost the GPU ~8% more in a lighter room, with no
+  more pictures a second (docs/ANDROID.md, "Misdrawing"); no Mali or Adreno was measured.
+  New files next to the program: `no-piles`,
   `color-glows`, `eager-lists`, `cache-verify`, `replay-verify`.
   Smaller, for the same reason: "Parse a shape when it's first used" (only the trimmed record
   vectors are left), "Format … and clear the build's warnings" (only the warnings), the DX12

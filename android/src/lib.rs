@@ -658,11 +658,12 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
         // the process's other threads (Java's) don't read Turu's environment.
         unsafe { std::env::set_var(var, value) };
     }
-    // Turu: two of Mugetsu 3.0.0's ways of drawing stay off on phones until they're measured
-    // there: blurs with running sums on a compute shader (it turns them on for every integrated
-    // GPU, and was only tried on a computer's; ruffle-aqw shrinks wide blurs instead) and blends
-    // drawn in piles (storage buffers in a fragment shader). `--env RUFFLE_NO_BLUR_SUMS` or
-    // `--env RUFFLE_NO_PILES` brings one back.
+    // Turu: two of Mugetsu 3.0.0's ways of drawing stay off on phones: blurs with running sums on
+    // a compute shader (it turns them on for integrated GPUs that can; ruffle-aqw shrinks wide
+    // blurs instead) and blends drawn in piles (storage buffers in a fragment shader). On an
+    // Xclipse 940 the first crashes OpenGL ES and gains nothing with Vulkan, and the second cost
+    // the GPU more in the one room compared; no other phone was measured (docs/ANDROID.md,
+    // "Misdrawing", which also says how to turn them on).
     for var in ["RUFFLE_NO_BLUR_SUMS", "RUFFLE_NO_PILES"] {
         // SAFETY: as the drawing switches'.
         unsafe { std::env::set_var(var, "1") };

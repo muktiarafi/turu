@@ -322,10 +322,12 @@ started with environment variables): every `seconds` the log has each tab's Flas
 is a window: game frames per second and stutters (gaps of 1.5 frames), draws (and the ones skipped,
 below), and per draw rendering the game, Turu's UI, getting the next picture and presenting, then
 ruffle-aqw's render timers and counters per rendered picture (the desktop's `ruffle_aqw_perf`
-lines: render passes, blend layers, cacheAsBitmap redraws, new textures).
+lines: render passes, blend layers, cacheAsBitmap redraws, new textures). With `--env
+RUFFLE_GPU_TIMING=1` and a GPU with timestamps (Vulkan; not OpenGL ES here), a `gpu time per
+picture` line too.
 
 ```bash
-adb logcat -s turu | grep -E "engine thread|render per|per rendered"
+adb logcat -s turu | grep -E "engine thread|render per|per rendered|gpu time"
 ```
 
 `--releases-url <url>` in `turu-args.txt` is the desktop's `TURU_RELEASES_URL`: where client
@@ -500,9 +502,42 @@ speed-ups active; both can still be overridden for testing (`--env RUFFLE_BASE_V
 skipped OpenGL calls (`RUFFLE_GL_LEVERS`), and the debug log says so after the GPU's line. If the
 game then draws right, a speed-up is at fault: `--env` lines find which (`--env RUFFLE_LEAN_RENDER=1`
 brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off; two of Mugetsu 3.0.0's are off on
-Android until measured there, and `--env RUFFLE_NO_BLUR_SUMS` or `--env RUFFLE_NO_PILES`, without a
-value, turns one on), and it should then be turned off for
-that GPU alone.
+Android, below), and it should then be turned off for that GPU alone.
+
+**Compute blur and piles** (Mugetsu 3.0.0; `android/src/lib.rs` turns both off). `--env
+RUFFLE_NO_BLUR_SUMS`, without a value, turns the first on, and the debug log's `Drawing:` line says
+whether the GPU got it. `--env RUFFLE_NO_PILES` lets the renderer time both ways and choose;
+`--env RUFFLE_PILES=1` with it always draws in piles. Measured on 2026-12-26 on a Galaxy S24 FE
+(Xclipse 940), the only phone tried: this says nothing about Mali or Adreno.
+
+* **OpenGL ES** (ANGLE on Samsung's Vulkan, driver 24.1.307): the compute blur stops the tab with a
+  SIGSEGV in `libGLESv2_samsung.so`, under `glDispatchCompute`, 4 times out of 4, 3 of them at the
+  login screen about 3 s after the start. Whether the driver alone is at fault isn't known. The
+  renderer never chooses piles with OpenGL on an integrated GPU, and they weren't forced on.
+
+  With both off, as Turu ships, a minute in battleon-3 (10 players, the game's news window open)
+  ran without a crash or a GL error: 30 game FPS, 19-26 pictures a second, ~26 ms of CPU to render
+  one.
+* **Vulkan** (driver 24.0.534), battleon with 9-10 players, each switched every 15 s within one
+  login and each turn compared with its neighbours (mean, 95% interval):
+
+  | | Compute blur on | Piles on |
+  |---|---|---|
+  | Render passes | -38% (-44 to -33) | -19% (-22 to -16) |
+  | GPU time per picture | +1% (-3 to +5) | +8% (+4 to +13) |
+  | CPU render time per picture | 0% (-7 to +8) | -1% (-6 to +6) |
+  | Pictures per second | +1% (-8 to +9) | 0% (-6 to +6) |
+
+  The compute blur was compared in a heavier room (~200 passes a picture), where the renderer had
+  chosen piles; piles in a lighter one (~57), with the compute blur off. The piles column starts
+  53 s after joining. Counted from 23 s after, with one turn at twice the usual passes, the GPU time
+  is +11% (+6 to +15) and the passes 0% (-20 to +26). No crash, and no misdrawing in the
+  screenshots compared (two for each). Memory wasn't compared.
+
+  In the heavier room the renderer's own trials (`pile_choice`, its `blends in piles:` lines) chose
+  piles, at 7% less GPU time (median of 10). A trial gives the other way only a few pictures to
+  settle, and piles were already in use in 7 of the 10, so that isn't a fair comparison; one was
+  only made in the lighter room.
 
 ## GPU memory
 

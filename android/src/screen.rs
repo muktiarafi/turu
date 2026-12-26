@@ -210,6 +210,35 @@ pub fn gpu(
                 let descriptors = Descriptors::new(instance, adapter, device, queue);
                 // The API version, flags and limits the renderer depends on.
                 turu::bot().logs.debug.push(descriptors.device_summary());
+                // Whether Mugetsu's compute blur is on, and the device's limits it depends on
+                // (docs/ANDROID.md, "Misdrawing"): nothing else says whether its switch did
+                // anything.
+                let limits = &descriptors.limits;
+                turu::bot().logs.debug.push(format!(
+                    "Drawing: compute blur {}; storage buffers {}, storage textures {}, compute \
+                     workgroups {} of {} invocations; GPU timestamps {}",
+                    if descriptors.filters.batch.blur_sums(&descriptors) {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                    limits.max_storage_buffers_per_shader_stage,
+                    limits.max_storage_textures_per_shader_stage,
+                    limits.max_compute_workgroups_per_dimension,
+                    limits
+                        .max_compute_invocations_per_workgroup
+                        .min(limits.max_compute_workgroup_size_x),
+                    // What `RUFFLE_GPU_TIMING` needs.
+                    if descriptors
+                        .device
+                        .features()
+                        .contains(wgpu::Features::TIMESTAMP_QUERY)
+                    {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                ));
                 Some(Arc::new(descriptors))
             }
             Err(e) => {

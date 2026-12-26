@@ -89,9 +89,10 @@ pub fn snapshot() -> Snapshot {
 }
 
 impl Snapshot {
-    /// Two lines on the time since `earlier`: the engine thread per second (with the average and
-    /// worst per draw or frame), then Mugetsu's render timers per rendered picture. The worst
-    /// values cover the time since the last report.
+    /// A few lines on the time since `earlier`: the engine thread per second (with the average
+    /// and worst per draw or frame), Mugetsu's render timers and counters per rendered picture,
+    /// the GPU's time where it is measured (`gpu_time`), and the CPU with its performance hint.
+    /// The worst values cover the time since the last report.
     pub fn report(&self, earlier: &Snapshot) -> String {
         use ruffle_render_wgpu::perf_counters::timers;
         let secs = self.at.duration_since(earlier.at).as_secs_f64().max(0.001);
@@ -141,7 +142,7 @@ impl Snapshot {
              {:.1} rendered/s: draw {}, render {}, UI {}, next picture {}, submit+present {}\n\
              render per rendered picture (ms): build_commands {:.2}, {timer_parts}\n\
              per rendered picture: {counters}\n\
-             {}",
+             {}{}",
             (self.game_frames - earlier.game_frames) as f64 / secs,
             self.hitches - earlier.hitches,
             part(Phase::Frames),
@@ -154,7 +155,29 @@ impl Snapshot {
             part(Phase::Acquire),
             part(Phase::Present),
             per_render(self.walk - earlier.walk),
+            gpu_time(),
             crate::perf_hint::report_line(),
         )
     }
+}
+
+/// The GPU's own time per picture, with `--env RUFFLE_GPU_TIMING=1` (ruffle-aqw's `gpu_timing`):
+/// the timers above are the CPU's. Needs GPU timestamps, which this wgpu has with Vulkan and not
+/// with OpenGL ES. Empty without them, else a line of its own.
+fn gpu_time() -> String {
+    ruffle_render_wgpu::gpu_timing::take().map_or_else(String::new, |gpu| {
+        format!(
+            "gpu time per picture (ms): total {:.2} (cacheAsBitmap and filters {:.2}, stage {:.2}), \
+             max {:.2}; {} pictures measured, {} skipped, {} invalid; target {}x{}\n",
+            gpu.total_ms(),
+            gpu.cache_ms,
+            gpu.stage_ms,
+            gpu.max_ms,
+            gpu.frames,
+            gpu.skipped,
+            gpu.invalid,
+            gpu.width,
+            gpu.height,
+        )
+    })
 }
