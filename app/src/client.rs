@@ -14,7 +14,7 @@ use crate::preferences::GlobalPreferences;
 use crate::turu;
 use anyhow::{Context as _, Error, anyhow};
 use ruffle_render::quality::StageQuality;
-use ruffle_render_wgpu::backend::{WgpuRenderBackend, create_wgpu_instance, request_adapter_and_device};
+use ruffle_render_wgpu::backend::{WgpuRenderBackend, request_adapter_and_device};
 use ruffle_render_wgpu::descriptors::Descriptors;
 use ruffle_render_wgpu::utils::{format_list, get_backend_names};
 use std::cell::RefCell;
@@ -877,7 +877,8 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
     // A driver crash from here until shortly after the first picture counts as the graphics API
     // crashing at startup: the crash handler saves it, and the client the shell starts next takes
     // the other one (`mugetsu::automatic_graphics`), as the window would.
-    if wanted.intersects(wgpu::Backends::VULKAN | wgpu::Backends::DX12) {
+    // (Whatever is wanted: OpenGL can fall back to either.)
+    if cfg!(windows) {
         // A hidden or covered tab draws no pictures (`ClientScreen`), which would leave that window
         // open as long as it stays hidden: it ends 30 s after this at the latest.
         let _ = std::thread::Builder::new()
@@ -913,17 +914,20 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
                 "Client: no GPU on {} ({e}); trying the other backends",
                 backend_names(tried)
             );
-            // (Not one that crashed while starting: Mugetsu 3.0.0, `mugetsu::crashed_graphics`.)
-            let others = wgpu::Backends::all() - tried - crashed;
-            crate::mugetsu::graphics_startup_begin(
-                others.contains(wgpu::Backends::VULKAN),
-                others.contains(wgpu::Backends::DX12),
-            );
-            let instance = create_wgpu_instance(others, Default::default(), None);
-            let (adapter, device, queue) =
-                futures::executor::block_on(request_adapter_and_device(others, &instance, None, power))
+            // (Not one that crashed while starting: Mugetsu 3.0.0, `mugetsu::crashed_graphics`. One
+            // at a time, so that a crash counts as the API's that was being started.)
+            let mut excluded = tried | crashed;
+            loop {
+                let (instance, backend) = crate::gui::select_wgpu_backend(wanted, excluded, None)
                     .map_err(|e| anyhow!("No GPU for the client: {e}"))?;
-            (instance, adapter, device, queue)
+                match futures::executor::block_on(request_adapter_and_device(backend, &instance, None, power)) {
+                    Ok((adapter, device, queue)) => break (instance, adapter, device, queue),
+                    Err(e) => {
+                        tracing::warn!("Client: no GPU on {} either ({e})", backend_names(backend));
+                        excluded |= backend;
+                    }
+                }
+            }
         }
     };
     let info = adapter.get_info();

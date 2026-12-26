@@ -885,6 +885,10 @@ impl ClientScreen {
                 if !focused || cfg!(any(target_os = "linux", target_os = "macos")) {
                     self.release_keys(player.as_deref_mut());
                 }
+                // A mouse button let go of meanwhile never comes either.
+                if !focused {
+                    self.release_buttons(player.as_deref_mut());
+                }
                 self.game_focused = focused;
                 self.events.push(egui::Event::WindowFocused(focused));
                 if let Some(player) = player.as_deref_mut() {
@@ -1599,24 +1603,30 @@ impl ClientScreen {
         }
     }
 
+    /// Lets go of every mouse button the game has down: at the pointer, or outside the game where it
+    /// left the window (which clicks nothing).
+    fn release_buttons(&mut self, player: Option<&mut Player>) {
+        let held = self.pressed.release_all();
+        let Some(player) = player else {
+            return;
+        };
+        let (left, top) = self.offsets();
+        let (x, y) = self.pointer_at.unwrap_or((left - 1.0, top - 1.0));
+        for button in held {
+            player.handle_event(PlayerEvent::MouseUp {
+                x: f64::from(x - left) * self.render_scale,
+                y: f64::from(y - top) * self.render_scale,
+                button: game_button(button),
+            });
+        }
+    }
+
     /// The tab stops taking input (hidden, or another tab's tile in Grid View): what the game has
     /// down is let go, as the release would go to the next tab (the character walked on in a
     /// tab left with W held), and the game loses the focus, as when the window does.
     fn stop_input(&mut self, mut player: Option<&mut Player>) {
         self.release_keys(player.as_deref_mut());
-        let held = self.pressed.release_all();
-        if let Some((x, y)) = self.pointer_at
-            && let Some(player) = player.as_deref_mut()
-        {
-            let (left, top) = self.offsets();
-            for button in held {
-                player.handle_event(PlayerEvent::MouseUp {
-                    x: f64::from(x - left) * self.render_scale,
-                    y: f64::from(y - top) * self.render_scale,
-                    button: game_button(button),
-                });
-            }
-        }
+        self.release_buttons(player.as_deref_mut());
         if let Some(player) = player.as_deref_mut() {
             self.close_menu(player, None);
         }

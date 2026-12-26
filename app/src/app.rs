@@ -554,19 +554,7 @@ impl MainWindow {
                     return;
                 }
 
-                // This is needed because some platforms (like macOS)
-                // will fire this event at the same time as WindowEvent::MouseInput,
-                // which may cause inaccurate behavior in the movie
-                if position == self.mouse_pos {
-                    return;
-                }
-
-                self.mouse_pos = position;
-                self.mouse_move_pending = true;
-                // Test switch: hit-test every mouse move, like stock Ruffle.
-                if unbatched_mouse_moves() {
-                    self.flush_mouse_move();
-                }
+                self.mouse_moved(position);
             }
             WindowEvent::DroppedFile(file) => {
                 if let Some(content_descriptor) = ContentDescriptor::new_local(&file, None) {
@@ -585,6 +573,8 @@ impl MainWindow {
                 self.player.handle_event(PlayerEvent::FocusGained);
             }
             WindowEvent::Focused(false) => {
+                // Turu: a button let go of while the window is away never comes.
+                self.release_buttons();
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
                     self.modifiers = Default::default();
@@ -599,8 +589,13 @@ impl MainWindow {
                 if let Some(held) = held_button(button) {
                     match state {
                         ElementState::Pressed => self.held.press(held, PressedOn::Game),
+                        // Turu: only a press the game got is let go of in it: not one that closed
+                        // the menu or began on Turu's UI, nor the right button whose menu closed
+                        // meanwhile (which let go of it already).
                         ElementState::Released => {
-                            self.held.release(held);
+                            if self.held.release(held) != Some(PressedOn::Game) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -1137,6 +1132,13 @@ impl MainWindow {
     /// doesn't have down, as one typed into a text box.)
     fn let_go(&mut self, event: &WindowEvent) {
         match event {
+            // Turu: the game follows the mouse while it has a button down, as in the shell's tabs,
+            // or the button would be let go of where the pointer was before: a click there.
+            WindowEvent::CursorMoved { position, .. }
+                if self.held.moves_go_to() == Some(PressedOn::Game) =>
+            {
+                self.mouse_moved(*position);
+            }
             WindowEvent::MouseInput { button, state, .. } => {
                 let Some(held) = held_button(*button) else {
                     return;
@@ -1144,6 +1146,7 @@ impl MainWindow {
                 if *state == ElementState::Pressed {
                     self.held.press(held, PressedOn::Ui);
                 } else if self.held.release(held) == Some(PressedOn::Game) {
+                    self.flush_mouse_move();
                     let (x, y) = self.movie_position();
                     let button = ruffle_button(*button);
                     self.player.handle_event(PlayerEvent::MouseUp { x, y, button });
@@ -1156,6 +1159,42 @@ impl MainWindow {
                 self.check_redraw();
             }
             _ => {}
+        }
+    }
+
+    /// Turu: lets go of every button the game has down (the window lost the focus).
+    fn release_buttons(&mut self) {
+        let held = self.held.release_all();
+        if held.is_empty() {
+            return;
+        }
+        self.flush_mouse_move();
+        let (x, y) = self.movie_position();
+        for button in held {
+            let button = match button {
+                turu_frontend::shell::Button::Left => ruffle_core::events::MouseButton::Left,
+                turu_frontend::shell::Button::Right => ruffle_core::events::MouseButton::Right,
+                turu_frontend::shell::Button::Middle => ruffle_core::events::MouseButton::Middle,
+            };
+            self.player
+                .handle_event(PlayerEvent::MouseUp { x, y, button });
+        }
+        self.check_redraw();
+    }
+
+    fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
+        // This is needed because some platforms (like macOS)
+        // will fire this event at the same time as WindowEvent::MouseInput,
+        // which may cause inaccurate behavior in the movie
+        if position == self.mouse_pos {
+            return;
+        }
+
+        self.mouse_pos = position;
+        self.mouse_move_pending = true;
+        // Test switch: hit-test every mouse move, like stock Ruffle.
+        if unbatched_mouse_moves() {
+            self.flush_mouse_move();
         }
     }
 
