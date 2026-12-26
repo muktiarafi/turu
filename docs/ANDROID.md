@@ -3,16 +3,21 @@
 How to build, run and check the Android app. The design and the plan are in
 `docs/ANDROID_PROPOSAL.md`.
 
-> **Status:** Android runs each tab as an isolated foreground service (`Slot1Service`–`Slot9Service`,
-> `:c1`–`:c9`) under `TuruActivity` as a Compose shell (rail, tabs, Accounts, and daily bot windows
+> **Status:** Android runs each tab as an isolated foreground service (`Slot1Service`–`Slot20Service`,
+> `:c1`–`:c20`) under `TuruActivity` as a Compose shell (rail, tabs, Accounts, and daily bot windows
 > in Jetpack Compose; remaining tools in egui over the game), with OpenGL ES by default and Vulkan
 > fallback (`gl_guard`), AAudio sound, native text fields above the soft keyboard, SAF file pickers,
 > Android Keystore passwords, thermal cooling, and ADPF performance hints.
 >
-> **Nine slots since 2026-11-22** (`Slot1Service` ... `Slot9Service`, `slots::POOL`): Tab Limit
-> goes up to 9, still 4 by default, and applies to **Ruffle tabs** (Normal and Hidden
+> **Twenty slots since 2026-12-26** (`Slot1Service` ... `Slot20Service`, `slots::POOL`; nine since
+> 2026-11-22): at most 20 tabs in all, of which at most 9 run Ruffle (`slots::RUFFLE_MOST`). Tab
+> Limit goes up to those 9, still 4 by default, and applies to **Ruffle tabs** (Normal and Hidden
 > Game, ~200-400 MB each). **No Flash** (`SlotMode::Protocol`, Flashless) tabs bypass
-> Tab Limit and can use all 9 slots. The shell reads Tab Limit from `settings.json` (again whenever
+> Tab Limit and can use all 20 slots. Adding slots: the manifest's services, `SlotService.kt`'s
+> classes and `SlotShell.kt`'s `SLOTS` and `CLASSES` go with `POOL` (a test in
+> `frontend/src/slots.rs` compares them). Android shows at most 50 notifications of one app (25 on
+> Android 10 and 11): 20 tabs and their summary take 21, so on those two, alerts (drops, stopped
+> scripts) past the fourth left unread aren't shown. The shell reads Tab Limit from `settings.json` (again whenever
 > the file changes) and opens no Ruffle tab past it, whichever way the tab is asked for (New tab,
 > Accounts, a slot's egui menus). Raising it above 4 asks first, with the phone's memory beside
 > what the Ruffle tabs take (docs/UI.md, "Application Options and CoreBots"). Turu Mas stays at 4:
@@ -20,7 +25,11 @@ How to build, run and check the Android app. The design and the plan are in
 > blank tabs at
 > the login screen): at Tab Limit 4 a fifth tab was refused, with the Tabs footer's Raise Tab Limit
 > and Accounts' "No tab is free" landing on the setting; Keep 4 left it as it was; Allow 6 opened
-> slots 5 and 6 in `:c5` and `:c6`. Slots 7 to 9 weren't started (nine clients on that AVD).
+> slots 5 and 6 in `:c5` and `:c6`. **Twenty slots checked on the emulator** (2026-12-26, `-gpu host`,
+> 6 GB AVD, offline, no account logged in): 20 No Flash tabs bound in 20 processes within 4 s, ~70 MB
+> PSS each, 1.4 GB in all, with 21 notifications; nine Ruffle tabs at Tab Limit 9 offered New tab for
+> No Flash and no Raise Tab Limit; with 3 Ruffle and 17 No Flash tabs, slot 20 closed alone. Not
+> tried: 20 accounts in game, whose memory and logins from one address are unmeasured.
 >
 > **Quit Turu (2026-11-22):** players couldn't find a way to end Turu. Back goes to the background,
 > swiping Turu out of Recents only closes the window (the slots are processes of their own and go
@@ -451,7 +460,7 @@ Sentry (`io.sentry:sentry-android`, auto-init off in the manifest):
   keeps its tombstones to itself (the Redmi 10's MIUI) still reports, and merged with the
   tombstone where Android gives one (Android 12+, raw tombstone attached). ANRs come from
   Android's exit records. Reports are sent at the next start. Each process keeps its own Sentry
-  cache directory (`cacheDir/sentry/<process>`) so `main` and `:c1`–`:c9` never overwrite each
+  cache directory (`cacheDir/sentry/<process>`) so `main` and `:c1`–`:c20` never overwrite each
   other's persisted scope or double-send cached envelopes, and process tags (`client`, `process`)
   are set in `SentryAndroid.init` options rather than after init. Because every process still reads
   Android's exit records as it starts, `beforeSend` defers another process's recent tombstone or

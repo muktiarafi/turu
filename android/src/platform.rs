@@ -247,8 +247,13 @@ impl Host for AndroidHost {
         true
     }
 
-    // A tab in each of the manifest's slots: Tab Limit (4 by default) keeps it to fewer.
+    // Ruffle tabs: Tab Limit (4 by default) keeps them to fewer.
     fn tab_max(&self) -> i32 {
+        turu_frontend::slots::RUFFLE_MOST as i32
+    }
+
+    // A tab in each of the manifest's slots, Ruffle or No Flash.
+    fn tab_pool(&self) -> i32 {
         turu_frontend::slots::POOL as i32
     }
 

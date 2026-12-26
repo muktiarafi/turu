@@ -127,6 +127,105 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a game client and its bot script while the app is in the background" />
         </service>
+        <service
+            android:name=".Slot10Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c10">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot11Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c11">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot12Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c12">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot13Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c13">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot14Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c14">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot15Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c15">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot16Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c16">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot17Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c17">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot18Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c18">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot19Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c19">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
+        <service
+            android:name=".Slot20Service"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":c20">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a game client and its bot script while the app is in the background" />
+        </service>
         <!-- Shares temporary diagnostic bundles from cacheDir/diagnostics/ (Diagnostics.kt). -->
         <provider
             android:name="androidx.core.content.FileProvider"

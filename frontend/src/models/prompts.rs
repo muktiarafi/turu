@@ -28,6 +28,11 @@ pub fn tab_max() -> i32 {
     crate::host::host().tab_max()
 }
 
+/// The most tabs open at once whatever their mode (`Host::tab_pool`).
+fn tab_pool() -> i32 {
+    crate::host::host().tab_pool()
+}
+
 static SHELL_READ: Mutex<Option<Instant>> = Mutex::new(None);
 /// Set by a native shell (Android's `SlotService`) that always owns prompts from frame 0, so
 /// egui never flashes a duplicate modal before the shell's `PromptsPanel` makes its first read.
@@ -261,8 +266,8 @@ pub fn answer_crash_upload_question(answer: Option<bool>) {
 
 // --- the Tab Limit ---------------------------------------------------------------------------
 
-/// Limit that refused the last tab open (`0`: none): either [`tab_max`] (pool full) or
-/// [`tab_limit`] (Ruffle Tab Limit reached).
+/// Limit that refused the last tab open (`0`: none): [`tab_pool`] (every slot taken), [`tab_max`]
+/// (no more Ruffle tabs) or [`tab_limit`] (Ruffle Tab Limit reached).
 static REFUSED_LIMIT: AtomicUsize = AtomicUsize::new(0);
 
 /// The Tab Limit (for Ruffle tabs), where the platform limits tabs.
@@ -272,21 +277,43 @@ pub fn tab_limit() -> Option<usize> {
         .then(|| crate::turu::bot().settings.read().tab_limit.clamp(1, tab_max()) as usize)
 }
 
-/// Pure check for which limit (pool `max` or Ruffle Tab Limit `limit`) blocks opening a tab.
-fn blocking_limit_for(total: usize, ruffle: usize, limit: usize, max: usize, protocol: bool) -> Option<usize> {
-    if total >= max {
-        Some(max)
-    } else if !protocol && ruffle >= limit {
-        Some(limit)
-    } else {
-        None
+/// How many tabs the platform runs at once.
+#[derive(Debug, Clone, Copy)]
+struct TabCaps {
+    /// The most Ruffle tabs, as high as Tab Limit goes ([`tab_max`]).
+    ruffle: usize,
+    /// The most tabs of any mode ([`tab_pool`]).
+    pool: usize,
+}
+
+impl TabCaps {
+    fn now() -> Self {
+        let ruffle = tab_max().max(1) as usize;
+        Self {
+            ruffle,
+            pool: (tab_pool().max(1) as usize).max(ruffle),
+        }
     }
 }
 
-/// Which limit (pool max or Ruffle Tab Limit) blocks opening a tab with `protocol` backend.
+/// Pure check for which limit (the pool, the most Ruffle tabs, or Tab Limit `limit`) blocks
+/// opening a tab.
+fn blocking_limit_for(total: usize, ruffle: usize, limit: usize, caps: TabCaps, protocol: bool) -> Option<usize> {
+    if total >= caps.pool {
+        Some(caps.pool)
+    } else if protocol {
+        None
+    } else if ruffle >= caps.ruffle {
+        // Also with Tab Limit lowered under the tabs open: raising it wouldn't help.
+        Some(caps.ruffle)
+    } else {
+        (ruffle >= limit).then_some(limit)
+    }
+}
+
+/// Which limit (see [`blocking_limit_for`]) blocks opening a tab with `protocol` backend.
 fn blocking_limit(protocol: bool) -> Option<usize> {
     let limit = tab_limit()?;
-    let max = tab_max().max(1) as usize;
     let (total, ruffle) = crate::turu::shell_tabs().map_or_else(
         || {
             let n = crate::turu::tabs().len();
@@ -297,17 +324,22 @@ fn blocking_limit(protocol: bool) -> Option<usize> {
             (tabs.len(), ruffle)
         },
     );
-    blocking_limit_for(total, ruffle, limit, max, protocol)
+    blocking_limit_for(total, ruffle, limit, TabCaps::now(), protocol)
 }
 
-/// As many Ruffle tabs (or total slots) are open as the Tab Limit allows.
-pub fn tab_limit_reached() -> bool {
-    tab_limit_reached_for(false)
+/// Why no tab with `protocol` backend opens now, for a row's status; `None` while one can.
+pub fn tab_refusal(protocol: bool) -> Option<&'static str> {
+    blocking_limit(protocol).map(|hit| tab_refusal_for(hit, TabCaps::now()))
 }
 
-/// Whether opening a tab with `protocol` backend is blocked by the pool or (for Ruffle) Tab Limit.
-pub fn tab_limit_reached_for(protocol: bool) -> bool {
-    blocking_limit(protocol).is_some()
+/// [`tab_refusal`]'s words, given the `hit` limit: Tab Limit isn't to blame for a full pool it
+/// doesn't count.
+fn tab_refusal_for(hit: usize, caps: TabCaps) -> &'static str {
+    if caps.pool > caps.ruffle && hit >= caps.pool {
+        "every tab is in use"
+    } else {
+        "the Tab Limit is reached"
+    }
 }
 
 /// Asks for a new tab, unless the pool or (for Ruffle tabs) Tab Limit is reached: then the notice
@@ -338,17 +370,22 @@ pub fn answer_tab_refused() {
     REFUSED_LIMIT.store(0, Ordering::Relaxed);
 }
 
-/// Pure formatter for the refused-tab notice, given the hit `limit` and platform `max`.
-fn tab_limit_text_for(limit: usize, max: usize) -> (String, bool) {
-    let at_most = limit >= max;
-    let has_lite = max > crate::models::application_options::TAB_LIMIT_SAFE as usize;
-    let text = if at_most {
+/// Pure formatter for the refused-tab notice, given the hit `limit` and the platform's `caps`;
+/// and whether raising Tab Limit wouldn't help.
+fn tab_limit_text_for(limit: usize, caps: TabCaps) -> (String, bool) {
+    let at_most = limit >= caps.ruffle;
+    let text = if limit >= caps.pool {
         format!("{limit} tabs are open, the most Turu runs at once. Close a tab to open another.")
-    } else if has_lite {
+    } else if at_most {
         format!(
-            "{limit} Ruffle {} open, as many as your Tab Limit allows. Raise it in Options > Application, close a \
-             Ruffle tab, or use No Flash.",
-            if limit == 1 { "tab is" } else { "tabs are" }
+            "{limit} Ruffle tabs are open, the most Turu runs at once. Close a Ruffle tab to open another, or use No \
+             Flash."
+        )
+    } else if caps.pool > caps.ruffle {
+        format!(
+            // Not "{limit} are open": more may be, from before Tab Limit was lowered.
+            "You've reached your Ruffle Tab Limit ({limit}). Raise it in Options > Application, close a Ruffle tab, or \
+             use No Flash."
         )
     } else {
         format!(
@@ -362,7 +399,7 @@ fn tab_limit_text_for(limit: usize, max: usize) -> (String, bool) {
 
 /// The notice's text and whether Turu's most is reached (no Raise Tab Limit then).
 pub fn tab_limit_text(limit: usize) -> (String, bool) {
-    tab_limit_text_for(limit, tab_max().max(1) as usize)
+    tab_limit_text_for(limit, TabCaps::now())
 }
 
 // --- the graphics tips -----------------------------------------------------------------------
@@ -734,19 +771,42 @@ mod tests {
         assert!(!air_one.contains("Ruffle") && !air_one.contains("No Flash"));
         assert_eq!(air_one.split(' ').take(3).collect::<Vec<_>>(), ["1", "tab", "is"]);
 
-        // Android host (tab_max == 9): Ruffle + No Flash wording below 9, pool max at 9.
-        let (android_four, android_at_most) = tab_limit_text_for(4, 9);
+        // Android host: Ruffle + No Flash wording below the most Ruffle tabs (9), no Raise Tab
+        // Limit at it, and every tab named once the pool (20) is full.
+        let android = TabCaps {
+            ruffle: crate::slots::RUFFLE_MOST as usize,
+            pool: crate::slots::POOL as usize,
+        };
+        let (android_four, android_at_most) = tab_limit_text_for(4, android);
         assert!(!android_at_most);
-        assert!(android_four.contains("4 Ruffle tabs are open") && android_four.contains("No Flash"));
-        let (android_nine, android_full) = tab_limit_text_for(9, 9);
-        assert!(android_full && android_nine.starts_with("9 tabs are open"));
+        assert!(android_four.contains("Ruffle Tab Limit (4)") && android_four.contains("No Flash"));
+        let (android_nine, nine_at_most) = tab_limit_text_for(9, android);
+        assert!(nine_at_most && android_nine.starts_with("9 Ruffle tabs are open"));
+        assert!(android_nine.contains("No Flash"));
+        let (android_full, full_at_most) = tab_limit_text_for(20, android);
+        assert!(full_at_most && android_full.starts_with("20 tabs are open"));
 
-        // blocking_limit_for: Ruffle hits Tab Limit at 4, Protocol bypasses up to POOL (9).
-        assert_eq!(blocking_limit_for(4, 4, 4, 9, false), Some(4));
-        assert_eq!(blocking_limit_for(4, 4, 4, 9, true), None);
-        assert_eq!(blocking_limit_for(5, 0, 4, 9, false), None);
-        assert_eq!(blocking_limit_for(9, 4, 4, 9, true), Some(9));
-        assert_eq!(blocking_limit_for(9, 4, 4, 9, false), Some(9));
+        // blocking_limit_for: Ruffle hits Tab Limit at 4, Protocol bypasses it up to the pool.
+        assert_eq!(blocking_limit_for(4, 4, 4, android, false), Some(4));
+        assert_eq!(blocking_limit_for(4, 4, 4, android, true), None);
+        assert_eq!(blocking_limit_for(5, 0, 4, android, false), None);
+        assert_eq!(blocking_limit_for(19, 4, 4, android, true), None);
+        assert_eq!(blocking_limit_for(20, 4, 4, android, true), Some(20));
+        assert_eq!(blocking_limit_for(20, 4, 4, android, false), Some(20));
+        // The most Ruffle tabs, also with Tab Limit lowered since: No Flash still opens.
+        assert_eq!(blocking_limit_for(9, 9, 9, android, false), Some(9));
+        assert_eq!(blocking_limit_for(9, 9, 4, android, false), Some(9));
+        assert_eq!(blocking_limit_for(9, 9, 9, android, true), None);
+        // Tab Limit lowered under the tabs open.
+        assert_eq!(blocking_limit_for(6, 6, 4, android, false), Some(4));
+        assert_eq!(tab_refusal_for(4, android), "the Tab Limit is reached");
+        assert_eq!(tab_refusal_for(9, android), "the Tab Limit is reached");
+        assert_eq!(tab_refusal_for(20, android), "every tab is in use");
+        // Turu Mas: one limit for every tab.
+        let mas = TabCaps { ruffle: 4, pool: 4 };
+        assert_eq!(tab_refusal_for(4, mas), "the Tab Limit is reached");
+        assert_eq!(blocking_limit_for(2, 2, 2, mas, false), Some(2));
+        assert_eq!(blocking_limit_for(4, 4, 4, mas, false), Some(4));
 
         // Turu Mas deprecation prompt: Download Turu when not installed, Open Turu when installed,
         // and gating rules (only Turu Mas, not dismissed, not behind native crash dialog, no script).

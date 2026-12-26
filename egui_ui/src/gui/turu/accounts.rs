@@ -1334,11 +1334,9 @@ fn open_tabs(launches: Vec<Launch>, status: &Mutex<Status>, states: &Mutex<Launc
             };
             (format!("Opened a tab for {}.", shown_launch(&launch.username)), state)
         } else {
-            let failed = if super::tab_limit::reached_for(protocol) {
-                "the Tab Limit is reached".to_owned()
-            } else {
-                "couldn't open a tab".to_owned()
-            };
+            let failed = super::tab_limit::refusal(protocol)
+                .unwrap_or("couldn't open a tab")
+                .to_owned();
             (
                 format!("{}: {failed}", shown_launch(&launch.username)),
                 Launched::Failed(failed),

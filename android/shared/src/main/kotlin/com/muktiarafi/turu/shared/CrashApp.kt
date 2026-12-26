@@ -13,7 +13,7 @@ package com.muktiarafi.turu.shared
  *   for none.
  * * `memoryHint`: what a report of a low-memory kill suggests.
  * * `processTabs`: the app's tabs run in processes of their own beside the window's (Turu's
- *   `:c1` ... `:c9`); Turu Mas has one process.
+ *   `:c1` ... `:c20`); Turu Mas has one process.
  */
 data class CrashApp(
     val name: String,

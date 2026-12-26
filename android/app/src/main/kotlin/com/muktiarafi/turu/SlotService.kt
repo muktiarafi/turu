@@ -32,7 +32,7 @@ import kotlin.concurrent.thread
 
 /**
  * Process tabs (docs/TAB_PROCESSES_PROPOSAL.md, M3): one tab's engine in a process of its own
- * (`android:process=":c1"` ... `":c9"`). A
+ * (`android:process=":c1"` ... `":c20"`). A
  * foreground service with a notification of its own, started and bound by the activity (the shell,
  * [SlotShell]), which sends it its surface, touches and messages through a [Messenger]. The engine
  * is the Rust side's (`slots.rs`), set up from the slot's record (`slots/c<N>.json`). Android starts
@@ -532,8 +532,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         /** The group summary's notification ID; each slot's is this plus its slot. */
         private const val NOTIFICATION = 100
 
-        /** The slots in the manifest (`Slot1Service` ... `Slot9Service`, `slots::POOL`). */
-        private const val SLOTS = 9
+        private const val SLOTS = SlotShell.SLOTS
         const val MSG_ATTACH = 1
         const val MSG_DETACH = 2
         const val MSG_RESIZE = 3
@@ -663,3 +662,25 @@ class Slot7Service : SlotService(7)
 class Slot8Service : SlotService(8)
 
 class Slot9Service : SlotService(9)
+
+class Slot10Service : SlotService(10)
+
+class Slot11Service : SlotService(11)
+
+class Slot12Service : SlotService(12)
+
+class Slot13Service : SlotService(13)
+
+class Slot14Service : SlotService(14)
+
+class Slot15Service : SlotService(15)
+
+class Slot16Service : SlotService(16)
+
+class Slot17Service : SlotService(17)
+
+class Slot18Service : SlotService(18)
+
+class Slot19Service : SlotService(19)
+
+class Slot20Service : SlotService(20)

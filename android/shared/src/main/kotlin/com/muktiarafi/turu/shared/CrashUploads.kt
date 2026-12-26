@@ -430,7 +430,7 @@ object CrashUploads {
             options.dist = code.toString()
             options.environment = if (debug) "debug" else "release"
             // Isolate Sentry's disk cache (persisted scope, NDK outbox, envelope cache) per process
-            // so `main` and `:c1`..`:c9` never clobber each other's scope or double-send envelopes.
+            // so `main` and `:c1`..`:c20` never clobber each other's scope or double-send envelopes.
             options.cacheDirPath = cacheDir(context.cacheDir, procTag).absolutePath
             // Set process-global tags in options before async integrations (Tombstone/ANR) run, so
             // they are never raced by post-init `Sentry.setTag(...)` calls.
@@ -620,7 +620,7 @@ object CrashUploads {
     internal const val OTHER_PROCESS_GRACE_MS = 120_000L
 
     /** The most recent Android exit records inspected when looking up an exit's process name. */
-    private const val MAX_EXIT_LOOKUP = 16
+    private const val MAX_EXIT_LOOKUP = 32
 
     /** The exits remembered as sent (Android keeps a few per app). */
     private const val KEEP_EXITS = 64

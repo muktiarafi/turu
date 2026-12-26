@@ -1,5 +1,5 @@
 //! Turu: process tabs on Android (docs/TAB_PROCESSES_PROPOSAL.md, M3). Each tab is a slot: a
-//! foreground service in a process of its own (`:c1` ... `:c9`), running one account's engine.
+//! foreground service in a process of its own (`:c1` ... `:c20`), running one account's engine.
 //! The activity is the shell: it hands its surface to the slot on screen and keeps the tab list.
 //!
 //! Slots outlive the shell: Android restarts a killed slot on its own, with or without the
@@ -19,9 +19,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The slots the manifest declares (`Slot1Service` ... `Slot9Service`): the most tabs, where
-/// Options > Application > Tab Limit allows as many (`turu_shell::slots::SlotShell::set_limit`).
-pub const POOL: u32 = 9;
+/// The slots the manifest declares (`Slot1Service` ... `Slot20Service`): the most tabs open at
+/// once, of any mode. Ruffle tabs take at most [`RUFFLE_MOST`] of them; No Flash tabs, which need
+/// a fraction of the memory, may take them all.
+pub const POOL: u32 = 20;
+
+/// The most Ruffle tabs (`Normal` and `Headless`) within [`POOL`]: as high as Options >
+/// Application > Tab Limit goes (`turu_shell::slots::SlotShell::set_limit`).
+pub const RUFFLE_MOST: u32 = 9;
 
 /// Where a slot's rail starts, in points, below the shell's native Tabs item (docs/UI.md, "Native
 /// shells"): the item's 8-point top padding and its 52-point height. `TabsItem.kt` draws it so.
@@ -325,6 +330,8 @@ pub struct NativeTabs {
     pub limit: u32,
     /// The most tabs Android supports ([`POOL`]).
     pub most: u32,
+    /// The most Ruffle tabs among them, as high as Tab Limit goes ([`RUFFLE_MOST`]).
+    pub ruffle_most: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +384,38 @@ mod tests {
             ["--load-playlist", "daily.json"]
         );
         assert!(playlist_args(Some(" ".into()), true, Some(String::new())).is_empty());
+    }
+
+    /// Android starts only the services its manifest declares, each in the process its slot's
+    /// files and crash reports are named after: [`POOL`] and the Kotlin side must agree with it.
+    #[test]
+    fn the_android_app_declares_every_slot() {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../android/app/src/main");
+        let read = |file: &str| std::fs::read_to_string(app.join(file)).unwrap();
+        let manifest = read("AndroidManifest.xml");
+        let kotlin = |file: &str| read(&format!("kotlin/com/muktiarafi/turu/{file}"));
+        let (service, shell) = (kotlin("SlotService.kt"), kotlin("SlotShell.kt"));
+        let declared: Vec<&str> = manifest
+            .split("<service")
+            .skip(1)
+            .filter_map(|s| s.split("</service>").next())
+            .collect();
+        assert_eq!(declared.len(), POOL as usize);
+        for (slot, declared) in (1..=POOL).zip(declared) {
+            assert!(declared.contains(&format!("android:name=\".Slot{slot}Service\"")));
+            assert!(declared.contains(&format!("android:process=\":c{slot}\"")));
+            assert!(service.contains(&format!("class Slot{slot}Service : SlotService({slot})\n")));
+        }
+        let classes: Vec<&str> = shell
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("Service::class.java,"))
+            .collect();
+        assert_eq!(
+            classes,
+            (1..=POOL).map(|slot| format!("Slot{slot}")).collect::<Vec<_>>()
+        );
+        assert!(shell.contains(&format!("const val SLOTS = {POOL}\n")));
+        assert!(shell.contains(&format!("const val RUFFLE_MOST = {RUFFLE_MOST}\n")));
     }
 
     #[test]

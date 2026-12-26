@@ -1,5 +1,5 @@
 //! Process tabs (docs/TAB_PROCESSES_PROPOSAL.md, M3): each tab in a slot, a foreground service in a
-//! process of its own (`SlotService.kt`: `Slot1Service` ... `Slot9Service` in `:c1` ... `:c9`). While
+//! process of its own (`SlotService.kt`: `Slot1Service` ... `Slot20Service` in `:c1` ... `:c20`). While
 //! they're on (unless `turu-process-tabs.txt` in the data folder says `off`:
 //! `turu_frontend::slots::switched_on`), the activity's process runs no engine: it's the
 //! shell (`SlotShell.kt`, `slot_shell.rs`). These are a slot process's side: the engine's start
@@ -25,7 +25,7 @@ use turu_frontend::turu;
 use crate::input::Touch;
 use crate::java::{SlotService, TuruService};
 
-/// This process's slot (1 to 4), in a slot process.
+/// This process's slot (from 1, `turu_frontend::slots::POOL` at most), in a slot process.
 static SLOT: OnceLock<u32> = OnceLock::new();
 /// The slot process's JVM, for calls into `SlotService`.
 static VM: OnceLock<JavaVM> = OnceLock::new();

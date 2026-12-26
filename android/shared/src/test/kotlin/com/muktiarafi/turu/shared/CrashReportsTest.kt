@@ -298,9 +298,10 @@ class CrashReportsTest {
         try {
             val exitAt = 1_798_000_000_500L
             CrashReports.writeSlotStart(dir, 4001, exitAt - 10_000, bootCount = 3)
+            CrashReports.writeSlotStart(dir, 4010, exitAt - 10_000, bootCount = 3)
             var sleeps = 0
             val result = CrashReports.resolveTabProcesses(
-                runningTabs = listOf("c2" to 4002, "c1" to 4001),
+                runningTabs = listOf("c10" to 4010, "c2" to 4002, "c1" to 4001),
                 dir = dir,
                 exitTimestamp = exitAt,
                 currentBootCount = 3,
@@ -313,7 +314,7 @@ class CrashReportsTest {
                 },
             )
             assertEquals(1, sleeps)
-            assertEquals(listOf(TabProcess("c1", true), TabProcess("c2", false)), result)
+            assertEquals(listOf(TabProcess("c1", true), TabProcess("c2", false), TabProcess("c10", true)), result)
         } finally {
             dir.deleteRecursively()
         }

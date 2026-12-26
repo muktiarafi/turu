@@ -1,5 +1,5 @@
 //! Turu: Android's shell (docs/TAB_PROCESSES_PROPOSAL.md, M3), without Android: the tab list over
-//! the slots. Each tab is a slot: a foreground service in a process of its own (`:c1` ... `:c9`),
+//! the slots. Each tab is a slot: a foreground service in a process of its own (`:c1` ... `:c20`),
 //! running one account's engine; the activity is the shell, handing its surface to the slot on
 //! screen. What a slot needs to start is on disk (`turu_frontend::slots::SlotRecord`), since
 //! Android restarts a killed slot with or without the activity.
@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use turu_frontend::shell::{ProcessUsage, TabActivity, TabGame, TabInfo, ToClient, ToShell, UsageMinute};
 use turu_frontend::slots::{
-    NativeTab, NativeTabs, POOL, RAIL_TOP, SlotMode, SlotRecord, exit_args, open_args, playlist_args,
+    NativeTab, NativeTabs, POOL, RAIL_TOP, RUFFLE_MOST, SlotMode, SlotRecord, exit_args, open_args, playlist_args,
 };
 
 /// What the shell does, in the activity.
@@ -72,7 +72,7 @@ pub struct SlotShell {
     headless_mode: Option<bool>,
     /// Send Crash Reports as a slot last turned it on or off (`None`: none has yet): every slot's.
     crash_uploads: Option<bool>,
-    /// Options > Application > Tab Limit, as the shell last read it (`None`: [`POOL`]).
+    /// Options > Application > Tab Limit, as the shell last read it (`None`: [`RUFFLE_MOST`]).
     limit: Option<u32>,
 }
 
@@ -93,11 +93,15 @@ impl SlotShell {
         };
         let mut actions = Vec::new();
         if shell.records.is_empty() {
-            for (slot, args) in (1..=POOL).zip(std::iter::once(first).chain(more)) {
+            for args in std::iter::once(first).chain(more) {
                 let record = SlotRecord {
                     args,
                     ..Default::default()
                 };
+                if !shell.can_open(record.mode()) {
+                    continue;
+                }
+                let slot = shell.records.len() as u32 + 1;
                 shell.records.insert(slot, record.clone());
                 actions.push(Action::Record(slot, Some(record)));
             }
@@ -312,9 +316,9 @@ impl SlotShell {
             .collect()
     }
 
-    /// How many tabs may be open: Tab Limit, within the slots.
+    /// How many Ruffle tabs may be open: Tab Limit, within [`RUFFLE_MOST`].
     pub fn limit(&self) -> u32 {
-        self.limit.unwrap_or(POOL).clamp(1, POOL)
+        self.limit.unwrap_or(RUFFLE_MOST).clamp(1, RUFFLE_MOST)
     }
 
     /// Sets the latest Send Crash Reports choice as read from `settings.json` (on shell start,
@@ -504,6 +508,7 @@ impl SlotShell {
             full: self.records.len() >= POOL as usize,
             limit: self.limit(),
             most: POOL,
+            ruffle_most: RUFFLE_MOST,
         }
     }
 
@@ -623,14 +628,14 @@ mod tests {
 
     /// On by default; off only when saved off; an `on` file from before stays on.
     /// The first start with process tabs on: the tabs the app had open in its own process come
-    /// back in the next slots, as many as there are slots.
+    /// back in the next slots, as many as Ruffle tabs may take.
     #[test]
     fn the_first_shell_opens_the_app_s_other_tabs_too() {
         let more = (1..=POOL)
             .map(|n| vec!["--user".to_owned(), format!("Alt{n}")])
             .collect();
         let (shell, actions) = SlotShell::new(BTreeMap::new(), Vec::new(), more);
-        assert_eq!(shell.slots(), (1..=POOL).collect::<Vec<_>>());
+        assert_eq!(shell.slots(), (1..=RUFFLE_MOST).collect::<Vec<_>>());
         assert_eq!(shell.shown(), Some(1));
         let records: Vec<_> = actions
             .iter()
@@ -640,7 +645,7 @@ mod tests {
             })
             .collect();
         let expected: Vec<_> = std::iter::once((1, None))
-            .chain((2..=POOL).map(|slot| (slot, Some(format!("Alt{}", slot - 1)))))
+            .chain((2..=RUFFLE_MOST).map(|slot| (slot, Some(format!("Alt{}", slot - 1)))))
             .collect();
         assert_eq!(records, expected);
         // With records already (not the first start), `more` isn't read again.
@@ -925,9 +930,11 @@ mod tests {
     #[test]
     fn every_slot_taken_opens_nothing() {
         let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        let proto_args = || vec!["--headless".into(), "--backend=protocol".into()];
         for _ in 1..POOL {
-            assert!(!shell.open(Vec::new(), None).is_empty());
+            assert!(!shell.open(proto_args(), None).is_empty());
         }
+        assert!(shell.open(proto_args(), None).is_empty());
         assert!(shell.open(Vec::new(), None).is_empty());
         assert_eq!(shell.slots().len(), POOL as usize);
     }
@@ -946,7 +953,7 @@ mod tests {
         assert!(!shell.can_open(SlotMode::Normal));
         assert!(!shell.can_open(SlotMode::Headless));
         assert!(shell.can_open(SlotMode::Protocol));
-        assert_eq!((tabs.limit, tabs.most), (4, POOL));
+        assert_eq!((tabs.limit, tabs.ruffle_most, tabs.most), (4, RUFFLE_MOST, POOL));
         assert!(shell.open(Vec::new(), None).is_empty());
         // Raised, a fifth Ruffle tab opens; lowered, the open tabs stay.
         assert!(shell.set_limit(6));
@@ -955,11 +962,35 @@ mod tests {
         assert_eq!(shell.slots().len(), 5);
         assert!(!shell.can_open(SlotMode::Normal));
         assert!(shell.can_open(SlotMode::Protocol));
-        // Out of range: within the slots.
+        // Out of range: within what Ruffle tabs may take, not all the slots.
         shell.set_limit(0);
         assert_eq!(shell.limit(), 1);
         shell.set_limit(99);
-        assert_eq!(shell.limit(), POOL);
+        assert_eq!(shell.limit(), RUFFLE_MOST);
+    }
+
+    #[test]
+    fn ruffle_tabs_stop_at_their_most_and_no_flash_fills_the_rest() {
+        // Before the settings are read too (no limit set yet).
+        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
+        for limit in [None, Some(99)] {
+            if let Some(limit) = limit {
+                shell.set_limit(limit);
+            }
+            while !shell.open(Vec::new(), None).is_empty() {}
+            assert_eq!(shell.ruffle_count(), RUFFLE_MOST as usize);
+        }
+        assert!(!shell.native_tabs().full);
+        let proto_args = || vec!["--headless".into(), "--backend=protocol".into()];
+        while !shell.open(proto_args(), None).is_empty() {}
+        assert_eq!(shell.slots(), (1..=POOL).collect::<Vec<_>>());
+        assert_eq!(shell.ruffle_count(), RUFFLE_MOST as usize);
+        assert!(shell.native_tabs().full);
+        // A closed two-digit slot is taken again.
+        shell.close(POOL);
+        assert!(!shell.can_open(SlotMode::Normal));
+        assert!(!shell.open(proto_args(), None).is_empty());
+        assert_eq!(shell.shown(), Some(POOL));
     }
 
     #[test]
@@ -974,13 +1005,13 @@ mod tests {
         assert!(shell.open(Vec::new(), None).is_empty());
         assert!(shell.open(vec!["--headless".into()], None).is_empty());
 
-        // No Flash (Protocol) tabs still open up to POOL (9).
+        // No Flash (Protocol) tabs still open up to POOL.
         let proto_args = || vec!["--headless".into(), "--backend=protocol".into()];
         for expected in 5..=POOL as usize {
             assert!(!shell.open(proto_args(), None).is_empty());
             assert_eq!(shell.slots().len(), expected);
         }
-        // All 9 slots taken: native_tabs().full is true and even Protocol is refused.
+        // Every slot taken: native_tabs().full is true and even Protocol is refused.
         assert!(shell.native_tabs().full);
         assert!(!shell.can_open(SlotMode::Protocol));
         assert!(shell.open(proto_args(), None).is_empty());
@@ -998,9 +1029,13 @@ mod tests {
         assert_eq!(shell.ruffle_count(), 0);
         assert!(!shell.native_tabs().full);
 
-        // 4 Ruffle tabs still fit (slots 6..=9), filling POOL.
+        // 4 Ruffle tabs still fit, and No Flash fills the rest of POOL.
         for _ in 0..4 {
             assert!(!shell.open(Vec::new(), None).is_empty());
+        }
+        assert!(shell.open(Vec::new(), None).is_empty());
+        for _ in 9..POOL {
+            assert!(!shell.open(proto_args(), None).is_empty());
         }
         assert_eq!(shell.ruffle_count(), 4);
         assert_eq!(shell.slots().len(), POOL as usize);
@@ -1016,7 +1051,7 @@ mod tests {
                 _ => None,
             })
             .expect("slot 1 receives ToClient::Tabs");
-        assert_eq!(tabs.iter().filter(|t| t.protocol).count(), 5);
+        assert_eq!(tabs.iter().filter(|t| t.protocol).count(), POOL as usize - 4);
         assert_eq!(tabs.iter().filter(|t| !t.protocol).count(), 4);
     }
 

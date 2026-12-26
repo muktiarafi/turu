@@ -315,7 +315,7 @@ pub fn entries() -> Vec<Entry> {
 }
 
 /// Tab Limit's description, and what it says instead while above [`TAB_LIMIT_SAFE`].
-const TAB_LIMIT_ABOUT: &str = "How many Ruffle tabs can be open at once (200-400 MB each). No Flash tabs don't count toward this limit and can use all 9 slots";
+const TAB_LIMIT_ABOUT: &str = "How many Ruffle tabs can be open at once (200-400 MB each). No Flash tabs don't count toward this limit: Turu runs up to 20 tabs in all";
 const TAB_LIMIT_ABOUT_AIR: &str = "How many tabs (game clients) can be open at once";
 const TAB_LIMIT_ABOVE_SAFE: &str = "More than 4 Ruffle tabs: when the phone runs short of memory, Android closes some, and each comes back to log in and start its script again. No Flash tabs don't count toward this limit. Lower it if tabs keep restarting";
 /// The Tab Limit most phones hold (its default): above it, the description warns, and Android's

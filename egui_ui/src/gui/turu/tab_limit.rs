@@ -6,9 +6,9 @@
 use crate::models::prompts;
 use turu_bot::startup::Startup;
 
-/// Whether opening a tab with `protocol` backend is blocked by the pool or (for Ruffle) Tab Limit.
-pub fn reached_for(protocol: bool) -> bool {
-    prompts::tab_limit_reached_for(protocol)
+/// Why no tab with `protocol` backend opens now (every tab in use, or for Ruffle the Tab Limit).
+pub fn refusal(protocol: bool) -> Option<&'static str> {
+    prompts::tab_refusal(protocol)
 }
 
 /// Asks for a new tab, unless the Tab Limit is reached: then the notice shows and it's false.

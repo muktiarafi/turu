@@ -240,8 +240,8 @@ pub const MIN_MULTI_SLOT_RSS_BUDGET: u64 = 450 * MB;
 /// Maximum age of another slot's `crash/memory-<pid>.log` to count it as an active Ruffle slot
 /// (`android/src/memory.rs` rewrites its log every 60 s).
 pub const ACTIVE_MEMORY_LOG_MAX_AGE: Duration = Duration::from_secs(150);
-/// Upper bound on concurrent slots counted from `crash/memory-*.log` (Android has 9 slots).
-const MAX_COUNTED_SLOTS: usize = 9;
+/// Upper bound on concurrent slots counted from `crash/memory-*.log`: only Ruffle slots write one.
+const MAX_COUNTED_SLOTS: usize = crate::slots::RUFFLE_MOST as usize;
 /// Small forward-clock slack when checking `memory-<pid>.log` mtimes against `SystemTime::now()`
 /// so a minor NTP step-back does not drop a live peer slot.
 const CLOCK_SKEW_SLACK: Duration = Duration::from_secs(60);
@@ -298,7 +298,7 @@ pub fn over_budget_for_slots(reading: &Reading, phone_memory: u64, active_slots:
 
 /// Counts active Ruffle slot processes by scanning `dir` for recently updated `memory-<pid>.log`
 /// files, always counting `self_pid` as at least 1 (No Flash slots do not write memory logs).
-/// Clamped to `1..=9`.
+/// Clamped to `1..=`[`MAX_COUNTED_SLOTS`].
 ///
 /// A recently exited/restarted slot's old `memory-<pid>.log` stays fresh for up to `max_age`
 /// (failing safe with tighter trimming until it ages out or `CrashReports` deletes it); after a

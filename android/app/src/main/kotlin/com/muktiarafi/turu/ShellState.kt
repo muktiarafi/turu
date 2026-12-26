@@ -50,9 +50,11 @@ data class ShellTabs(
     /** Every slot in `POOL` is taken: no new tab of any mode can open. */
     val full: Boolean = false,
     /** Options > Application > Tab Limit: how many Ruffle tabs may be open. */
-    val limit: Int = SlotShell.SLOTS,
+    val limit: Int = SlotShell.RUFFLE_MOST,
     /** The most tabs Android supports (the slots). */
     val most: Int = SlotShell.SLOTS,
+    /** The most Ruffle tabs among them: as high as Tab Limit goes. */
+    val ruffleMost: Int = SlotShell.RUFFLE_MOST,
 ) {
     /** Open tabs running Ruffle (Normal or Hidden Game; excludes No Flash). */
     val ruffleCount: Int get() = tabs.count { it.mode != SlotMode.PROTOCOL }
@@ -76,8 +78,28 @@ data class ShellTabs(
     /** Tabs that can still open in the default Ruffle mode. */
     val free: Int get() = freeFor(SlotMode.NORMAL)
 
-    /** Tab Limit can be raised to allow more Ruffle tabs (pool isn't already full). */
-    val raisable: Boolean get() = !full && limit < most
+    /** Raising Tab Limit would allow more Ruffle tabs (the pool isn't full, nor Ruffle at its most). */
+    val raisable: Boolean get() = !full && limit < ruffleMost && ruffleCount < ruffleMost
+
+    /** As many Ruffle tabs are open as Turu runs, with slots left for No Flash. */
+    val ruffleAtMost: Boolean get() = !full && ruffleFull && !raisable
+
+    /** What the Ruffle tabs are counted against: Tab Limit, or their most once it was lowered under them. */
+    val ruffleCap: Int get() = if (ruffleCount > limit) ruffleMost else limit
+
+    /** Why no Ruffle tab opens while No Flash still does, and the ways on. */
+    val ruffleFullNotice: String get() = if (raisable) {
+        "You've reached your Ruffle Tab Limit ($limit). Close a Ruffle tab, raise the limit, or switch to No Flash."
+    } else {
+        "$ruffleCount Ruffle tabs are open, the most Turu runs at once. Close a Ruffle tab, or switch to No Flash."
+    }
+
+    /** How many tabs are open of those that count for a Start in `mode`. */
+    fun countText(mode: SlotMode): String = when {
+        mode == SlotMode.PROTOCOL -> "${tabs.size} of $most tabs open"
+        hasProtocol -> "$ruffleCount of $ruffleCap Ruffle tabs"
+        else -> "${tabs.size} of $ruffleCap tabs open"
+    }
 
     val active: ShellTab? get() = tabs.firstOrNull { it.id == shown }
 
@@ -113,6 +135,7 @@ data class ShellTabs(
             full = tabs.full,
             limit = tabs.limit.toInt(),
             most = tabs.most.toInt(),
+            ruffleMost = tabs.ruffleMost.toInt(),
         )
     }
 }

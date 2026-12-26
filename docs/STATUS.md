@@ -1233,7 +1233,7 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   (`android/src/saf.rs`); OpenGL ES is the default since 2026-11-18 (see "GL renderer" below); the game's own text fields are typed in a native
   field above the keyboard (docs/ANDROID_NATIVE_UI.md). Tabs: each a slot, a service in a
   process of its own, under the activity as shell (process tabs, M3 and M6), the Army menu and
-  Butler, a Tab Limit (default 4, at most 9 in slots since 2026-11-22; Turu Mas at most 4, in one
+  Butler, a Tab Limit (for Ruffle tabs: default 4, at most 9 of the 20 slots, No Flash tabs taking the rest; Turu Mas at most 4 tabs, in one
   process), tabs reopened after a kill; several tabs not run on a phone yet.
   Since 2026-11-20 (branch `native-ui`, docs/NATIVE_UI_PROPOSAL.md) the rail, the tabs and
   Accounts and the daily windows are native Android pages beside the game: Script Loader, Search

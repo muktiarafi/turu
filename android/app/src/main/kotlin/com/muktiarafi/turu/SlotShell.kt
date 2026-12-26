@@ -1086,8 +1086,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     }
 
     companion object {
-        /** The slots in the manifest (`slots::POOL`). */
-        const val SLOTS = 9
+        /** The slots in the manifest (`Slot1Service` ... `Slot20Service`, `slots::POOL`). */
+        const val SLOTS = 20
+
+        /** The most Ruffle tabs among them, as high as Tab Limit goes (`slots::RUFFLE_MOST`). */
+        const val RUFFLE_MOST = 9
 
         /** How often the shell reads the phone's thermal readings while it's on screen. */
         const val THERMAL_POLL_MS = 5000L
@@ -1116,6 +1119,17 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             Slot7Service::class.java,
             Slot8Service::class.java,
             Slot9Service::class.java,
+            Slot10Service::class.java,
+            Slot11Service::class.java,
+            Slot12Service::class.java,
+            Slot13Service::class.java,
+            Slot14Service::class.java,
+            Slot15Service::class.java,
+            Slot16Service::class.java,
+            Slot17Service::class.java,
+            Slot18Service::class.java,
+            Slot19Service::class.java,
+            Slot20Service::class.java,
         )
 
         init {

@@ -539,7 +539,7 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
     }
     Column(Modifier.fillMaxSize()) {
         PageBar("Tabs", onBack = null) {
-            val countCap = if (tabs.hasProtocol || tabs.tabs.size > tabs.limit) tabs.most else tabs.limit
+            val countCap = if (tabs.hasProtocol) tabs.most else tabs.ruffleCap
             Text(
                 "${tabs.tabs.size} of $countCap",
                 style = MaterialTheme.typography.labelMedium,
@@ -659,9 +659,9 @@ private fun TabsPage(state: ShellState, actions: TabActions) {
         UsageLine(actions.usage) { state.push(Page.Usage) }
         val launchMode = actions.accounts.list.mode
         val blockedByRuffleLimit = !tabs.full && tabs.ruffleFull && actions.accounts.loaded && launchMode != SlotMode.PROTOCOL
-        if (blockedByRuffleLimit && tabs.raisable) {
+        if (blockedByRuffleLimit) {
             Text(
-                "You've reached your Ruffle Tab Limit (${tabs.limit}). Close a Ruffle tab, raise the limit, or switch to No Flash.",
+                tabs.ruffleFullNotice,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Turu.Muted,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -812,10 +812,24 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                     )
                 }
             }
+            if (accounts.loaded && accounts.list.mode != SlotMode.PROTOCOL && !state.tabs.full && state.tabs.ruffleFull) {
+                item {
+                    Text(
+                        state.tabs.ruffleFullNotice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Turu.Muted,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                }
+            }
             if (accounts.loaded && listed.isEmpty()) {
                 item {
                     Text(
-                        "No saved accounts yet. Add one in Accounts, or open a blank tab to log in manually.",
+                        if (state.tabs.ruffleFull) {
+                            "No saved accounts yet. Add one in Accounts."
+                        } else {
+                            "No saved accounts yet. Add one in Accounts, or open a blank tab to log in manually."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Turu.Muted,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -872,6 +886,7 @@ private fun NewTabPage(state: ShellState, actions: TabActions) {
                 Text(
                     when {
                         blankCanRaise -> "Ruffle Tab Limit (${state.tabs.limit}) reached. Tap to raise."
+                        state.tabs.ruffleAtMost -> "Close a Ruffle tab to open another"
                         blankBlocked -> "Close a tab to open another"
                         else -> "Log in manually"
                     },

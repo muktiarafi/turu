@@ -93,10 +93,18 @@ pub trait Host: Send + Sync {
         false
     }
 
-    /// The most tabs Tab Limit allows, where [`Self::limits_tabs`]: Turu's Android app has a slot
-    /// process for each (`slots::POOL`); Turu Mas keeps its tabs in one process.
+    /// The most tabs Tab Limit allows, where [`Self::limits_tabs`]: Turu's Android app, whose
+    /// Tab Limit counts Ruffle tabs only, goes to `slots::RUFFLE_MOST`; Turu Mas keeps its tabs in
+    /// one process.
     fn tab_max(&self) -> i32 {
         4
+    }
+
+    /// The most tabs open at once whatever their mode, where [`Self::limits_tabs`]: above
+    /// [`Self::tab_max`] where No Flash tabs, which Tab Limit doesn't count, may take the rest
+    /// (Turu's Android app: a slot process for each, `slots::POOL`).
+    fn tab_pool(&self) -> i32 {
+        self.tab_max()
     }
 
     /// Whether Grid View (every tab at once) is offered: the nav bar's Grid. Where it's false

@@ -39,8 +39,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 object CrashReports {
     private const val TAG = "turu"
 
-    /** The most exits Android is asked for; it keeps a few per app. */
-    private const val MAX_EXITS = 16
+    /**
+     * The most exits Android is asked for: more than Turu has processes (20 tabs' and the
+     * window's), which one sweep may end together. It keeps 16 per app by default.
+     */
+    private const val MAX_EXITS = 32
 
     /** An ANR's trace can be several MB; the start has the main thread. */
     private const val MAX_TRACE_BYTES = 512 * 1024
@@ -243,7 +246,8 @@ object CrashReports {
             }
             attempt++
         }
-        return resolved.map { it.second }.sortedBy { it.slot }
+        // By number: c2 before c10.
+        return resolved.map { it.second }.sortedWith(compareBy({ it.slot.length }, { it.slot }))
     }
 
     /**
@@ -714,7 +718,7 @@ object CrashReports {
         }
 
         /**
-         * The tabs' processes running now (process tabs, `:c1` ... `:c9`), against `exit`'s time. In
+         * The tabs' processes running now (process tabs, `:c1` ... `:c20`), against `exit`'s time. In
          * every window exit's report and in Sentry (tag `tab_processes`): on 0.4.0-beta.4 no window
          * exit was found alone, ~95 of them, and this with [tabLogsAcross] tells "no tab ran" from
          * "the check missed it".

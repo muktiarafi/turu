@@ -183,7 +183,7 @@ Android. A process with a game holds one `Player` and its `Bot` (`frontend/src/p
   Ruffle) keeps one player of its own, without tabs.
 * **Android.** The activity is the shell (`turu_shell::slots::SlotShell`, carried out by
   `SlotShell.kt`). Each tab is a slot: a foreground service in a process of its own (`:c1` ...
-  `:c9`) running one engine, which draws into the surface the activity hands it. Shell and slots
+  `:c20`) running one engine, which draws into the surface the activity hands it. Shell and slots
   speak the same messages over Binder.
 * **The desktop's flags.** `--shell` is the window (every start of Turu's window is the shell,
   Army > Accounts' "In its own window" ones included): its first tab gets the other startup flags

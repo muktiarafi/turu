@@ -70,7 +70,7 @@ pub fn reopen() {
 }
 
 /// The tabs the file lists, as a process tab's startup flags (`slots::open_args`): Turu's Android
-/// app's first start with process tabs on opens them in slots 2 to 4 (`slot_shell.rs`), as the
+/// app's first start with process tabs on opens them in the slots from 2 (`slot_shell.rs`), as the
 /// app would have reopened them in its own process. No password: a slot takes Accounts'.
 pub fn tab_args(root: &std::path::Path) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(root.join(FILE)).unwrap_or_default();

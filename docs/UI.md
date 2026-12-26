@@ -1041,9 +1041,11 @@ Back or a tap on the scrim closes it):
   Close the tab?").
 * At the foot, **New tab**; when Ruffle Tab Limit's tabs are open in a Ruffle launch mode, why
   ("You've reached your Ruffle Tab Limit (4). Close a Ruffle tab, raise the limit, or switch to
-  No Flash.") over **Raise Tab Limit** (No Flash keeps **New tab** open up to all 9
-  slots, with Blank tab disabled when Ruffle Tab Limit is full), and at the most (9)
-  "Close a tab to open another".
+  No Flash.") over **Raise Tab Limit** (No Flash keeps **New tab** open up to all 20
+  slots, with Blank tab disabled when Ruffle Tab Limit is full). At the most Ruffle tabs (9), which
+  no Tab Limit goes past, the same line says so ("9 Ruffle tabs are open, the most Turu runs at
+  once. Close a Ruffle tab, or switch to No Flash.") over **New tab**, never Raise Tab Limit; and
+  at the most tabs (20) "Close a tab to open another".
 
 **New tab** (a page pushed in the same panel, with a back arrow): the accounts list, a tap starting
 that account in a new tab, and under it "Blank tab (log in by hand)". With no tab open, the
@@ -1172,8 +1174,9 @@ above, and why:
   ("Scripts are running on Questwalker and Hero. Closing will stop them and log 3 characters out.",
   three names and "and N more"), with **Close N tabs** in red; what they close is read again on
   confirming. With none logged in they close at once. Kotlin only (`TabsPage`); the desktop's tab
-  bar has no such action yet. Full: "Close a tab to open another", or with Tab Limit under 9, the
-  reason over Raise Tab Limit (Application Options) in New tab's place.
+  bar has no such action yet. Full: "Close a tab to open another", or with only Ruffle tabs full, the
+  reason over Raise Tab Limit (Application Options) in New tab's place (New tab stays at the most
+  Ruffle tabs, 9, which no Tab Limit raises).
 * **New tab lists the accounts to start first** and those already in a tab last, with "On
   screen" or **Switch to** (not "In tab 3": a slot's number, which the list doesn't show), and
   Blank tab kept at the foot. Its top bar's link says Accounts, as the Tabs page's does.
@@ -1288,7 +1291,7 @@ above, and why:
 * **Application Options and CoreBots** (L5b, 2026-11-20), pages of the panel from More > Options.
   Application Options: search and section chips, each setting with its control and saved as it
   changes ("Restart required" under those that need it), Test, Clear Flash Cache (asks first),
-  Tab Limit (applies to Ruffle tabs; No Flash tabs bypass it up to all 9 slots; asks first
+  Tab Limit (1 to 9, for Ruffle tabs; No Flash tabs bypass it up to all 20 slots; asks first
   when raised above 4, the default: "Allow up to 6 Ruffle tabs?", what that many Ruffle tabs take
   beside the phone's memory, Allow 6 or Keep 4; a dialog only there, not on each tab past 4, which
   would interrupt a repeated action; while above 4 its description says what Android does when

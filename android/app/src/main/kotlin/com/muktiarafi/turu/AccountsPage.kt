@@ -485,8 +485,11 @@ fun AccountsPage(state: ShellState, accounts: AccountsPanel, select: (Int) -> Un
                                 "Start ${fits.joinToString(", ") { it.label }}? " +
                                     "${left.joinToString(", ") { it.label }} won't start because your Ruffle Tab Limit is ${tabs.limit}."
                             canRaise ->
-                                "You already have ${tabs.ruffleCount} Ruffle ${if (tabs.ruffleCount == 1) "tab" else "tabs"} open, which is your current Tab Limit. " +
+                                "You already have ${tabs.ruffleCount} Ruffle ${if (tabs.ruffleCount == 1) "tab" else "tabs"} open, and your Ruffle Tab Limit is ${tabs.limit}. " +
                                     "Raise the limit, switch to No Flash, or close a Ruffle tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
+                            !byPool ->
+                                "You already have ${tabs.ruffleCount} Ruffle tabs open, the most Turu runs at once. " +
+                                    "Switch to No Flash, or close a Ruffle tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                             else ->
                                 "You already have ${tabs.tabs.size} tabs open, the maximum Turu supports. Close a tab to start ${if (wanted.size == 1) wanted[0].label else "another"}."
                         },
@@ -748,11 +751,6 @@ private fun ListHeader(
         checked == shown.size -> ToggleableState.On
         else -> ToggleableState.Indeterminate
     }
-    val countText = when {
-        mode == SlotMode.PROTOCOL -> "${tabs.tabs.size} of ${tabs.most} tabs open"
-        tabs.hasProtocol -> "${tabs.ruffleCount} of ${tabs.limit} Ruffle tabs"
-        else -> "${tabs.tabs.size} of ${tabs.limit} tabs open"
-    }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         TriStateCheckbox(
             state = box,
@@ -762,7 +760,7 @@ private fun ListHeader(
         Text(
             buildString {
                 append(if (checked > 0) "$checked of ${shown.size} selected" else if (shown.size == 1) "1 account" else "${shown.size} accounts")
-                append(" · $countText")
+                append(" · ${tabs.countText(mode)}")
             },
             style = MaterialTheme.typography.labelLarge,
             color = if (checked > 0) Turu.Text else Turu.Muted,
