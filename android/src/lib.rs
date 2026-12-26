@@ -52,7 +52,7 @@ use ruffle_frontend_utils::content::{ContentDescriptor, PlayingContent};
 use ruffle_render::backend::ViewportDimensions;
 use ruffle_render::quality::StageQuality;
 use ruffle_render_wgpu::descriptors::Descriptors;
-use screen::{Blit, Graphics, SCREEN, Screen};
+use screen::{Blit, Graphics, Screen};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -78,13 +78,40 @@ static ENGINE: Once = Once::new();
 /// assets path, after boot), and its `android_main` puts its app here.
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 
-thread_local! {
+pub(crate) struct EngineTls {
+    /// The engine thread's screen, once the first window came. Declared before `gpu` so the
+    /// screen's surface and pipeline drop before the GPU handles.
+    pub(crate) screen: RefCell<Option<Screen>>,
     /// The engine thread's GPU, for the screen the first window gets.
-    #[allow(clippy::missing_const_for_thread_local, reason = "it is const: clippy misreads Android's expansion")]
-    static GPU: RefCell<Option<(Arc<Descriptors>, Arc<Blit>)>> = const { RefCell::new(None) };
+    pub(crate) gpu: RefCell<Option<(Arc<Descriptors>, Arc<Blit>)>>,
     /// The game's volume while it's muted in the background, to give back on return.
+    pub(crate) background_muted: Cell<Option<f32>>,
+    /// The layer moved up above the soft keyboard, and by how much (points).
+    pub(crate) panned: Cell<Option<(egui::LayerId, f32)>>,
+    pub(crate) memory_watch: RefCell<Option<memory::Watch>>,
+    pub(crate) perf_hint: RefCell<Option<perf_hint::ControllerSlot>>,
+    pub(crate) thermal: RefCell<Option<thermal::State>>,
+}
+
+impl EngineTls {
+    const fn new() -> Self {
+        Self {
+            screen: RefCell::new(None),
+            gpu: RefCell::new(None),
+            background_muted: Cell::new(None),
+            panned: Cell::new(None),
+            memory_watch: RefCell::new(None),
+            perf_hint: RefCell::new(None),
+            thermal: RefCell::new(None),
+        }
+    }
+}
+
+thread_local! {
+    /// Engine-thread state in one TLS slot to stay within Android Bionic's 128 `pthread_key_t`
+    /// limit.
     #[allow(clippy::missing_const_for_thread_local, reason = "it is const: clippy misreads Android's expansion")]
-    static BACKGROUND_MUTED: Cell<Option<f32>> = const { Cell::new(None) };
+    pub(crate) static ENGINE_TLS: EngineTls = const { EngineTls::new() };
 }
 
 /// The latest activity's app, when one has started.
@@ -236,11 +263,20 @@ pub(crate) fn detach_surface(limit: Duration) -> bool {
 }
 
 pub(crate) fn with_screen(work: impl FnOnce(&mut Screen)) {
-    SCREEN.with_borrow_mut(|screen| {
-        if let Some(screen) = screen {
+    ENGINE_TLS.with(|tls| {
+        if let Some(screen) = tls.screen.borrow_mut().as_mut() {
             work(screen);
         }
     });
+}
+
+pub(crate) fn has_screen_surface() -> bool {
+    ENGINE_TLS.with(|tls| {
+        tls.screen
+            .borrow()
+            .as_ref()
+            .is_some_and(Screen::has_surface)
+    })
 }
 
 /// Mutes the game and pauses its AAudio stream while no window shows it, as a hidden desktop tab
@@ -250,7 +286,8 @@ pub(crate) fn with_screen(work: impl FnOnce(&mut Screen)) {
 /// Ruffle's mixer doesn't pile up to its 32-sound limit while already-playing looping sounds stay
 /// paused for return.
 fn set_heard(player: &mut Player, heard: bool) {
-    match (heard, BACKGROUND_MUTED.get()) {
+    let muted = ENGINE_TLS.with(|tls| tls.background_muted.get());
+    match (heard, muted) {
         (true, Some(volume)) => {
             player.set_volume(volume);
             if let Some(audio) =
@@ -258,11 +295,11 @@ fn set_heard(player: &mut Player, heard: bool) {
             {
                 audio.unmute_in_background();
             }
-            BACKGROUND_MUTED.set(None);
+            ENGINE_TLS.with(|tls| tls.background_muted.set(None));
             tracing::info!("Sound back on");
         }
         (false, None) => {
-            BACKGROUND_MUTED.set(Some(player.volume()));
+            ENGINE_TLS.with(|tls| tls.background_muted.set(Some(player.volume())));
             player.set_volume(0.0);
             if let Some(audio) =
                 <dyn Any>::downcast_mut::<audio::AAudioAudioBackend>(player.audio_mut())
@@ -300,20 +337,24 @@ pub(crate) fn attach_surface(player: &mut Player) {
     };
     set_heard(player, true);
     set_touchable(player, true);
-    let made = SCREEN.with_borrow_mut(|screen| match screen {
-        Some(screen) => {
-            screen.attach(&window);
-            true
-        }
-        None => {
-            let gpu = GPU.with_borrow(Clone::clone);
-            let density = app()
-                .as_ref()
-                .map_or_else(|| f64::from(slots::density()), density)
-                as f32;
-            *screen = gpu
-                .and_then(|(descriptors, blit)| Screen::new(descriptors, blit, &window, density));
-            screen.is_some()
+    let made = ENGINE_TLS.with(|tls| {
+        let mut screen = tls.screen.borrow_mut();
+        match screen.as_mut() {
+            Some(screen) => {
+                screen.attach(&window);
+                true
+            }
+            None => {
+                let gpu = tls.gpu.borrow().clone();
+                let density = app()
+                    .as_ref()
+                    .map_or_else(|| f64::from(slots::density()), density)
+                    as f32;
+                *screen = gpu.and_then(|(descriptors, blit)| {
+                    Screen::new(descriptors, blit, &window, density)
+                });
+                screen.is_some()
+            }
         }
     });
     if made {
@@ -837,7 +878,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     if !off.is_empty() {
         tracing::info!("Drawing speed-ups switched off: {off:?}");
     }
-    GPU.set(Some((descriptors, blit)));
+    ENGINE_TLS.with(|tls| *tls.gpu.borrow_mut() = Some((descriptors, blit)));
     let sender = ENGINE_TX
         .get()
         .expect("set before the thread started")
@@ -888,17 +929,15 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
                 if test_gpu_loss.is_some_and(|at| Instant::now() >= at) {
                     test_gpu_loss = None;
                     tracing::warn!("--test-gpu-loss: destroying the GPU device");
-                    GPU.with_borrow(|gpu| {
-                        gpu.as_ref()
+                    ENGINE_TLS.with(|tls| {
+                        tls.gpu
+                            .borrow()
+                            .as_ref()
                             .map(|(descriptors, _)| descriptors.device.destroy())
                     });
                 }
                 memory::tick(player);
-                thermal::tick(
-                    !turu::headless_mode()
-                        && SCREEN
-                            .with_borrow(|screen| screen.as_ref().is_some_and(Screen::has_surface)),
-                );
+                thermal::tick(!turu::headless_mode() && has_screen_surface());
                 gl_guard::report_gl_errors();
                 if let Some(audio) =
                     <dyn Any>::downcast_mut::<audio::AAudioAudioBackend>(player.audio_mut())
@@ -906,12 +945,14 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
                     audio.recreate_stream_if_needed();
                 }
             }
-            let next = SCREEN.with_borrow_mut(|screen| {
-                screen.as_mut().and_then(|screen| screen.step(player, step))
+            let next = ENGINE_TLS.with(|tls| {
+                tls.screen
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|screen| screen.step(player, step))
             });
             if let engine::Step::Ticked { frame_ms, .. } = step {
-                let on_screen =
-                    SCREEN.with_borrow(|screen| screen.as_ref().is_some_and(Screen::has_surface));
+                let on_screen = has_screen_surface();
                 let gate = perf_hint::SessionGate {
                     on_screen,
                     headless: turu::headless_mode(),
@@ -921,8 +962,13 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
                     .filter(|ms| *ms >= 0.0 && ms.is_finite())
                     .map(|ms| Duration::from_secs_f64(ms / 1000.0));
                 let (drawn_engine, render_pic, skipped_draw_estimate) = if tick_dur.is_some() {
-                    let (drawn, skipped) = SCREEN
-                        .with_borrow_mut(|screen| screen.as_mut().map(Screen::take_perf_hint_step))
+                    let (drawn, skipped) = ENGINE_TLS
+                        .with(|tls| {
+                            tls.screen
+                                .borrow_mut()
+                                .as_mut()
+                                .map(Screen::take_perf_hint_step)
+                        })
                         .unwrap_or((None, None));
                     let render_pic = drawn.and_then(|_| {
                         ruffle_render_wgpu::render_thread::picture_micros::<screen::MovieTexture>(
@@ -946,7 +992,8 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             // Mugetsu 2.0.0's one-time tips for built-in graphics (`turu_frontend::graphics_tips`):
             // a phone draws at most one picture a refresh, so a game faster than the display is
             // measured against the display.
-            if let Some(((drawn_fps, refresh), movie_size)) = SCREEN.with_borrow_mut(|screen| {
+            if let Some(((drawn_fps, refresh), movie_size)) = ENGINE_TLS.with(|tls| {
+                let mut screen = tls.screen.borrow_mut();
                 let screen = screen.as_mut()?;
                 let window = screen.take_picture_window()?;
                 Some((window, screen.movie_size()))

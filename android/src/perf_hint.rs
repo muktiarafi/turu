@@ -266,7 +266,6 @@ impl<B: HintBackend> Drop for Controller<B> {
 #[cfg(target_os = "android")]
 mod android {
     use super::{Controller, HintBackend, SessionGate, StatusSnapshot, parse_stat_cpu};
-    use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
@@ -450,11 +449,19 @@ mod android {
     static RENDER_TID: AtomicI32 = AtomicI32::new(0);
     static LAST_STATUS: Mutex<Option<StatusSnapshot>> = Mutex::new(None);
 
-    thread_local! {
-        static CONTROLLER: RefCell<Controller<NdkHintBackend>> = RefCell::new(Controller::new(
-            NdkHintBackend::new(),
-            ENABLED.load(Ordering::Relaxed),
-        ));
+    pub(crate) struct ControllerSlot(Controller<NdkHintBackend>);
+
+    fn with_controller<R>(f: impl FnOnce(&mut Controller<NdkHintBackend>) -> R) -> R {
+        crate::ENGINE_TLS.with(|tls| {
+            let mut slot = tls.perf_hint.borrow_mut();
+            let controller = slot.get_or_insert_with(|| {
+                ControllerSlot(Controller::new(
+                    NdkHintBackend::new(),
+                    ENABLED.load(Ordering::Relaxed),
+                ))
+            });
+            f(&mut controller.0)
+        })
     }
 
     fn set_last_status(status: StatusSnapshot) {
@@ -494,7 +501,7 @@ mod android {
     /// Enables or disables ADPF performance hints (controlled by `--no-perf-hint`).
     pub fn set_enabled(enabled: bool) {
         ENABLED.store(enabled, Ordering::Relaxed);
-        CONTROLLER.with_borrow_mut(|controller| {
+        with_controller(|controller| {
             controller.set_enabled(enabled);
             set_last_status(controller.snapshot());
         });
@@ -518,14 +525,14 @@ mod android {
         if let Ok(cpuset) = std::fs::read_to_string("/proc/self/cpuset") {
             tracing::info!(target: "ruffle_aqw_perf", "slot cpuset: {}", cpuset.trim());
         }
-        CONTROLLER.with_borrow(|controller| {
+        with_controller(|controller| {
             set_last_status(controller.snapshot());
         });
     }
 
     /// Closes any open hint session immediately when the slot detaches from the screen.
     pub fn off_screen() {
-        CONTROLLER.with_borrow_mut(|controller| {
+        with_controller(|controller| {
             let was_open = controller.is_open();
             controller.close_off_screen();
             let snapshot = controller.snapshot();
@@ -556,7 +563,7 @@ mod android {
         } else {
             &tids_buf[..1]
         };
-        CONTROLLER.with_borrow_mut(|controller| {
+        with_controller(|controller| {
             controller.sync(gate, tids, frame_rate);
             if let Some(tick) = tick {
                 controller.report_frame(
@@ -611,6 +618,8 @@ mod android {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) use android::ControllerSlot;
 #[cfg(target_os = "android")]
 pub use android::{
     init_engine_thread, off_screen, on_frame_step, report_line, set_enabled, set_window_frame_rate,

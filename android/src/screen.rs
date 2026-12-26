@@ -1,7 +1,7 @@
 //! What's on screen, as the desktop's `gui/controller.rs` does it: the game draws into a texture
 //! of its own ([`MovieTexture`]), and each frame that texture is drawn below Turu's nav bar with
 //! the bot windows (`turu_egui::gui::turu`, egui) over it. Everything here lives on the
-//! engine thread, which runs the player ([`SCREEN`]).
+//! engine thread, which runs the player (`crate::ENGINE_TLS`).
 //!
 //! The GPU is set up without a window ([`gpu`]), so the game can run before one exists (started
 //! by the service after Android killed the app). A window gets a screen and a surface; a new
@@ -23,7 +23,6 @@ use ruffle_render_wgpu::backend::{
     WgpuRenderBackend, create_wgpu_instance, request_adapter_and_device,
 };
 use ruffle_render_wgpu::descriptors::Descriptors;
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,12 +37,6 @@ use turu_frontend::turu;
 const MAX_DRAW_GAP: Duration = Duration::from_millis(250);
 /// The shortest time between two draws of the UI alone, between the game's frames (30 a second).
 const UI_FRAME: Duration = Duration::from_millis(33);
-
-thread_local! {
-    /// The engine thread's screen, once the first window came.
-    #[allow(clippy::missing_const_for_thread_local, reason = "it is const: clippy misreads Android's expansion")]
-    pub static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
-}
 
 /// The graphics API: `--graphics` in `turu-args.txt`.
 #[derive(Clone, Copy, Debug, PartialEq)]

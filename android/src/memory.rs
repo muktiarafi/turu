@@ -43,7 +43,6 @@
 //! All of it runs on the engine thread: the shape caches are the player's thread's.
 
 use ruffle_core::Player;
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -90,7 +89,7 @@ const LARGEST_MAPPINGS: usize = 6;
 /// The busiest threads named with the CPU share.
 const BUSIEST_THREADS: usize = 4;
 
-struct Watch {
+pub(crate) struct Watch {
     last_check: Instant,
     last_sweep: Instant,
     last_trim: Option<Instant>,
@@ -118,32 +117,42 @@ struct MemoryLog {
     lines: VecDeque<String>,
 }
 
-thread_local! {
-    static WATCH: RefCell<Watch> = RefCell::new(Watch {
-        last_check: Instant::now(),
-        last_sweep: Instant::now(),
-        last_trim: None,
-        low: false,
-        over: false,
-        last_own_trim: None,
-        last_limit_trim: None,
-        gpu_lost: false,
-        log: MemoryLog {
-            started: Instant::now(),
-            last: None,
-            readings: 0,
-            previous: None,
-            header: String::new(),
-            lines: VecDeque::new(),
-        },
-    });
+impl Watch {
+    fn new() -> Self {
+        Self {
+            last_check: Instant::now(),
+            last_sweep: Instant::now(),
+            last_trim: None,
+            low: false,
+            over: false,
+            last_own_trim: None,
+            last_limit_trim: None,
+            gpu_lost: false,
+            log: MemoryLog {
+                started: Instant::now(),
+                last: None,
+                readings: 0,
+                previous: None,
+                header: String::new(),
+                lines: VecDeque::new(),
+            },
+        }
+    }
+}
+
+fn with_watch<R>(f: impl FnOnce(&mut Watch) -> R) -> R {
+    crate::ENGINE_TLS.with(|tls| {
+        let mut slot = tls.memory_watch.borrow_mut();
+        let watch = slot.get_or_insert_with(Watch::new);
+        f(watch)
+    })
 }
 
 /// Caps the idle textures at Mugetsu's low-memory budget for the whole run, and takes the first
 /// memory reading. Once, before the first frame.
 pub fn init() {
     ruffle_render_wgpu::set_memory_pressure(true);
-    WATCH.with_borrow_mut(|watch| {
+    with_watch(|watch| {
         // Android's SELinux policy may not let apps read it.
         let max_maps = process_memory::max_map_count()
             .map_or_else(String::new, |n| format!("; at most {n} maps"));
@@ -159,7 +168,7 @@ pub fn init() {
 
 /// Called each turn of the engine loop; does something only every few seconds.
 pub fn tick(player: &mut Player) {
-    WATCH.with_borrow_mut(|watch| {
+    with_watch(|watch| {
         let now = Instant::now();
         if watch
             .log

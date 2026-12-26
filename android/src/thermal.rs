@@ -23,7 +23,6 @@
 //! The readings come from Kotlin's `Thermal` through `TuruService`'s statics; on the engine thread.
 //! The episode is read and changed from any thread (the user's settings come from Options).
 
-use std::cell::RefCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -86,7 +85,7 @@ impl Polls {
     }
 }
 
-struct State {
+pub(crate) struct State {
     /// When the process started measuring (its engine's start), for the warning's uptime.
     started: Instant,
     polls: Polls,
@@ -94,19 +93,29 @@ struct State {
     reported: Option<String>,
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State {
-        started: Instant::now(),
-        polls: Polls::default(),
-        reported: None,
-    });
+impl State {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            polls: Polls::default(),
+            reported: None,
+        }
+    }
+}
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    crate::ENGINE_TLS.with(|tls| {
+        let mut slot = tls.thermal.borrow_mut();
+        let state = slot.get_or_insert_with(State::new);
+        f(state)
+    })
 }
 
 /// Each turn of the engine loop: reads the status every [`POLL_EVERY`] while the game is drawn
 /// (`drawn`: the slot has a surface and isn't in Headless Mode), as a minute apart could miss a
 /// short `SEVERE`.
 pub fn tick(drawn: bool) {
-    STATE.with_borrow_mut(|state| {
+    with_state(|state| {
         let now = Instant::now();
         if !drawn
             || state
@@ -137,18 +146,14 @@ static SAID: Mutex<(CoolingLevel, bool)> = Mutex::new((CoolingLevel::None, false
 /// The shell's thermal message (`ToClient::Thermal`), on the engine thread: the cooling level, Battery
 /// Saver, and the headroom it polled (thousandths).
 pub fn shell_said(level: CoolingLevel, battery_saver: bool, headroom_milli: Option<u32>) {
-    STATE.with_borrow_mut(|state| {
+    with_state(|state| {
         state
             .polls
             .add(headroom_milli.map_or(f32::NAN, |milli| milli as f32 / 1000.0));
     });
     // A poll the shell sent as the slot was letting go of the screen: not drawn, nothing to lighten
     // ([`off_screen`] ended the episode).
-    let drawn = crate::screen::SCREEN.with_borrow(|screen| {
-        screen
-            .as_ref()
-            .is_some_and(crate::screen::Screen::has_surface)
-    });
+    let drawn = crate::has_screen_surface();
     if drawn {
         // The shell filtered it by Options' switches, but a switch turned off here since then
         // ([`switch_off`]) must not come back with this late message.
@@ -167,11 +172,7 @@ pub fn switch_off(switch: Switch) {
         Switch::Hot => said.0 = CoolingLevel::None,
         Switch::BatterySaver => said.1 = false,
     }
-    let drawn = crate::screen::SCREEN.with_borrow(|screen| {
-        screen
-            .as_ref()
-            .is_some_and(crate::screen::Screen::has_surface)
-    });
+    let drawn = crate::has_screen_surface();
     if drawn {
         set_level(said.0, said.1);
     }
@@ -266,7 +267,7 @@ pub fn cooling() -> bool {
 /// For a memory reading: the thermal status, the headroom polls since the last reading, charging
 /// and Battery Saver. Starts the next polls' count.
 pub fn reading() -> String {
-    STATE.with_borrow_mut(|state| {
+    with_state(|state| {
         let status = status();
         if let Some(status) = status {
             check_severe(state, status);
@@ -335,11 +336,7 @@ fn check_severe(state: &mut State, status: i32) {
     }
     let charging = crate::notify::with_service(|env| TuruService::charging(env)) == Some(true);
     let saver = crate::notify::with_service(|env| TuruService::power_save(env)) == Some(true);
-    let on_screen = crate::screen::SCREEN.with_borrow(|screen| {
-        screen
-            .as_ref()
-            .is_some_and(crate::screen::Screen::has_surface)
-    });
+    let on_screen = crate::has_screen_surface();
     let summary = format!(
         "thermal status {}, {}, {}, up {} min{}{}",
         status_name(Some(status)),
