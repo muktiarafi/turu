@@ -876,7 +876,7 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
     let wanted: wgpu::Backends = preferences.graphics_backends().into();
     // A driver crash from here until shortly after the first picture counts as the graphics API
     // crashing at startup: the crash handler saves it, and the client the shell starts next takes
-    // the other one (`mugetsu::automatic_graphics`), as the window would.
+    // another one (`mugetsu::automatic_graphics`), as the window would.
     // (Whatever is wanted: OpenGL can fall back to either.)
     if cfg!(windows) {
         // A hidden or covered tab draws no pictures (`ClientScreen`), which would leave that window
@@ -891,13 +891,14 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
             });
     }
     // No window, so no display handle: OpenGL on Linux tries EGL without one, and the other
-    // backends follow if it finds no GPU. DirectX 12 that can't be started falls back to Vulkan
-    // first (`mugetsu::open_gpu`), as the shell's does, so both end up on the same backend.
+    // backends follow if it finds no GPU. What can't be started is replaced as the shell's is
+    // (`mugetsu::open_gpu`: DirectX 12 by Vulkan first), so both end up on the same backend.
     let power: wgpu::PowerPreference = preferences.graphics_power_preference().into();
     let mut tried = wgpu::Backends::empty();
     let crashed = crate::mugetsu::crashed_graphics();
     let opened = crate::mugetsu::open_gpu(wanted, crashed, |wanted, excluded| {
-        let (instance, backend) = crate::gui::select_wgpu_backend(wanted, excluded, None)?;
+        let (instance, backend) =
+            crate::gui::select_wgpu_backend(wanted, excluded, None).inspect_err(|_| tried |= wanted - excluded)?;
         tried |= backend;
         #[cfg(windows)]
         crate::windows::test_native_crash();

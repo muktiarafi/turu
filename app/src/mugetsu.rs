@@ -87,8 +87,11 @@ static VULKAN_STARTING: AtomicBool = AtomicBool::new(false);
 static DX12_STARTING: AtomicBool = AtomicBool::new(false);
 /// Turu: whether this process is actively drawing with DirectX 12 (set once `open_gpu` picks an
 /// adapter), so repeated runtime crashes in a DX12 driver (`TURU-DESKTOP-9`: `igd12um64kbl.dll`)
-/// can also fall back to Vulkan.
+/// can also fall back to Vulkan, or to OpenGL.
 static DX12_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Turu: DirectX 12 is used although it crashed on this PC before, as did Vulkan, because OpenGL
+/// could not be started (`open_gpu`): another crash leaves nothing to switch to.
+static DX12_LAST_RESORT: AtomicBool = AtomicBool::new(false);
 static FIRST_PRESENT: OnceLock<Instant> = OnceLock::new();
 
 /// Called before the graphics API is started (again when another one is tried after it).
@@ -128,6 +131,12 @@ pub fn dx12_active() -> bool {
     DX12_ACTIVE.load(Ordering::SeqCst)
 }
 
+/// See `DX12_LAST_RESORT`.
+#[cfg(windows)]
+pub fn dx12_last_resort() -> bool {
+    DX12_LAST_RESORT.load(Ordering::SeqCst)
+}
+
 /// Mugetsu 2.0.0: opens the GPU with `open`, given the backends to try. DirectX 12 is the
 /// default on Windows; where it is there but cannot be started (an old graphics chip or
 /// driver), Vulkan is tried before giving up. The window, the shell and the clients all open
@@ -137,12 +146,15 @@ pub fn dx12_active() -> bool {
 /// `open` is given the backends to try first and the ones not to try at all, both for
 /// `gui::select_wgpu_backend`: `crashed` (Mugetsu 3.0.0, see `crashed_graphics`), and on the second
 /// attempt the DirectX 12 that just failed. Turu: with Vulkan among the crashed ones that second
-/// attempt ends up on OpenGL, where Mugetsu gives up and its window doesn't open.
+/// attempt ends up on OpenGL, where Mugetsu gives up and its window doesn't open. And where OpenGL
+/// was chosen because both others crashed (`AutomaticGraphics::BothCrashed`) but can't be started,
+/// DirectX 12 is tried after all: it ran until it crashed, and without it Turu wouldn't open.
 pub fn open_gpu<T>(
     wanted: wgpu::Backends,
     crashed: wgpu::Backends,
     mut open: impl FnMut(wgpu::Backends, wgpu::Backends) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    DX12_LAST_RESORT.store(false, Ordering::SeqCst);
     let first =
         if wanted == wgpu::Backends::DX12 && std::env::var_os("RUFFLE_TEST_DX12_FAILS").is_some() {
             Err(anyhow::anyhow!("RUFFLE_TEST_DX12_FAILS is set"))
@@ -158,6 +170,17 @@ pub fn open_gpu<T>(
             };
             tracing::warn!("DirectX 12 could not be started ({error}); trying {next}");
             open(wgpu::Backends::VULKAN, crashed | wgpu::Backends::DX12)
+        }
+        Err(error) if wanted == wgpu::Backends::GL && crashed.contains(wgpu::Backends::DX12) => {
+            tracing::warn!(
+                "OpenGL could not be started ({error}); trying DirectX 12, though it crashed on \
+                 this PC before"
+            );
+            DX12_LAST_RESORT.store(true, Ordering::SeqCst);
+            open(
+                wgpu::Backends::DX12,
+                (crashed | wgpu::Backends::GL) - wgpu::Backends::DX12,
+            )
         }
         opened => opened,
     }
@@ -229,13 +252,14 @@ fn write_crash_marker(marker: &str, module: &Path) {
 const DX12_CRASH_MARKER: &str = "mugetsu-dx12-crashed.txt";
 /// Turu: records a runtime DirectX 12 driver crash (after `VULKAN_STARTUP_WINDOW`) so a second
 /// crash in the same driver file within [`DX12_RUNTIME_CRASH_WINDOW_SECS`] promotes it to
-/// `DX12_CRASH_MARKER` and switches Automatic graphics to Vulkan (TURU-DESKTOP-9).
+/// `DX12_CRASH_MARKER` and switches Automatic graphics to Vulkan, or to OpenGL where Vulkan
+/// crashed too (TURU-DESKTOP-9).
 #[cfg(any(windows, test))]
 const DX12_RUNTIME_CRASH_MARKER: &str = "mugetsu-dx12-runtime-crash.txt";
 #[cfg(any(windows, test))]
 const DX12_RUNTIME_CRASH_WINDOW_SECS: u64 = 24 * 60 * 60;
 /// Minimum separation between two runtime crashes so a simultaneous multi-tab GPU TDR/reset
-/// counts as one event instead of immediately promoting to Vulkan.
+/// counts as one event instead of immediately promoting.
 #[cfg(any(windows, test))]
 const DX12_RUNTIME_CRASH_MIN_GAP_SECS: u64 = 5;
 
@@ -252,8 +276,8 @@ pub fn save_dx12_crash(module: &Path) {
 
 /// Turu: records a runtime crash in a DirectX 12 driver `module` (after the startup window).
 /// Returns `true` on the second crash in the same driver file (matching path and mtime) within
-/// 24 hours, promoting it to `DX12_CRASH_MARKER` so Turu switches to Vulkan until the driver
-/// updates.
+/// 24 hours, promoting it to `DX12_CRASH_MARKER` so Turu switches to Vulkan (OpenGL where that
+/// crashed too) until the driver updates.
 #[cfg(windows)]
 pub fn record_dx12_runtime_crash(module: &Path) -> bool {
     let Some(dir) = config_dir() else {
@@ -411,7 +435,7 @@ pub fn dx12_crashed_before() -> Option<PathBuf> {
 /// Why Automatic graphics chose what it did (`automatic_graphics`), for the log and the title.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AutomaticGraphics {
-    /// DirectX 12: both the Vulkan driver and DirectX 12 crashed on this PC before.
+    /// OpenGL: both the Vulkan driver and DirectX 12 crashed on this PC before.
     BothCrashed { vulkan: PathBuf, dx12: PathBuf },
     /// DirectX 12: the Vulkan driver crashed while starting before (the crashed file).
     VulkanCrashed(PathBuf),
@@ -427,7 +451,8 @@ impl AutomaticGraphics {
     /// The `--graphics` value.
     pub fn arg(&self) -> &'static str {
         match self {
-            Self::BothCrashed { .. } | Self::VulkanCrashed(_) | Self::Intel(_) => "dx12",
+            Self::BothCrashed { .. } => "gl",
+            Self::VulkanCrashed(_) | Self::Intel(_) => "dx12",
             Self::Dx12Crashed(_) => "vulkan",
             Self::Default if cfg!(windows) => "dx12",
             Self::Default => "vulkan",
@@ -436,11 +461,12 @@ impl AutomaticGraphics {
 
     /// Mugetsu 3.0.0: the graphics APIs that crashed while starting on this PC and are not to be
     /// tried again, not even when the chosen one isn't there: looking for a graphics chip already
-    /// runs the driver. Turu: where both crashed, DirectX 12 is the one chosen, so not that one
-    /// (Mugetsu takes OpenGL there).
+    /// runs the driver. (Turu: DirectX 12 is, where both crashed and OpenGL can't be started; see
+    /// `open_gpu`.)
     fn crashed(&self) -> wgpu::Backends {
         match self {
-            Self::BothCrashed { .. } | Self::VulkanCrashed(_) => wgpu::Backends::VULKAN,
+            Self::BothCrashed { .. } => wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+            Self::VulkanCrashed(_) => wgpu::Backends::VULKAN,
             Self::Dx12Crashed(_) => wgpu::Backends::DX12,
             Self::Intel(_) | Self::Default => wgpu::Backends::empty(),
         }
@@ -464,9 +490,10 @@ pub fn crashed_graphics() -> wgpu::Backends {
 /// Mugetsu 2.0.0: the graphics API with no choice saved, on Windows and Linux. DirectX 12 is
 /// the default on Windows (as fast or faster than Vulkan in the game, with far less memory held
 /// by the graphics driver); Vulkan on Linux, and on Windows where DirectX 12 crashed (at start
-/// or repeatedly at runtime). When both backends have crashed on this PC (`BothCrashed`), Turu
-/// stays on DirectX 12 so it does not loop on a Vulkan startup crash, while surfacing both
-/// crashes in the log and window title so the user knows to update their graphics driver. A
+/// or repeatedly at runtime). Where both crashed (`BothCrashed`) it is OpenGL, as in Mugetsu 3.0.0:
+/// slower, but it doesn't use the parts of the driver that crashed (Turu stayed on DirectX 12
+/// there, and one PC's tabs kept losing it: TURU-DESKTOP-6, TURU-DESKTOP-9). The log and the
+/// window's title say so, as a driver update brings the faster ones back. A
 /// DirectX 12 crash wins over the Intel rule (a crashing DirectX 12 is no use there either).
 /// `intel` (`intel_graphics`) is asked last, as it queries DXGI; the Intel rule stays for what
 /// it logs.
@@ -512,8 +539,8 @@ fn module_file_name(path: &Path) -> String {
 
 /// Turu: message shown when the Vulkan driver crashes during startup on Windows. When DirectX 12
 /// has already crashed on this PC (`TURU-DESKTOP-1` after `TURU-DESKTOP-9` / `TURU-DESKTOP-6`),
-/// tells the user both backends are crashing and to update their graphics driver instead of
-/// promising DirectX 12 runs just as well.
+/// tells the user that both crash, that OpenGL is used from now on, and to update their graphics
+/// driver, instead of promising DirectX 12 runs just as well.
 #[cfg(any(windows, test))]
 pub fn vulkan_startup_crash_message(file_name: &str, dx12_crashed: Option<&Path>) -> String {
     if let Some(dx12_module) = dx12_crashed {
@@ -521,11 +548,7 @@ pub fn vulkan_startup_crash_message(file_name: &str, dx12_crashed: Option<&Path>
         format!(
             "The graphics driver crashed while Turu was starting Vulkan (in {file_name}), \
             and DirectX 12 has also crashed on this PC (in {dx12_name}).\n\n\
-            Both graphics backends are crashing in this graphics driver. Turu will try \
-            DirectX 12 on the next start, but please update your graphics driver (and \
-            Windows). Turu will try both backends again automatically after the driver \
-            changes.\n\n\
-            Click OK to start Turu again."
+            {USE_OPENGL_MESSAGE}"
         )
     } else {
         format!(
@@ -539,8 +562,17 @@ pub fn vulkan_startup_crash_message(file_name: &str, dx12_crashed: Option<&Path>
     }
 }
 
+/// Turu: how the messages end where DirectX 12 and Vulkan both crashed on this PC
+/// (`AutomaticGraphics::BothCrashed`).
+#[cfg(any(windows, test))]
+const USE_OPENGL_MESSAGE: &str = "Turu will use OpenGL on this PC instead, which is slower. \
+    Please update your graphics driver (and Windows): Turu tries DirectX 12 and Vulkan again by \
+    itself after that.\n\n\
+    Click OK to start Turu again.";
+
 /// Turu: message shown when DirectX 12 crashes in the graphics driver on Windows and Vulkan has
-/// already crashed on this PC, leaving no other graphics backend to switch to.
+/// already crashed on this PC, so that OpenGL is what is left; or nothing, where that could not be
+/// started (`last_resort`, `DX12_LAST_RESORT`).
 #[cfg(any(windows, test))]
 pub fn both_graphics_crashed_message(
     code: u32,
@@ -548,6 +580,7 @@ pub fn both_graphics_crashed_message(
     vulkan_crashed: &Path,
     where_saved: &str,
     stage: Dx12CrashStage,
+    last_resort: bool,
 ) -> String {
     let vulkan_name = module_file_name(vulkan_crashed);
     let summary = match stage {
@@ -562,14 +595,17 @@ pub fn both_graphics_crashed_message(
             (in {vulkan_name})."
         ),
     };
+    let next = if last_resort {
+        "OpenGL could not be started on this PC either, so Turu has nothing else to draw with. \
+        Please update your graphics driver (and Windows)."
+    } else {
+        USE_OPENGL_MESSAGE
+    };
     format!(
         "{summary}\n\n\
-        Both DirectX 12 and Vulkan are crashing in this graphics driver, so Turu has no \
-        other graphics backend to switch to. Updating your graphics driver (and Windows) \
-        is the best fix; Turu will try both backends again automatically after the driver \
-        changes.\n\n\
         Details were saved to {where_saved} (the log is replaced the next time Turu \
-        starts)."
+        starts).\n\n\
+        {next}"
     )
 }
 
@@ -1685,14 +1721,18 @@ mod tests {
                     vulkan: file(),
                     dx12: file(),
                 },
-                B::VULKAN,
+                B::VULKAN | B::DX12,
             ),
             (AutomaticGraphics::Intel("GPU".to_owned()), B::empty()),
             (AutomaticGraphics::Default, B::empty()),
         ] {
             assert_eq!(chosen.crashed(), crashed, "{chosen:?}");
             // Never the one it chose.
-            let own = if chosen.arg() == "dx12" { B::DX12 } else { B::VULKAN };
+            let own = match chosen.arg() {
+                "dx12" => B::DX12,
+                "gl" => B::GL,
+                _ => B::VULKAN,
+            };
             assert!(!chosen.crashed().contains(own), "{chosen:?}");
         }
         // DirectX 12 chosen because Vulkan crashed, and it can't be started either: both stay out
@@ -1704,6 +1744,42 @@ mod tests {
         });
         assert!(opened.is_err());
         assert_eq!(excluded, [B::VULKAN, B::VULKAN | B::DX12]);
+    }
+
+    #[test]
+    fn opengl_that_does_not_start_is_replaced_by_the_crashed_directx_12() {
+        use wgpu::Backends as B;
+        let mut tried = Vec::new();
+        let mut open = |crashed| {
+            tried.clear();
+            let opened = open_gpu(B::GL, crashed, |backends, excluded| {
+                tried.push((backends, excluded));
+                if backends == B::GL {
+                    anyhow::bail!("no OpenGL")
+                }
+                Ok(backends)
+            });
+            (opened.ok(), tried.clone())
+        };
+        // Chosen because both others crashed: DirectX 12 rather than no window; never Vulkan.
+        let both = B::VULKAN | B::DX12;
+        assert_eq!(
+            open(both),
+            (
+                Some(B::DX12),
+                vec![(B::GL, both), (B::DX12, B::VULKAN | B::GL)]
+            )
+        );
+        // Chosen by hand: its error comes back (`select_wgpu_backend` tried the others already).
+        assert_eq!(open(B::empty()), (None, vec![(B::GL, B::empty())]));
+        // Neither starts: two attempts, neither of them at Vulkan.
+        let mut excluded = Vec::new();
+        let opened = open_gpu(B::GL, both, |_, not| -> anyhow::Result<()> {
+            excluded.push(not);
+            anyhow::bail!("no device")
+        });
+        assert!(opened.is_err());
+        assert_eq!(excluded, [both, B::VULKAN | B::GL]);
     }
 
     #[test]
@@ -1722,10 +1798,10 @@ mod tests {
         let no_intel_query = || -> Option<String> {
             panic!("intel_graphics must not be queried when a crash marker already decides");
         };
-        // Both APIs crashed: stays on DirectX 12 (avoiding a Vulkan startup loop) while reporting
-        // BothCrashed so the title and log tell the user to update their graphics driver.
+        // Both APIs crashed: OpenGL, reported as BothCrashed so the title and log tell the user to
+        // update their graphics driver.
         let chosen = automatic_graphics(Some(vk.clone()), Some(dx12.clone()), no_intel_query);
-        assert_eq!(chosen.arg(), "dx12");
+        assert_eq!(chosen.arg(), "gl");
         assert_eq!(
             chosen,
             AutomaticGraphics::BothCrashed {
@@ -1767,6 +1843,7 @@ mod tests {
         assert!(!both.contains("DriverStore"));
         assert!(both.contains("update your graphics driver"));
         assert!(!both.contains("runs about as well"));
+        assert!(both.contains("will use OpenGL"));
     }
 
     #[test]
@@ -1778,6 +1855,7 @@ mod tests {
             vk,
             "crash.txt and ruffle.log",
             Dx12CrashStage::Startup,
+            false,
         );
         assert!(startup.contains("while Turu was starting DirectX 12"));
         assert!(startup.contains("0xC0000005"));
@@ -1792,11 +1870,24 @@ mod tests {
             vk,
             "crash.txt and ruffle.log",
             Dx12CrashStage::Runtime,
+            false,
         );
         assert!(runtime.contains("crashed repeatedly while using DirectX 12"));
         assert!(runtime.contains("0xC0000005"));
         assert!(runtime.contains("igvk64.dll"));
-        assert!(runtime.contains("Updating your graphics driver"));
+        for text in [&startup, &runtime] {
+            assert!(text.contains("will use OpenGL"));
+            assert!(text.contains("update your graphics driver"));
+        }
+
+        // OpenGL couldn't be started: neither it nor a restart is promised.
+        for stage in [Dx12CrashStage::Startup, Dx12CrashStage::Runtime] {
+            let last = both_graphics_crashed_message(1, "d3d12.dll", vk, "crash.txt", stage, true);
+            assert!(last.contains("OpenGL could not be started"));
+            assert!(last.contains("update your graphics driver"));
+            assert!(!last.contains("will use OpenGL"));
+            assert!(!last.contains("Click OK"));
+        }
     }
 
     #[test]

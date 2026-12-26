@@ -336,8 +336,8 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
         })
     };
     // Mugetsu 2.0.0: DirectX 12 is the default on Windows, Vulkan on Linux and where DirectX 12
-    // crashed while starting (see `mugetsu::automatic_graphics`). The shell's clients run this
-    // too, with the shell's flags, and so take the same.
+    // crashed, OpenGL where both did (see `mugetsu::automatic_graphics`). The shell's clients run
+    // this too, with the shell's flags, and so take the same.
     let low_power = args
         .windows(2)
         .any(|pair| (is(&pair[0], "--power") || is(&pair[0], "-p")) && is(&pair[1], "low"))
@@ -364,7 +364,10 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
         );
         match &chosen {
             mugetsu::AutomaticGraphics::BothCrashed { .. } => {
-                mugetsu::add_title_note("DirectX 12: update graphics driver");
+                // (Not which one it is: DirectX 12, where OpenGL can't be started.)
+                mugetsu::add_title_note(
+                    "DirectX 12 and Vulkan crashed on this PC: update graphics driver",
+                );
             }
             mugetsu::AutomaticGraphics::VulkanCrashed(_) => {
                 mugetsu::add_title_note("DirectX 12: Vulkan driver crashed on this PC");
@@ -518,8 +521,8 @@ fn main() -> Result<(), Error> {
             match chosen {
                 mugetsu::AutomaticGraphics::BothCrashed { vulkan, dx12 } => {
                     tracing::warn!(
-                        "Using DirectX 12: both DirectX 12 ({}) and Vulkan ({}) crashed on this \
-                         PC before; update your graphics driver",
+                        "Using OpenGL: both DirectX 12 ({}) and Vulkan ({}) crashed on this PC \
+                         before; update your graphics driver",
                         dx12.display(),
                         vulkan.display()
                     );

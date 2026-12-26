@@ -88,7 +88,7 @@ impl GuiController {
         let crashed = crate::mugetsu::crashed_graphics();
         // AQW build: a driver crash from here until shortly after the first frame counts as
         // the graphics API crashing at startup (see `mugetsu`); DirectX 12 that can't be
-        // started falls back to Vulkan (Mugetsu 2.0.0, `mugetsu::open_gpu`).
+        // started falls back to Vulkan (Mugetsu 2.0.0, `mugetsu::open_gpu`, which has the rest).
         let (instance, surface, adapter, device, queue) =
             crate::mugetsu::open_gpu(wanted, crashed, |wanted, excluded| -> anyhow::Result<_> {
                 let (instance, backend) = select_wgpu_backend(wanted, excluded, Some(&window))?;
@@ -817,6 +817,13 @@ fn a_crashed_or_failed_backend_is_not_tried() {
         let both: Vec<_> = backend_order(first, first | other).collect();
         assert!(!both.contains(&first) && !both.contains(&other));
         assert!(both.contains(&B::GL));
+        // Turu: OpenGL where both crashed, and DirectX 12 where OpenGL can't be started then.
+        let order: Vec<_> = backend_order(B::GL, first | other).collect();
+        assert_eq!(order.first(), Some(&B::GL));
+        assert!(!order.contains(&first) && !order.contains(&other));
+        let order: Vec<_> = backend_order(first, other | B::GL).collect();
+        assert_eq!(order.first(), Some(&first));
+        assert!(!order.contains(&other) && !order.contains(&B::GL));
     }
 }
 

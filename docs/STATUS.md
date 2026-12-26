@@ -47,9 +47,11 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   - With Automatic graphics, an API that crashed while starting isn't even looked at when the chosen
     one is missing or fails (`mugetsu::crashed_graphics`, `backend_order`; the window, the shell and
     the clients alike), nor by the tip for built-in graphics; a crash while looking for a graphics
-    chip counts as that API's. OpenGL is what is left then. Unlike in Mugetsu, DirectX 12 stays the
-    choice where both crashed, and OpenGL is tried where DirectX 12 can't be started and Vulkan
-    crashed (Mugetsu's window doesn't open).
+    chip counts as that API's. OpenGL is what is left then, and the choice where both crashed, as in
+    Mugetsu (until 2026-12-26 Turu stayed on DirectX 12 there, and one PC's tabs kept losing it:
+    Sentry TURU-DESKTOP-6 and -9). Unlike in Mugetsu, OpenGL is tried where DirectX 12 can't be
+    started and Vulkan crashed (Mugetsu's window doesn't open), and DirectX 12 where both crashed
+    and OpenGL can't be started. A driver or Windows update brings the faster ones back.
   - The garbage of a game frame is collected once its picture is on its way
     (`Player::postpone_garbage`), in the window and the shell's tabs; at once, as before, where no
     picture is drawn (a hidden or covered tab, Headless Mode, `--headless`) and on Android.
