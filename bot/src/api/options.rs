@@ -438,10 +438,12 @@ fn apply_with(bot: &Bot, o: &crate::options::BotOptions, a: &mut Applied) -> Bot
         o.infinite_range,
         &mut a.infinite_range,
     )?;
-    // turu.swf keeps it applied every 100 ms: it takes a cutscene's overlay off, shows the
-    // world again unless Lag Killer hides it, and cancels a cutscene the game is waiting to
-    // show (lichwar's intro), which held back the cell's monsters (VibeSkua's CheckOptions
-    // called `skipCutscenes` on every pass).
+    // turu.swf keeps it applied on every frame: it cancels a cutscene the game is waiting to
+    // show (`world.cHandle`, e.g. lichwar's intro, which held back the cell's monsters), clears
+    // `mcExtSWF` with timelines and audio stopped, shows the world again unless Lag Killer hides
+    // it, and runs any classic `world.map.objCutTarget` transfer (doomvault's `initRoom` -> `r5`,
+    // which otherwise left the player stranded in a black staging cell). VibeSkua's CheckOptions
+    // called `skipCutscenes` on every pass.
     switch(
         bot,
         "SkipCutscenes",

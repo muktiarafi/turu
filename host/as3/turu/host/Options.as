@@ -1,4 +1,8 @@
 package turu.host {
+import flash.display.DisplayObject;
+import flash.display.DisplayObjectContainer;
+import flash.display.MovieClip;
+import flash.media.SoundMixer;
 import flash.utils.Dictionary;
 import flash.utils.getTimer;
 
@@ -8,10 +12,11 @@ import flash.utils.getTimer;
  * on: Hide Players (other avatars hidden), Disable FX (avatars' effects off: the game plays one
  * only while an avatar's `pMC.spFX` is set), Disable Collisions (`world.arrSolid`, the walls,
  * emptied), and Turu's own Infinite Range, Untarget Lite (Lite's untarget-self and
- * untarget-dead on), Skip Cutscenes (the overlay taken off, the world shown again unless Lag
- * Killer is on, and a cutscene the game waits to show cancelled), Lag Killer (the world kept
- * hidden), Streamer Mode (`Streamer`, checked on every frame), Magnetise (your target pulled to
- * you), Aggro Monsters (`world.aggroAllMon`), Aggro All Monsters (an `aggroMon` packet naming
+ * untarget-dead on), Skip Cutscenes (checked on every frame: cancels a pending `world.cHandle`
+ * cutscene, clears `mcExtSWF` with timelines and audio stopped, shows the world again unless Lag
+ * Killer is on, and runs any classic `world.map.objCutTarget` transfer), Lag Killer (the world
+ * kept hidden), Streamer Mode (`Streamer`, checked on every frame), Magnetise (your target pulled
+ * to you), Aggro Monsters (`world.aggroAllMon`), Aggro All Monsters (an `aggroMon` packet naming
  * every monster of the map) and Walk Speed (`keepWalkSpeed`: `world.WALKSPEED` kept at a speed),
  * which the engine did on every options pass before. Magnetise and the aggro modules act only
  * while you're logged in and alive, the aggro ones every 250 ms (the engine's pass, so the server
@@ -57,6 +62,9 @@ public class Options {
     /** Disable Collisions: the walls taken away, and the empty list put in their place. */
     private var savedSolid:Array;
     private var noSolid:Array = [];
+    /** Skip Cutscenes: per-map cell already re-entered after cancelling `cHandle`, preventing a
+     * per-frame `moveToCell` loop if a cell's frame script re-triggers `showCutscene` unguarded. */
+    private var lastCancelCell:Dictionary = new Dictionary(true);
 
     public function Options(gameOf:Function, host:Host) {
         this.gameOf = gameOf;
@@ -110,23 +118,183 @@ public class Options {
     }
 
     /**
-     * Takes the cutscene off (`mcExtSWF`'s children) and shows the game's interface again. A
-     * cutscene leaves the world hidden: with `showWorld` (Lag Killer off), a skipped one also
-     * shows the world again (VibeSkua's stayed black until Lag Killer was toggled). Answers
-     * whether there was one. The Skip Cutscenes module does this every 100 ms.
+     * Takes the cutscene off (`mcExtSWF`'s children), stops its timelines and sound, shows the
+     * game's interface again, and runs any classic post-cutscene transfer (`world.map.objCutTarget`)
+     * that the removed cutscene SWF would have run at its end (doomvault's `initRoom` -> `r5`,
+     * etc., which otherwise strands the player in a black staging cell). Also recovers an
+     * in-flight or failed `loadExternalSWF` that already hid the interface and set `objCutTarget`
+     * before anything reached `mcExtSWF`. A cutscene leaves the world hidden: with `showWorld`
+     * (or by default when Lag Killer is off), a skipped one also shows the world again
+     * (VibeSkua's stayed black until Lag Killer was toggled). Answers whether a cutscene was
+     * skipped. The Skip Cutscenes module checks this on every frame.
      */
-    private function skipCutscenes(showWorld:* = false):String {
+    private function skipCutscenes(showWorld:* = null):String {
         var game:* = gameOf();
-        var scenes:* = game.mcExtSWF;
-        var skipped:Boolean = scenes.numChildren > 0;
-        while (scenes.numChildren > 0) {
-            scenes.removeChildAt(0);
+        if (game == null) {
+            return "false";
         }
-        game.showInterface();
-        if (skipped && isOn(showWorld) && game.world != null) {
-            game.world.visible = true;
+        var w:* = game.world;
+        var scenes:* = game.mcExtSWF;
+        var show:Boolean = showWorld == null ? !lagKiller : isOn(showWorld);
+        var skipped:Boolean = scenes != null && scenes.numChildren > 0;
+        if (skipped) {
+            clearExternalSWF(game, scenes, show);
+            applyCutTarget(w);
+        } else if (hasPendingCutTarget(w) && isInterfaceHidden(game)) {
+            safeShowInterface(game);
+            if (w != null && show) {
+                w.visible = true;
+            }
+            applyCutTarget(w);
+            skipped = true;
+        } else {
+            safeShowInterface(game);
         }
         return String(skipped);
+    }
+
+    /** Calls `game.showInterface()` without letting a missing `ui` abort cutscene recovery. */
+    private static function safeShowInterface(game:*):void {
+        try {
+            game.showInterface();
+        } catch (e:Error) {
+        }
+    }
+
+    /** Whether the game's UI is hidden (`Game.loadExternalSWF` calls `hideInterface`). */
+    private static function isInterfaceHidden(game:*):Boolean {
+        try {
+            return game.ui != null && game.ui.visible === false;
+        } catch (e:Error) {
+        }
+        return false;
+    }
+
+    /** Whether `world.map.objCutTarget` holds an unconsumed transfer (`strMap != "Reset"`). */
+    private static function hasPendingCutTarget(w:*):Boolean {
+        if (w == null || w.map == null) {
+            return false;
+        }
+        try {
+            var target:* = w.map.objCutTarget;
+            return target != null && target.strMap != "Reset";
+        } catch (e:Error) {
+        }
+        return false;
+    }
+
+    /**
+     * Clears `mcExtSWF` through the client's own `clearExternamSWF` (stopping detached cutscene
+     * timelines and audio: a removed `MovieClip` keeps playing otherwise), with a manual fallback,
+     * and restores `world.visible` only when `showWorld` is on (Lag Killer off).
+     */
+    private function clearExternalSWF(game:*, scenes:*, showWorld:Boolean):void {
+        var w:* = game.world;
+        var wasVisible:Boolean = w != null && w.visible;
+        var cleared:Boolean = false;
+        try {
+            if (game.clearExternamSWF is Function) {
+                game.clearExternamSWF();
+                cleared = true;
+            }
+        } catch (e:Error) {
+        }
+        if (!cleared || scenes.numChildren > 0) {
+            try {
+                SoundMixer.stopAll();
+            } catch (e:Error) {
+            }
+            while (scenes.numChildren > 0) {
+                var child:DisplayObject = null;
+                try {
+                    child = scenes.removeChildAt(0);
+                } catch (e:Error) {
+                    break;
+                }
+                stopClipTree(child);
+            }
+            safeShowInterface(game);
+        }
+        if (w != null) {
+            w.visible = showWorld ? true : (lagKiller ? false : wasVisible);
+        }
+    }
+
+    /** Stops a `MovieClip` and every descendant `MovieClip` (fallback for `recursiveStopSafe`). */
+    private static function stopClipTree(root:DisplayObject):void {
+        if (root == null) {
+            return;
+        }
+        var stack:Array = [root];
+        while (stack.length > 0) {
+            var cur:DisplayObject = stack.pop() as DisplayObject;
+            var clip:MovieClip = cur as MovieClip;
+            if (clip != null) {
+                try {
+                    clip.stop();
+                } catch (e:Error) {
+                }
+            }
+            var box:DisplayObjectContainer = cur as DisplayObjectContainer;
+            if (box != null) {
+                try {
+                    var count:int = box.numChildren;
+                    for (var i:int = 0; i < count; i++) {
+                        try {
+                            var child:DisplayObject = box.getChildAt(i);
+                            if (child != null) {
+                                stack.push(child);
+                            }
+                        } catch (e:Error) {
+                        }
+                    }
+                } catch (e:Error) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs the post-cutscene transfer a classic map recorded in `world.map.objCutTarget`
+     * (doomvault's `initRoom` -> `r5`, `Enter`, `r7`, ..., death traps -> `Dead`, etc.), which
+     * the removed cutscene SWF's `afterCutTransfer` would have run at its end.
+     */
+    private static function applyCutTarget(w:*):void {
+        if (w == null || w.map == null) {
+            return;
+        }
+        var target:*;
+        var rawMap:*;
+        var rawFrame:*;
+        var rawPad:*;
+        try {
+            target = w.map.objCutTarget;
+            if (target == null) {
+                return;
+            }
+            rawMap = target.strMap;
+            if (rawMap == "Reset") {
+                return;
+            }
+            rawFrame = target.strFrame;
+            rawPad = target.strPad;
+            // Mark consumed first: `moveToCell` can run the destination cell's frame script
+            // synchronously (which may set a new `objCutTarget`), and a throw must not leave it stuck.
+            target.strMap = "Reset";
+        } catch (e:Error) {
+            return;
+        }
+        var destMap:String = rawMap != null ? String(rawMap) : "";
+        var destFrame:String = rawFrame != null ? String(rawFrame) : "";
+        var destPad:String = rawPad != null && String(rawPad) != "" ? String(rawPad) : "Spawn";
+        try {
+            if (destMap != "" && destMap != "None") {
+                w.gotoTown(destMap, destFrame != "" ? destFrame : "Enter", destPad);
+            } else if (destFrame != "") {
+                w.moveToCell(destFrame, destPad);
+            }
+        } catch (e:Error) {
+        }
     }
 
     /**
@@ -134,19 +302,68 @@ public class Options {
      * it's pending the game holds back the monsters of the cells you enter until its overlay
      * appears, for up to 450 frames (~225 s at a hidden tab's 2 FPS). Skipping removes the
      * overlay, often before the game sees it, so those monsters stayed unattackable. This cancels
-     * the pending cutscene (`cancel`, what its own end calls) and enters the cell again, which
-     * places them (the game's cell settle gave up meanwhile).
+     * the pending cutscene (`cancel`, what its own end calls), clears its queued target, restores
+     * the interface/world in case `loadExternalSWF` already hid them, and re-enters the cell if
+     * the map has already loaded, which places the monsters. Re-entry is guarded per `(map, cell)`
+     * so a cell whose frame script re-triggers `showCutscene` cannot loop `moveToCell`.
      */
-    private function cancelPendingCutscene(w:*):void {
+    private function cancelPendingCutscene(game:*, w:*):void {
+        var curFrame:String = w.strFrame != null ? String(w.strFrame) : "";
+        if (w.map != null && lastCancelCell[w.map] !== undefined && lastCancelCell[w.map] != curFrame) {
+            delete lastCancelCell[w.map];
+        }
         var handle:* = w.cHandle;
-        if (handle == null || handle.isPending() !== true) {
+        if (handle == null || !(handle.isPending is Function) || handle.isPending() !== true) {
             return;
         }
-        handle.cancel();
-        if (w.strFrame != null && w.strPad != null) {
-            w.moveToCell(w.strFrame, w.strPad);
+        if (handle.cancel is Function) {
+            handle.cancel();
         }
-        host.call("debug", ["Skip Cutscenes: cancelled the cutscene the game was waiting to show."]);
+        try {
+            if (handle.setCutsceneTarget is Function) {
+                handle.setCutsceneTarget("", "", "");
+            }
+        } catch (e:Error) {
+        }
+        safeShowInterface(game);
+        if (!lagKiller) {
+            w.visible = true;
+        }
+        var alreadyRetried:Boolean = w.map != null && lastCancelCell[w.map] == curFrame;
+        if (!alreadyRetried && w.mapLoadInProgress !== true && curFrame != "" && w.strPad != null) {
+            if (w.map != null) {
+                lastCancelCell[w.map] = curFrame;
+            }
+            try {
+                w.moveToCell(curFrame, w.strPad);
+            } catch (e:Error) {
+            }
+            host.call("debug", ["Skip Cutscenes: cancelled the cutscene the game was waiting to show."]);
+        } else if (!alreadyRetried) {
+            host.call("debug", ["Skip Cutscenes: cancelled the cutscene the game was waiting to show."]);
+        }
+    }
+
+    /** Per-frame Skip Cutscenes pass: cancel any pending `cHandle` first, then clear `mcExtSWF`
+     * or an in-flight `objCutTarget` cutscene. */
+    private function skipCutscenesTick():void {
+        var game:* = gameOf();
+        var w:* = game != null ? game.world : null;
+        if (w == null) {
+            return;
+        }
+        try {
+            cancelPendingCutscene(game, w);
+        } catch (e:Error) {
+        }
+        try {
+            var scenes:* = game.mcExtSWF;
+            if ((scenes != null && scenes.numChildren > 0) ||
+                (hasPendingCutTarget(w) && isInterfaceHidden(game))) {
+                skipCutscenes(!lagKiller);
+            }
+        } catch (e:Error) {
+        }
     }
 
     private function modEnable(name:*):void {
@@ -195,7 +412,12 @@ public class Options {
                 break;
             case "SkipCutscenes":
                 skipCutscenesOn = on;
-                break;
+                if (on) {
+                    skipCutscenesTick();
+                } else {
+                    lastCancelCell = new Dictionary(true);
+                }
+                return;
             case "Magnetise":
                 magnetise = on;
                 break;
@@ -224,14 +446,17 @@ public class Options {
         }
     }
 
-    /** Every frame (from `Main`): Streamer Mode on every frame, the other enabled modules every
-     * 100 ms. */
+    /** Every frame (from `Main`): Streamer Mode and Skip Cutscenes on every frame, the other
+     * enabled modules every 100 ms. */
     public function frame():void {
         if (streamer.enabled) {
             streamer.frame();
         }
+        if (skipCutscenesOn) {
+            skipCutscenesTick();
+        }
         if (!hidePlayers && !disableFX && !disableCollisions && !infiniteRange && !untargetLite &&
-            !skipCutscenesOn && !lagKiller && !magnetise && !aggroMonsters && !aggroAllMonsters &&
+            !lagKiller && !magnetise && !aggroMonsters && !aggroAllMonsters &&
             walkSpeed == 0) {
             return;
         }
@@ -250,15 +475,6 @@ public class Options {
         var w:* = gameOf() != null ? world : null;
         if (w == null) {
             return;
-        }
-        if (skipCutscenesOn) {
-            try {
-                if (gameOf().mcExtSWF.numChildren > 0) {
-                    skipCutscenes(!lagKiller);
-                }
-                cancelPendingCutscene(w);
-            } catch (e:Error) {
-            }
         }
         if (lagKiller && w.visible) {
             w.visible = false;

@@ -1293,19 +1293,32 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   {})`, used by CoreStory's `preLoad`), but nothing has sent one in game yet. Equipping still goes
   through the `equipItem` packet (check consumables in game), and CoreBots' quest-limit handler
   isn't restored.
-- **The black screen after a cutscene is fixed only in tests:** VibeSkua's `skipCutscenes` removes
-  the cutscene but leaves `world.visible` off, so the game stayed black until Lag Killer was
-  toggled. turu.swf's `skipCutscenes(showWorld)` shows the world again after a skipped cutscene
-  (the engine asks it to unless Lag Killer is on), and a stopping script turns the `LagKiller`
-  module off even when Lag Killer was off (VibeSkua's `ScriptStopped` toggle). That the cutscene hides the world is inferred, not seen in game.
+- **Black screen after a skipped cutscene:** VibeSkua's `skipCutscenes` removes the cutscene from
+  `mcExtSWF` without restoring `world.visible` (leaving the screen black until Lag Killer is
+  toggled), without stopping the detached cutscene's timelines/audio, and without running classic
+  maps' `world.map.objCutTarget` transfer (reproduced live 2026-12-27 in `/doomvault` `r5`, which
+  jumps into the all-black `initRoom` staging cell and relies on the cutscene's `afterCutTransfer`
+  to move back to `r5`). `turu.swf`'s `skipCutscenes(showWorld)` clears `mcExtSWF` via
+  `clearExternamSWF` (with a manual stop fallback), shows the world again unless Lag Killer is on
+  (including for 0-arg callers), and consumes `world.map.objCutTarget` (`gotoTown` or `moveToCell`,
+  marking `strMap = "Reset"` first) both when the SWF attaches and while an in-flight/failed load
+  has already hidden the interface. A stopping script still turns the `LagKiller` module off even
+  when Lag Killer was off (VibeSkua's `ScriptStopped` toggle). The new `objCutTarget` /
+  `clearExternamSWF` path is built and verified against the cached SWF bytecode, not yet re-run
+  live in game.
 - **Skip Cutscenes cancels the cutscene the game waits for:** a map's `world.cHandle.showCutscene`
   (lichwar's intro, while quest value 602 is 0) makes the game hold back the monsters of the cells
   you enter until the overlay appears, for up to 450 frames (~225 s at 2 FPS headless). Skipping
   removed the overlay before the game saw it, so a hunt in /lichwar found no monster to attack
-  (ColossalWaresMerge's Grimskull's Favor). turu.swf's Skip Cutscenes module now cancels the
-  pending cutscene and enters the cell again, checking every 100 ms (it was the engine's, every
-  options pass). Seen in game with the real intro (2026-11-14, ColossalWaresMerge headless on a
-  character that hadn't been to lichwar): cancelled 1.7 s after joining the map.
+  (ColossalWaresMerge's Grimskull's Favor). `turu.swf`'s Skip Cutscenes module checks on every
+  frame, cancels the pending cutscene before `onOverlayPoll` can move to a cutscene cell, clears
+  its queued target, restores the interface/world if `loadExternalSWF` already hid them, and
+  re-enters the cell (once per map/cell) if the map has already loaded. The prior `/lichwar`
+  cancellation was seen in game with the real intro (2026-11-14, ColossalWaresMerge headless on a
+  character that hadn't been to lichwar): cancelled 1.7 s after joining the map. (Toggling Skip
+  Cutscenes on *mid-cutscene* after `cHandle`'s `onOverlayPoll` has already moved to a `cutFrame`
+  still leaves the player there: `cHandle` keeps stale targets across maps, so `turu.swf` does not
+  call `cHandle.transfer()` blindly.)
 - **The counter-attack pause is unverified in game:** its tests pass, and the packets three
   clients recorded in one fight (6 counters) start and end it at the right moments, but Auto Attack, Auto Hunt and Butler haven't
   fought a countering boss with it. Other bosses may word the warning otherwise: only the aura

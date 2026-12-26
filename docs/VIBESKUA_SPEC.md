@@ -1086,11 +1086,16 @@ differences" and the list below say otherwise:
 - `setLever` and `setFrameReport` (version 5) are for measuring (M7a): levers such as stopping
   the animations of the map's art and other players, and the gaps between frames.
 - Work it keeps applied itself (version 7), where VibeSkua's C# called on every options pass:
-  `skipCutscenes(showWorld)` shows the world again after a skipped cutscene (unless Lag Killer)
-  and answers whether there was one; the modules `InfiniteRange`, `UntargetLite` (Lite's
-  untarget-self and untarget-dead) and `SkipCutscenes` (version 8: the overlay off, the world
-  shown again unless Lag Killer, a pending cutscene cancelled) are re-applied every 100 ms like
-  Hide Players, and so is `LagKiller` (version 9: the world kept hidden; off shows it again).
+  `skipCutscenes(showWorld)` clears `mcExtSWF` (stopping detached timelines and audio via
+  `clearExternamSWF`), shows the world again after a skipped cutscene (by default when Lag Killer
+  is off, or as `showWorld` says), runs any classic `world.map.objCutTarget` transfer (including
+  while an in-flight or failed load has already hidden the interface, so maps like `/doomvault`
+  don't strand you in a black staging cell like `initRoom`), and answers whether a cutscene was
+  skipped; the modules `InfiniteRange`, `UntargetLite` (Lite's untarget-self and untarget-dead)
+  and `SkipCutscenes` (version 8: checked on every frame — cancels any pending `world.cHandle`
+  cutscene, clears `mcExtSWF`, shows the world again unless Lag Killer, runs `objCutTarget`) are
+  kept applied inside `turu.swf`, and so is `LagKiller` (version 9: the world kept hidden; off
+  shows it again).
   `InfiniteRange` off gives each skill its own range back (since 2026-12-26; the one-shot
   `infiniteRange()` remembers none, as VibeSkua's).
 - `questStates(ids)` (version 9): for each quest, `world.isQuestInProgress` and its
