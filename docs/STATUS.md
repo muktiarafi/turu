@@ -1447,8 +1447,8 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
 - **Turning Infinite Range off takes effect at once** (2026-12-26, `host/as3/turu/host/Options.as`,
   `protocol/src/world/skills.rs`): each skill gets its own range back. VibeSkua only stops setting
   20000, so skills keep reaching across the map until the game sends them again, at a class change
-  or a relogin; also after Auto Attack or Auto Hunt, which turn it on and off themselves. Not yet
-  checked in game (`host/checks/ticks-options.ts` compares the ranges).
+  or a relogin; also after Auto Attack or Auto Hunt, which turn it on and off themselves. Checked
+  in game with turu.swf (`host/checks/ticks-options.ts`), not yet in a No Flash tab.
 - **Grabber > Quests also scans the equipped pet and current map SWFs** (2026-12-24,
   `bot/src/map_quests.rs`, `frontend/src/map_quests.rs`): VibeSkua's Quests list only shows
   `world.questTree`. Turu merges equipped-pet quests (from real inventory's `sES == "pe"` so
