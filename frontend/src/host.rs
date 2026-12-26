@@ -324,12 +324,14 @@ pub trait Host: Send + Sync {
     }
 }
 
-/// Mugetsu 2.0.0's speed-ups, which its player turns on when AQW is played: the switch, and
+/// Mugetsu's speed-ups and drawing fixes, which its player turns on when AQW is played: the switch, and
 /// the name of a file that turns it off (`no-<name>`, next to the program on a computer).
 ///
 /// Turu needs `lean-scripts` and `lean-frames` in particular: they replace Turu's own marks
-/// for clips that stand still (dropped from ruffle-aqw for Mugetsu's).
-pub const DEFAULT_ON: [(&str, &str); 8] = [
+/// for clips that stand still (dropped from ruffle-aqw for Mugetsu's); and `lazy-shapes`, which
+/// replaces ruffle-aqw's own freeing of parsed shapes. (Mugetsu 3.0.0's `capture-safe` isn't here:
+/// it is for the window Mugetsu draws itself, `desktop/src/gui/controller.rs`.)
+pub const DEFAULT_ON: [(&str, &str); 11] = [
     // The per-frame walks skip the branches with nothing to do: frame construction and frame
     // scripts, and `enter_frame`.
     ("RUFFLE_LEAN_SCRIPTS", "lean-scripts"),
@@ -347,11 +349,22 @@ pub const DEFAULT_ON: [(&str, &str); 8] = [
     // Clips put on the stage between two frames run their first frame scripts before the next
     // picture (colour-custom gear no longer shows in its drawn colours for a moment).
     ("RUFFLE_EARLY_SCRIPTS", "early-scripts"),
+    // Mugetsu 3.0.0: on a screen bigger than 1080p, a cached or filtered object too big for
+    // Flash's limits there, but not at 1080p, is drawn smaller instead of losing its filters.
+    ("RUFFLE_CACHE_REDUCTION", "cache-reduction"),
+    // Mugetsu 3.0.0: a shape's parsed outline is dropped when nothing has asked for it for about
+    // 15 seconds, and read again from the file's data when needed.
+    (LAZY_SHAPES, "lazy-shapes"),
+    // Mugetsu 3.0.0: objects keep their filters in the pictures the game takes of a room's
+    // backdrop, as in Flash (curtains a colour filter turns red are no longer blue).
+    ("RUFFLE_SNAPSHOT_FILTERS", "snapshot-filters"),
 ];
+
+const LAZY_SHAPES: &str = "RUFFLE_LAZY_SHAPES";
 
 /// Safe Drawing: the switches (and their values) for Ruffle's plain ways of drawing, for
 /// graphics drivers that misdraw (streaks, garbled colours, parts of maps missing). With them
-/// [`drawing_switches`] leaves [`DEFAULT_ON`] off too, as Mugetsu 2.0.0's `safe-drawing` does.
+/// [`drawing_switches`] leaves [`DEFAULT_ON`] off too (but for `lazy-shapes`), as Mugetsu 2.0.0's `safe-drawing` does.
 /// It only tells whether a speed-up is at fault; single `no-<name>` files (a computer) or
 /// `--env` lines (`turu-args.txt` on Android) find which.
 pub const SAFE_DRAWING: [(&str, &str); 7] = [
@@ -377,7 +390,11 @@ pub fn drawing_switches(flag: impl Fn(&str) -> bool, safe: bool) -> Vec<(&'stati
     let safe_ones = SAFE_DRAWING.iter().copied().filter(|_| safe);
     let default_on = DEFAULT_ON
         .iter()
-        .filter(|(_, name)| !flag(&format!("no-{name}")) && (!safe || flag(name)))
+        .filter(|(var, name)| {
+            // Turu: `lazy-shapes` stays on: it frees memory and draws nothing differently, and
+            // nothing else lets go of parsed shapes.
+            !flag(&format!("no-{name}")) && (!safe || *var == LAZY_SHAPES || flag(name))
+        })
         .map(|(var, _)| (*var, "1"));
     safe_ones
         .chain(default_on)
@@ -499,9 +516,11 @@ mod tests {
     }
 
     #[test]
-    fn safe_drawing_turns_them_all_off() {
-        let switches = drawing_switches(|_| false, true);
+    fn safe_drawing_turns_them_all_off_but_the_freeing_of_shapes() {
+        let mut switches = drawing_switches(|_| false, true);
+        assert_eq!(switches.pop(), Some((super::LAZY_SHAPES, "1")));
         assert_eq!(switches, SAFE_DRAWING);
+        assert!(!vars(&["no-lazy-shapes"], true).contains(&super::LAZY_SHAPES));
         // The GL levers' empty list turns both off (`gles::aqw::levers`).
         assert!(switches.contains(&("RUFFLE_GL_LEVERS", "")));
     }

@@ -651,12 +651,21 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             args.len()
         );
     }
-    // Mugetsu 2.0.0's speed-ups (`DEFAULT_ON`), as on a computer; with Safe Drawing, Ruffle's
+    // Mugetsu's speed-ups (`DEFAULT_ON`), as on a computer; with Safe Drawing, Ruffle's
     // plain ways of drawing instead (`SAFE_DRAWING`). `--env` below can still change one.
     for (var, value) in turu_frontend::host::drawing_switches(|_| false, safe_drawing) {
         // SAFETY: no thread of Turu's exists yet (rayon's, tokio's and the bot's start below), and
         // the process's other threads (Java's) don't read Turu's environment.
         unsafe { std::env::set_var(var, value) };
+    }
+    // Turu: two of Mugetsu 3.0.0's ways of drawing stay off on phones until they're measured
+    // there: blurs with running sums on a compute shader (it turns them on for every integrated
+    // GPU, and was only tried on a computer's; ruffle-aqw shrinks wide blurs instead) and blends
+    // drawn in piles (storage buffers in a fragment shader). `--env RUFFLE_NO_BLUR_SUMS` or
+    // `--env RUFFLE_NO_PILES` brings one back.
+    for var in ["RUFFLE_NO_BLUR_SUMS", "RUFFLE_NO_PILES"] {
+        // SAFETY: as the drawing switches'.
+        unsafe { std::env::set_var(var, "1") };
     }
     for var in test_tips {
         // SAFETY: as the drawing switches'.

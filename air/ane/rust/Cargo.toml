@@ -42,7 +42,7 @@ rustls-platform-verifier = "0.7.1"
 # its versions: the root `[workspace.dependencies]`).
 egui = "0.36.1"
 egui-wgpu = "0.36.1"
-wgpu = "30.0.1"
+wgpu = "30.0.2"
 futures = "0.3.32"
 ndk = "0.9"
 # rquickjs ships no QuickJS bindings for Android: generate them (air/ane/build.sh sets up

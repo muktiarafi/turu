@@ -499,7 +499,9 @@ speed-ups active; both can still be overridden for testing (`--env RUFFLE_BASE_V
 `turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off and ruffle-aqw's
 skipped OpenGL calls (`RUFFLE_GL_LEVERS`), and the debug log says so after the GPU's line. If the
 game then draws right, a speed-up is at fault: `--env` lines find which (`--env RUFFLE_LEAN_RENDER=1`
-brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off), and it should then be turned off for
+brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off; two of Mugetsu 3.0.0's are off on
+Android until measured there, and `--env RUFFLE_NO_BLUR_SUMS` or `--env RUFFLE_NO_PILES`, without a
+value, turns one on), and it should then be turned off for
 that GPU alone.
 
 ## GPU memory

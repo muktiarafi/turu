@@ -10,7 +10,7 @@ use winit::window::Window;
 
 /// Mugetsu's own version. Keep it equal to `ProductVersion` in desktop/Cargo.toml
 /// ([package.metadata.winresource]) and to the GitHub release tag (`v1.1.1`).
-pub const VERSION: &str = "2.0.0";
+pub const VERSION: &str = "3.0.0";
 
 // --- Window title -------------------------------------------------------------------------
 
@@ -1217,11 +1217,11 @@ fn preferred_adapter(_low_power: bool) -> Option<(u32, String)> {
 // each can be turned off with a file next to the exe, to find out which (not yet confirmed on
 // Adreno, so nothing is turned off automatically).
 
-/// Called first thing in `main` (before any other thread exists): Mugetsu 2.0.0's speed-ups
+/// Called first thing in `main` (before any other thread exists): Mugetsu's speed-ups
 /// (`platform::DEFAULT_ON`) are turned on, as Mugetsu's player does when AQW is played.
 /// `no-lean-scripts`, `no-lean-frames`, `no-lean-render`, `no-page-blends`, `no-shape-uploads`,
-/// `no-pick-bounds`, `no-sharp-snapshots`, `no-early-scripts`, `no-shared-shapes`,
-/// `no-pass-merge` and `slow-multiply` files next to the exe turn single ones off (`no-atlas`,
+/// `no-pick-bounds`, `no-sharp-snapshots`, `no-early-scripts`, `no-cache-reduction`,
+/// `no-lazy-shapes`, `no-snapshot-filters`, `no-shared-shapes`, `no-pass-merge`, `no-piles` and `slow-multiply` files next to the exe turn single ones off (`no-atlas`,
 /// `no-glow-batch` and `no-cache-steps` are checked while running). A `safe-drawing` file turns
 /// them all off (`platform::SAFE_DRAWING`), as in Mugetsu; a speed-up's own file (`lean-render`)
 /// brings that one back. Every process reads the files, the shell's clients too.
@@ -1262,8 +1262,8 @@ fn render_thread_wanted(flag: impl Fn(&str) -> bool, shape_uploads: bool) -> boo
     flag("render-thread") && !flag("no-render-thread") && shape_uploads
 }
 
-/// Switches that are only on with their file next to the exe (Mugetsu 2.0.0's).
-const BY_FILE: [(&str, &str); 10] = [
+/// Switches that are only on with their file next to the exe (Mugetsu's).
+const BY_FILE: [(&str, &str); 15] = [
     // A room-entry picture is not held for its new cached objects' shapes (see core's
     // `deferred_shapes::entry_hold`): they are drawn blank until done, as from 2026-10-28.
     ("no-entry-hold", "RUFFLE_NO_ENTRY_HOLD"),
@@ -1272,7 +1272,13 @@ const BY_FILE: [(&str, &str); 10] = [
     ("shape-budget", "RUFFLE_SHAPE_BUDGET"),
     ("no-shared-shapes", "RUFFLE_NO_SHARED_SHAPES"),
     ("no-pass-merge", "RUFFLE_NO_PASS_MERGE"),
+    // Every blend after the other again, not a pile of them in one go where that is quicker.
+    ("no-piles", "RUFFLE_NO_PILES"),
     ("slow-multiply", "RUFFLE_SLOW_MULTIPLY"),
+    // Glows and drop shadows blur all colors of a picture again, not only its alpha.
+    ("color-glows", "RUFFLE_COLOR_GLOWS"),
+    // The hidden list of the shop is made again with every click.
+    ("eager-lists", "RUFFLE_EAGER_LISTS"),
     // Flash-style edge smoothing (from the days it was a prototype).
     ("flash-aa", "RUFFLE_FLASH_AA"),
     // The lean walks' check: everything is still walked, and what the lean walks would have
@@ -1280,6 +1286,12 @@ const BY_FILE: [(&str, &str); 10] = [
     ("lean-verify", "RUFFLE_LEAN_VERIFY"),
     // Lean render's check: the unchanged branches are walked as well and compared.
     ("lean-render-verify", "RUFFLE_LEAN_RENDER_VERIFY"),
+    // The cached objects' check: a cached object's contents are walked again and compared with
+    // what its kept picture was drawn from ("CACHE VERIFY" in the log).
+    ("cache-verify", "RUFFLE_CACHE_VERIFY"),
+    // Frame interpolation's check: every replayed in-between picture is walked as well and
+    // compared ("REPLAY VERIFY").
+    ("replay-verify", "RUFFLE_REPLAY_VERIFY"),
     // (Turu: `render-thread` below: `render_thread_wanted`.)
     // The pick's check: every skipped branch is picked in full as well, and a difference is
     // reported in the log ("PICK MISMATCH", "PICK NOTE OUT OF DATE"); and its cost and counts.

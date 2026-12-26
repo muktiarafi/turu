@@ -5,10 +5,35 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
 
 ## What works
 
-- **App:** `app/` on ruffle-aqw (`ruffle/`: Ruffle `f22d29d9` + Mugetsu 2.0.0's patches) starts
+- **App:** `app/` on ruffle-aqw (`ruffle/`: Ruffle 0.8.0, `cd4cb8f45`, + Mugetsu 3.0.0's patches) starts
   Turu's host SWF, `turu.swf`, which loads AQW (docs/HOST_SWF_PROPOSAL.md). You log in with the
   game's own screen.
   On the Ruffle builds the bot's packets come from the player's socket (R5).
+- **Mugetsu 3.0.0** (2026-12-26; was 2.0.0 on Ruffle `f22d29d9`): ruffle-aqw replays Turu's 90
+  commits on it as 86. Three went, as Mugetsu does the same now: reusing a shape's scaled handle,
+  keeping a clip settled through a goto to the frame it is on, and freeing parsed shapes that
+  weren't drawn for a while (Mugetsu's `lazy-shapes`, so it has to be on). Two of the automatic
+  caching of complex blends became one, and the parts Mugetsu covers left others (nested blends
+  in the cached pictures' atlas slots). Mugetsu's compute blur (integrated graphics) is used
+  where it is on and Turu's shrinking of wide blurs elsewhere, and its batched colour matrix got
+  the guard against dividing by an alpha of 0 (white on Mali Vulkan) that Turu's shaders have.
+  `host::DEFAULT_ON` turns on `cache-reduction`, `lazy-shapes` and `snapshot-filters` too; on
+  Android the compute blur and the blends drawn in piles stay off (`RUFFLE_NO_BLUR_SUMS`,
+  `RUFFLE_NO_PILES`) until they're measured on phones. New files next to the program: `no-piles`,
+  `color-glows`, `eager-lists`, `cache-verify`, `replay-verify`.
+  Smaller, for the same reason: "Parse a shape when it's first used" (only the trimmed record
+  vectors are left), "Format … and clear the build's warnings" (only the warnings), the DX12
+  recorder's plural viewport, scissor and vertex buffer commands (Mugetsu's encoder never sends
+  them), and of the renderer's allocation fixes (R6) only the `LayerCache` part (Mugetsu streams
+  vertices, writes staging memory directly and trims pools without allocating).
+  Different from Mugetsu, after an independent review: a hit-tested shape's parse is held about
+  5 minutes, not for good, and dropped at once when memory is short; a goto to the same frame keeps
+  settled marks in Safe Drawing too; a shape whose worker ran out of GPU memory is uploaded again by
+  the backend instead of staying invisible.
+  Not ported from Mugetsu's window: letting go of a button or key released over a menu, never
+  looking at a graphics API that crashed while starting, collecting the garbage after the picture,
+  Vulkan as Automatic's choice on AMD graphics, `capture-safe` (DirectX 12, uncapped), its own
+  restart after a lost graphics device, its one-click update and its offer of frame interpolation.
 - **Mugetsu 2.0.0** (2026-11-17; was 1.6.0 on Ruffle `fda41800`): ruffle-aqw replays Turu's
   commits on it, less six: the "constructed", "dormant" and button marks for clips that stand
   still (Mugetsu's lean walks do that now: `lean-scripts`, `lean-frames`, turned on with
@@ -153,8 +178,8 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   Safe Drawing is back (2026-11-19; removed 2026-11-17): Options > Application on Android (or
   `--safe-drawing` in `turu-args.txt`), a `safe-drawing` file next to the program on a computer
   (every process reads it, the shell's clients too), from each tab's next start. It turns
-  Mugetsu's drawing speed-ups off (`platform::SAFE_DRAWING`: the five old switches and all eight
-  of 2.0.0's, as Mugetsu's `safe-drawing` does) and, Turu's own, ruffle-aqw's skipped OpenGL calls
+  Mugetsu's drawing speed-ups off (`platform::SAFE_DRAWING`: the five old switches and all of
+  `DEFAULT_ON`'s but `lazy-shapes`, which only frees memory, as Mugetsu's `safe-drawing` does) and, Turu's own, ruffle-aqw's skipped OpenGL calls
   (`RUFFLE_GL_LEVERS`, a suspect on phones drawing with OpenGL). A speed-up's own file
   (`lean-render`) brings it back under Safe Drawing; single `no-<switch>` files and `--env` lines
   still turn one off. It only says whether a speed-up is at fault, and costs game time in crowds

@@ -49,7 +49,7 @@ tracing = "0.1.43"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"
 walkdir = "2.5.0"
-wgpu = "30.0.1"
+wgpu = "30.0.2"
 zip = { version = "9.0.5", default-features = false }
 
 [workspace.lints.rust]
@@ -77,6 +77,7 @@ byte_char_slices = "allow"
 [patch.crates-io]
 wgpu-core = { path = "ruffle/patches/wgpu-core" }
 wgpu-hal = { path = "ruffle/patches/wgpu-hal" }
+gpu-allocator = { path = "ruffle/patches/gpu-allocator" }
 gc-arena = { path = "ruffle/patches/gc-arena" }
 lyon_path = { path = "ruffle/patches/lyon_path" }
 lyon_algorithms = { path = "ruffle/patches/lyon_algorithms" }

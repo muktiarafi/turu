@@ -70,7 +70,7 @@ keeps up to 6 loaded movies of those URLs alive besides their own library
 
 ## The player's switches
 
-Clips that stand still are skipped by Mugetsu 2.0.0's lean walks, which Turu turns on as
+Clips that stand still are skipped by Mugetsu's lean walks, which Turu turns on as
 Mugetsu does (`lean-scripts`, `lean-frames`: `platform::DEFAULT_ON`); a `no-lean-scripts` or
 `no-lean-frames` file next to the program turns one off, and `RUFFLE_LEAN_VERIFY=1` checks what
 they skip.

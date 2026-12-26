@@ -16,7 +16,7 @@
 ### Cross-Platform & Multi-Tab
 - **Desktop & Mobile:** Native builds for Windows, macOS (universal Apple Silicon + Intel), Linux, and Android (arm64, Android 8+).
 - **Process-Isolated Tabs:** Each tab runs in its own isolated process (desktop) or service slot (Android, up to 9 tabs), so one crash or GPU reset never takes down your other accounts. Desktop includes **Grid View** to monitor all open tabs at once.
-- **Tuned Flash Engine:** Powered by Ruffle with Mugetsu 2.0.0's AQW patches (DirectX 12, Metal, Vulkan), frame interpolation, Performance Mode, memory limits, and Turu's own clean-room host SWF (`turu.swf`).
+- **Tuned Flash Engine:** Powered by Ruffle with Mugetsu 3.0.0's AQW patches (DirectX 12, Metal, Vulkan), frame interpolation, Performance Mode, memory limits, and Turu's own clean-room host SWF (`turu.swf`).
 - **Two Android Options:** **Turu** (Ruffle, native Jetpack Compose shell, background foreground service with wake lock and notification controls) and **Turu Mas** (`turumas-*.apk`, powered by the Adobe® AIR® runtime for maximum Flash stability when Ruffle misbehaves).
 
 ### Hidden Game, No Flash & Headless (`turu-headless`)
