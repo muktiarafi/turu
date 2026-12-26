@@ -1,12 +1,11 @@
 # The Docker build (Dockerfile) needs the workspace's crates and the ruffle submodule, not the
-# build outputs (tens of GB), Android's and AIR's Gradle builds, or the repository's history.
+# build outputs (tens of GB), Android's Gradle build, or the repository's history.
 *
 !Cargo.toml
 !Cargo.lock
 !README.md
 !LICENSE
 !LICENSE-RUFFLE.md
-!air_patch
 !api_types
 !app
 !bot

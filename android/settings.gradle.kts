@@ -32,5 +32,5 @@ dependencyResolutionManagement {
 rootProject.name = "Turu"
 include(":app")
 include(":rustls-platform-verifier")
-// The Kotlin Turu Mas's extension (air/ane/android) shares.
+// Crash reporting, update install, alerts, and native text field library.
 include(":shared")

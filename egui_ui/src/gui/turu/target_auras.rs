@@ -37,9 +37,8 @@ const FADING: f32 = 2.0;
 
 pub fn show(ctx: &Context) {
     let bot = crate::turu::bot();
-    // Not in Turu Mas, Grid View or Headless Mode, as the Player HUD.
-    if cfg!(feature = "air")
-        || !bot.settings.read().show_target_auras
+    // Not in Grid View or Headless Mode, as the Player HUD.
+    if !bot.settings.read().show_target_auras
         || crate::grid::on()
         || !crate::grid::shell_tiles().is_empty()
         || crate::turu::headless_mode()

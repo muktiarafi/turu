@@ -292,9 +292,8 @@ abstract class NativeField(
         private val MUTED = Color.rgb(140, 146, 166)
         private val DANGER = Color.rgb(0xEF, 0x44, 0x44)
 
-        /** Turu's accent (violet) and Turu Mas's (gold), as `theme.rs`'s `ACCENT`. */
+        /** Turu's accent (violet), as `theme.rs`'s `ACCENT`. */
         val TURU_ACCENT = Color.rgb(0x7C, 0x6C, 0xF0)
-        val TURU_MAS_ACCENT = Color.rgb(0xD4, 0xA7, 0x2C)
 
         /** The soft keyboard's height in `insets`, 0 while it's down. */
         fun keyboardHeight(insets: WindowInsets): Int {

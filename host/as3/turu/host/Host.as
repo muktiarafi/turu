@@ -4,9 +4,8 @@ import flash.display.Loader;
 
 /**
  * What `turu.swf` needs from whatever runs it: the bot's calls in and out, loading a SWF, and
- * putting the game on screen. [ExternalHost] is Ruffle's (desktop and Ruffle Android), through
- * `ExternalInterface`; [AirHost] is Turu Mas's, through the AIR host's `TuruHost`, one of
- * several tabs on AIR's one stage (docs/HOST_SWF_PROPOSAL.md, R4).
+ * putting the game on screen. [ExternalHost] is Ruffle's (desktop and Android), through
+ * `ExternalInterface` (docs/HOST_SWF_PROPOSAL.md, R4).
  */
 public class Host {
     public function Host() {

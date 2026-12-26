@@ -36,10 +36,8 @@ pub(super) const UNDER_PORTRAIT: f32 = 0.2;
 
 pub fn show(ctx: &Context) {
     let bot = crate::turu::bot();
-    // Not in Turu Mas (AIR's overlay places the game its own way), Grid View (a shell's client
-    // draws it with `shell_tiles`) or Headless Mode.
-    if cfg!(feature = "air")
-        || !bot.settings.read().show_player_hud
+    // Not in Grid View (a shell's client draws it with `shell_tiles`) or Headless Mode.
+    if !bot.settings.read().show_player_hud
         || crate::grid::on()
         || !crate::grid::shell_tiles().is_empty()
         || crate::turu::headless_mode()

@@ -12,11 +12,6 @@ and keeps the same UI/UX, but:
 | Scripts | C# compiled with Roslyn, `//cs_include` | TypeScript, types stripped by `oxc`, run in QuickJS (`rquickjs`), ES `import` |
 | Game host SWF | `skua.swf` (from `Skua.AS3`) | Turu's own `turu.swf` (`host/`, same callbacks and answers), embedded at `bot/assets/turu.swf` |
 
-Android has two apps. Turu (`android/`) runs the game in Ruffle, as the desktop does, and is the
-default. Turu Mas (`air/`, docs/TURU_MAS.md) runs it in the Adobe AIR runtime instead, the
-alternative for when Ruffle misbehaves: it exists because of Ruffle's quirks on Android, and AIR
-is much more stable at running Flash, though not as fast as Ruffle.
-
 ## Repository layout
 
 Turu is its own workspace on top of **ruffle-aqw** (Ruffle with Mugetsu's patches):
@@ -125,13 +120,8 @@ egui_ui/                 crate `turu_egui`: the egui UI over `turu_frontend` (it
   src/client_screen.rs   a client's screen: the game and the egui UI drawn into the shell's surfaces
 android/                 crate `turu_android` (cdylib, empty off Android) and the Gradle app that
                          loads it: `docs/ANDROID.md`
-  shared/                the Kotlin both Android apps share (crash records and uploads, the text
-                         field above the keyboard); Turu Mas's extension includes it by path
-air/                     Turu Mas (docs/TURU_MAS.md): crate `turu_air` (`ane/rust`, the engine as an
-                         AIR native extension, its Kotlin in `ane/android`), the host SWF and
-                         `app.xml` (`app/`); built with the AIR SDK (`air/app/build.sh`)
-air_patch/               crate `turu_air_patch`: patches AQW's client and the SWFs it loads for AIR's
-                         sandbox at run time
+  shared/                shared Kotlin library module (`:shared`: crash records and uploads, the
+                         crash question, the text field above the keyboard, package updates)
 shell/                   crate `turu_shell`: the shells' logic without a window. The desktop's
                          (`desktop` feature: the tabs' clients and their restarts, the tab list,
                          Grid View, the pictures on the shell's GPU, pacing, dialogs asked for,
@@ -201,8 +191,6 @@ Android. A process with a game holds one `Player` and its `Bot` (`frontend/src/p
   main thread; `--backend=protocol` (or the standalone `turu-headless` binary in `protocol/`)
   replaces Ruffle with `turu_protocol`, implementing `FlashHost` over a native Rust AQW
   wire-protocol client and in-memory `WorldState` with no Flash, GPU, audio, or font dependencies.
-* **Turu Mas** is the exception: AIR runs the game, and one process keeps several bots through
-  `turu_frontend`'s tab list (`turu::TABS`, `air/ane/rust/src/clients.rs`).
 
 The tabs share the data folder (and Flash's SharedObjects), as VibeSkua's processes do.
 
@@ -339,8 +327,7 @@ the game. Colours, corner radii and fonts come from Mugetsu's menu style
 | `loadouts/<username>.json` | the character's Loadouts Manager sets, VibeSkua's `Loadouts/<username>.json` format (`bot/src/loadouts.rs`), and `LoadoutEnhancerTemp.ts`, the enhancer it writes before running it |
 | `army/<name>.log`, `.barrier`, `.<name>.lock` | `bot.army`'s logs shared by the army scripts of every client (`bot/src/api/army.rs`); each operation holds the log's lock file, a barrier keeps its round and waiting members in `.barrier` |
 | `butler/<username>.state` | each logged-in account's Butler state (`key=value` lines, `bot/src/butler/sync.rs`): where it is, whom it summons and follows, a `beat` every 5 s; older than 15 s counts as offline |
-| `cache/gamefiles/` | the files the game downloaded, kept for as long as AQW's servers allow (ruffle-aqw's `HttpCache`, `turu_frontend::game_files`; Turu Mas's downloads too, through `TuruURLLoader`); shared by every client, safe to delete |
-| `cache/airpatched/` | Turu Mas only: the game's client and the SWFs it loads as `turu_air_patch` rewrote them for AIR (`turu_air_patch::cache`), by the input's hash and the patcher's rules, so a start skips patching (0.2-0.5 s); the 16 used last are kept, safe to delete |
+| `cache/gamefiles/` | the files the game downloaded, kept for as long as AQW's servers allow (ruffle-aqw's `HttpCache`, `turu_frontend::game_files`); shared by every client, safe to delete |
 | `scripts/` | the scripts folder: Search Scripts downloads here (the repo's `scripts/` can be used directly) |
 | `scripts/types/turu.ts`, `scripts/tsconfig.json` | for code editors: the script API this app runs (`Paths::write_script_types`, when Search Scripts starts; rewritten when it differs), and the scripts repository's `tsconfig.json`, downloaded with the scripts once per commit (its `"turu"` falls back to `./types/turu.ts`); a `tsconfig.json` you wrote or changed stays (`scripts-manifest.json` keeps the sha256 of the one Turu wrote) |
 | `scripts-index.json` | the last script list (`index.json` of the scripts repository) and its ETag |

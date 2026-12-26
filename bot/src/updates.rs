@@ -19,8 +19,7 @@
 //!
 //! Android downloads the APK with [`download`] too and hands it to the system's installer, which
 //! asks the user and installs it over the app (`turu_frontend::turu::install_update`,
-//! `PackageUpdate.kt`). Turu Mas ([`set_turu_mas`]) is being discontinued, so its updater now
-//! fetches the main Turu Android APK (`turu-*`) instead of `turumas-*`.
+//! `PackageUpdate.kt`).
 //!
 //! Nightly builds ([`is_nightly`], `release.yml`'s rolling `nightly` release) are outside all of
 //! this: testers download them by hand. A nightly never checks or installs, and [`newest`] never
@@ -32,13 +31,10 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Turu's releases on GitHub (`TURU_RELEASES_URL` overrides it).
 pub const DEFAULT_RELEASES_URL: &str = "https://api.github.com/repos/muktiarafi/turu/releases";
-/// Fallback page opened when a release hasn't been fetched yet.
-pub const LATEST_RELEASE_URL: &str = "https://github.com/muktiarafi/turu/releases/latest";
 /// How often a running client checks again.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// The release asset with every other asset's SHA-256 (`sha256sum`'s format).
@@ -62,26 +58,7 @@ pub fn releases_url() -> String {
         .unwrap_or_else(|| DEFAULT_RELEASES_URL.to_owned())
 }
 
-/// Whether this is Turu Mas (docs/TURU_MAS.md): its engine says so at start ([`set_turu_mas`]).
-static TURU_MAS: AtomicBool = AtomicBool::new(false);
-
-/// Called by Turu Mas's engine before its first check: its package is
-/// [`Target::TuruMasArm64`], and the windows name it [`app_name`].
-pub fn set_turu_mas() {
-    TURU_MAS.store(true, Ordering::Relaxed);
-}
-
-/// Whether this process is Turu Mas (Android on Adobe AIR).
-pub fn is_turu_mas() -> bool {
-    TURU_MAS.load(Ordering::Relaxed)
-}
-
-/// The app's name, as the update texts give it: "Turu", or "Turu Mas".
-pub fn app_name() -> &'static str {
-    if is_turu_mas() { "Turu Mas" } else { "Turu" }
-}
-
-/// A release package, as `release.yml` names them: `<prefix><version>-<suffix>`.
+/// A release package, as `release.yml` names them: `turu-<version>-<suffix>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     LinuxX64,
@@ -89,22 +66,13 @@ pub enum Target {
     /// Both Macs: one universal `Turu.app`.
     MacOs,
     AndroidArm64,
-    /// Turu Mas (Android on Adobe AIR): being retired, so its updater now fetches the main
-    /// Android app's APK (`turu-<version>-android-arm64.apk`) to guide users to switch over.
-    TuruMasArm64,
 }
 
 impl Target {
     /// This build's package; `None` where Turu ships none (Linux on ARM, say).
     pub fn current() -> Option<Self> {
         if cfg!(target_os = "android") {
-            cfg!(target_arch = "aarch64").then(|| {
-                if is_turu_mas() {
-                    Self::TuruMasArm64
-                } else {
-                    Self::AndroidArm64
-                }
-            })
+            cfg!(target_arch = "aarch64").then_some(Self::AndroidArm64)
         } else if cfg!(target_os = "macos") {
             Some(Self::MacOs)
         } else if cfg!(all(windows, target_arch = "x86_64")) {
@@ -116,34 +84,19 @@ impl Target {
         }
     }
 
-    /// The package's name up to its version.
-    ///
-    /// Turu: Turu Mas is being discontinued and its updater now fetches the main Turu Android
-    /// APK (`turu-`), never `turumas-`, so users can switch to the main app directly and future
-    /// releases can drop `turumas-*`.
-    pub fn prefix(self) -> &'static str {
-        match self {
-            Self::LinuxX64
-            | Self::WindowsX64
-            | Self::MacOs
-            | Self::AndroidArm64
-            | Self::TuruMasArm64 => "turu-",
-        }
-    }
-
     pub fn suffix(self) -> &'static str {
         match self {
             Self::LinuxX64 => "linux-x86_64.tar.gz",
             Self::WindowsX64 => "windows-x86_64.zip",
             Self::MacOs => "macos-universal.zip",
-            Self::AndroidArm64 | Self::TuruMasArm64 => "android-arm64.apk",
+            Self::AndroidArm64 => "android-arm64.apk",
         }
     }
 
     /// Whether Turu can replace itself with the package (else, on Android, the system's installer
     /// does it, and elsewhere Turu only opens its URL).
     pub fn updates_in_place(self) -> bool {
-        !matches!(self, Self::AndroidArm64 | Self::TuruMasArm64)
+        !matches!(self, Self::AndroidArm64)
     }
 }
 
@@ -278,10 +231,6 @@ pub fn wants_prereleases(setting: bool, current: &str) -> bool {
 /// ([`is_nightly`]), and no pre-releases (marked so, or with a `-` in the version) unless
 /// `prereleases`. `None` when `current` is the newest, isn't a version (a build from a branch),
 /// or is a nightly (nightlies don't update).
-///
-/// For [`Target::TuruMasArm64`], any non-draft, non-nightly release on the channel is eligible
-/// regardless of `current`: Turu Mas is migrating to the separate main Turu app, so the current
-/// (or latest) Turu release is always offered.
 pub fn newest(
     json: &[u8],
     current: &str,
@@ -296,14 +245,13 @@ pub fn newest(
     let Some(current) = parse_version(current) else {
         return Ok(None);
     };
-    let migrating = target == Some(Target::TuruMasArm64);
     let best = list
         .into_iter()
         .filter(|r| !r.draft)
         .filter(|r| !is_nightly(&r.tag_name))
         .filter_map(|r| parse_version(&r.tag_name).map(|v| (v, r)))
         .filter(|(v, r)| prereleases || !(r.prerelease || !v.pre.is_empty()))
-        .filter(|(v, _)| migrating || *v > current)
+        .filter(|(v, _)| *v > current)
         .max_by(|(a, _), (b, _)| a.cmp(b));
     Ok(best.map(|(version, r)| {
         let asset = |wanted: &dyn Fn(&str) -> bool| {
@@ -315,7 +263,7 @@ pub fn newest(
         };
         let package = target.and_then(|t| {
             let suffix = format!("-{}", t.suffix());
-            asset(&|name| name.starts_with(t.prefix()) && name.ends_with(&suffix))
+            asset(&|name| name.starts_with("turu-") && name.ends_with(&suffix))
         });
         Release {
             version: version.to_string(),
@@ -430,9 +378,6 @@ pub enum Install {
     Busy(String),
     /// Unpacked; installed when Turu quits (Update when I quit).
     OnQuit(String),
-    /// Installed as a separate app (Turu Mas installing the main Turu app, so Turu Mas stays
-    /// running afterwards).
-    Installed,
     Failed(String),
 }
 
@@ -560,7 +505,6 @@ pub fn status_json() -> serde_json::Value {
                 Install::OnQuit(version) => {
                     serde_json::json!({ "state": "onQuit", "version": version })
                 }
-                Install::Installed => serde_json::json!({ "state": "installed" }),
             };
             serde_json::json!({
                 "version": release.version,
@@ -569,7 +513,6 @@ pub fn status_json() -> serde_json::Value {
                 "download": release.asset.as_ref().map(|a| &a.url),
                 "prerelease": release.prerelease,
                 "canInstall": can_self_update() && release.installable(),
-                "migrating": is_turu_mas(),
                 "install": install,
             })
         }
@@ -730,7 +673,7 @@ pub mod install {
                     .arg(dir))?;
                 dir.join("Turu.app")
             }
-            Target::AndroidArm64 | Target::TuruMasArm64 => {
+            Target::AndroidArm64 => {
                 return Err("Android installs the APK itself".into());
             }
         };
@@ -1182,12 +1125,7 @@ mod tests {
         }
         let only_nightly = list(&[nightly]);
         for current in ["0.2.0-beta.9", "0.3.0-beta.8"] {
-            for target in [
-                None,
-                Some(Target::LinuxX64),
-                Some(Target::AndroidArm64),
-                Some(Target::TuruMasArm64),
-            ] {
+            for target in [None, Some(Target::LinuxX64), Some(Target::AndroidArm64)] {
                 assert!(
                     super::newest(&only_nightly, current, true, target)
                         .unwrap()
@@ -1206,13 +1144,11 @@ mod tests {
         ]);
         assert!(wants_prereleases(false, "0.3.0-nightly.20261118"));
         for prereleases in [false, true] {
-            for target in [None, Some(Target::TuruMasArm64)] {
-                assert!(
-                    super::newest(&above, "0.3.0-nightly.20261118", prereleases, target)
-                        .unwrap()
-                        .is_none()
-                );
-            }
+            assert!(
+                super::newest(&above, "0.3.0-nightly.20261118", prereleases, None)
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 
@@ -1237,8 +1173,8 @@ mod tests {
         }
         let none = newest(&json, "0.2.0", false, None).unwrap().unwrap();
         assert!(none.asset.is_none() && !none.installable());
-        // Turu Mas is being retired: both Android targets pick the main Turu APK (`turu-*`),
-        // even when a release also ships `turumas-*` (and regardless of asset order).
+        // Older releases that also shipped `turumas-*.apk` still pick `turu-*.apk` regardless of
+        // asset order.
         for mas_first in [true, false] {
             let mut with_mas = release("v0.3.0", false, false);
             let mas = serde_json::json!({ "name": "turumas-0.3.0-android-arm64.apk", "browser_download_url": "https://dl/mas", "size": 10 });
@@ -1249,28 +1185,11 @@ mod tests {
                 assets.push(mas);
             }
             let json = list(&[with_mas]);
-            for target in [Target::AndroidArm64, Target::TuruMasArm64] {
-                let release = newest(&json, "0.2.0", false, Some(target))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(release.asset.unwrap().name, "turu-0.3.0-android-arm64.apk");
-                assert!(!target.updates_in_place());
-            }
+            let release = newest(&json, "0.2.0", false, Some(Target::AndroidArm64))
+                .unwrap()
+                .unwrap();
+            assert_eq!(release.asset.unwrap().name, "turu-0.3.0-android-arm64.apk");
         }
-        // Turu Mas offers the latest main Turu APK even for the same (or older) version, and
-        // even when the release has no `turumas-*` APK.
-        let same_version = newest(&json, "0.3.0", false, Some(Target::TuruMasArm64))
-            .unwrap()
-            .unwrap();
-        assert_eq!(same_version.version, "0.3.0");
-        assert_eq!(
-            same_version.asset.unwrap().name,
-            "turu-0.3.0-android-arm64.apk"
-        );
-        let newer_mas = newest(&json, "0.4.0", false, Some(Target::TuruMasArm64))
-            .unwrap()
-            .unwrap();
-        assert_eq!(newer_mas.version, "0.3.0");
         // A release without this platform's package is still offered, as a link.
         let bare = serde_json::json!([{ "tag_name": "v0.3.0", "html_url": "u", "assets": [] }]);
         let bare = newest(
@@ -1359,9 +1278,6 @@ mod tests {
             "a failed check keeps what was found"
         );
         assert_eq!(status_json()["version"], "9.0.0");
-        update_state(|s| s.install = Install::Installed);
-        assert_eq!(status_json()["install"]["state"], "installed");
-        update_state(|s| s.install = Install::Idle);
         record_check(Ok(None));
         assert!(status_json().is_null());
     }

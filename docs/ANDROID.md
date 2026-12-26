@@ -22,8 +22,7 @@ How to build, run and check the Android app. The design and the plan are in
 > Accounts, a slot's egui menus). The slot that saves a new one says so (`ToShell::TabLimitSaved`),
 > so New tab and Accounts follow at once, and the other slots, told by the shell, read it again too
 > (`Bot::reload_tab_limit`). Raising it above 4 asks first, with the phone's memory beside
-> what the Ruffle tabs take (docs/UI.md, "Application Options and CoreBots"). Turu Mas stays at 4:
-> its tabs share one process (`Host::tab_max`). Checked on the emulator (`-gpu host`, 6 GB AVD,
+> what the Ruffle tabs take (docs/UI.md, "Application Options and CoreBots"). Checked on the emulator (`-gpu host`, 6 GB AVD,
 > blank tabs at
 > the login screen): at Tab Limit 4 a fifth tab was refused, with the Tabs footer's Raise Tab Limit
 > and Accounts' "No tab is free" landing on the setting; Keep 4 left it as it was; Allow 6 opened
@@ -48,7 +47,7 @@ How to build, run and check the Android app. The design and the plan are in
 > app; a bound slot outlives its stop until it's unbound), and every slot is stopped, the tapped
 > one last, each ending its process as a closed tab does. A `quitting` file in the app's files
 > folder tells the slots' `onDestroy` to take the summary down rather than post it again, since they
-> all end at once in their own processes; a slot starting removes it. Turu Mas has no Quit yet.
+> all end at once in their own processes; a slot starting removes it.
 > Checked on the emulator (`-gpu host`, Android 16, two tabs in game, a script that only sleeps):
 > Quit Turu from the idle tab's notification asked "1 tab is running a script" (counted from the
 > other slot's process), went back after 10 s, and Keep running left both tabs; Quit then ended
@@ -113,10 +112,10 @@ How to build, run and check the Android app. The design and the plan are in
 >
 > **Touch controls (2026-11-08, removed 2026-11-11):** Turu's own joystick and action bar
 > buttons over the game (Menu > Show / Edit Touch Controls, `touch-controls.json`) are gone:
-> AQW's own mobile joystick and buttons (`liteAssets.mobile`) do the same, in Turu and in Turu
-> Mas (docs/TURU_MAS.md). They show by default in both (the game's "Mobile Controls" setting
-on Auto; Off hides them): Turu's player reports a finger touch screen
-("Things that bit us" below). A `touch-controls.json` left in the data folder is unused. The rail's Menu and the
+> AQW's own mobile joystick and buttons (`liteAssets.mobile`) do the same. They show by default
+> (the game's "Mobile Controls" setting on Auto; Off hides them): Turu's player reports a finger
+> touch screen ("Things that bit us" below). A `touch-controls.json` left in the data folder is
+> unused. The rail's Menu and the
 > script chip's list now scroll: on MuMu both were taller than the screen, which hid Hide Side
 > Bar, and the chip list's top.
 >
@@ -162,9 +161,9 @@ on Auto; Off hides them): Turu's player reports a finger touch screen
 | `android/src/storage.rs`, `android/app/.../Storage.kt` | account passwords (Accounts' `SecretStore`): AES-GCM with a key in the Android Keystore, in the app's internal storage (`noBackupFilesDir/passwords`, not the shared data folder); copying and writing the picker's documents. |
 | `android/src/restart.rs` | the script started by hand, kept in the data folder's `android-restart.txt` while it runs (its options storage, the account and server; the password, when Accounts hasn't it, with the Keystore's key), run again when the service comes back without an activity after a kill (`turu-args.txt`'s own script wins). |
 | `android/src/notify.rs` | `TuruService`'s native methods (start the engine, the notification's Start, Pause and Stop) and the status it shows (a line per tab with several), sent every 2 s when it changed; alerts (a watched drop, a stopped script) as notifications of their own (`alert`, docs/ANDROID_NATIVE_UI.md, "Alerts"). |
-| `frontend/src/saved_tabs.rs` | `android-tabs.json`: the tabs after the first, written when they change and reopened when the engine starts (Turu Mas keeps its own the same way). |
+| `frontend/src/saved_tabs.rs` | `android-tabs.json`: the tabs after the first, written when they change and reopened when the engine starts. |
 | `android/app/` | the Gradle app module: manifest (landscape), `TuruActivity` (a GameActivity, AndroidX's: full screen, Back to the background, asks once for notifications and battery optimisation, starts the service), `TuruService` (the foreground service: starts the engine, also alone after a kill; the notification; the wake lock), the `cargoNdk` task that builds the crate into `app/src/main/jniLibs/`. |
-| `android/shared/` | Gradle module `:shared` (package `com.muktiarafi.turu.shared`): the Kotlin Turu Mas's extension uses too (`docs/ANDROID_NATIVE_UI.md`): `CrashReports` and `Tombstone` (how earlier runs ended), `CrashUploads` (Sentry), `CrashQuestion` ("Send crash reports?"), `NativeField` (the text field above the keyboard; Turu's is `SurfaceField`), each app describing itself with a `CrashApp` (Turu's in `TuruService.kt`). Java 8 class files, for AIR's `d8`. |
+| `android/shared/` | Gradle module `:shared` (package `com.muktiarafi.turu.shared`): Android support library (`docs/ANDROID_NATIVE_UI.md`): `CrashReports` and `Tombstone` (how earlier runs ended), `CrashUploads` (Sentry), `CrashQuestion` ("Send crash reports?"), `NativeField` (the text field above the keyboard; Turu's is `SurfaceField`), and `CrashApp` (`TuruService.kt`). |
 | `android/rustls-platform-verifier/` | Gradle module building the Kotlin half of `rustls-platform-verifier` (HTTPS certificate checks against Android's trust store) from the submodule `android/vendor/rustls-platform-verifier`. |
 | `frontend/src/engine.rs`, `frontend/src/players.rs` | the windowless player loop with its tabs (shared with the desktop's `--headless`, one tab there), and the tabs' players and thread state (shared with the desktop's window). |
 
@@ -183,7 +182,7 @@ sdkmanager --sdk_root=$HOME/Library/Android/sdk "platform-tools" "build-tools;36
 ```
 
 The app compiles against Android 37.1 (Compose 1.13 and Material 3 1.5 need it; targetSdk stays
-36); `shared`, the verifier and Turu Mas's extension compile against 36.
+36); `shared` and the verifier compile against 36.
 
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android && cargo install cargo-ndk --locked
@@ -343,7 +342,7 @@ adb logcat -s turu | grep -E "engine thread|render per|per rendered|gpu time"
 
 `--releases-url <url>` in `turu-args.txt` is the desktop's `TURU_RELEASES_URL`: where client
 updates are looked for, such as a test feed for the update window (docs/ANDROID_NATIVE_UI.md,
-"Updates"). Turu Mas reads it too.
+"Updates").
 
 **Crowded rooms** (2026-11-08, emulator `-gpu host` on an Apple M5, battleon on Alteon, ~300 render
 passes a frame from the avatars' multiply and overlay blends, the same as on the desktop): one
@@ -426,7 +425,7 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   the data folder (remove it to see it again). Options > Application's Cool Down When Hot and Draw
   Lightly in Battery Saver are off while `turu-cooling-off.txt` and `turu-battery-saver-off.txt`
   are in the data folder (M2).
-* `tabs-<pid>.log` (`turu_frontend::tabs_log`, Turu Mas too): a line each time the tabs change:
+* `tabs-<pid>.log` (`turu_frontend::tabs_log`): a line each time the tabs change:
   how many are open, the most this run, and each one's state (not logged in, in game, script
   running; which is shown), with no account names. An exit report starts with "Tabs at the end"
   and gets the log under "Tabs over the run", and its Sentry event the tags `tabs` and
@@ -663,8 +662,7 @@ started before it and have an update over a minute after it, so a tab that playe
 before the report was read still shows; `tabs-<pid>.log` only updates on tab state changes, so a
 steady-state No Flash tab that also dies before the next open isn't shown there; tag
 `tab_logs`). Either makes the exit the window's alone.
-And in Turu (not Turu Mas, whose one process would read as idle should its foreground service fail
-to start) an exit of a process with nothing running in it is reported as idle
+And an exit of a process with nothing running in it is reported as idle
 (`CrashReports.idle`): cached in the background (a process playing has its foreground service, the
 window on screen is foreground), no tab open in it, neither sign of a tab that may have outlived
 it, and closed for memory, by a cleaner or as an empty process ("empty #9", SwipeUpClean), not for

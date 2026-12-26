@@ -1,11 +1,9 @@
 [workspace]
-members = ["air_patch", "android", "api_types", "app", "bot", "egui_ui", "frontend", "host", "mcp", "protocol", "shell", "tools/charpic"]
+members = ["android", "api_types", "app", "bot", "egui_ui", "frontend", "host", "mcp", "protocol", "shell", "tools/charpic"]
 default-members = ["app"]
 # `ruffle/` is the ruffle-aqw submodule (Ruffle with Mugetsu's AQW patches), a workspace of its
-# own; `app` uses its crates by path. `scripts/` is the turu-scripts submodule. `air/ane/rust`
-# (Turu Mas's library) is a workspace of its own too, built without Mugetsu's patches below
-# (docs/TURU_MAS.md, "Licenses").
-exclude = ["air/ane/rust", "ruffle", "scripts"]
+# own; `app` uses its crates by path. `scripts/` is the turu-scripts submodule.
+exclude = ["ruffle", "scripts"]
 resolver = "2"
 
 [workspace.package]

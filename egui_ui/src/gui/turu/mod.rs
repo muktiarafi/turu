@@ -653,13 +653,6 @@ impl TuruUi {
                 tab.windows.logs = true;
                 ctx.request_repaint();
             }
-            Some(prompt::Opens::ClientUpdate) => {
-                let tab = self.active();
-                tab.windows.client_update = true;
-                let id = egui::Id::new(("turu_window", client_update::title()));
-                ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
-                ctx.request_repaint();
-            }
             None => {}
         }
     }

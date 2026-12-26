@@ -14,7 +14,7 @@ use turu_bot::updates::{self, Install, Release};
 #[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
 #[serde(rename_all = "camelCase")]
 pub struct ClientUpdateView {
-    /// "Turu", or "Turu Mas".
+    /// "Turu".
     pub app: String,
     /// This build's version.
     pub current: String,
@@ -35,12 +35,6 @@ pub struct ClientUpdateView {
     pub link_url: String,
     /// The line at the foot: how the package is checked and what stays, or where to get it.
     pub footnote: String,
-    /// True on Turu Mas: the app is being discontinued and this window switches the user to the
-    /// main Turu Android app instead of updating Turu Mas.
-    pub migrating: bool,
-    /// True on Turu Mas when the main Turu Android app (`com.muktiarafi.turu`) is already
-    /// installed on this device.
-    pub main_app_installed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -99,14 +93,6 @@ pub struct Input<'a> {
     pub current: &'a str,
     pub release: Option<&'a Release>,
     pub install: &'a Install,
-    /// A release check is currently in flight.
-    pub checking: bool,
-    /// Whether at least one release check has completed.
-    pub checked: bool,
-    /// Error from the last release check, if any.
-    pub check_error: Option<&'a str>,
-    /// Whether this build is a nightly (doesn't auto-check releases).
-    pub nightly: bool,
     /// The platform hands packages to an installer (Android).
     pub installs_packages: bool,
     /// The platform replaces itself and restarts (desktops).
@@ -116,16 +102,11 @@ pub struct Input<'a> {
     /// The shell's other tabs that run a script or Auto, by label (process tabs: installing
     /// closes every one).
     pub others: Vec<String>,
-    /// Turu Mas is migrating the user to the main Turu Android app.
-    pub migrating: bool,
-    /// The main Turu Android app is already installed on this device.
-    pub main_app_installed: bool,
 }
 
 pub fn view() -> ClientUpdateView {
     let state = updates::state();
     let platform = crate::host::host();
-    let migrating = updates::is_turu_mas();
     let others = crate::turu::shell_tabs()
         .map(|(tabs, _)| {
             tabs.into_iter()
@@ -135,20 +116,14 @@ pub fn view() -> ClientUpdateView {
         })
         .unwrap_or_default();
     build(Input {
-        app: if migrating { "Turu" } else { updates::app_name() },
+        app: "Turu",
         current: crate::turu::VERSION,
         release: state.available.as_ref(),
         install: &state.install,
-        checking: state.checking,
-        checked: state.checked_at.is_some(),
-        check_error: state.error.as_deref(),
-        nightly: updates::this_is_nightly(),
         installs_packages: platform.installs_packages(),
         in_place: updates::Target::current().is_some_and(updates::Target::updates_in_place),
         running: crate::turu::any_script_running(),
         others,
-        migrating,
-        main_app_installed: migrating && platform.main_app_installed(),
     })
 }
 
@@ -168,16 +143,10 @@ pub fn build(input: Input) -> ClientUpdateView {
         current,
         release,
         install,
-        checking,
-        checked,
-        check_error,
-        nightly,
         installs_packages,
         in_place,
         running,
         others,
-        migrating,
-        main_app_installed,
     } = input;
     let installable = release.is_some_and(Release::installable);
     let way = if in_place {
@@ -196,81 +165,35 @@ pub fn build(input: Input) -> ClientUpdateView {
     // Turu: process tabs (Android's slots, a desktop shell's clients) install for every tab at
     // once, closing them all, so another tab's run holds the install as this tab's script does.
     // The shell's list says only "busy" (a script or Auto), so that is the rule for other tabs.
-    // When Turu Mas installs the main Turu app side-by-side, Turu Mas stays running, so scripts
-    // don't need to stop first.
     let others = others_running(&others);
-    let held = if migrating {
-        None
-    } else {
-        match way {
-            InstallWay::Package => {
-                if running {
-                    Some(format!("A script is running. Stop it to install: {app} closes."))
-                } else {
-                    others.map(|o| format!("{o} to install: {app} closes every tab."))
-                }
+    let held = match way {
+        InstallWay::Package => {
+            if running {
+                Some(format!("A script is running. Stop it to install: {app} closes."))
+            } else {
+                others.map(|o| format!("{o} to install: {app} closes every tab."))
             }
-            InstallWay::InPlace => {
-                if running {
-                    Some(format!(
-                        "A script is running. Stop it to restart now, or update when you quit {app}."
-                    ))
-                } else {
-                    others.map(|o| format!("{o} to restart now, or update when you quit {app}."))
-                }
-            }
-            InstallWay::NoPackage | InstallWay::Link => None,
         }
+        InstallWay::InPlace => {
+            if running {
+                Some(format!(
+                    "A script is running. Stop it to restart now, or update when you quit {app}."
+                ))
+            } else {
+                others.map(|o| format!("{o} to restart now, or update when you quit {app}."))
+            }
+        }
+        InstallWay::NoPackage | InstallWay::Link => None,
     };
-    let status = if migrating {
-        if release.is_none() && checking {
-            Some((UpdateStep::Working, "Checking for the latest Turu release…".into()))
-        } else {
-            match install {
-                Install::Busy(what) => Some((UpdateStep::Working, what.clone())),
-                Install::Installed if main_app_installed => Some((
-                    UpdateStep::Waiting,
-                    "Turu is installed. Open Turu to switch over.".into(),
-                )),
-                Install::Failed(error) => Some((
-                    UpdateStep::Failed,
-                    format!("Couldn't install Turu: {error}. Try again."),
-                )),
-                Install::Idle | Install::OnQuit(_) | Install::Installed => {
-                    if release.is_none()
-                        && let Some(error) = check_error
-                    {
-                        Some((UpdateStep::Failed, format!("Couldn't check for Turu: {error}")))
-                    } else if release.is_none() && nightly {
-                        Some((
-                            UpdateStep::Held,
-                            "Nightly builds don't check for releases. Open the releases page to download Turu.".into(),
-                        ))
-                    } else if release.is_none() && checked {
-                        Some((
-                            UpdateStep::Held,
-                            "No matching Turu release was found. Open the releases page to download Turu.".into(),
-                        ))
-                    } else {
-                        None
-                    }
-                }
-            }
-        }
-    } else {
-        match (way, install) {
-            (InstallWay::NoPackage | InstallWay::Link, _) => None,
-            (_, Install::Busy(what)) => Some((UpdateStep::Working, what.clone())),
-            (InstallWay::InPlace, Install::OnQuit(version)) => Some((
-                UpdateStep::Waiting,
-                format!("{app} {version} is downloaded and installs when you quit {app}."),
-            )),
-            (_, Install::Installed) => Some((UpdateStep::Waiting, format!("{app} is installed."))),
-            (_, Install::Failed(error)) => {
-                Some((UpdateStep::Failed, format!("The update failed: {error}. Try again.")))
-            }
-            _ => held.clone().map(|text| (UpdateStep::Held, text)),
-        }
+    let status = match (way, install) {
+        (InstallWay::NoPackage | InstallWay::Link, _) => None,
+        (_, Install::Busy(what)) => Some((UpdateStep::Working, what.clone())),
+        (InstallWay::InPlace, Install::OnQuit(version)) => Some((
+            UpdateStep::Waiting,
+            format!("{app} {version} is downloaded and installs when you quit {app}."),
+        )),
+        (_, Install::Failed(error)) => Some((UpdateStep::Failed, format!("The update failed: {error}. Try again."))),
+        _ => held.clone().map(|text| (UpdateStep::Held, text)),
     }
     .map(|(step, text)| UpdateStatus { step, text });
     let install_control = match way {
@@ -292,42 +215,23 @@ pub fn build(input: Input) -> ClientUpdateView {
         .and_then(|r| r.asset.as_ref())
         .filter(|asset| asset.name.ends_with(".apk"));
     let (link_label, link_url) = match (way, apk, release) {
-        (InstallWay::Link, Some(asset), _) if migrating => ("Download Turu APK", asset.url.clone()),
         (InstallWay::Link, Some(asset), _) => ("Download APK", asset.url.clone()),
         (InstallWay::Link | InstallWay::NoPackage, _, Some(r)) => ("Open release page", r.html_url.clone()),
-        (InstallWay::Link, _, None) if migrating => ("Open releases page", updates::LATEST_RELEASE_URL.into()),
         _ => ("", String::new()),
     };
-    let footnote = if migrating {
-        if main_app_installed {
-            "Turu is already installed on this device. Once you've moved your accounts and settings over, \
-             you can uninstall Turu Mas."
-                .into()
-        } else if way == InstallWay::Package {
-            "Checked against SHA256SUMS.txt. Turu installs alongside Turu Mas as a separate app; your accounts, \
-             settings and scripts don't transfer automatically. The first time, Android asks you to allow installs \
-             from Turu Mas."
-                .into()
-        } else {
-            "Turu installs alongside Turu Mas as a separate app; your accounts, settings and scripts don't \
-             transfer automatically."
-                .into()
+    let footnote = match way {
+        InstallWay::Package => format!(
+            "Checked against SHA256SUMS.txt; your settings and scripts stay. \
+             The first time, Android asks you to allow installs from {app}."
+        ),
+        InstallWay::InPlace => format!("Checked against the release's SHA256SUMS.txt before it replaces {app}."),
+        InstallWay::NoPackage => {
+            "This release has no package for this computer: download it from the release page.".into()
         }
-    } else {
-        match way {
-            InstallWay::Package => format!(
-                "Checked against SHA256SUMS.txt; your settings and scripts stay. \
-                 The first time, Android asks you to allow installs from {app}."
-            ),
-            InstallWay::InPlace => format!("Checked against the release's SHA256SUMS.txt before it replaces {app}."),
-            InstallWay::NoPackage => {
-                "This release has no package for this computer: download it from the release page.".into()
-            }
-            InstallWay::Link if apk.is_some() => {
-                "Android installs it over this app; your settings and scripts stay.".into()
-            }
-            InstallWay::Link => String::new(),
+        InstallWay::Link if apk.is_some() => {
+            "Android installs it over this app; your settings and scripts stay.".into()
         }
+        InstallWay::Link => String::new(),
     };
     ClientUpdateView {
         app: app.into(),
@@ -341,7 +245,6 @@ pub fn build(input: Input) -> ClientUpdateView {
         status,
         install_label: match way {
             InstallWay::InPlace => "Download & restart",
-            _ if migrating => "Download & install Turu",
             _ => "Download & install",
         }
         .into(),
@@ -350,8 +253,6 @@ pub fn build(input: Input) -> ClientUpdateView {
         link_label: link_label.into(),
         link_url,
         footnote,
-        migrating,
-        main_app_installed,
     }
 }
 
@@ -420,16 +321,10 @@ mod tests {
             current: "0.4.0",
             release: Some(release),
             install,
-            checking: false,
-            checked: false,
-            check_error: None,
-            nightly: false,
             installs_packages: true,
             in_place: false,
             running: false,
             others: Vec::new(),
-            migrating: false,
-            main_app_installed: false,
         }
     }
 
@@ -554,97 +449,5 @@ mod tests {
         });
         assert_eq!(view.release, None);
         assert!(!view.install.enabled);
-    }
-
-    #[test]
-    fn turu_mas_migration_installs_main_turu_without_stopping_scripts() {
-        let release = release(Some("turu-0.5.0-android-arm64.apk"), true);
-        let view = build(Input {
-            running: true,
-            others: vec!["Questwalker".into()],
-            migrating: true,
-            ..android(&release, &Install::Idle)
-        });
-        assert!(view.migrating);
-        assert!(!view.main_app_installed);
-        assert_eq!(view.way, InstallWay::Package);
-        assert_eq!(view.install_label, "Download & install Turu");
-        assert!(view.install.enabled, "side-by-side install doesn't close Turu Mas");
-        assert_eq!(view.status, None);
-        assert!(view.footnote.contains("alongside Turu Mas"));
-
-        let done = build(Input {
-            migrating: true,
-            main_app_installed: true,
-            ..android(&release, &Install::Installed)
-        });
-        assert!(done.main_app_installed);
-        assert_eq!(done.status.as_ref().unwrap().step, UpdateStep::Waiting);
-        assert!(done.status.unwrap().text.contains("Turu is installed"));
-        assert!(done.footnote.contains("already installed"));
-
-        // If Turu is uninstalled later in the same session, stale Install::Installed must not
-        // tell the user to click a missing Open Turu button.
-        let uninstalled = build(Input {
-            migrating: true,
-            main_app_installed: false,
-            ..android(&release, &Install::Installed)
-        });
-        assert_eq!(uninstalled.status, None);
-
-        // Retrying a check when release is None overrides a stale Install::Failed with a spinner.
-        let failed = Install::Failed("network error".into());
-        let failed_view = build(Input {
-            migrating: true,
-            ..android(&release, &failed)
-        });
-        assert_eq!(failed_view.status.as_ref().unwrap().step, UpdateStep::Failed);
-        assert!(failed_view.status.unwrap().text.contains("Couldn't install Turu"));
-
-        let rechecking = build(Input {
-            release: None,
-            checking: true,
-            migrating: true,
-            ..android(&release, &failed)
-        });
-        assert_eq!(rechecking.way, InstallWay::Link);
-        assert_eq!(rechecking.link_label, "Open releases page");
-        assert_eq!(rechecking.link_url, updates::LATEST_RELEASE_URL);
-        assert_eq!(rechecking.status.as_ref().unwrap().step, UpdateStep::Working);
-
-        let offline = build(Input {
-            release: None,
-            check_error: Some("offline"),
-            migrating: true,
-            ..android(&release, &Install::Idle)
-        });
-        assert_eq!(offline.status.as_ref().unwrap().step, UpdateStep::Failed);
-        assert!(offline.status.unwrap().text.contains("offline"));
-
-        let nightly = build(Input {
-            release: None,
-            nightly: true,
-            migrating: true,
-            ..android(&release, &Install::Idle)
-        });
-        assert_eq!(nightly.status.as_ref().unwrap().step, UpdateStep::Held);
-        assert!(nightly.status.unwrap().text.contains("Nightly builds"));
-
-        let no_match = build(Input {
-            release: None,
-            checked: true,
-            migrating: true,
-            ..android(&release, &Install::Idle)
-        });
-        assert_eq!(no_match.status.as_ref().unwrap().step, UpdateStep::Held);
-        assert!(no_match.status.unwrap().text.contains("No matching Turu release"));
-
-        let no_sums = self::release(Some("turu-0.5.0-android-arm64.apk"), false);
-        let link_apk = build(Input {
-            migrating: true,
-            ..android(&no_sums, &Install::Idle)
-        });
-        assert_eq!(link_apk.way, InstallWay::Link);
-        assert_eq!(link_apk.link_label, "Download Turu APK");
     }
 }

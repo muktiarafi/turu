@@ -293,8 +293,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   "Game's", which leaves the frame rate to the game's own FPS setting (VibeSkua: 30, forced at
   every login), and Headless Mode restores the rate the game had before it turned on.
   While Headless Mode is on (or on a No Flash tab), the game area shows the **Headless Live
-  Cockpit** (`docs/HEADLESS_COCKPIT_PROPOSAL.md`; `egui_ui/src/gui/turu/headless.rs` on desktop
-  and Turu Mas, `HeadlessCockpit.kt` in Compose on Android, driven by one shared typed model
+  Cockpit** (`docs/HEADLESS_COCKPIT_PROPOSAL.md`; `egui_ui/src/gui/turu/headless.rs` on desktop,
+  `HeadlessCockpit.kt` in Compose on Android, driven by one shared typed model
   `frontend/src/models/headless_cockpit.rs`) instead of the 2 FPS game: the movie isn't drawn and
   the cockpit takes the game's clicks, while the bar/rail and tool windows work as usual. Wide
   desktop (`>= 860x420`) shows a pinned vitals/target/location/economy/actions strip over two
@@ -420,8 +420,8 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   release without this platform's package says to download it from the release page; an APK
   without sums gets **Download APK**, which opens its URL.
 * **Accounts** (`accounts.rs`): add / edit form (Username, Password with Show, Display Name, Tags;
-  the password goes to the system keychain off the UI thread, on both Android apps to a key in
-  the Android Keystore (`android/src/storage.rs`, `air/ane/rust/src/passwords.rs`); no title
+  the password goes to the system keychain off the UI thread, on Android to a key in the Android
+  Keystore (`android/src/storage.rs`); no title
   when adding, "Editing
   Hero" when editing, whose greyed username says on hover it's the account's key; Enter in any
   field saves; Show has a width of its own so the two columns line up; where nothing keeps
@@ -933,7 +933,7 @@ Turu's window has focus (VibeSkua's Windows-only global keyboard hook isn't port
 modifiers must match exactly; a key that types is ignored while a Turu text box has focus;
 the press is taken from egui, and the game gets it too, as it does Ruffle's own shortcuts.
 What an action did, or why it did nothing, goes to the script log as `[HotKeys] ...`.
-Android (both apps) has no HotKeys: neither the menu item nor the bindings.
+Android has no HotKeys: neither the menu item nor the bindings.
 Start Script follows Start Script's rules (a second press while stopping is Force Stop); Load
 Script opens the Script Loader and its dialog; Open Bank is the bar's Bank (its note under
 the bar); Auto Attack/Hunt use the Auto popup's class and mode, or stop the running one, and
@@ -1052,7 +1052,7 @@ that account in a new tab, and under it "Blank tab (log in by hand)". With no ta
 shell's area shows "No tabs open" with the same list and Blank tab.
 
 **Accounts** (the same panel, from New tab or from egui's Menu > Army > Accounts, which opens it;
-the egui Accounts window goes on Android, Turu Mas keeps it):
+the egui Accounts window isn't shown on Android):
 
 * Rows: avatar (stepping aside at large text, so the name and its warning keep their words),
   the display name, the username muted, up to two group or tag chips with "+N". At the end, a

@@ -11,8 +11,7 @@ plugins {
     alias(libs.plugins.androidLibrary)
 }
 
-// From this module's folder, not the root's: the AIR extension's build (air/ane/android) includes
-// this module too.
+// Relative to this module's folder so the submodule path doesn't depend on rootProject.projectDir.
 val upstreamDir = projectDir.resolve("../vendor/rustls-platform-verifier").normalize()
 val upstreamSources = upstreamDir.resolve("android/rustls-platform-verifier/src/main")
 

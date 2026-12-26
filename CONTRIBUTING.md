@@ -88,7 +88,6 @@ in the pull request.
 |---|---|---|
 | Standalone Flashless headless binary | `cargo build -p turu_protocol --bin turu-headless` | [docs/HEADLESS.md](docs/HEADLESS.md) |
 | Android APK | `cd android && ./gradlew assembleDebug` | [docs/ANDROID.md](docs/ANDROID.md#build) |
-| Turu Mas APK | `air/app/build.sh --no-install` | [docs/TURU_MAS.md](docs/TURU_MAS.md#build) |
 | Headless Docker image | `docker build -t turu .` (slim, Flashless: `docker build --target protocol -t turu-headless .`) | [docs/HEADLESS.md](docs/HEADLESS.md#docker) |
 | Release | the `dist` profile and PGO, as Mugetsu's `../mugetsu/source/build-*.sh`; on macOS with the feature set above (Metal, fontconfig loaded at run time) | [release.yml](.github/workflows/release.yml) |
 | Turu's own PGO profile | `tools/pgo/pgo.sh` | [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md) |
@@ -139,6 +138,4 @@ never rewritten: other projects depend on it, and Turu's old commits pin its com
 
 ## License
 
-Turu is GPL-3.0-or-later, with the additional permission in [LICENSE-EXCEPTION](LICENSE-EXCEPTION)
-(combining it with the Adobe AIR runtime, for Turu Mas). By contributing you agree your
-contribution is licensed under both.
+Turu is GPL-3.0-or-later. By contributing you agree your contribution is licensed under it.

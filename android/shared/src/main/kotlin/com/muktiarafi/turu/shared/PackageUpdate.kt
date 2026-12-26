@@ -14,13 +14,12 @@ import java.io.File
 
 /**
  * Installs a downloaded update's APK over the running app with Android's [PackageInstaller]
- * (both apps' update windows: `turu_frontend`'s `client_update.rs`). The engine downloads the APK
- * and checks it against the release's `SHA256SUMS.txt` first; this writes it into an install
- * session and commits it. Android then (the first time) asks to allow installs from this app,
- * installs, and stops the app; the user opens the new version. Android 12+ installs an app's own
- * update without a confirmation (`setRequireUserAction` below, with
- * `UPDATE_PACKAGES_WITHOUT_USER_ACTION` in both manifests); before 12, or when Android still wants
- * one, it asks the user to confirm.
+ * (`turu_frontend`'s `client_update.rs`). The engine downloads the APK and checks it against the
+ * release's `SHA256SUMS.txt` first; this writes it into an install session and commits it. Android
+ * then (the first time) asks to allow installs from this app, installs, and stops the app; the
+ * user opens the new version. Android 12+ installs an app's own update without a confirmation
+ * (`setRequireUserAction` below, with `UPDATE_PACKAGES_WITHOUT_USER_ACTION` in the manifest);
+ * before 12, or when Android still wants one, it asks the user to confirm.
  *
  * Android's confirmation is an activity, which an app can start only while it's on screen: when
  * the download ends with the app in the background, it is shown when one of the app's
@@ -49,31 +48,20 @@ object PackageUpdate {
      * [CANCELLED] or [FAILED] with Android's message, on the main thread. Null when the session
      * was committed, else why not. From any thread but the main one (it copies the file).
      * `context` is the activity on screen, which shows Android's confirmation.
-     *
-     * `targetPackage` defaults to this app (self-update). Pass another package name (e.g., Turu
-     * Mas installing the main Turu app) to install a sibling package instead; Android always asks
-     * for confirmation in that case.
      */
-    fun install(
-        context: Context,
-        path: String,
-        targetPackage: String? = null,
-        done: (Int, String?) -> Unit,
-    ): String? = try {
+    fun install(context: Context, path: String, done: (Int, String?) -> Unit): String? = try {
         val app = context.applicationContext
-        val selfUpdate = targetPackage == null || targetPackage == app.packageName
         Foreground.watch(app, context as? Activity)
         watch(app)
         val file = File(path)
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(targetPackage ?: app.packageName)
+        params.setAppPackageName(app.packageName)
         params.setSize(file.length())
         // Android 12+: an app updating itself, with REQUEST_INSTALL_PACKAGES and a recent target
         // SDK, may install without Android's confirmation. Android decides; when it still wants
         // one, the session reports STATUS_PENDING_USER_ACTION as before and [receiver] shows it.
-        // Installing a separate package always asks the user.
-        if (selfUpdate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)

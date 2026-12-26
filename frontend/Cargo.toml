@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 turu_bot = { path = "../bot", default-features = false }
 # Ruffle's player and what drives it (the `ruffle` feature, on by default). Without it the crate
-# builds for a frontend whose game runs elsewhere (Adobe AIR: `air/ane/rust`, docs/AIR_PROPOSAL.md).
+# builds for the headless wire-protocol host and `turu-typegen` without pulling in Ruffle.
 ruffle_core = { path = "../ruffle/core", optional = true }
 # The windowless loop (`engine.rs`): its executor and dialog-less navigator. No TLS backend
 # here: each frontend picks one.
@@ -38,8 +38,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
-# The disk cache for the game's files (`game_files.rs`), with or without Ruffle, and Turu Mas's
-# downloads through it. reqwest's TLS backend is the frontend's choice.
+# The disk cache for the game's files (`game_files.rs`), with or without Ruffle (`turu_protocol`
+# reads cached SWFs through it too). reqwest's TLS backend is the frontend's choice.
 ruffle_http_cache = { path = "../ruffle/http-cache" }
 reqwest = { workspace = true, features = ["blocking", "cookies", "socks"] }
 

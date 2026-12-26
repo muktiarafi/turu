@@ -17,7 +17,7 @@
 - **Desktop & Mobile:** Native builds for Windows, macOS (universal Apple Silicon + Intel), Linux, and Android (arm64, Android 8+).
 - **Process-Isolated Tabs:** Each tab runs in its own isolated process (desktop) or service slot (Android, up to 20 tabs), so one crash or GPU reset never takes down your other accounts. Desktop includes **Grid View** to monitor all open tabs at once.
 - **Tuned Flash Engine:** Powered by Ruffle with Mugetsu 3.0.0's AQW patches (DirectX 12, Metal, Vulkan), frame interpolation, Performance Mode, memory limits, and Turu's own clean-room host SWF (`turu.swf`).
-- **Two Android Options:** **Turu** (Ruffle, native Jetpack Compose shell, background foreground service with wake lock and notification controls) and **Turu Mas** (`turumas-*.apk`, powered by the Adobe® AIR® runtime for maximum Flash stability when Ruffle misbehaves).
+- **Android App:** Native Jetpack Compose shell on Ruffle, with a background foreground service, wake lock, notification controls, and up to 20 isolated tabs (at most 9 Ruffle tabs, the rest No Flash).
 
 ### Hidden Game, No Flash & Headless (`turu-headless`)
 - **Windowless Automation:** Run unattended on a Linux VPS, home server, or Docker container with `--headless`—no display, GPU, or Xvfb required.
@@ -56,8 +56,7 @@ Beta builds are available on [Releases](https://github.com/muktiarafi/turu/relea
 | **Windows** | `turu-*-windows-x86_64.zip` | Includes `turu.exe` and `turu-mcp.exe` |
 | **macOS** | `turu-*-macos-universal.zip` | Universal (Apple Silicon + Intel). Not notarized: allow in **System Settings > Privacy & Security**, or run `xattr -dr com.apple.quarantine Turu.app` |
 | **Linux** | `turu-*-linux-x86_64.tar.gz` | Desktop + headless server (`turu` and `turu-mcp`) |
-| **Android (Ruffle)** | `turu-*-android-arm64.apk` | Android 8+, arm64. Up to 20 isolated tabs (at most 9 with Ruffle, the rest No Flash), Army, Butler ([docs/ANDROID.md](docs/ANDROID.md)) |
-| **Android (Turu Mas)** | `turumas-*-android-arm64.apk` | Alternative app running AQW on Adobe® AIR® for Flash stability; opens with the ~1.6 s AIR splash screen ([docs/TURU_MAS.md](docs/TURU_MAS.md)) |
+| **Android** | `turu-*-android-arm64.apk` | Android 8+, arm64. Up to 20 isolated tabs (at most 9 with Ruffle, the rest No Flash), Army, Butler ([docs/ANDROID.md](docs/ANDROID.md)) |
 
 - **Nightly builds:** The [`nightly`](https://github.com/muktiarafi/turu/releases/tag/nightly) release is a rolling development build of `main` for testing. Download it manually—nightlies don't auto-update, and Turu never offers them as updates.
 - **Privacy:** Crash reports (Sentry) are strictly opt-in at first start and can be toggled in **Options > Application**. See [PRIVACY.md](PRIVACY.md) for what is sent.
@@ -130,7 +129,7 @@ cargo build --release -p turu_mcp
 cargo test -p turu_bot
 ```
 
-Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.md](docs/ANDROID.md) and [docs/TURU_MAS.md](docs/TURU_MAS.md).
+Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.md](docs/ANDROID.md).
 
 ## Documentation
 
@@ -143,7 +142,6 @@ Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.
 | [Headless](docs/HEADLESS.md) | Windowless mode, No Flash, systemd, Docker, Monitor & Control, and HTTP API |
 | [MCP](docs/MCP.md) | Connecting AI agents via `turu-mcp`, tools, and safety boundaries |
 | [Android](docs/ANDROID.md) | Android build, slots, background execution, and testing |
-| [Turu Mas](docs/TURU_MAS.md) | Adobe® AIR® Android app build, architecture, and differences |
 | [Diagnostics](docs/DIAGNOSTICS.md) | Performance logs, memory profiling, tapes, and PGO |
 | [VibeSkua Reference](docs/VIBESKUA_SPEC.md) | Surveyed VibeSkua behaviour, Flash bridge, API, and UI |
 | [Contributing](CONTRIBUTING.md) | Development workflow, formatting, and PR guidelines |
@@ -162,8 +160,7 @@ Add `--profile dist` for a release build. For Android builds, see [docs/ANDROID.
 
 ## License
 
-Turu is GPL-3.0-or-later ([LICENSE](LICENSE)), with an additional permission to combine it with
-the Adobe® AIR® runtime, as Turu Mas does ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)). Ruffle is
+Turu is GPL-3.0-or-later ([LICENSE](LICENSE)). Ruffle is
 MIT / Apache-2.0 ([LICENSE-RUFFLE.md](LICENSE-RUFFLE.md)); Mugetsu is GPL-3.0. Skua, VibeSkua
 and Scripts publish no license, so the GPL doesn't cover the ported scripts; their authors keep
 their rights (open an issue if you're one of them and want something changed). Turu isn't

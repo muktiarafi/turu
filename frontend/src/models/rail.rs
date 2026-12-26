@@ -93,7 +93,7 @@ pub fn view(bot: &Arc<Bot>) -> RailView {
         let (busy, waiting, failed) = match state.install {
             Install::Idle => (None, false, None),
             Install::Busy(what) => (Some(what), false, None),
-            Install::OnQuit(_) | Install::Installed => (None, true, None),
+            Install::OnQuit(_) => (None, true, None),
             Install::Failed(why) => (None, false, Some(why)),
         };
         UpdateView {

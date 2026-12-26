@@ -34,8 +34,7 @@ pub mod models;
 #[cfg(feature = "ruffle")]
 pub mod movie_texture;
 pub mod native_shell;
-// Mugetsu's code (GPL-3.0, its author's): only for Ruffle, and kept out of Turu Mas
-// (docs/TURU_MAS.md, "Licenses").
+// Mugetsu's code (GPL-3.0, its author's): only for Ruffle.
 pub mod host;
 #[cfg(feature = "ruffle")]
 pub mod pacing;

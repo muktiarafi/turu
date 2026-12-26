@@ -1,7 +1,7 @@
 name: Release
 
 # Pushing a tag such as `v0.1.0-alpha.1` builds Turu for every platform (Linux, Windows, macOS and
-# Android) and Turu Mas (Android, on Adobe AIR), and publishes a GitHub release with the packages.
+# Android) and publishes a GitHub release with the packages.
 # A release or a beta (`v0.4.0-beta.1`) becomes the Latest release: GitHub's Latest can't be a
 # pre-release, and betas are what users run. Another tag with a `-` (alpha, rc) makes a
 # pre-release. Turu's updater goes by the version, not this flag: a beta is a pre-release to it
@@ -495,159 +495,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # Turu Mas (docs/TURU_MAS.md): Turu's engine and windows over AQW's client in the Adobe AIR
-  # runtime, its own Android app. Its APK is `turumas-*`, not `turu-*`: Turu's updater takes any
-  # `turu-*-android-arm64.apk` as its own.
-  turu-mas:
-    name: Build Turu Mas android-arm64
-    needs: version
-    if: needs.version.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      NDK_VERSION: 27.3.13750724
-    steps:
-      - uses: actions/checkout@v7
-
-      # Cargo resolves the workspace's patches in ruffle/; rustls-platform-verifier's Kotlin half
-      # goes into the extension's jar.
-      - run: git submodule update --init --depth 1 ruffle android/vendor/rustls-platform-verifier
-        timeout-minutes: 5
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      # JDK 21 for Gradle (the extension's Kotlin); JDK 17 for AIR's tools (ADT packages with a
-      # Gradle that doesn't run on newer ones): `AIR_JAVA_HOME` below.
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: |
-            17
-            21
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      # Downloading the AIR SDK accepts its license (docs/TURU_MAS.md, "The AIR SDK's license"):
-      # free tier, so the app starts with the SDK's splash screen. Sets AIR_HOME.
-      - uses: joshtynjala/setup-adobe-air-action@v2
-        with:
-          air-version: "51.5.1.1"
-          accept-license: true
-
-      - uses: Swatinem/rust-cache@v2
-        timeout-minutes: 5
-        with:
-          shared-key: turu-mas-android-arm64
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk@4.1.2
-
-      - name: Install the Android SDK parts and libclang
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
-          sudo apt-get update
-          sudo apt-get install -y libclang-dev libc++1
-          libclang=$(find /usr/lib/llvm-* -name 'libclang.so*' | sort -V | tail -1)
-          echo "LIBCLANG_PATH=$(dirname "$libclang")" | tee -a "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" | tee -a "$GITHUB_ENV"
-          # The AIR SDK's Linux aapt (ADT runs it) loads the SDK's own lib64/libc++.so, which
-          # lacks a symbol it needs ("undefined symbol: ...basic_ostringstream..."; 51.5.1.1).
-          # Ubuntu's libc++ has it: a folder with just a `libc++.so` link to it, first on the
-          # library path, serves aapt and nothing else (no other tool here asks for that name).
-          mkdir -p "$RUNNER_TEMP/libcxx"
-          ln -sf /usr/lib/x86_64-linux-gnu/libc++.so.1 "$RUNNER_TEMP/libcxx/libc++.so"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/libcxx" | tee -a "$GITHUB_ENV"
-          LD_LIBRARY_PATH="$RUNNER_TEMP/libcxx" "$AIR_HOME/lib/android/bin/aapt" version
-
-      # Turu Mas's own release key (PKCS#12), from the repository's secrets (docs/TURU_MAS.md). A
-      # tag or a nightly needs it, so every published APK installs over the others; a run by hand
-      # without it is signed with a development key made on the spot.
-      - name: Set up signing
-        env:
-          KEYSTORE: ${{ secrets.MAS_KEYSTORE }}
-          NIGHTLY: ${{ needs.version.outputs.nightly }}
-        run: |
-          if [[ -z "$KEYSTORE" ]]; then
-            if [[ "$GITHUB_REF_TYPE" == tag || "$NIGHTLY" == true ]]; then
-              echo "::error::The MAS_KEYSTORE secret is missing; a release APK must be signed with it"
-              exit 1
-            fi
-            echo "::warning::No MAS_KEYSTORE secret: the APK is signed with a development key"
-            exit 0
-          fi
-          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/turu-mas.p12"
-          echo "MAS_KEYSTORE=$RUNNER_TEMP/turu-mas.p12" >> "$GITHUB_ENV"
-
-      # Line tables in the library (for Sentry to read crash reports' frames); the APK's copy is
-      # stripped of them by air/ane/build.sh. Tried again when Gradle couldn't download what it
-      # needs (Maven Central's 429 Too Many Requests, which failed two runs on 2026-11-27): the
-      # Gradle build comes first, so a try costs seconds.
-      - name: Build
-        run: |
-          set -o pipefail
-          for attempt in 1 2 3; do
-            if AIR_JAVA_HOME="$JAVA_HOME_17_X64" air/app/build.sh --no-install 2>&1 | tee "$RUNNER_TEMP/build.log"; then
-              exit 0
-            fi
-            if [[ $attempt == 3 ]] || ! grep -qE 'Could not (GET|HEAD|resolve)|status code 429' "$RUNNER_TEMP/build.log"; then
-              exit 1
-            fi
-            echo "::warning::Gradle couldn't download its dependencies (try $attempt); trying again in a minute"
-            sleep 60
-          done
-        env:
-          TURU_VERSION: ${{ needs.version.outputs.version }}
-          CFG_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-          MAS_KEYSTORE_PASSWORD: ${{ secrets.MAS_KEYSTORE_PASSWORD }}
-          # Crash reports (the extension's `CrashUploads.kt`, sentry-android: its Gradle build reads
-          # this), to Turu's Android project: released as `turu-mas@<version>`, tagged
-          # `client: air`. Without it the APK has none.
-          TURU_MAS_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-
-      - name: Package
-        run: |
-          cp target/air-app/TuruMas.apk "turumas-$VERSION-android-arm64.apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "turumas-$VERSION-android-arm64.apk"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "turumas-$VERSION-android-arm64.apk" | head -1
-
-      # The artifact's name starts with `turu-` so the release job collects it.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: turu-mas-android-arm64
-          path: turumas-${{ needs.version.outputs.version }}-android-arm64.apk
-          if-no-files-found: error
-
-      # To the Android project, as the crash reports. Skipped without SENTRY_AUTH_TOKEN.
-      - name: Upload symbols to Sentry
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
-        run: |
-          if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_PROJECT" ]]; then
-            echo "No SENTRY_AUTH_TOKEN secret or SENTRY_PROJECT variable: symbols not uploaded"
-            exit 0
-          fi
-          npx -y @sentry/cli@3.8.1 debug-files upload target/air-ane/jni/arm64-v8a/libturu_air.so
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: symbols-turu-mas-android-arm64
-          path: target/air-ane/jni/arm64-v8a/libturu_air.so
-          if-no-files-found: error
-          retention-days: 90
-
   release:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: [version, test, build, macos-app, android, turu-mas]
+    needs: [version, test, build, macos-app, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -680,7 +531,7 @@ jobs:
   nightly:
     name: Publish nightly
     if: needs.version.outputs.nightly == 'true' && needs.version.outputs.skip != 'true'
-    needs: [version, test, build, macos-app, android, turu-mas]
+    needs: [version, test, build, macos-app, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -708,7 +559,7 @@ jobs:
 
           - Nightly builds don't update themselves, and Turu's updater never offers a nightly: download the next one from this page by hand.
           - Back up your data folder first. A nightly may have bugs that a release fixes.
-          - Android: the APKs carry the release signature. They install over Turu's earlier releases and ${VERSION%%-*}'s alphas, betas and release candidates; ${VERSION%%-*} and later install over them, but a later ${VERSION%%-*} pre-release doesn't (uninstall the nightly first).
+          - Android: the APK carries the release signature. It installs over Turu's earlier releases and ${VERSION%%-*}'s alphas, betas and release candidates; ${VERSION%%-*} and later install over it, but a later ${VERSION%%-*} pre-release doesn't (uninstall the nightly first).
 
           Changes: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_SHA
           NOTES

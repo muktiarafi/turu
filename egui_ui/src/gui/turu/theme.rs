@@ -1,9 +1,7 @@
 //! Turu's egui look: Mugetsu's dark palette (the right-click panel, `crate::gui::mugetsu`) with
-//! VibeSkua's status colours. Turu Mas (the `air` feature) has a gold accent instead of the violet.
+//! VibeSkua's status colours.
 
-#[cfg(not(feature = "air"))]
-use crate::gui::mugetsu::ACCENT as MUGETSU_ACCENT;
-use crate::gui::mugetsu::{EDGE as MUGETSU_EDGE, MUTED as MUGETSU_MUTED};
+use crate::gui::mugetsu::{ACCENT as MUGETSU_ACCENT, EDGE as MUGETSU_EDGE, MUTED as MUGETSU_MUTED};
 use crate::gui::mugetsu::{ROW_HOVER as MUGETSU_HOVER, TEXT as MUGETSU_TEXT, TRACK as MUGETSU_TRACK};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, Style, TextStyle, vec2};
 
@@ -16,27 +14,11 @@ pub const INSET: Color32 = Color32::from_rgb(12, 13, 19);
 pub const EDGE: Color32 = MUGETSU_EDGE;
 pub const HOVER: Color32 = MUGETSU_HOVER;
 pub const TRACK: Color32 = MUGETSU_TRACK;
-#[cfg(not(feature = "air"))]
 pub const ACCENT: Color32 = MUGETSU_ACCENT;
-#[cfg(not(feature = "air"))]
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(144, 129, 244);
-#[cfg(not(feature = "air"))]
 pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(105, 90, 214);
-/// Turu Mas (the `air` feature) is gold: *mas*, from *emas*, is Javanese for gold. A deeper,
-/// browner gold than [`WARNING`]'s amber, so the two aren't taken for each other.
-#[cfg(feature = "air")]
-pub const ACCENT: Color32 = Color32::from_rgb(0xD4, 0xA7, 0x2C);
-#[cfg(feature = "air")]
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xE2, 0xBC, 0x52);
-#[cfg(feature = "air")]
-pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(0xB5, 0x8A, 0x1C);
-/// Text and icons on an accent fill (Primary buttons, Start, badges, the logo's eyes): white on
-/// Turu's violet, the panel's near-black on Turu Mas's gold (white on gold reads at about 2:1,
-/// this at 8:1).
-#[cfg(not(feature = "air"))]
+/// Text and icons on an accent fill (Primary buttons, Start, badges, the logo's eyes).
 pub const ON_ACCENT: Color32 = Color32::WHITE;
-#[cfg(feature = "air")]
-pub const ON_ACCENT: Color32 = PANEL;
 pub const TEXT: Color32 = MUGETSU_TEXT;
 pub const MUTED: Color32 = MUGETSU_MUTED;
 /// VibeSkua's status colours (`Colors.axaml`).

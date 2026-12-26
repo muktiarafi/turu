@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Turu Mas's gold, the UI accent (frontend/src/gui/turu/theme.rs, the `air` feature). -->
-    <color name="turu_air_icon_background">#D4A72C</color>
-</resources>

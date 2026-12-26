@@ -1,9 +1,8 @@
-//! File dialogs through Android's system picker (the Storage Access Framework), the part both
-//! Android apps share: the bot windows' [`Host::pick_file`](crate::host::Host::pick_file)
-//! and `save_file` answer with a path as on a desktop, so their callers (Load Script, Junk Items'
-//! and Loadouts' import and export, the Scheduler, the Interceptor's export, the logs' Save, ...)
-//! work as they are. Each app shows the picker its own way (Turu: `android/src/saf.rs`; Turu Mas:
-//! `air/ane/rust/src/saf.rs`) and hands the answer here.
+//! File dialogs through Android's system picker (the Storage Access Framework): the bot windows'
+//! [`Host::pick_file`](crate::host::Host::pick_file) and `save_file` answer with a path as on a
+//! desktop, so their callers (Load Script, Junk Items' and Loadouts' import and export, the
+//! Scheduler, the Interceptor's export, the logs' Save, ...) work as they are. Android shows the
+//! picker in `android/src/saf.rs` and hands the answer here.
 //!
 //! * Open ([`open_request`]): the picker shows the dialog's filters as MIME types; the chosen
 //!   document is copied into the app's cache, or for a script into the scripts folder's

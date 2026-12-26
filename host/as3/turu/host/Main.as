@@ -13,7 +13,6 @@ import flash.events.SecurityErrorEvent;
 import flash.events.UncaughtErrorEvent;
 import flash.net.URLLoader;
 import flash.net.URLRequest;
-import flash.system.ApplicationDomain;
 import flash.system.Security;
 import flash.text.TextField;
 import flash.text.TextFieldType;
@@ -26,7 +25,7 @@ import flash.utils.setTimeout;
  * Here: the start-up (the client loaded with its `params`, the stage, the login background, the
  * clicks the bot must know of: logout, change server, a server picked; the Bank hotkey), packets
  * and errors. The calls are in [GameCalls], [Combat], [Auras], [Items], [World], [Servers] and
- * [Options]; what changed in game reaches Turu through [Events]; the host (Ruffle's or Turu Mas's) is behind [Host].
+ * [Options]; what changed in game reaches Turu through [Events]; the host is behind [Host].
  */
 public class Main extends MovieClip {
     /** `hostInfo().version`: raised when a callback changes what it answers. */
@@ -75,18 +74,12 @@ public class Main extends MovieClip {
         try {
             Security.allowDomain("*");
         } catch (e:Error) {
-            // AIR's application sandbox throws.
+            // Safe fallback if a sandbox forbids allowDomain.
         }
-        var ours:Object = loaderInfo.parameters;
         patchTrim();
         // The client's errors too: they pass up through its Loader to this SWF's.
         loaderInfo.uncaughtErrorEvents.addEventListener(UncaughtErrorEvent.UNCAUGHT_ERROR, onUncaughtError);
-        // Turu Mas: its host compiles in `TuruHost`, and names this SWF's tab.
-        if (ApplicationDomain.currentDomain.hasDefinition("TuruHost")) {
-            host = new AirHost(int(ours.turuClient));
-        } else {
-            host = new ExternalHost(stageRef);
-        }
+        host = new ExternalHost(stageRef);
         packets = new Packets(host);
         background = new Background(host, gameOf);
         events = new Events(host, gameOf);

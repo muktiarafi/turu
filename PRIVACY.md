@@ -1,9 +1,9 @@
 # Privacy policy
 
-For Turu (Windows, macOS, Linux, Android) and Turu Mas (Android). Last changed 2026-12-19.
+For Turu (Windows, macOS, Linux, Android). Last changed 2026-12-26.
 
-Turu and Turu Mas are free, open-source programs made by one developer, with no accounts, no
-ads and no analytics. They collect nothing about you, except crash reports, and only if you
+Turu is a free, open-source program made by one developer, with no accounts, no
+ads and no analytics. It collects nothing about you, except crash reports, and only if you
 say yes.
 
 ## What stays on your device
@@ -41,8 +41,8 @@ the developer unless you choose to send a diagnostic report yourself.
 * **The control API and web monitor**, if you turn them on, serve your own network; nothing is
   sent to the developer.
 
-Turu Mas runs the game in the Adobe AIR runtime (by Wipro, formerly HARMAN). The runtime in the
-app doesn't send your information to Wipro.
+Retired Turu Mas builds ran the game in the Adobe AIR runtime (by Wipro, formerly HARMAN). That
+runtime didn't send your information to Wipro.
 
 ## Keeping and removing data
 

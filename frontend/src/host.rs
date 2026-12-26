@@ -178,17 +178,6 @@ pub trait Host: Send + Sync {
         Err("this platform doesn't install packages".into())
     }
 
-    /// Whether the main Turu Android app (`com.muktiarafi.turu`) is already installed alongside
-    /// Turu Mas (Turu Mas's migration notice and update window).
-    fn main_app_installed(&self) -> bool {
-        false
-    }
-
-    /// Opens the main Turu Android app (`com.muktiarafi.turu`) if installed; false otherwise.
-    fn open_main_app(&self) -> bool {
-        false
-    }
-
     /// Plays VibeSkua's `Console.Beep()` ([`beep_sample`]: 800 Hz for 200 ms) on the system's
     /// default sound output, apart from the game's sound (heard while the game is muted), and
     /// returns once it has played. Called on a thread of its own (Notify Drop); nothing plays

@@ -1,6 +1,6 @@
 # Turu on Android
 
-Added to the root `AGENTS.md`; the Kotlin rules hold for Turu Mas's too (`air/ane/android/`).
+Added to the root `AGENTS.md`.
 Build, emulator and pitfalls: `docs/ANDROID.md`. What is native and why:
 `docs/ANDROID_NATIVE_UI.md`. Adding a page or a model, and checking it on the emulator:
 `docs/NATIVE_UI_PROPOSAL.md`, "Handover".
@@ -27,11 +27,10 @@ Build, emulator and pitfalls: `docs/ANDROID.md`. What is native and why:
   replacement. Gradle prints no `w:` for the files touched.
 * **No JSON by hand** (`org.json`) in a page: it sends `client.act(Api.<model>, <Name>Act...)` with
   the types `turu-typegen` generates.
-* **Kotlin and Rust meet only in `src/java.rs`** (Turu Mas: `air/ane/rust/src/java.rs`): every
+* **Kotlin and Rust meet only in `src/java.rs`**: every
   Kotlin method Rust calls and every `external` it implements is bound there (`bind_java_type!`)
   and checked when the app starts. Change both sides together and start the build once
   (docs/ANDROID_NATIVE_UI.md, "Platform calls").
-* `shared/` is Turu Mas's too: a change there needs both apps rebuilt and tried.
 
 ## Emulator
 

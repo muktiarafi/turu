@@ -17,8 +17,6 @@ pub enum Opens {
     CrashReport(String),
     /// Options > Application, at Tab Limit.
     TabLimit,
-    /// Switch to Turu / Update Turu window (Turu Mas deprecation prompt).
-    ClientUpdate,
 }
 
 /// Shows the prompt waiting for the tab on screen, if any; what the answer opens.
@@ -28,10 +26,10 @@ pub fn show(ctx: &Context) -> Option<Opens> {
     }
     let bot = crate::turu::bot();
     let prompt = prompts::current(&bot)?;
-    // Turu Mas asks "Send crash reports?" with Android's own dialog, once a run; it answers
-    // through `answer_crash_upload_question`.
+    // Hosts that handle "Send crash reports?" with a native dialog answer through
+    // `answer_crash_upload_question`.
     if prompt.id == "uploads" && crate::host::host().ask_crash_uploads(&prompts::crash_upload_question()) {
-        prompts::begin_crash_upload_question();
+        prompts::answer_crash_upload_question(None);
         return None;
     }
     let (clicked, closed) = dialog(ctx, &prompt);
@@ -42,7 +40,6 @@ pub fn show(ctx: &Context) -> Option<Opens> {
     match answer.open.as_str() {
         "crashes" if !answer.report.is_empty() => Some(Opens::CrashReport(answer.report)),
         "app_options" => Some(Opens::TabLimit),
-        "client_update" => Some(Opens::ClientUpdate),
         _ => None,
     }
 }
@@ -86,8 +83,7 @@ fn dialog(ctx: &Context, prompt: &PromptView) -> (Option<usize>, bool) {
                                 .color(super::theme::MUTED),
                         );
                     }
-                    // The AIR SDK's license (section 6.4) wants the crash policy linked in the
-                    // app: Turu Mas.
+                    // Optional policy/reference link shown below the prompt note.
                     if !prompt.link.is_empty() {
                         ui.add_space(6.0);
                         if ui.link(&prompt.link).clicked() {

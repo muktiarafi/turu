@@ -264,19 +264,8 @@ pub fn close_butlers() {
     turu_bot::tape::finish_all();
 }
 
-/// Whether hidden tabs' games are slowed ([`set_active_tab`]); see [`set_hidden_tabs_slowed`].
-static HIDDEN_TABS_SLOWED: AtomicBool = AtomicBool::new(true);
-
-/// Whether [`set_active_tab`] slows the other tabs' games. Turu Mas turns it off: its tabs share
-/// AIR's one stage, whose frame rate is every client's, so slowing a hidden one would slow the
-/// one on screen too.
-pub fn set_hidden_tabs_slowed(slowed: bool) {
-    HIDDEN_TABS_SLOWED.store(slowed, Ordering::Relaxed);
-}
-
 /// Makes the tab the active one; false when there's no such tab. The others' games slow down
-/// once in game (VibeSkua's tabbed host throttles hidden tabs: `options::apply`), unless
-/// [`set_hidden_tabs_slowed`] says not to.
+/// once in game (VibeSkua's tabbed host throttles hidden tabs: `options::apply`).
 pub fn set_active_tab(tab: TabId) -> bool {
     let mut tabs = tabs_lock();
     let tabs = tabs.as_mut().expect("made by tabs_lock");
@@ -284,9 +273,8 @@ pub fn set_active_tab(tab: TabId) -> bool {
         return false;
     }
     tabs.active = tab;
-    let slowed = HIDDEN_TABS_SLOWED.load(Ordering::Relaxed);
     for (id, bot) in &tabs.list {
-        bot.state.lock().hidden_tab = slowed && *id != tab;
+        bot.state.lock().hidden_tab = *id != tab;
     }
     true
 }
@@ -890,19 +878,10 @@ fn check_client_updates_now_blocking() {
         tracing::warn!("Couldn't check for Turu updates: {e}");
     }
     if let Some(release) = updates::record_check(result) {
-        let message = if updates::is_turu_mas() {
-            format!(
-                "Turu Mas is being discontinued. Switch to Turu {}: {}",
-                release.version, release.html_url
-            )
-        } else {
-            format!(
-                "Update available: {} {} (you have {VERSION}): {}",
-                updates::app_name(),
-                release.version,
-                release.html_url
-            )
-        };
+        let message = format!(
+            "Update available: Turu {} (you have {VERSION}): {}",
+            release.version, release.html_url
+        );
         tracing::info!("{message}");
         bot().log(format!("[Updates] {message}"));
     }
@@ -1030,14 +1009,8 @@ fn install_package() -> Result<String, String> {
         return Err("this app can't install its updates".into());
     }
     let release = updates::available().ok_or("no update available")?;
-    // Turu Mas downloads and installs the main Turu app, not another Turu Mas build.
-    let name = if updates::is_turu_mas() {
-        "Turu"
-    } else {
-        updates::app_name()
-    };
     if !release.installable() {
-        return Err(format!("{name} {} has no APK", release.version));
+        return Err(format!("Turu {} has no APK", release.version));
     }
     // Turu: each tab is a process with its own install state, so two tabs could download into
     // the same folder at once: the tab that starts holds a lock until its download is handed on.
@@ -1050,7 +1023,7 @@ fn install_package() -> Result<String, String> {
     let busy = updates::update_state(|s| {
         let busy = matches!(s.install, Install::Busy(_));
         if !busy {
-            s.install = Install::Busy(format!("Downloading {name} {}…", release.version));
+            s.install = Install::Busy(format!("Downloading Turu {}…", release.version));
         }
         busy
     });
@@ -1065,11 +1038,11 @@ fn install_package() -> Result<String, String> {
             let set = |install: Install| updates::update_state(|s| s.install = install);
             let dir = bot().paths.updates_dir();
             let installed = updates::download(&updates::Http::for_downloads(), &release, &dir).and_then(|apk| {
-                set(Install::Busy(format!("Installing {name} {}…", release.version)));
+                set(Install::Busy(format!("Installing Turu {}…", release.version)));
                 crate::host::host().install_package(&apk)
             });
             if let Err(e) = installed {
-                tracing::error!("Couldn't update {name}: {e}");
+                tracing::error!("Couldn't update Turu: {e}");
                 set(Install::Failed(e));
             }
         });
@@ -1077,16 +1050,15 @@ fn install_package() -> Result<String, String> {
         updates::update_state(|s| s.install = Install::Failed(e.to_string()));
         return Err(e.to_string());
     }
-    Ok(format!("installing {name} {version}"))
+    Ok(format!("installing Turu {version}"))
 }
 
-fn package_install_outcome(status: i32, message: Option<String>, is_turu_mas: bool) -> turu_bot::updates::Install {
+/// How Android's installer ended [`install_update`]'s install, as `PackageUpdate.kt` reports it:
+/// `status` 0 installed (Android usually stops the app before), 1 cancelled by the user, 2 failed
+/// (with Android's `message`). Called on any thread.
+pub fn package_install_finished(status: i32, message: Option<String>) {
     use turu_bot::updates::Install;
-    match status {
-        0 if is_turu_mas => {
-            tracing::info!("Turu is installed");
-            Install::Installed
-        }
+    let install = match status {
         0 => {
             tracing::info!("The update is installed");
             Install::Busy("Installed: open the app again…".into())
@@ -1100,15 +1072,7 @@ fn package_install_outcome(status: i32, message: Option<String>, is_turu_mas: bo
             tracing::error!("Android couldn't install the update: {why}");
             Install::Failed(why)
         }
-    }
-}
-
-/// How Android's installer ended [`install_update`]'s install, as both apps' `PackageUpdate.kt`
-/// reports it: `status` 0 installed (Android usually stops the app before; Turu Mas installs the
-/// separate main Turu app and keeps running), 1 cancelled by the user, 2 failed (with Android's
-/// `message`). Called on any thread.
-pub fn package_install_finished(status: i32, message: Option<String>) {
-    let install = package_install_outcome(status, message, turu_bot::updates::is_turu_mas());
+    };
     turu_bot::updates::update_state(|s| s.install = install);
 }
 
@@ -2883,17 +2847,5 @@ mod tests {
             butler_follow: true,
             ..Default::default()
         }));
-    }
-
-    #[test]
-    fn package_install_outcome_distinguishes_turu_mas_side_by_side_install() {
-        use turu_bot::updates::Install;
-        assert_eq!(package_install_outcome(0, None, true), Install::Installed);
-        assert!(matches!(package_install_outcome(0, None, false), Install::Busy(_)));
-        assert_eq!(package_install_outcome(1, None, true), Install::Idle);
-        assert_eq!(
-            package_install_outcome(2, Some("blocked".into()), true),
-            Install::Failed("blocked".into())
-        );
     }
 }

@@ -2,29 +2,26 @@
 
 Turu's windows on Android are egui, the same code as the desktop's (`egui_ui/src/gui/turu/`),
 drawn over the game. Some of what they do works better as Android's own components: typing,
-first-start questions, file dialogs, installing an update, alerts. This says which pieces were moved to native Android, in both
-Android apps (Turu, on Ruffle, and Turu Mas, on AIR), how each works, what stays in egui and why,
-and what was learned doing it. Read `docs/ANDROID.md` and `docs/TURU_MAS.md` first.
+first-start questions, file dialogs, installing an update, alerts. This says which pieces were moved
+to native Android, how each works, what stays in egui and why, and what was learned doing it. Read
+`docs/ANDROID.md` first.
 
-| Piece | Commit | Turu | Turu Mas |
-|---|---|---|---|
-| The game's text fields as a native field above the keyboard | `1c32e1adb` | `SurfaceField.kt` (was `DialogField.kt`), `game_field.rs` | `ViewField.kt`, host SWF's `gameTyping` |
-| Turu's own text boxes as a native field; a tap outside closes it | `8174af2e9` | `ui_field.rs` | `overlay.rs`, `Bridge` |
-| "Send crash reports?" as a native dialog | `b37f9f790`; since process tabs, `models::prompts` | `PromptsHost.kt` over `models::prompts` | `CrashQuestion.kt` (shared), `platform.rs` |
-| File dialogs through the system picker | `c013aa4c0` (Turu had them before) | `saf.rs` | `saf.rs`, `Documents.kt`, `PickerActivity.kt` |
-| An update's APK installed by Android's installer, not the browser | `67ec55652` | `PackageUpdate.kt` (shared), `platform.rs` | `PackageUpdate.kt` (shared), `platform.rs`, `Bridge` |
-| Drop and script-stopped alerts as notifications | "Alert drops and stopped scripts" (after `67ec55652`) | `Alerts.kt`, `Foreground.kt` (shared), `notify.rs` | `Alerts.kt`, `Foreground.kt` (shared), `platform.rs`, `Bridge` |
+| Piece | Commit | Implementation |
+|---|---|---|
+| The game's text fields as a native field above the keyboard | `1c32e1adb` | `SurfaceField.kt` (was `DialogField.kt`), `game_field.rs` |
+| Turu's own text boxes as a native field; a tap outside closes it | `8174af2e9` | `ui_field.rs` |
+| "Send crash reports?" as a native dialog | `b37f9f790`; since process tabs, `models::prompts` | `PromptsHost.kt` over `models::prompts` |
+| File dialogs through the system picker | `c013aa4c0` (Turu had them before) | `saf.rs` |
+| An update's APK installed by Android's installer, not the browser | `67ec55652` | `PackageUpdate.kt` (shared), `platform.rs` |
+| Drop and script-stopped alerts as notifications | "Alert drops and stopped scripts" (after `67ec55652`) | `Alerts.kt`, `Foreground.kt` (shared), `notify.rs` |
 
-What both apps share lives in `turu_frontend` (`gui/turu/native_field.rs`, `documents.rs`, the
-`Host` hooks) and in the Gradle module `android/shared` (package `com.muktiarafi.turu.shared`):
-`NativeField`, `CrashQuestion`, `CrashReports`, `CrashUploads`, `Tombstone`, `PackageUpdate`, `Alerts`,
-`Foreground`. Turu's app depends on it
-(`android/settings.gradle.kts`); Turu Mas's extension includes it by path
-(`air/ane/android/settings.gradle.kts`), and its classes reach the ANE's jar with the other
-libraries (`aneLibs`, `air/ane/build.sh`). It builds Java 8 class files, which AIR's own `d8`
-needs. Each app keeps its JNI glue, its activity and service, and what differs: where the text
-field goes (Turu's `SurfaceField`, Turu Mas's `ViewField`), and a `CrashApp` saying who it is (name,
-Sentry DSN and release name, client tag, the low-memory hint).
+Shared pieces live in `turu_frontend` (`gui/turu/native_field.rs`, `documents.rs`, the `Host` hooks)
+and in the Gradle module `android/shared` (package `com.muktiarafi.turu.shared`): `NativeField`,
+`CrashQuestion`, `CrashReports`, `CrashUploads`, `Tombstone`, `PackageUpdate`, `Alerts`,
+`Foreground`. Turu's app depends on it (`android/settings.gradle.kts`), keeps its JNI glue,
+activity and service, places the text field via `SurfaceField`, and passes `CRASH_APP` (`CrashApp`)
+from `TuruService.kt`. (The separate `:shared` module originally served the now-retired Turu Mas app
+too; see `docs/archive/TURU_MAS.md`.)
 
 ## Already native before this
 
@@ -35,13 +32,13 @@ The foreground service and its notification, the notification and battery-optimi
 
 ## Text fields
 
-egui alone gets only keys from the soft keyboard (GameActivity's text input asked for keys only in
-Turu, `ui::soft_keyboard`; `TuruOverlay`'s connection in Turu Mas: `TYPE_NULL`): no suggestions, autocorrect, composing, selection handles,
+egui alone gets only keys from the soft keyboard (GameActivity's text input asked for keys only,
+`ui::soft_keyboard`): no suggestions, autocorrect, composing, selection handles,
 text toolbar or autofill. And the keyboard covers the field being typed in. So while a field has
 the focus, a real Android `EditText` sits just above the keyboard holding what the field holds
 (as AQW's own Android launcher does), and edits go back to the field.
 
-Kotlin's `NativeField` (the shared module's) is that strip, in both apps: one for the game's
+Kotlin's `NativeField` (`:shared`) is that strip: one for the game's
 focused field, one for Turu's text boxes, each with a `FieldTarget` (where edits, Send and Back go) and a `FieldStyle`
 (password, `max` characters, hint, several lines, number). Positions are UTF-16 units on the
 Kotlin side, characters in egui.
@@ -56,21 +53,19 @@ Kotlin side, characters in egui.
   **A new text box must call `follow` too**, or it falls back to the keys-only keyboard and
   `pan.rs` (which moves its window above the keyboard). `widgets::text_box` and
   `widgets::touch_number` already do.
-* **The game's fields** (`game_field.rs`, `TuruAirHost.as`): the field's text and selection come
-  from the player (Turu) or the host SWF (Turu Mas); each edit is typed into the game as the change
-  it is, so the game sees ordinary typing.
+* **The game's fields** (`game_field.rs`): the field's text and selection come from the player;
+  each edit is typed into the game as the change it is, so the game sees ordinary typing.
 * While one of Turu's boxes has the strip, the game's steps aside (and comes back after, if the
   game's field still has the focus).
 * **A tap outside the strip and the keyboard closes both**, as Back does, and still reaches what it
-  landed on. Turu: `TuruActivity.dispatchTouchEvent` sees every touch on its window first and
+  landed on. `TuruActivity.dispatchTouchEvent` sees every touch on its window first and
   closes a strip a finger lands outside of (`SurfaceField.touchedOutside`); a tap on the keyboard
   isn't one, its window is above. With process tabs it hands every other touch to the tab on
   screen (`SlotShell.touch`), but a gesture that starts on the strip (`SurfaceField.touchedInside`)
   goes to the views, so a tap moves the cursor and a long press selects (cut, copy, paste): sent to
-  the tab, it took the focus off the field and closed the strip. Turu Mas: `TuruOverlay` sees every
-  touch first and calls `Bridge.touchedOutsideFields`.
+  the tab, it took the focus off the field and closed the strip.
 
-How the strip is placed differs:
+How the strip is placed:
 
 * **Turu** puts the strip in its own view hierarchy (`SurfaceField`), along the bottom over
   GameActivity's `SurfaceView`, where the game and Turu's windows are drawn: a view over a
@@ -80,11 +75,6 @@ How the strip is placed differs:
   what the keyboard types into for egui's own boxes. Under NativeActivity, whose
   views don't show, it was a `Dialog` of its own (`DialogField`) placed above the keyboard from
   where its window was (`fitAboveKeyboard`).
-* **Turu Mas** puts the strip in AIR's view hierarchy, right of the rail: a window of its own
-  would take the window focus from AIR, which drops the game field's focus. Turu's overlay is a
-  `SurfaceView` with `setZOrderOnTop`, drawn over every view, so it leaves the strip's area empty:
-  Kotlin reports the strip's corner (`Bridge.fieldsMoved`, `nativeFieldPlace`) and the overlay
-  clips egui below and right of it (`overlay::set_field_place`), the rail left of it still drawn.
 
 ## "Send crash reports?"
 
@@ -100,26 +90,18 @@ up; closing it without an answer asks again at the next start.
   with the link as a text button. Each slot keeps its own copy of the settings, so a slot reads
   `sendCrashReports` from `settings.json` (every 3 s while it would ask) and takes up an answer
   another tab gave, uploads included, instead of asking again.
-* **Turu Mas**: egui's prompt dialog (`prompt.rs`) calls `Host::ask_crash_uploads` for it, and
-  `CrashQuestion.kt` (shared) shows an `AlertDialog`; it has AIR's focus while it's up: acceptable
-  once, at first start.
 * **The desktop**: egui asks.
 
 ## File dialogs
 
 The bot windows' `Host::pick_file` and `save_file` answer with a path, as on a desktop, so
-their callers work unchanged. `turu_frontend::documents` holds what both apps share: one dialog at
+their callers work unchanged. `turu_frontend::documents` manages the SAF flow: one dialog at
 a time (`begin`), what the picker is asked for (`open_request`: MIME types and, for a script, the
 scripts folder's `Imported/`; `save_request`: MIME type and suggested name), and the answers
 (`picked`; `created`, which copies the window's file into the document once it stops changing).
 
-* **Turu**: `TuruActivity.openDocument` / `createDocument` start the picker; `Storage.kt` copies
-  and writes documents.
-* **Turu Mas**: AIR's activity is AIR's, and the AIR SDK's license allows only documented ways into
-  the runtime, so the picker is started from `PickerActivity`, a see-through activity of the
-  extension's own (declared in `air/app/app.xml`), which hands the result to `Documents.kt`. The
-  picker's grant on the document ends with that activity, before the copy or the save is done, so
-  `Documents.hold` takes a persistable grant and gives it up after.
+`TuruActivity.openDocument` / `createDocument` start the picker; `Storage.kt` copies and writes
+documents.
 
 ## Updates
 
@@ -130,9 +112,9 @@ the browser downloaded it, and the user found it and opened it. Now it's **Downl
 `SHA256SUMS.txt`, and `Host::install_package` hands it to `PackageUpdate.kt` (shared). That
 writes it into a `PackageInstaller` session and commits it; Android asks, the first time, to
 allow installs from this app ("install unknown apps", which needs `REQUEST_INSTALL_PACKAGES` in
-both manifests), installs it and stops the app. The user opens the new version. On Android 12+
+the manifest), installs it and stops the app. The user opens the new version. On Android 12+
 the app updating itself installs without Android's "Do you want to update this app?": the session
-asks for that (`setRequireUserAction(USER_ACTION_NOT_REQUIRED)`), and both manifests declare
+asks for that (`setRequireUserAction(USER_ACTION_NOT_REQUIRED)`), and the manifest declares
 `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, which it needs (without it Android still asked). Before 12,
 or whenever Android still wants one, the session reports `STATUS_PENDING_USER_ACTION` and the
 confirmation shows as below. The session's outcome comes back through `nativePackageInstalled` to
@@ -141,23 +123,23 @@ message.
 
 * **Not `DownloadManager`**, which the survey named: it would save the APK without the sums
   check, and its progress wouldn't show in the window as the desktops' does. The engine's download
-  holds the APK in memory while it checks it (Turu's ~75 MB, Turu Mas's ~55 MB), as on a desktop.
+  holds the APK in memory while it checks it (~75 MB), as on a desktop.
 * **Android's confirmation is an activity**, which an app can start only while it's on screen.
   `PackageUpdate` follows the app's resumed activity (starting from the one Download & install was
   tapped in) and, when the download ends with the app in the background, shows the confirmation
   when one of its activities comes back.
 * Installing stops every tab, so the button waits for running scripts, as Download & restart does.
-* **Testing**: neither app can be started with `TURU_RELEASES_URL`, so `--releases-url <url>` in
+* **Testing**: Android can't be started with `TURU_RELEASES_URL`, so `--releases-url <url>` in
   `turu-args.txt` stands in for it. A feed is a JSON list as GitHub's API gives it (`tag_name`,
-  `assets` with `name` and `browser_download_url`), naming `turu-<version>-android-arm64.apk`,
-  `turumas-<version>-android-arm64.apk` and `SHA256SUMS.txt` (`shasum -a 256`); serve it from the
+  `assets` with `name` and `browser_download_url`), naming `turu-<version>-android-arm64.apk` and
+  `SHA256SUMS.txt` (`shasum -a 256`); serve it from the
   host with `python3 -m http.server`, at `http://10.0.2.2:<port>/` from the emulator (the engine's
   HTTP doesn't follow Android's network security config). A debug build offered as a newer version
-  installs over the same debug build. On the Android 16 arm64 emulator (2026-11-14), both apps
+  installs over the same debug build. On the Android 16 arm64 emulator (2026-11-14), Turu
   downloaded, checked and committed the APK, showed Android's dialog and went back to the button
   when it was cancelled. On 2026-11-15, with installs from the app already allowed (`adb shell
-  appops set <package> REQUEST_INSTALL_PACKAGES allow`) and a 0.3.0 debug build offered 0.3.1
-  (`-PturuVersion=0.3.1`; Turu Mas `TURU_VERSION=0.3.1 air/app/build.sh`), both apps installed
+  appops set com.muktiarafi.turu REQUEST_INSTALL_PACKAGES allow`) and a 0.3.0 debug build offered
+  0.3.1 (`-PturuVersion=0.3.1`), Turu installed
   the update with no dialog and stopped; the new version was installed. Not tried: the first
   update, where Android asks to allow installs from the app, and whether its confirmation then
   shows too.
@@ -227,12 +209,12 @@ a switch in Options.
   and is also what `PackageUpdate` shows Android's confirmation from): there the beep and the
   windows say it, and a Stop pressed in Turu would alert the person who pressed it.
 * Turu posts through `TuruService`'s class (`notify::alert`), which is there without the activity,
-  after Android killed and restarted the process; Turu Mas through `Bridge`. Both log each alert
-  sent (`Alert: ...`) and, in Kotlin, one held because the app is on screen.
+  after Android killed and restarted the process. It logs each alert sent (`Alert: ...`) and, in
+  Kotlin, one held because the app is on screen.
 * **Tested** on the Android 16 arm64 emulator (2026-11-14) with a script that sleeps 15 s, started
   through the control API (`--api` in `turu-args.txt`, `adb forward tcp:9091 tcp:9091`): in the
-  background both apps posted "Script finished", and Turu "Script stopped" for a Stop; on screen
-  neither posted. A drop wasn't tried (it needs a watched item to drop in the game); its alert
+  background Turu posted "Script finished" and "Script stopped" for a Stop; on screen it didn't
+  post. A drop wasn't tried (it needs a watched item to drop in the game); its alert
   goes through the same `Alerts.post`. `dumpsys notification --noredact` lists them, with the
   title a few lines below each `NotificationRecord`; Android adds a group summary of its own
   (`g:Aggregate_AlertingSection`) once there are two.
@@ -240,36 +222,32 @@ a switch in Options.
 ## Platform calls
 
 The bot windows' links, share sheet and clipboard are one Kotlin method each, called from Rust over
-JNI: Turu's `TuruActivity.openUrl`, `shareText`, `copyText` and `clipText` (`android/src/platform.rs`,
-which spelled the `Intent`s and the `ClipboardManager` out as JNI call chains before), as Turu Mas's
-`Bridge` has them. Both apps work the same way here: `copyText` and `shareText` run on the UI
-thread, `clipText` answers on the engine thread (the game waits for it; `ClipboardManager` reads
-from any thread), and what Rust hands them is cut to `crash_reports::SHARE_BYTES` (400 KB), below
-Android's ~1 MB binder limit, past which Kotlin throws. Turu Mas has no `clipText`, and needs
-none: in Turu it's Ruffle's clipboard hook (`UiBackend::clipboard_content`), while in both apps a
-paste happens in the native field above the keyboard, an `EditText` that pastes by itself, and
-reaches the game's field or Turu's box as any other edit (tried in Turu Mas, 2026-11-15: Search
-Scripts' box and the game's username field). Logs > Copy and Share exercise `copyText` and `shareText`;
-`openUrl` and `clipText` (the game's Ctrl+V) are harder to reach on a phone: a link only shows in
-some windows (an update's release page, Options' web control), and the native field holds the
-keyboard while the game's field has the focus.
+JNI: `TuruActivity.openUrl`, `shareText`, `copyText` and `clipText` (`android/src/platform.rs`,
+which spelled the `Intent`s and the `ClipboardManager` out as JNI call chains before). `copyText`
+and `shareText` run on the UI thread, `clipText` answers on the engine thread (the game waits for
+it; `ClipboardManager` reads from any thread), and what Rust hands them is cut to
+`crash_reports::SHARE_BYTES` (400 KB), below Android's ~1 MB binder limit, past which Kotlin
+throws. `clipText` is Ruffle's clipboard hook (`UiBackend::clipboard_content`), while a paste
+happens in the native field above the keyboard, an `EditText` that pastes by itself, and reaches
+the game's field or Turu's box as any other edit. Logs > Copy and Share exercise `copyText` and
+`shareText`; `openUrl` and `clipText` (the game's Ctrl+V) are harder to reach on a phone: a link
+only shows in some windows (an update's release page, Options' web control), and the native field
+holds the keyboard while the game's field has the focus.
 
-**Every Kotlin class Rust reaches is bound in one file per app**, `android/src/java.rs` (Turu:
-`TuruActivity`, `TuruService`, `Storage`, and since process tabs and the native shell
-`SlotService`, `SlotShell`, `AccountsPanel`) and `air/ane/rust/src/java.rs` (Turu Mas: `Bridge`,
-`Passwords`), with jni 0.22's `bind_java_type!`: each method Rust calls, and each `external` it
+**Every Kotlin class Rust reaches is bound in one file**, `android/src/java.rs` (`TuruActivity`,
+`TuruService`, `Storage`, and since process tabs and the native shell `SlotService`, `SlotShell`,
+`AccountsPanel`), with jni 0.22's `bind_java_type!`: each method Rust calls, and each `external` it
 implements, is written there once, with its Java types. Rust calls the generated methods
 (`activity.share_text(env, ...)`, `SlotService::status(env, ...)`), never a method by name. The
 `native*` functions keep their bodies and `Java_...` exports where they are; the binding names
 each one (`fn = ...`), so a Rust function that doesn't match its declared signature doesn't
 compile, and registers them with `RegisterNatives`.
 
-`java::check` looks up every bound method and registers the natives when the app starts: Turu from
+`java::check` looks up every bound method and registers the natives when the app starts: from
 `android_main` (the shell's process, through the activity's class loader) and from
-`SlotService.nativeStartSlot` (each tab's slot process, through the service's context), Turu Mas
-from `Bridge.nativeStart`. A renamed Kotlin method, a
-changed parameter, or a Rust binding with no Kotlin method behind it stops the app at once,
-naming it ("Kotlin and Rust disagree on Storage: Method not found: deletePasswords
+`SlotService.nativeStartSlot` (each tab's slot process, through the service's context). A renamed
+Kotlin method, a changed parameter, or a Rust binding with no Kotlin method behind it stops the app
+at once, naming it ("Kotlin and Rust disagree on Storage: Method not found: deletePasswords
 (Ljava/lang/String;)V"), instead of failing the first time that feature is used. Release builds
 too: a build that was never started is the only way one ships. The service restarts a crashed
 process, so the message repeats in logcat a few times before Android gives up.
@@ -278,28 +256,26 @@ What it can't catch: a new Kotlin `external` that nobody bound (it fails, as bef
 bind it in `java.rs`), and a Kotlin method Rust no longer calls (harmless). After the check,
 calls from engine threads use the cached class and method IDs, so the class loader no longer
 matters there. Tried on the Android 16 arm64 emulator (2026-11-15): a wrong method name and a
-wrong native signature each stopped Turu at launch with that message, and a wrong method name
-stopped Turu Mas (from AIR's thread, the process aborts rather than AIR carrying on); with them
-right, Turu's activity and service-only starts and Turu Mas's start logged "Kotlin bindings
-checked", and the game's text fields, Turu's text boxes and the notification worked through the
-bindings in both. Not tried since: the clipboard, links, the share sheet, the pickers, installing
-an update, alerts and passwords (the same generated calls, checked at start).
+wrong native signature each stopped Turu at launch with that message; with them right, Turu's
+activity and service-only starts logged "Kotlin bindings checked", and the game's text fields,
+Turu's text boxes and the notification worked through the bindings. Not tried since: the clipboard,
+links, the share sheet, the pickers, installing an update, alerts and passwords (the same generated
+calls, checked at start).
 
 ## Kept in egui
 
 Since 2026-11-20 the shell draws much of Turu's UI in Compose (`docs/NATIVE_UI_PROPOSAL.md`, L5a
 and L5b, its "Handover" for the current list; `docs/UI.md`, "Android, as built"): the tabs and
 Accounts, the rail, and the daily windows as pages of a side panel, each over a view model the
-egui window shares. Turu Mas keeps egui throughout. What follows stands for what isn't ported:
+egui window shares. What follows stands for what isn't ported:
 
-* **The windows not ported**: on Turu's Android app only HotKeys since 2026-11-21 (every other
+* **The windows not ported**: on Android only HotKeys since 2026-11-21 (every other
   window has its native page, with Full window for egui's); egui in the slot's picture, opened from
   More, as on the desktop.
 * **Modals and confirmations** in those windows (26: Remove account, Clear stats, Delete loadout,
-  ...): they lead back into Turu's windows, and on Turu Mas a native dialog takes AIR's focus each
-  time. Since 2026-11-21 the engine's own dialogs (a script's message box, Butler's notice, the
-  crash notice, the Tab Limit notice, the graphics tips) are native on Turu's Android app
-  (`models::prompts`); egui still draws them on Turu Mas and the desktop.
+  ...): they lead back into Turu's windows. Since 2026-11-21 the engine's own dialogs (a script's
+  message box, Butler's notice, the crash notice, the Tab Limit notice, the graphics tips) are
+  native on Android (`models::prompts`); egui still draws them on the desktop.
 * **Drop-downs and number boxes**: egui's, sized for a finger (`widgets::dropdown`,
   `widgets::touch_number`); a number box's typing goes through the native field.
 
@@ -320,20 +296,16 @@ Nothing from the survey these came from is left.
   strip became a view in the activity's own window.
 * **An empty title row** above the strip, while it was a dialog: the activity's theme gives
   dialogs one (`FEATURE_NO_TITLE`).
-* **Turu's windows drew over Turu Mas's strip**: the overlay is a surface on top of every view.
-* **The first save came out empty** (Turu Mas): the picker's grant ended with `PickerActivity`.
 * **Android's install confirmation never showed** until the app was left and opened again:
   `PackageUpdate` learnt which activity was on screen only from resume callbacks, registered
   after the activity had resumed. It starts from the caller's activity now.
-* **Turu Mas's API token can't be read with adb** (the engine makes it readable by the app only):
-  for a test, move it aside, push a token of your own, and move it back after.
 * **`system_server` logs `ServiceNotFoundException: persistent_data_block`** when an install
   session is committed on the emulator: the emulator lacks that service; harmless.
-* **Back closed only the keyboard; the strip stayed** (Turu Mas, on a phone with gesture
+* **Back closed only the keyboard; the strip stayed** (on a phone with gesture
   navigation): a back swipe reaches the keyboard, which hides itself and never passes Back on to
   the field (`onKeyPreIme`), and the keyboard's own hide arrow does the same; the emulator's Back
   key had worked. The strip now closes whenever the keyboard goes down while it's up
-  (`NativeField.keyboardMoved`, from each app's insets listener), in both apps.
+  (`NativeField.keyboardMoved`, from the insets listener).
 * **Every letter typed two or three times** on the keys-only keyboard under GameActivity: its
   text input took the surface's keys in too. Its key listener is taken off (`TuruActivity`).
 * **Clearing the game's field with adb's Ctrl+A then Delete, at once,** left it one character
@@ -341,20 +313,6 @@ Nothing from the survey these came from is left.
   clears it.
 * **Testing on the emulator**: `uiautomator dump` gives the strip's bounds, `dumpsys
   input_method | grep mInputShown` whether the keyboard is up.
-  Turu Mas's local builds have no Sentry DSN (`TURU_MAS_SENTRY_DSN`), so they never ask about crash
-  reports. Start the apps with `am start -n com.muktiarafi.turu/.TuruActivity` and
-  `am start -n com.muktiarafi.turumas/.AIRAppEntry`: `adb shell monkey -p <package> -c
-  android.intent.category.LAUNCHER 1` finds neither and exits with code -5.
-* **A change to `android/shared` needs both apps rebuilt and tried**: Turu's with
-  `./gradlew assembleDebug`, Turu Mas's with `air/app/build.sh`, which wants `AIR_JAVA_HOME` set to a
-  JDK 17 (a newer one breaks AIR's Gradle). A class the ANE's jar lacks shows only at run time, as
-  `NoClassDefFoundError` in logcat when Turu Mas starts.
-
-## Known gap
-
-Turu Mas's game stayed black after the app came back to the screen (Home and back, or a file
-dialog's picker): on a phone (2026-11-14, `a703acb70`) only with several tabs, the tab on screen,
-until another tab was picked and then it again; the emulator did the same. The host SWF now
-redraws that tab's game a few frames after AIR's `activate` (`docs/TURU_MAS.md`, Tabs, "Redrawn
-after the app comes back"), tried on the emulator with four tabs, Home and back and Load Script's
-picker alike. Not yet on the phone; one tab on the emulator not tried since.
+  Start the app with `am start -n com.muktiarafi.turu/.TuruActivity`:
+  `adb shell monkey -p com.muktiarafi.turu -c android.intent.category.LAUNCHER 1` exits with
+  code -5.

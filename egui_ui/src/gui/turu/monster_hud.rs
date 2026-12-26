@@ -54,9 +54,8 @@ const DEFAULT_SPOT: [f32; 2] = [1.0, 0.68];
 
 pub fn show(ctx: &Context) {
     let bot = crate::turu::bot();
-    // Not in Turu Mas, Grid View or Headless Mode, as the Player HUD.
-    if cfg!(feature = "air")
-        || !bot.settings.read().show_monster_hud
+    // Not in Grid View or Headless Mode, as the Player HUD.
+    if !bot.settings.read().show_monster_hud
         || crate::grid::on()
         || !crate::grid::shell_tiles().is_empty()
         || crate::turu::headless_mode()

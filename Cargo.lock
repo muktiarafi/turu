@@ -7802,14 +7802,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "turu_air_patch"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "swf 0.4.0",
-]
-
-[[package]]
 name = "turu_android"
 version = "0.4.0"
 dependencies = [

@@ -3,8 +3,8 @@
 //! CDN says how long each file may be kept; see docs/STATUS.md, "Game files are cached".
 //!
 //! With Ruffle, every tab's navigator uses it (`ExternalNavigatorBackend::with_http_cache`).
-//! Turu Mas, whose game runs in Adobe AIR, fetches the game's files through [`fetch`] instead of
-//! AIR's own downloads, which keep nothing.
+//! The wire-protocol host (`turu_protocol`) fetches the game's files through [`fetch`] and reads
+//! cached SWFs via [`served_swf`].
 
 use ruffle_http_cache::{Entry, HttpCache, Policy};
 use std::collections::VecDeque;
@@ -229,8 +229,8 @@ fn find_served(served: &VecDeque<Url>, path: &str) -> Option<Url> {
 }
 
 /// A SWF [`fetch`] served whose URL path ends in `path`, read back from the disk cache and
-/// written out uncompressed (`FlashHost::loaded_swf` for Turu Mas, whose game loads through
-/// [`fetch`]). `None` when none was served, or the cache is off or no longer has it: the bot then
+/// written out uncompressed (`turu_protocol`'s static SWF metadata loader reads cached map/pet
+/// SWFs from here). `None` when none was served, or the cache is off or no longer has it: the bot then
 /// downloads the file itself.
 pub fn served_swf(path: &str) -> Option<Vec<u8>> {
     let url = find_served(&served(), path)?;

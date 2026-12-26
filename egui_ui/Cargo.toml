@@ -3,7 +3,7 @@
 # layout (`gui::turu`) and a client's screen that draws them with the game (`client_screen.rs`).
 # They read and act through `turu_frontend` (the tabs, the view models, the link), which has no
 # egui of its own. Every frontend that shows Turu's windows in egui uses it: the desktop app, its
-# clients, Android's slots and Turu Mas.
+# clients, and Android's slots.
 name = "turu_egui"
 authors.workspace = true
 edition.workspace = true
@@ -35,5 +35,3 @@ tempfile = { workspace = true }
 default = ["ruffle"]
 # The game in Ruffle, as `turu_frontend`'s feature, and a client's screen over it.
 ruffle = ["turu_frontend/ruffle", "dep:ruffle_core", "dep:ruffle_render_wgpu", "dep:egui-wgpu"]
-# Turu Mas's look (air/app): a gold accent instead of Turu's violet.
-air = []

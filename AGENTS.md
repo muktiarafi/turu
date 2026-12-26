@@ -7,7 +7,7 @@ VibeSkua (C#/Avalonia, Windows only) onto **Ruffle + Mugetsu's AQW patches**, wi
 shells"), with every feature reachable and behaving the same.
 
 `CLAUDE.md` only imports this file: edit here. **Read `android/AGENTS.md` before** touching any Kotlin
-or Compose (`android/`, Turu Mas's `air/ane/android/`) or starting the Android emulator.
+or Compose (`android/`) or starting the Android emulator.
 
 ## Read first
 
@@ -17,7 +17,6 @@ or Compose (`android/`, Turu Mas's `air/ane/android/`) or starting the Android e
 |---|---|
 | UI, any platform | `docs/UI.md`; native pages over typed view models: `docs/NATIVE_UI_PROPOSAL.md` ("L4 and L5b so far", "Handover") |
 | Android | `docs/ANDROID.md`, `docs/ANDROID_NATIVE_UI.md` |
-| Turu Mas (the Android app on Adobe AIR) | `docs/TURU_MAS.md`; how it came about: `docs/AIR_PROPOSAL.md` |
 | VibeSkua's behaviour, Flash bridge, API, UI | `docs/VIBESKUA_SPEC.md` |
 | Writing scripts | `docs/SCRIPTING.md` |
 | The host SWF (`host/`) | `docs/HOST_SWF_PROPOSAL.md` |
@@ -44,7 +43,6 @@ The full map is `docs/ARCHITECTURE.md`, "Repository layout". Each crate is `turu
 | `shell/` | the shells' logic, without a window |
 | `app/` (`turu`) | the desktop app, started from Ruffle's `desktop/` |
 | `android/` | the Android app (Compose shell, a service per tab) |
-| `air/` (`turu_air`), `air_patch/` | Turu Mas |
 | `protocol/` | the Flashless wire-protocol host and `turu-headless` |
 | `api_types/`, `mcp/` | the control API's replies; the MCP server |
 | `monitor_ui/` | Svelte 5 + TypeScript source for Turu Monitor & Control, built into `bot/assets/monitor/dist/` |
@@ -74,7 +72,7 @@ cd scripts && npx -y -p typescript@5.9.3 tsc --noEmit -p .    # type-check scrip
 cd scripts && npx -y prettier@3.6.2 --write "**/*.{ts,mjs}"   # format scripts (their CI checks it)
 ```
 
-On macOS use `cargo test`; on Linux `cargo nextest run` is faster (why, and the Android, Turu Mas,
+On macOS use `cargo test`; on Linux `cargo nextest run` is faster (why, and the Android,
 Docker and release builds: `CONTRIBUTING.md`). Data lives in `dirs::data_dir()/Turu` (override with
 `TURU_DATA_DIR`).
 
@@ -101,8 +99,8 @@ Docker and release builds: `CONTRIBUTING.md`). Data lives in `dirs::data_dir()/T
   one `<Name>Act` enum and its answers are records, never `json!` or a raw `body: &Json`; what the
   shell and its Rust say over JNI is typed too (`turu_frontend::native_shell`). The
   `models_stay_typed` test refuses the rest. Adding a model: docs/NATIVE_UI_PROPOSAL.md, "Handover".
-* **Kotlin and Rust meet only in each Android app's `java.rs`** (`android/src/`,
-  `air/ane/rust/src/`): change both sides together and start the build once (`android/AGENTS.md`).
+* **Kotlin and Rust meet only in Android's `java.rs`** (`android/src/`): change both sides together
+  and start the build once (`android/AGENTS.md`).
 * **Behaviour follows VibeSkua's C#** by default (timeouts in 100 ms "tries", `ActionDelay` 800 ms,
   `world.lock` cooldowns, packet formats). When unsure, read the C#. Differ only for a reason you
   can state (the server refused it, it hung, the platform differs): mark the code `Turu:` with the

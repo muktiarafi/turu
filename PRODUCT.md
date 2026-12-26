@@ -6,12 +6,10 @@
 
 adaptive
 
-Desktop (macOS, Windows, Linux) and Android, drawn with egui on top of the Ruffle player, plus
-Turu Monitor & Control, a web page Turu serves itself. The Android app runs the game in Ruffle and is
-the default; Turu Mas is a second Android app that runs it in the Adobe AIR runtime instead, the
-alternative for when Ruffle misbehaves on Android (AIR is much more stable at running Flash,
-though not as fast as Ruffle). Design work should follow each OS's own conventions where they
-matter (Android especially), rather than one identical look everywhere.
+Desktop (macOS, Windows, Linux) drawn with egui on top of the Ruffle player, Android with a native
+Jetpack Compose shell over Ruffle (and No Flash tabs), plus Turu Monitor & Control, a web page Turu
+serves itself. Design work should follow each OS's own conventions where they matter (Android
+especially), rather than one identical look everywhere.
 
 ## Users
 
