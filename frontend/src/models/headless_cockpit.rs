@@ -5782,16 +5782,19 @@ mod tests {
         let script_path = dir.join("busy.ts");
         std::fs::write(
             &script_path,
-            "export default function () { while (true) { bot.sleep(50); } }",
+            "import { bot } from \"turu\";\nexport default function main(): void { while (true) bot.sleep(50); }\n",
         )
         .unwrap();
         bot.scripts.load(&script_path);
         turu_bot::script::start_silent(&bot).unwrap();
+        // `is_running` is true from the start, before the script is compiled: wait for its `main`.
         let wait_start = Instant::now();
-        while !bot.scripts.is_running() && wait_start.elapsed() < Duration::from_secs(2) {
+        while bot.scripts.status() != turu_bot::script::ScriptStatus::Running
+            && wait_start.elapsed() < Duration::from_secs(5)
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(bot.scripts.is_running());
+        assert_eq!(bot.scripts.status(), turu_bot::script::ScriptStatus::Running);
 
         for action in [
             HeadlessCockpitAct::EquipItem(CockpitVaultItemReq {
@@ -5820,11 +5823,17 @@ mod tests {
                 "mutating vault action must reject with stop=false while a script runs"
             );
         }
+        assert!(
+            bot.scripts.is_running(),
+            "the script ended by itself: {:?}",
+            bot.scripts.last_end()
+        );
         turu_bot::script::stop(&bot);
         let wait_stop = Instant::now();
-        while bot.scripts.is_running() && wait_stop.elapsed() < Duration::from_secs(2) {
+        while bot.scripts.is_running() && wait_stop.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(!bot.scripts.is_running(), "Stop must end the script");
 
         // 2. EquipItem invalidates 1-5 skills and immediately updates equipped_class / vitals.class_name.
         {
