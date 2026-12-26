@@ -395,6 +395,7 @@ impl ActivePlayer {
             CALLSTACK.with(|callstack| {
                 *callstack.borrow_mut() = Some(player_lock.callstack());
             });
+            postpone_garbage(&mut player_lock);
             player_lock.fetch_root_movie(
                 movie_url.to_string(),
                 opt.player.parameters.to_owned(),
@@ -413,6 +414,16 @@ impl ActivePlayer {
                 _gamemode_session: crate::dbus::GameModeSession::new(gamemode_enable),
             },
         )
+    }
+}
+
+/// Mugetsu 3.0.0: `player`'s garbage is collected after a frame's picture is on its way, not before
+/// it (`Player::collect_postponed_garbage`; 1 to 3 ms in a crowd). For a player whose pictures are
+/// shown: the window's and a shell tab's (`ClientScreen`), not `--headless`.
+/// `RUFFLE_GARBAGE_AT_ONCE=1` leaves it as it was.
+pub fn postpone_garbage(player: &mut Player) {
+    if std::env::var_os("RUFFLE_GARBAGE_AT_ONCE").is_none() {
+        player.postpone_garbage();
     }
 }
 

@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use turu_frontend::gpu_waiter::GpuWaiter;
+use turu_frontend::held_buttons::{HeldButtons, PressedOn};
 
 /// The format of the pictures: what macOS and Windows windows take as they are.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -147,8 +148,8 @@ pub struct ClientScreen {
     pool: Vec<SharedSurface>,
     events: Vec<egui::Event>,
     modifiers: egui::Modifiers,
-    /// The button held, and whether its press went to the UI (else the game).
-    pressed: Option<(Button, bool)>,
+    /// The buttons held, and whether each one's press went to the UI or the game.
+    pressed: HeldButtons,
     /// The game's viewport, last set, and Performance mode's share of the game's area it was
     /// drawn at (`Host::render_scale`).
     movie_size: (u32, u32),
@@ -179,6 +180,11 @@ pub struct ClientScreen {
     fps_frames: u32,
     fps_since: Instant,
     fps: f32,
+    /// Mugetsu 3.0.0: the player drew a picture in this step, so its garbage is collected at the
+    /// end of it (`Player::postpone_garbage`); and what that took since the last SWF frame (ms), a
+    /// part of the next one's cost.
+    drew_picture: bool,
+    garbage_ms: f64,
     /// Pictures of the game drawn since the last perf-log window (`take_perf_pictures`).
     perf_pictures: u32,
     /// Frame interpolation's pacing, with the display's refresh rate from the shell.
@@ -281,7 +287,7 @@ impl ClientScreen {
             pool: Vec::new(),
             events: Vec::new(),
             modifiers: egui::Modifiers::NONE,
-            pressed: None,
+            pressed: HeldButtons::default(),
             movie_size: (0, 0),
             render_scale: 1.0,
             started: Instant::now(),
@@ -299,6 +305,8 @@ impl ClientScreen {
             fps_frames: 0,
             fps_since: Instant::now(),
             fps: 0.0,
+            drew_picture: false,
+            garbage_ms: 0.0,
             perf_pictures: 0,
             pacing: {
                 let mut pacing = Pacing::new();
@@ -733,7 +741,6 @@ impl ClientScreen {
                 // A hidden tab keeps no surfaces (the shell lets go of its own).
                 self.pool.clear();
                 self.drop_shared_readbacks();
-                self.pressed = None;
                 self.pointer_in = false;
                 if let Some(player) = player.as_deref_mut() {
                     set_mouse(player, false);
@@ -974,7 +981,8 @@ impl ClientScreen {
             if let Some(tick_ms) = frame_ms
                 && frames > 0
             {
-                self.pacing.record_frame(tick_ms / frames as f64);
+                let garbage_ms = std::mem::take(&mut self.garbage_ms);
+                self.pacing.record_frame((tick_ms + garbage_ms) / frames as f64);
             }
             self.plan_pace(player);
         }
@@ -1057,6 +1065,14 @@ impl ClientScreen {
                     }
                 }
             }
+        }
+        // The game frame's garbage, now that its picture is on its way; at once where none is drawn
+        // (a hidden or covered tab, Headless Mode), as before.
+        let shows_game = self.shown.is_some() && !self.covered && !turu::headless_mode();
+        if (std::mem::take(&mut self.drew_picture) || !shows_game)
+            && let Some(took) = player.collect_postponed_garbage()
+        {
+            self.garbage_ms += took.as_secs_f64() * 1000.0;
         }
         // With a GPU waiter + wakeup wired, normal completions wake the client loop directly so
         // only a coarse safety fallback timer is scheduled; otherwise poll at 1 ms / 4 ms.
@@ -1370,11 +1386,7 @@ impl ClientScreen {
             Button::Right => egui::PointerButton::Secondary,
             Button::Middle => egui::PointerButton::Middle,
         };
-        let game_button = match button {
-            Button::Left => MouseButton::Left,
-            Button::Right => MouseButton::Right,
-            Button::Middle => MouseButton::Middle,
-        };
+        let game_button = game_button(button);
         match kind {
             PointerKind::Move => {
                 if !self.pointer_in {
@@ -1384,8 +1396,8 @@ impl ClientScreen {
                     }
                 }
                 self.events.push(egui::Event::PointerMoved(pos));
-                let to_game = match self.pressed {
-                    Some((_, on_ui)) => !on_ui,
+                let to_game = match self.pressed.moves_go_to() {
+                    Some(on) => on == PressedOn::Game,
                     None => !self.on_ui(x, y),
                 };
                 if to_game && let Some(player) = player {
@@ -1397,14 +1409,15 @@ impl ClientScreen {
                 // makes that tab the active one (VibeSkua's tabbed host's click); its release
                 // goes nowhere.
                 if let Some(id) = self.other_tile_at(x, y) {
-                    self.pressed = Some((button, true));
+                    self.pressed.press(button, PressedOn::Ui);
                     turu::shell_tab_action(turu::ShellTabAction::Select(id));
                     return;
                 }
                 // egui sees every press: one on the game closes an open menu, as on the desktop
                 // (Flash's too, which takes every press while it's open).
                 let on_ui = self.menu.is_some() || self.on_ui(x, y) || self.egui.egui_wants_pointer_input();
-                self.pressed = Some((button, on_ui));
+                self.pressed
+                    .press(button, if on_ui { PressedOn::Ui } else { PressedOn::Game });
                 self.ui_pressed |= on_ui;
                 self.events.push(egui::Event::PointerMoved(pos));
                 self.events.push(egui::Event::PointerButton {
@@ -1429,13 +1442,13 @@ impl ClientScreen {
                         // which then takes the release, as the window's does.
                         if !handled && matches!(button, Button::Right) && self.open_menu(player, pos, (game_x, game_y))
                         {
-                            self.pressed = Some((button, true));
+                            self.pressed.press(button, PressedOn::Ui);
                         }
                     }
                 }
             }
             PointerKind::Up => {
-                let to_game = self.pressed.take().is_some_and(|(_, on_ui)| !on_ui);
+                let to_game = self.pressed.release(button) == Some(PressedOn::Game);
                 self.events.push(egui::Event::PointerButton {
                     pos,
                     button: egui_button,
@@ -1591,20 +1604,18 @@ impl ClientScreen {
     /// tab left with W held), and the game loses the focus, as when the window does.
     fn stop_input(&mut self, mut player: Option<&mut Player>) {
         self.release_keys(player.as_deref_mut());
-        if let Some((button, false)) = self.pressed.take()
-            && let Some((x, y)) = self.pointer_at
+        let held = self.pressed.release_all();
+        if let Some((x, y)) = self.pointer_at
             && let Some(player) = player.as_deref_mut()
         {
             let (left, top) = self.offsets();
-            player.handle_event(PlayerEvent::MouseUp {
-                x: f64::from(x - left) * self.render_scale,
-                y: f64::from(y - top) * self.render_scale,
-                button: match button {
-                    Button::Left => MouseButton::Left,
-                    Button::Right => MouseButton::Right,
-                    Button::Middle => MouseButton::Middle,
-                },
-            });
+            for button in held {
+                player.handle_event(PlayerEvent::MouseUp {
+                    x: f64::from(x - left) * self.render_scale,
+                    y: f64::from(y - top) * self.render_scale,
+                    button: game_button(button),
+                });
+            }
         }
         if let Some(player) = player.as_deref_mut() {
             self.close_menu(player, None);
@@ -1683,6 +1694,7 @@ impl ClientScreen {
                 }
                 self.pacing.record_draw(draw_ms);
                 self.pictures.drawn();
+                self.drew_picture = true;
                 // Pictures of the game a second, for Show FPS (the window counts its frames shown).
                 self.fps_frames += 1;
                 self.perf_pictures = self.perf_pictures.saturating_add(1);
@@ -2044,6 +2056,15 @@ fn set_mouse(player: &mut Player, on: bool) {
         if !on {
             player.handle_event(PlayerEvent::MouseLeave);
         }
+    }
+}
+
+/// Ruffle's name for a mouse button.
+fn game_button(button: Button) -> MouseButton {
+    match button {
+        Button::Left => MouseButton::Left,
+        Button::Right => MouseButton::Right,
+        Button::Middle => MouseButton::Middle,
     }
 }
 

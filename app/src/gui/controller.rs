@@ -85,16 +85,13 @@ impl GuiController {
         no_gui: bool,
     ) -> anyhow::Result<Self> {
         let wanted: wgpu::Backends = preferences.graphics_backends().into();
+        let crashed = crate::mugetsu::crashed_graphics();
         // AQW build: a driver crash from here until shortly after the first frame counts as
         // the graphics API crashing at startup (see `mugetsu`); DirectX 12 that can't be
         // started falls back to Vulkan (Mugetsu 2.0.0, `mugetsu::open_gpu`).
         let (instance, surface, adapter, device, queue) =
-            crate::mugetsu::open_gpu(wanted, |wanted| -> anyhow::Result<_> {
-                let (instance, backend) = select_wgpu_backend(wanted, Some(&window))?;
-                crate::mugetsu::graphics_startup_begin(
-                    backend.contains(wgpu::Backends::VULKAN),
-                    backend.contains(wgpu::Backends::DX12),
-                );
+            crate::mugetsu::open_gpu(wanted, crashed, |wanted, excluded| -> anyhow::Result<_> {
+                let (instance, backend) = select_wgpu_backend(wanted, excluded, Some(&window))?;
                 #[cfg(windows)]
                 crate::windows::test_native_crash();
                 let surface = instance.create_surface(window.clone())?;
@@ -784,31 +781,15 @@ impl GuiController {
     }
 }
 
-// Turu: also the shell's and its clients' choice (`shell.rs`, `client.rs`), so that all three
-// choose alike; a client has no window (`None`), so its instance has no display handle.
-pub(crate) fn select_wgpu_backend(
-    preferred_backends: wgpu::Backends,
-    window: Option<&Arc<Window>>,
-) -> anyhow::Result<(wgpu::Instance, wgpu::Backends)> {
-    for backend in preferred_backends.iter() {
-        if let Some(instance) = try_wgpu_backend(backend, window.cloned()) {
-            tracing::info!(
-                "Using preferred backend {}",
-                format_list(&get_backend_names(backend), "and")
-            );
-            return Ok((instance, backend));
-        }
-    }
-
-    tracing::warn!(
-        "Preferred backend(s) of {} not available; falling back to any",
-        format_list(&get_backend_names(preferred_backends), "or")
-    );
-
-    // AQW build: try the native APIs before OpenGL (plain bit order tried GL before DX12,
-    // and wgpu's GL backend is much slower on Windows). Vulkan too (Mugetsu 2.0.0): it is what
-    // DirectX 12, the default on Windows, falls back to.
-    let remaining = wgpu::Backends::all() - preferred_backends;
+// Preserve the preferred order, followed by native APIs before OpenGL.
+// AQW build: (plain bit order tried GL before DX12, and wgpu's GL backend is much slower on
+// Windows). Vulkan too (Mugetsu 2.0.0): it is what DirectX 12, the default on Windows, falls back
+// to. Mugetsu 3.0.0: never one of `excluded`.
+fn backend_order(
+    preferred: wgpu::Backends,
+    excluded: wgpu::Backends,
+) -> impl Iterator<Item = wgpu::Backends> {
+    let remaining = wgpu::Backends::all() - preferred - excluded;
     let native = [
         wgpu::Backends::DX12,
         wgpu::Backends::VULKAN,
@@ -818,20 +799,56 @@ pub(crate) fn select_wgpu_backend(
     let rest = native
         .iter()
         .fold(remaining, |rest, backend| rest - *backend);
-    let ordered = native
-        .into_iter()
-        .filter(|b| remaining.contains(*b))
-        .chain(rest.iter());
-    for backend in ordered {
+    (preferred - excluded)
+        .iter()
+        .chain(native.into_iter().filter(move |b| remaining.contains(*b)))
+        .chain(rest.iter())
+}
+
+#[test]
+fn a_crashed_or_failed_backend_is_not_tried() {
+    use wgpu::Backends as B;
+    for (first, other) in [(B::VULKAN, B::DX12), (B::DX12, B::VULKAN)] {
+        let order: Vec<_> = backend_order(first, B::empty()).collect();
+        assert_eq!(order[..2], [first, other]);
+        let order: Vec<_> = backend_order(first, other).collect();
+        assert_eq!(order.first(), Some(&first));
+        assert!(!order.contains(&other));
+        let both: Vec<_> = backend_order(first, first | other).collect();
+        assert!(!both.contains(&first) && !both.contains(&other));
+        assert!(both.contains(&B::GL));
+    }
+}
+
+// Turu: also the shell's and its clients' choice (`shell.rs`, `client.rs`), so that all three
+// choose alike; a client has no window (`None`), so its instance has no display handle.
+pub(crate) fn select_wgpu_backend(
+    preferred_backends: wgpu::Backends,
+    excluded: wgpu::Backends,
+    window: Option<&Arc<Window>>,
+) -> anyhow::Result<(wgpu::Instance, wgpu::Backends)> {
+    for backend in backend_order(preferred_backends, excluded) {
+        // Mugetsu 3.0.0: driver code can run while creating the instance or enumerating
+        // adapters: a crash there counts as this API's.
+        crate::mugetsu::graphics_startup_begin(
+            backend.contains(wgpu::Backends::VULKAN),
+            backend.contains(wgpu::Backends::DX12),
+        );
         if let Some(instance) = try_wgpu_backend(backend, window.cloned()) {
-            tracing::info!(
-                "Using fallback backend {}",
-                format_list(&get_backend_names(backend), "and")
-            );
+            let name = format_list(&get_backend_names(backend), "and");
+            if preferred_backends.contains(backend) {
+                tracing::info!("Using preferred backend {name}");
+            } else {
+                tracing::warn!(
+                    "Preferred backend(s) of {} not available; using fallback backend {name}",
+                    format_list(&get_backend_names(preferred_backends), "or")
+                );
+            }
             return Ok((instance, backend));
         }
     }
 
+    crate::mugetsu::graphics_startup_begin(false, false);
     Err(anyhow!(
         "No compatible graphics backends of any kind were available"
     ))

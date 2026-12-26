@@ -760,12 +760,9 @@ fn make_gpu(window: Arc<Window>, preferences: &GlobalPreferences) -> Result<(Gpu
     // clients' does.
     let power: wgpu::PowerPreference = preferences.graphics_power_preference().into();
     // With the window as the display: OpenGL needs it (Linux).
-    let open = |wanted: wgpu::Backends| -> Result<_, Error> {
-        let (instance, backend) = crate::gui::select_wgpu_backend(wanted, Some(&window))?;
-        crate::mugetsu::graphics_startup_begin(
-            backend.contains(wgpu::Backends::VULKAN),
-            backend.contains(wgpu::Backends::DX12),
-        );
+    let crashed = crate::mugetsu::crashed_graphics();
+    let open = |wanted: wgpu::Backends, excluded: wgpu::Backends| -> Result<_, Error> {
+        let (instance, backend) = crate::gui::select_wgpu_backend(wanted, excluded, Some(&window))?;
         let surface = instance.create_surface(window.clone())?;
         let found = futures::executor::block_on(ruffle_render_wgpu::backend::request_adapter_and_device(
             backend,
@@ -775,24 +772,25 @@ fn make_gpu(window: Arc<Window>, preferences: &GlobalPreferences) -> Result<(Gpu
         ));
         Ok((instance, surface, found))
     };
-    let (_instance, surface, adapter, device, queue) = match crate::mugetsu::open_gpu(wanted, |wanted| {
-        let (instance, surface, found) = open(wanted)?;
-        let (adapter, device, queue) = found.map_err(|e| anyhow!(e.to_string()))?;
-        Ok((instance, surface, adapter, device, queue))
-    }) {
-        Ok(opened) => opened,
-        // Any GPU that can show the window, if the clients' choice can't.
-        Err(e) => {
-            tracing::warn!("Shell: no GPU as the clients choose theirs ({e}); taking any");
-            let (instance, surface, _) = open(wanted)?;
-            let adapter = futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            }))?;
-            let (device, queue) = futures::executor::block_on(adapter.request_device(&Default::default()))?;
-            (instance, surface, adapter, device, queue)
-        }
-    };
+    let (_instance, surface, adapter, device, queue) =
+        match crate::mugetsu::open_gpu(wanted, crashed, |wanted, excluded| {
+            let (instance, surface, found) = open(wanted, excluded)?;
+            let (adapter, device, queue) = found.map_err(|e| anyhow!(e.to_string()))?;
+            Ok((instance, surface, adapter, device, queue))
+        }) {
+            Ok(opened) => opened,
+            // Any GPU that can show the window, if the clients' choice can't.
+            Err(e) => {
+                tracing::warn!("Shell: no GPU as the clients choose theirs ({e}); taking any");
+                let (instance, surface, _) = open(wanted, crashed)?;
+                let adapter = futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                }))?;
+                let (device, queue) = futures::executor::block_on(adapter.request_device(&Default::default()))?;
+                (instance, surface, adapter, device, queue)
+            }
+        };
     let info = adapter.get_info();
     crate::crash_uploads::set_gpu_info(&info);
     crate::mugetsu::set_active_graphics(info.backend);

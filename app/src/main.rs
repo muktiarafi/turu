@@ -374,6 +374,7 @@ fn mugetsu_args() -> Vec<std::ffi::OsString> {
             }
             mugetsu::AutomaticGraphics::Intel(_) | mugetsu::AutomaticGraphics::Default => {}
         }
+        mugetsu::set_automatic_graphics(&chosen);
         let arg = chosen.arg();
         AUTOMATIC_GRAPHICS.with(|slot| *slot.borrow_mut() = Some(chosen));
         arg

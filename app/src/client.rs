@@ -117,7 +117,11 @@ pub fn run(preferences: GlobalPreferences, movie_url: Url, address: &str) -> Res
         )
     };
     // Heard only while it's the tab on screen (`ClientScreen`), as the window's tabs are.
-    player.lock().expect("the player was just built").set_volume(0.0);
+    {
+        let mut player = player.lock().expect("the player was just built");
+        player.set_volume(0.0);
+        crate::player::postpone_garbage(&mut player);
+    }
     players.add(Slot::new(Some(tab), player, ()));
     turu::bot().set_host(Some(Arc::new(engine::flash_host(sender.clone(), tab))));
     // Hidden until the shell shows it.
@@ -890,13 +894,10 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
     // first (`mugetsu::open_gpu`), as the shell's does, so both end up on the same backend.
     let power: wgpu::PowerPreference = preferences.graphics_power_preference().into();
     let mut tried = wgpu::Backends::empty();
-    let opened = crate::mugetsu::open_gpu(wanted, |wanted| {
-        let (instance, backend) = crate::gui::select_wgpu_backend(wanted, None)?;
+    let crashed = crate::mugetsu::crashed_graphics();
+    let opened = crate::mugetsu::open_gpu(wanted, crashed, |wanted, excluded| {
+        let (instance, backend) = crate::gui::select_wgpu_backend(wanted, excluded, None)?;
         tried |= backend;
-        crate::mugetsu::graphics_startup_begin(
-            backend.contains(wgpu::Backends::VULKAN),
-            backend.contains(wgpu::Backends::DX12),
-        );
         #[cfg(windows)]
         crate::windows::test_native_crash();
         let (adapter, device, queue) =
@@ -912,7 +913,12 @@ fn gpu_descriptors(preferences: &GlobalPreferences) -> Result<(Arc<Descriptors>,
                 "Client: no GPU on {} ({e}); trying the other backends",
                 backend_names(tried)
             );
-            let others = wgpu::Backends::all() - tried;
+            // (Not one that crashed while starting: Mugetsu 3.0.0, `mugetsu::crashed_graphics`.)
+            let others = wgpu::Backends::all() - tried - crashed;
+            crate::mugetsu::graphics_startup_begin(
+                others.contains(wgpu::Backends::VULKAN),
+                others.contains(wgpu::Backends::DX12),
+            );
             let instance = create_wgpu_instance(others, Default::default(), None);
             let (adapter, device, queue) =
                 futures::executor::block_on(request_adapter_and_device(others, &instance, None, power))

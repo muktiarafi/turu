@@ -16,6 +16,7 @@ use ruffle_frontend_utils::content::ContentDescriptor;
 use ruffle_render::backend::ViewportDimensions;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use turu_frontend::held_buttons::{HeldButtons, PressedOn};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Ime, KeyEvent, Modifiers, StartCause, WindowEvent};
@@ -40,6 +41,11 @@ struct MainWindow {
     /// whole display list, which stalls crowded scenes. Moves are coalesced and applied
     /// at most once per movie frame, plus right before any click.
     mouse_move_pending: bool,
+    /// Mugetsu 3.0.0: the mouse buttons held, and where each was pressed (see `let_go`).
+    held: HeldButtons,
+    /// Mugetsu 3.0.0: what collecting the garbage took since the last game frame (ms): a part of
+    /// the next one's cost.
+    garbage_ms: f64,
     modifiers: Modifiers,
     /// AQW build: frames shown since `fps_since`, for the FPS counter (see `count_fps`).
     fps_frames: u32,
@@ -377,6 +383,30 @@ fn timer_parts(before: &[u64; ruffle_render_wgpu::perf_counters::timers::LEN]) -
     if parts.is_empty() { "none of the timed work".to_string() } else { parts }
 }
 
+/// Ruffle's name for a mouse button.
+fn ruffle_button(button: winit::event::MouseButton) -> ruffle_core::events::MouseButton {
+    use ruffle_core::events::MouseButton as RuffleMouseButton;
+    use winit::event::MouseButton;
+    match button {
+        MouseButton::Left => RuffleMouseButton::Left,
+        MouseButton::Right => RuffleMouseButton::Right,
+        MouseButton::Middle => RuffleMouseButton::Middle,
+        _ => RuffleMouseButton::Unknown,
+    }
+}
+
+/// Turu: the same button in `HeldButtons` (which keeps the three every mouse has).
+fn held_button(button: winit::event::MouseButton) -> Option<turu_frontend::shell::Button> {
+    use turu_frontend::shell::Button;
+    use winit::event::MouseButton;
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Right => Some(Button::Right),
+        MouseButton::Middle => Some(Button::Middle),
+        _ => None,
+    }
+}
+
 impl MainWindow {
     pub fn window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         if matches!(event, WindowEvent::RedrawRequested) {
@@ -457,6 +487,12 @@ impl MainWindow {
                             total_ms - movie_ms
                         );
                     }
+                    // Mugetsu 3.0.0: the game frame's garbage, now that its picture is on its way.
+                    if let Some(mut player) = self.player.get()
+                        && let Some(took) = player.collect_postponed_garbage()
+                    {
+                        self.garbage_ms += took.as_secs_f64() * 1000.0;
+                    }
                 }
             }
 
@@ -465,7 +501,11 @@ impl MainWindow {
             return;
         }
 
-        if self.gui.handle_event(&event) {
+        let consumed = self.gui.handle_event(&event);
+        if consumed || self.gui.is_context_menu_visible() {
+            self.let_go(&event);
+        }
+        if consumed {
             // Event consumed by GUI.
             return;
         }
@@ -556,18 +596,21 @@ impl MainWindow {
                     return;
                 }
 
+                if let Some(held) = held_button(button) {
+                    match state {
+                        ElementState::Pressed => self.held.press(held, PressedOn::Game),
+                        ElementState::Released => {
+                            self.held.release(held);
+                        }
+                    }
+                }
+
                 // Keep MouseMove -> MouseDown ordering and an up-to-date hover target.
                 self.flush_mouse_move();
 
                 use ruffle_core::events::MouseButton as RuffleMouseButton;
-                use winit::event::MouseButton;
                 let (x, y) = self.movie_position();
-                let button = match button {
-                    MouseButton::Left => RuffleMouseButton::Left,
-                    MouseButton::Right => RuffleMouseButton::Right,
-                    MouseButton::Middle => RuffleMouseButton::Middle,
-                    _ => RuffleMouseButton::Unknown,
-                };
+                let button = ruffle_button(button);
                 let event = match state {
                     // TODO We should get information about click index from the OS,
                     //   but winit does not support that yet.
@@ -596,6 +639,7 @@ impl MainWindow {
                             button: RuffleMouseButton::Right,
                         };
                         self.gui.show_context_menu(context_menu, settings, close_event);
+                        self.held.press(turu_frontend::shell::Button::Right, PressedOn::Ui);
                     }
                 }
                 self.check_redraw();
@@ -934,6 +978,12 @@ impl MainWindow {
                 let perf = &mut self.perf;
                 let frame_since_render = &mut self.frame_since_render;
                 let pacing = &mut self.pacing;
+                let garbage_ms = &mut self.garbage_ms;
+                // Turu: with no picture to wait for (Headless Mode, or the window not seen), the
+                // garbage goes at once, as before.
+                let no_pictures = self.minimized
+                    || self.occluded
+                    || crate::mugetsu::plays_aqw() && crate::turu::headless_mode();
                 let mut tick_took = None; // Turu: counted in the tab's bot's stats.
                 let mut limit_trim = None; // Turu: made over every tab below.
                 self.next_frame_time = self.player.get().map(|mut player| {
@@ -941,11 +991,14 @@ impl MainWindow {
                     let timers_before = ruffle_render_wgpu::perf_counters::timers::snapshot();
                     let tick_started = Instant::now();
                     player.tick(dt);
+                    if no_pictures {
+                        player.collect_postponed_garbage();
+                    }
                     tick_took = Some(tick_started.elapsed());
                     if player.frames_run() != frames_before {
                         *frame_since_render = true;
                         let frame_ms = new_time.elapsed().as_secs_f64() * 1000.0;
-                        pacing.record_frame(frame_ms);
+                        pacing.record_frame(frame_ms + std::mem::take(garbage_ms));
                         // AQW build: say what a slow frame (scripts etc., longer than 1.2
                         // frames) spent its time on, e.g. when a crowded room loads.
                         if frame_ms > 1.2 * 1000.0 / player.frame_rate() {
@@ -1075,6 +1128,35 @@ impl MainWindow {
             due = now + early;
         }
         self.next_draw_time = Some(due);
+    }
+
+    /// Mugetsu 3.0.0: a button or key pressed on the game and let go of over a menu, a prompt or
+    /// one of Turu's windows (`event` is the UI's): the game is told. It never was, took it for
+    /// still down, and the next click did nothing or the character walked on. (A right button
+    /// that opened the menu is let go of when that closes. Ruffle drops the release of a key it
+    /// doesn't have down, as one typed into a text box.)
+    fn let_go(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::MouseInput { button, state, .. } => {
+                let Some(held) = held_button(*button) else {
+                    return;
+                };
+                if *state == ElementState::Pressed {
+                    self.held.press(held, PressedOn::Ui);
+                } else if self.held.release(held) == Some(PressedOn::Game) {
+                    let (x, y) = self.movie_position();
+                    let button = ruffle_button(*button);
+                    self.player.handle_event(PlayerEvent::MouseUp { x, y, button });
+                    self.check_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                let key = winit_input_to_ruffle_key_descriptor(event);
+                self.player.handle_event(PlayerEvent::KeyUp { key });
+                self.check_redraw();
+            }
+            _ => {}
+        }
     }
 
     fn flush_mouse_move(&mut self) {
@@ -1375,6 +1457,8 @@ impl ApplicationHandler<RuffleEvent> for App {
                 mouse_pos: PhysicalPosition::new(0.0, 0.0),
                 cursor_in_window: true,
                 mouse_move_pending: false,
+                held: HeldButtons::default(),
+                garbage_ms: 0.0,
                 fps_frames: 0,
                 fps_since: Instant::now(),
                 modifiers: Modifiers::default(),

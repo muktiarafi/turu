@@ -30,10 +30,27 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   5 minutes, not for good, and dropped at once when memory is short; a goto to the same frame keeps
   settled marks in Safe Drawing too; a shape whose worker ran out of GPU memory is uploaded again by
   the backend instead of staying invisible.
-  Not ported from Mugetsu's window: letting go of a button or key released over a menu, never
-  looking at a graphics API that crashed while starting, collecting the garbage after the picture,
-  Vulkan as Automatic's choice on AMD graphics, `capture-safe` (DirectX 12, uncapped), its own
-  restart after a lost graphics device, its one-click update and its offer of frame interpolation.
+  Ported from Mugetsu's window (unit tests and type-checks only: none of it tried in the running
+  app yet, on Windows or elsewhere):
+  - A mouse button or key pressed on the game and let go of over a menu or one of Turu's windows is
+    let go of in the game too (`MainWindow::let_go`). The shell's tabs did that already for keys and
+    one button; with a second button pressed meanwhile the first one's release was lost, so both
+    keep each button apart now (`turu_frontend::held_buttons`).
+  - With Automatic graphics, an API that crashed while starting isn't even looked at when the chosen
+    one is missing or fails (`mugetsu::crashed_graphics`, `backend_order`; the window, the shell and
+    the clients alike), nor by the tip for built-in graphics; a crash while looking for a graphics
+    chip counts as that API's. OpenGL is what is left then. Unlike in Mugetsu, DirectX 12 stays the
+    choice where both crashed, and OpenGL is tried where DirectX 12 can't be started and Vulkan
+    crashed (Mugetsu's window doesn't open).
+  - The garbage of a game frame is collected once its picture is on its way
+    (`Player::postpone_garbage`), in the window and the shell's tabs; at once, as before, where no
+    picture is drawn (a hidden or covered tab, Headless Mode, `--headless`) and on Android.
+    `RUFFLE_GARBAGE_AT_ONCE=1` turns it off.
+  Not ported from Mugetsu's window: `capture-safe` (DirectX 12, uncapped), its own restart after a
+  lost graphics device, its one-click update and its offer of frame interpolation. Left out on
+  purpose (the owner, 2026-12-26): Vulkan as Automatic's choice on AMD graphics under Windows. It
+  needs more memory on built-in AMD graphics, and each tab has a device of its own; where DirectX 12
+  crashes, Turu changes to Vulkan by itself.
 - **Mugetsu 2.0.0** (2026-11-17; was 1.6.0 on Ruffle `fda41800`): ruffle-aqw replays Turu's
   commits on it, less six: the "constructed", "dormant" and button marks for clips that stand
   still (Mugetsu's lean walks do that now: `lean-scripts`, `lean-frames`, turned on with

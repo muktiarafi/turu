@@ -22,6 +22,7 @@ pub mod gl_guard;
 pub mod gpu_waiter;
 pub mod graphics_tips;
 pub mod grid;
+pub mod held_buttons;
 pub mod layout;
 pub mod map_items;
 pub mod map_pads;

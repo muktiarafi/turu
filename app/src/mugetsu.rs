@@ -130,30 +130,34 @@ pub fn dx12_active() -> bool {
 
 /// Mugetsu 2.0.0: opens the GPU with `open`, given the backends to try. DirectX 12 is the
 /// default on Windows; where it is there but cannot be started (an old graphics chip or
-/// driver), Vulkan is tried before giving up. `open` calls `graphics_startup_begin` again with
-/// the backend it really starts (another is used where the wanted one isn't there at all).
-/// The window, the shell and the clients all open theirs this way, so they end up on the same
-/// backend and can share surfaces. (`RUFFLE_TEST_DX12_FAILS`, testing: DirectX 12 is taken as
-/// not startable.)
+/// driver), Vulkan is tried before giving up. The window, the shell and the clients all open
+/// theirs this way, so they end up on the same backend and can share surfaces.
+/// (`RUFFLE_TEST_DX12_FAILS`, testing: DirectX 12 is taken as not startable.)
+///
+/// `open` is given the backends to try first and the ones not to try at all, both for
+/// `gui::select_wgpu_backend`: `crashed` (Mugetsu 3.0.0, see `crashed_graphics`), and on the second
+/// attempt the DirectX 12 that just failed. Turu: with Vulkan among the crashed ones that second
+/// attempt ends up on OpenGL, where Mugetsu gives up and its window doesn't open.
 pub fn open_gpu<T>(
     wanted: wgpu::Backends,
-    mut open: impl FnMut(wgpu::Backends) -> anyhow::Result<T>,
+    crashed: wgpu::Backends,
+    mut open: impl FnMut(wgpu::Backends, wgpu::Backends) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    graphics_startup_begin(
-        wanted.contains(wgpu::Backends::VULKAN),
-        wanted.contains(wgpu::Backends::DX12),
-    );
     let first =
         if wanted == wgpu::Backends::DX12 && std::env::var_os("RUFFLE_TEST_DX12_FAILS").is_some() {
             Err(anyhow::anyhow!("RUFFLE_TEST_DX12_FAILS is set"))
         } else {
-            open(wanted)
+            open(wanted, crashed)
         };
     match first {
         Err(error) if wanted == wgpu::Backends::DX12 => {
-            tracing::warn!("DirectX 12 could not be started ({error}); trying Vulkan");
-            graphics_startup_begin(true, false);
-            open(wgpu::Backends::VULKAN)
+            let next = if crashed.contains(wgpu::Backends::VULKAN) {
+                "OpenGL (Vulkan crashed on this PC before)"
+            } else {
+                "Vulkan"
+            };
+            tracing::warn!("DirectX 12 could not be started ({error}); trying {next}");
+            open(wgpu::Backends::VULKAN, crashed | wgpu::Backends::DX12)
         }
         opened => opened,
     }
@@ -429,6 +433,32 @@ impl AutomaticGraphics {
             Self::Default => "vulkan",
         }
     }
+
+    /// Mugetsu 3.0.0: the graphics APIs that crashed while starting on this PC and are not to be
+    /// tried again, not even when the chosen one isn't there: looking for a graphics chip already
+    /// runs the driver. Turu: where both crashed, DirectX 12 is the one chosen, so not that one
+    /// (Mugetsu takes OpenGL there).
+    fn crashed(&self) -> wgpu::Backends {
+        match self {
+            Self::BothCrashed { .. } | Self::VulkanCrashed(_) => wgpu::Backends::VULKAN,
+            Self::Dx12Crashed(_) => wgpu::Backends::DX12,
+            Self::Intel(_) | Self::Default => wgpu::Backends::empty(),
+        }
+    }
+}
+
+/// See `crashed_graphics`.
+static CRASHED_GRAPHICS: OnceLock<wgpu::Backends> = OnceLock::new();
+
+/// Remembers what Automatic graphics chose around, for `crashed_graphics`.
+pub fn set_automatic_graphics(chosen: &AutomaticGraphics) {
+    let _ = CRASHED_GRAPHICS.set(chosen.crashed());
+}
+
+/// The graphics APIs this process must not even look at (`AutomaticGraphics::crashed`). None with
+/// an API chosen by hand: that one is tried as asked, and the others as they come.
+pub fn crashed_graphics() -> wgpu::Backends {
+    CRASHED_GRAPHICS.get().copied().unwrap_or(wgpu::Backends::empty())
 }
 
 /// Mugetsu 2.0.0: the graphics API with no choice saved, on Windows and Linux. DirectX 12 is
@@ -1496,6 +1526,17 @@ pub fn note_graphics_chip(chosen: &wgpu::AdapterInfo) {
 
 // --- Built-in graphics tip ----------------------------------------------------------------
 
+/// Mugetsu 3.0.0: the tip looks for a dedicated card with the graphics API already in use only: it
+/// must never start the driver Turu just avoided (`crashed_graphics`).
+#[cfg(any(windows, test))]
+fn gpu_tip_backend(active: wgpu::Backend) -> Option<wgpu::Backends> {
+    match active {
+        wgpu::Backend::Vulkan => Some(wgpu::Backends::VULKAN),
+        wgpu::Backend::Dx12 => Some(wgpu::Backends::DX12),
+        _ => None,
+    }
+}
+
 /// Mugetsu asks for the fast graphics card, but on laptops the graphics driver's or Windows'
 /// per-program setting can still put it on the built-in graphics, which is many times slower.
 /// If that happened and the PC has a dedicated card, says so (once) and how to switch.
@@ -1517,17 +1558,16 @@ pub fn check_gpu_choice(
     {
         return;
     }
+    #[cfg(windows)]
+    let Some(backends) = gpu_tip_backend(chosen.backend) else {
+        return;
+    };
+    #[cfg(not(windows))]
+    let backends = wgpu::Backends::VULKAN;
     let chosen_name = chosen.name.clone();
     let _ = std::thread::Builder::new()
         .name("gpu check".to_string())
         .spawn(move || {
-            // DirectX lists every graphics card; Vulkan can hide one a per-program setting
-            // turned off for Mugetsu.
-            let backends = if cfg!(windows) {
-                wgpu::Backends::DX12
-            } else {
-                wgpu::Backends::VULKAN
-            };
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -1578,7 +1618,7 @@ mod tests {
         AutomaticGraphics, DX12_ACTIVE, DX12_RUNTIME_CRASH_MARKER, DX12_RUNTIME_CRASH_WINDOW_SECS,
         Dx12CrashStage, FpsLimit, Performance, VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA,
         VENDOR_QUALCOMM_ACPI, VENDOR_QUALCOMM_PCI, automatic_graphics,
-        both_graphics_crashed_message, open_gpu, record_dx12_runtime_crash_in,
+        both_graphics_crashed_message, gpu_tip_backend, open_gpu, record_dx12_runtime_crash_in,
         render_thread_wanted, select_dx12_driver_module, select_dx12_driver_module_with_override,
         set_active_graphics, vulkan_startup_crash_message,
     };
@@ -1601,28 +1641,77 @@ mod tests {
     fn directx_12_that_does_not_start_is_replaced_by_vulkan() {
         // DirectX 12 wanted and failing: Vulkan is tried next.
         let mut tried = Vec::new();
-        let opened = open_gpu(wgpu::Backends::DX12, |backends| {
-            tried.push(backends);
+        let none = wgpu::Backends::empty();
+        let opened = open_gpu(wgpu::Backends::DX12, none, |backends, excluded| {
+            tried.push((backends, excluded));
             if backends == wgpu::Backends::DX12 {
                 anyhow::bail!("no DirectX 12 device")
             }
             Ok(backends)
         });
         assert_eq!(opened.ok(), Some(wgpu::Backends::VULKAN));
-        assert_eq!(tried, [wgpu::Backends::DX12, wgpu::Backends::VULKAN]);
+        assert_eq!(
+            tried,
+            [
+                (wgpu::Backends::DX12, none),
+                // (Not DirectX 12 again, should Vulkan not be there.)
+                (wgpu::Backends::VULKAN, wgpu::Backends::DX12),
+            ]
+        );
         // Anything else wanted: its error comes back, with nothing else tried.
         for wanted in [
             wgpu::Backends::VULKAN,
             wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
         ] {
             let mut calls = 0;
-            let opened = open_gpu(wanted, |_| -> anyhow::Result<()> {
+            let opened = open_gpu(wanted, none, |_, _| -> anyhow::Result<()> {
                 calls += 1;
                 anyhow::bail!("no device")
             });
             assert!(opened.is_err());
             assert_eq!(calls, 1);
         }
+    }
+
+    #[test]
+    fn a_graphics_api_that_crashed_is_never_looked_at_again() {
+        use wgpu::Backends as B;
+        let file = || PathBuf::from("driver.dll");
+        for (chosen, crashed) in [
+            (AutomaticGraphics::VulkanCrashed(file()), B::VULKAN),
+            (AutomaticGraphics::Dx12Crashed(file()), B::DX12),
+            (
+                AutomaticGraphics::BothCrashed {
+                    vulkan: file(),
+                    dx12: file(),
+                },
+                B::VULKAN,
+            ),
+            (AutomaticGraphics::Intel("GPU".to_owned()), B::empty()),
+            (AutomaticGraphics::Default, B::empty()),
+        ] {
+            assert_eq!(chosen.crashed(), crashed, "{chosen:?}");
+            // Never the one it chose.
+            let own = if chosen.arg() == "dx12" { B::DX12 } else { B::VULKAN };
+            assert!(!chosen.crashed().contains(own), "{chosen:?}");
+        }
+        // DirectX 12 chosen because Vulkan crashed, and it can't be started either: both stay out
+        // of the second attempt.
+        let mut excluded = Vec::new();
+        let opened = open_gpu(B::DX12, B::VULKAN, |_, not| -> anyhow::Result<()> {
+            excluded.push(not);
+            anyhow::bail!("no device")
+        });
+        assert!(opened.is_err());
+        assert_eq!(excluded, [B::VULKAN, B::VULKAN | B::DX12]);
+    }
+
+    #[test]
+    fn the_graphics_tip_asks_the_api_in_use_only() {
+        use wgpu::{Backend, Backends};
+        assert_eq!(gpu_tip_backend(Backend::Vulkan), Some(Backends::VULKAN));
+        assert_eq!(gpu_tip_backend(Backend::Dx12), Some(Backends::DX12));
+        assert_eq!(gpu_tip_backend(Backend::Gl), None);
     }
 
     #[test]
