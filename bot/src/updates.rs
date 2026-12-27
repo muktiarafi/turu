@@ -229,8 +229,11 @@ pub fn wants_prereleases(setting: bool, current: &str) -> bool {
 
 /// The newest release in GitHub's list (`json`) above `current`: no drafts, no nightlies
 /// ([`is_nightly`]), and no pre-releases (marked so, or with a `-` in the version) unless
-/// `prereleases`. `None` when `current` is the newest, isn't a version (a build from a branch),
-/// or is a nightly (nightlies don't update).
+/// `prereleases`. When `target` is `Some`, only releases carrying that platform's package
+/// (`turu-*-<suffix>`) are considered, so single-platform releases stay silent on other
+/// platforms; when `target` is `None`, the newest release is returned as a link. `None` when
+/// `current` is the newest, isn't a version (a build from a branch), or is a nightly (nightlies
+/// don't update).
 pub fn newest(
     json: &[u8],
     current: &str,
@@ -245,10 +248,17 @@ pub fn newest(
     let Some(current) = parse_version(current) else {
         return Ok(None);
     };
+    let suffix = target.map(|t| format!("-{}", t.suffix()));
+    let is_package = |name: &str, suffix: &str| name.starts_with("turu-") && name.ends_with(suffix);
     let best = list
         .into_iter()
         .filter(|r| !r.draft)
         .filter(|r| !is_nightly(&r.tag_name))
+        .filter(|r| {
+            suffix
+                .as_deref()
+                .is_none_or(|s| r.assets.iter().any(|a| is_package(&a.name, s)))
+        })
         .filter_map(|r| parse_version(&r.tag_name).map(|v| (v, r)))
         .filter(|(v, r)| prereleases || !(r.prerelease || !v.pre.is_empty()))
         .filter(|(v, _)| *v > current)
@@ -261,10 +271,9 @@ pub fn newest(
                 size: a.size,
             })
         };
-        let package = target.and_then(|t| {
-            let suffix = format!("-{}", t.suffix());
-            asset(&|name| name.starts_with("turu-") && name.ends_with(&suffix))
-        });
+        let package = suffix
+            .as_deref()
+            .and_then(|s| asset(&|name| is_package(name, s)));
         Release {
             version: version.to_string(),
             tag: r.tag_name.clone(),
@@ -1190,16 +1199,73 @@ mod tests {
                 .unwrap();
             assert_eq!(release.asset.unwrap().name, "turu-0.3.0-android-arm64.apk");
         }
-        // A release without this platform's package is still offered, as a link.
+        // A release without this platform's package is skipped when `target` is `Some`, and
+        // offered as a link when `target` is `None`.
         let bare = serde_json::json!([{ "tag_name": "v0.3.0", "html_url": "u", "assets": [] }]);
-        let bare = newest(
-            &serde_json::to_vec(&bare).unwrap(),
-            "0.2.0",
-            false,
-            Some(Target::MacOs),
+        let bare = serde_json::to_vec(&bare).unwrap();
+        assert!(
+            newest(&bare, "0.2.0", false, Some(Target::MacOs))
+                .unwrap()
+                .is_none()
         );
-        let bare = bare.unwrap().unwrap();
-        assert!(bare.asset.is_none() && bare.sums.is_none());
+        let bare_none = newest(&bare, "0.2.0", false, None).unwrap().unwrap();
+        assert!(bare_none.asset.is_none() && bare_none.sums.is_none());
+    }
+
+    #[test]
+    fn skips_releases_without_this_platforms_package() {
+        let android_only = serde_json::json!({
+            "tag_name": "v0.5.0-beta.4",
+            "html_url": "https://gh/v0.5.0-beta.4",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                { "name": "turu-0.5.0-beta.4-android-arm64.apk", "browser_download_url": "https://dl/apk", "size": 1 },
+                { "name": SUMS_NAME, "browser_download_url": "https://dl/sums", "size": 1 }
+            ]
+        });
+        let mas_only = serde_json::json!({
+            "tag_name": "v0.5.0-beta.5",
+            "html_url": "https://gh/v0.5.0-beta.5",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                { "name": "turumas-0.5.0-beta.5-android-arm64.apk", "browser_download_url": "https://dl/mas", "size": 1 }
+            ]
+        });
+        let json = list(&[
+            mas_only,
+            android_only,
+            release("v0.5.0-beta.3", false, false),
+        ]);
+        for desktop in [Target::LinuxX64, Target::WindowsX64, Target::MacOs] {
+            // Already on the latest release for desktop: silent.
+            assert!(
+                newest(&json, "0.5.0-beta.3", true, Some(desktop))
+                    .unwrap()
+                    .is_none(),
+                "{desktop:?} should ignore Android-only and turumas-only releases"
+            );
+            // Behind a full release: gets the newest release that carries desktop's package.
+            let found = newest(&json, "0.5.0-beta.2", true, Some(desktop))
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.version, "0.5.0-beta.3");
+            assert!(found.asset.is_some());
+        }
+        // Android picks the Android-only hotfix, skipping the turumas-only release above it.
+        let android = newest(&json, "0.5.0-beta.3", true, Some(Target::AndroidArm64))
+            .unwrap()
+            .unwrap();
+        assert_eq!(android.version, "0.5.0-beta.4");
+        assert_eq!(
+            android.asset.unwrap().name,
+            "turu-0.5.0-beta.4-android-arm64.apk"
+        );
+        // Unsupported platforms (`None`) still see the highest release as a link.
+        let unsupported = newest(&json, "0.5.0-beta.3", true, None).unwrap().unwrap();
+        assert_eq!(unsupported.version, "0.5.0-beta.5");
+        assert!(unsupported.asset.is_none());
     }
 
     #[test]
