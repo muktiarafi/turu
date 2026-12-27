@@ -50,9 +50,11 @@ import com.muktiarafi.turu.models.CoolingNoticeView
 import com.muktiarafi.turu.models.GameOptionsAct
 import com.muktiarafi.turu.models.NativeTabs
 import com.muktiarafi.turu.models.OptionValue
+import com.muktiarafi.turu.models.ShellUpdateView
 import com.muktiarafi.turu.models.SlotMessage
 import com.muktiarafi.turu.models.SlotMode
 import com.muktiarafi.turu.models.TabRequest
+import com.muktiarafi.turu.models.UpdateView
 
 /**
  * The shell's own screens, in Compose over the slot's `SurfaceView` (docs/NATIVE_UI_PROPOSAL.md,
@@ -73,6 +75,7 @@ class ShellScreens(private val activity: TuruActivity) {
     fun stop() {
         usage.stop()
         actions.accounts.stop()
+        actions.update.stop()
         headlessCockpit.stop()
         models.follow(null)
         prompts.follow(null)
@@ -147,7 +150,7 @@ class ShellScreens(private val activity: TuruActivity) {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
             ShellTheme {
-                NativeRail(state, models, railActions) { if (state.open && state.page == Page.Tabs) close() else open(Page.Tabs) }
+                NativeRail(state, models, actions.update.badge, railActions) { if (state.open && state.page == Page.Tabs) close() else open(Page.Tabs) }
                 BankNote(models)
             }
         }
@@ -190,7 +193,9 @@ class ShellScreens(private val activity: TuruActivity) {
             ShellTheme {
                 EmptyShell(
                     accounts = actions.accounts,
+                    updateBadge = actions.update.badge,
                     cutoutLeftDp = state.cutoutLeftDp,
+                    onUpdate = { open(Page.Update) },
                     onAccounts = { open(Page.Accounts) },
                     onAddAccount = {
                         open(Page.Accounts)
@@ -274,6 +279,13 @@ class ShellScreens(private val activity: TuruActivity) {
         updateRail(notifyHeadlessLeave = notifyHeadlessLeave)
         // A tab opened or closed: where each account plays changed (and the empty shell lists them).
         if (state.open || state.tabs.tabs.isEmpty() || wasEmpty) actions.accounts.reload()
+        // Keep UpdatePage's "stop running script" hold accurate while it is open.
+        if (state.open && state.page == Page.Update) actions.update.reload()
+    }
+
+    /** Applies a shell-owned update snapshot (`ShellAction.update`) on the main thread. */
+    fun update(snapshot: ShellUpdateView) {
+        actions.update.apply(snapshot)
     }
 
     /**
@@ -435,7 +447,9 @@ internal class PendingTabsGate<T> {
 @Composable
 private fun EmptyShell(
     accounts: AccountsPanel,
+    updateBadge: UpdateView?,
     cutoutLeftDp: Float,
+    onUpdate: () -> Unit,
     onAccounts: () -> Unit,
     onAddAccount: () -> Unit,
     onEditAccount: (Account) -> Unit,
@@ -478,6 +492,17 @@ private fun EmptyShell(
                         color = Turu.Text,
                         modifier = Modifier.weight(1f),
                     )
+                    if (updateBadge != null) {
+                        TextButton(
+                            onClick = onUpdate,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Update",
+                                color = if (updateBadge.failed != null) Turu.Danger else Turu.Accent,
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = onAccounts,
                         modifier = Modifier.heightIn(min = 48.dp),

@@ -132,6 +132,12 @@ pub(crate) fn start_link(root: &Path) {
     // the first draw so it never flashes a duplicate crash modal while PromptsPanel connects.
     turu_frontend::models::prompts::set_native_host(true);
     turu_frontend::client_link::install(std::sync::Arc::new(to_shell), || true);
+    // Delegate update checks and installs to the Android shell process so they keep working
+    // even when Ruffle slots are crash-looping.
+    turu::set_update_requests(Box::new(|request| match request {
+        turu::UpdateRequest::Check => to_shell(ToShell::CheckUpdates),
+        turu::UpdateRequest::Install { on_quit } => to_shell(ToShell::InstallUpdate { on_quit }),
+    }));
     // The other slots, from their files (each rewritten when its slot starts: the shell's last list
     // goes stale when the shell dies and a slot restarts on a new port), named as the shell's list
     // names them.
@@ -147,7 +153,7 @@ pub(crate) fn start_link(root: &Path) {
         }
         peers
     }));
-    // One slot runs the web monitor and the update checks: the first to take its lock.
+    // One slot runs the web monitor (the shell process owns update checks).
     turu::start_monitor_election();
     // Engine initialization has succeeded: from now on hello() includes the control API so the
     // shell's SlotRecovery treats this slot as ready and resets its retry budget.
@@ -491,6 +497,11 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeFromShell<'local>(
                 }) => crate::run_on_engine(move |_| {
                     crate::thermal::shell_said(level, battery_saver, headroom_milli)
                 }),
+                // The shell process's update state (for classic egui windows and the monitor).
+                Ok(ToClient::Updates { updates }) => {
+                    updates.apply();
+                    crate::run_on_engine(|_| crate::with_screen(|screen| screen.request_repaint()));
+                }
                 // Another tab turned Headless Mode on or off.
                 Ok(ToClient::HeadlessMode { on }) => {
                     turu_frontend::client_link::set_headless_mode(on);

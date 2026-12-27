@@ -66,4 +66,17 @@ class GeneratedTypesTest {
             assertEquals(ShellAction.activity(1u, ActivityMessage.crash_uploads(on)), action)
         }
     }
+
+    @Test
+    fun shellUpdateActionDecodes() {
+        val action = json.decodeFromString(
+            ShellAction.serializer(),
+            """{"kind":"update","update":{"checked":true,"badge":{"version":"0.5.0-beta.5","busy":null,"waiting":false,"failed":null},"page":{"app":"Turu","current":"0.5.0-beta.4","release":{"version":"0.5.0-beta.5","prerelease":true,"notesUrl":"https://example.com"},"way":"package","status":null,"installLabel":"Download & install","install":{"enabled":true,"reason":""},"onQuit":{"enabled":false,"reason":"This platform installs updates at once"},"linkLabel":"","linkUrl":"","footnote":"Checked"}}}""",
+        )
+        assertTrue(action is ShellAction.update)
+        val update = (action as ShellAction.update).update
+        assertTrue(update.checked)
+        assertEquals("0.5.0-beta.5", update.badge?.version)
+        assertEquals("0.5.0-beta.5", update.page.release?.version)
+    }
 }

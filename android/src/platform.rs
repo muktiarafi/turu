@@ -399,7 +399,7 @@ pub extern "C" fn Java_com_muktiarafi_turu_TuruActivity_nativePackageInstalled<'
             Ok(Some(message.try_to_string(env)?))
         })
         .resolve::<jni::errors::LogErrorAndDefault>();
-    turu_frontend::turu::package_install_finished(status, message);
+    crate::shell_updates::package_install_finished(status, message);
 }
 
 /// `TuruActivity.nativeCrashUploadsAnswer(answer)`, on the UI thread: "Send crash reports?" was

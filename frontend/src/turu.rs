@@ -2017,11 +2017,20 @@ pub fn start_monitor_election() {
             match turu_bot::shared_job::hold(&dir, "monitor") {
                 Ok(held) => {
                     *MONITOR_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
+                    #[cfg(not(target_os = "android"))]
                     tracing::info!("This tab runs the web monitor and the update checks");
+                    #[cfg(target_os = "android")]
+                    tracing::info!("This tab runs the web monitor");
                     monitor_hub().set_saving(true);
                     install_peers();
                     start_monitor();
+                    // Turu: on Android, the shell process owns update checks and APK downloads
+                    // (`android/src/shell_updates.rs`) so they survive slot crash loops, while
+                    // slots still register the installer hook so the monitor delegates to it.
+                    #[cfg(not(target_os = "android"))]
                     start_client_updates();
+                    #[cfg(target_os = "android")]
+                    turu_bot::updates::set_installer(Box::new(|| install_update(false)));
                     follow_settings_file(false);
                 }
                 Err(e) => tracing::warn!("The monitor's lock: {e}"),

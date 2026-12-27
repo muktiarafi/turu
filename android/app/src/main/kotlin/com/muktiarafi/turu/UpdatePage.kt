@@ -1,5 +1,7 @@
 package com.muktiarafi.turu
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +24,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,19 +36,94 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.muktiarafi.turu.models.Api
-import com.muktiarafi.turu.models.ClientUpdateAct
 import com.muktiarafi.turu.models.ClientUpdateView
 import com.muktiarafi.turu.models.InstallWay
+import com.muktiarafi.turu.models.ShellUpdateView
 import com.muktiarafi.turu.models.UpdateStep
+import com.muktiarafi.turu.models.UpdateView
 import kotlinx.serialization.json.Json
+import java.util.concurrent.Executors
 
 /**
- * Update Turu's copy (`turu_frontend::models::client_update`), read from the tab on screen while
- * the page shows. The release and the install are its process's: on Android each tab's slot has
- * its own install, and the model holds the install while any tab runs.
+ * Pure state-transition rules for [UpdatePanel], preventing stale background reloads from
+ * overwriting newer pushed snapshots and ensuring [starting] never sticks.
+ */
+internal class UpdatePanelState {
+    var version = 0L
+        private set
+    var checked = false
+        private set
+    var badge: UpdateView? = null
+        private set
+    var view: ClientUpdateView? = null
+        private set
+    var error: String? = null
+        private set
+    var starting: Boolean? = null
+        private set
+
+    fun applyPush(snapshot: ShellUpdateView) {
+        version++
+        applySnapshot(snapshot)
+    }
+
+    /** Applies a reload result only if no newer push arrived since [capturedVersion] was read. */
+    fun applyReload(capturedVersion: Long, snapshot: ShellUpdateView): Boolean {
+        if (capturedVersion != version) return false
+        applySnapshot(snapshot)
+        return true
+    }
+
+    private fun applySnapshot(snapshot: ShellUpdateView) {
+        checked = snapshot.checked
+        badge = snapshot.badge
+        view = snapshot.page
+        val step = snapshot.page.status?.step
+        if (snapshot.page.release == null ||
+            step == UpdateStep.WORKING ||
+            step == UpdateStep.FAILED ||
+            step == UpdateStep.HELD ||
+            step == UpdateStep.WAITING
+        ) {
+            starting = null
+        }
+        if (step == UpdateStep.WORKING || step == UpdateStep.FAILED) {
+            error = null
+        }
+    }
+
+    fun beginInstall(onQuit: Boolean) {
+        error = null
+        starting = onQuit
+    }
+
+    fun installCallFailed(message: String) {
+        error = message
+        starting = null
+    }
+
+    /** Clears [starting] if the install call returned without error and the snapshot settled at Idle. */
+    fun clearStartingIfIdle() {
+        if (view?.status?.step == null) {
+            starting = null
+        }
+    }
+
+    fun visibleError(): String? = error?.takeUnless { view?.status?.step == UpdateStep.FAILED }
+}
+
+/**
+ * Update Turu's shell-owned state (`android/src/shell_updates.rs`, `native_shell::ShellUpdateView`).
+ * Checks, the rail badge, and APK downloads run in the shell process (which never runs Ruffle),
+ * so updates stay reachable and installable even with 0 tabs open or while slots crash-loop.
  */
 class UpdatePanel {
+    private val state = UpdatePanelState()
+
+    var checked by mutableStateOf(false)
+        private set
+    var badge by mutableStateOf<UpdateView?>(null)
+        private set
     var view by mutableStateOf<ClientUpdateView?>(null)
         private set
     var error by mutableStateOf<String?>(null)
@@ -57,46 +133,100 @@ class UpdatePanel {
     var starting by mutableStateOf<Boolean?>(null)
         private set
 
-    private var client: ModelClient? = null
-    private var following: ShellTab? = null
+    private val work = Executors.newSingleThreadExecutor { Thread(it, "Turu Update Panel") }
+    private val main = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun follow(tab: ShellTab?) {
-        if (tab?.id == following?.id && tab?.api == following?.api && client != null) return
-        if (tab?.id != following?.id) {
-            error = null
-            starting = null
-        }
-        following = tab
-        client?.stop()
-        client = null
-        view = null
-        val api = tab?.api ?: return
-        val token = tab.token ?: return
-        client = ModelClient(
-            api, token, models = listOf(Api.clientUpdate), logs = emptyList(),
-            onView = { _, text ->
-                runCatching { json.decodeFromString<ClientUpdateView>(text) }
-                    .onSuccess { v ->
-                        view = v
-                        if (v.status?.step == UpdateStep.WORKING || v.status?.step == UpdateStep.FAILED) starting = null
+    @Volatile
+    private var stopped = false
+
+    private fun sync() {
+        checked = state.checked
+        badge = state.badge
+        view = state.view
+        error = state.visibleError()
+        starting = state.starting
+    }
+
+    fun stop() {
+        stopped = true
+        main.removeCallbacksAndMessages(null)
+        work.shutdownNow()
+    }
+
+    /** Applies a [ShellUpdateView] snapshot pushed from Rust on the main thread. */
+    fun apply(snapshot: ShellUpdateView) {
+        state.applyPush(snapshot)
+        sync()
+    }
+
+    /** Refreshes the snapshot from the shell process off the main thread. */
+    fun reload(afterInstall: Boolean = false) {
+        if (stopped) return
+        val capturedVersion = state.version
+        runCatching {
+            work.execute {
+                val read = runCatching { json.decodeFromString(ShellUpdateView.serializer(), nativeUpdateView()) }
+                main.post {
+                    if (stopped) return@post
+                    read.onSuccess { snapshot ->
+                        state.applyReload(capturedVersion, snapshot)
+                        if (afterInstall) state.clearStartingIfIdle()
+                        sync()
+                    }.onFailure {
+                        Log.e(TAG, "Shell update view doesn't decode: $it")
+                        if (afterInstall) {
+                            state.clearStartingIfIdle()
+                            sync()
+                        }
                     }
-                    .onFailure { Log.e(ModelClient.TAG, "/models/client-update doesn't decode: $it") }
-            },
-            onLog = { _, _, _ -> },
-        ).also { it.start() }
+                }
+            }
+        }
+    }
+
+    fun checkNow() {
+        if (stopped) return
+        nativeUpdateCheck()
     }
 
     fun install(onQuit: Boolean) {
-        val client = client ?: run { error = "This tab is restarting. Try again in a moment."; return }
-        error = null
-        starting = onQuit
-        client.act(Api.clientUpdate, ClientUpdateAct.install(later = onQuit)) { e ->
-            if (e != null) {
-                error = e
-                starting = null
+        if (stopped) return
+        state.beginInstall(onQuit)
+        sync()
+        runCatching {
+            work.execute {
+                val err = runCatching { nativeUpdateInstall() }.getOrElse { it.message ?: it.toString() }
+                main.post {
+                    if (stopped) return@post
+                    if (err != null) {
+                        state.installCallFailed(err)
+                        sync()
+                    }
+                    reload(afterInstall = err == null)
+                }
             }
+        }.onFailure {
+            state.installCallFailed(it.message ?: it.toString())
+            sync()
         }
+    }
+
+    companion object {
+        private const val TAG = "turu"
+
+        init {
+            System.loadLibrary("turu_android")
+        }
+
+        @JvmStatic
+        private external fun nativeUpdateView(): String
+
+        @JvmStatic
+        private external fun nativeUpdateCheck()
+
+        @JvmStatic
+        private external fun nativeUpdateInstall(): String?
     }
 }
 
@@ -107,18 +237,16 @@ class UpdatePanel {
  */
 @Composable
 fun UpdatePage(state: ShellState, panel: UpdatePanel, fullWindow: () -> Unit) {
-    DisposableEffect(Unit) { onDispose { panel.follow(null) } }
-    LaunchedEffect(state.tabs.active?.id, state.tabs.active?.api) { panel.follow(state.tabs.active) }
+    LaunchedEffect(Unit) { panel.reload() }
     val view = panel.view
     val context = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         PageBar("Update ${view?.app ?: "Turu"}", onBack = { state.back() }) {
             FullWindowMenu("Classic desktop layout", fullWindow)
         }
-        if (view == null) {
-            val down = state.tabs.active?.down != null || state.tabs.active?.api == null
+        if (view == null || (!panel.checked && view.release == null)) {
             Text(
-                if (down) "This tab is restarting. Update info will be right back." else "Loading…",
+                "Loading…",
                 color = Turu.Muted,
                 modifier = Modifier.padding(20.dp),
             )

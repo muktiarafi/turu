@@ -341,6 +341,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 )
                 // How lightly the tab on screen draws, and the notice as cooling begins.
                 is ShellAction.cooling -> activity.screens.cooling(action.level, action.batterySaver, action.notice, action.withdraw)
+                // The shell process's updater (`shell_updates.rs`).
+                is ShellAction.update -> activity.screens.update(action.update)
             }
         }
     }

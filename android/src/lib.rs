@@ -31,6 +31,7 @@ mod restart;
 mod saf;
 mod screen;
 mod shell_accounts;
+mod shell_updates;
 mod slot_shell;
 mod slots;
 mod storage;
@@ -60,7 +61,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel, sync_channel};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
 use turu_frontend::engine::{self, EngineEvent, Executor, NoDialogs};
@@ -74,9 +75,12 @@ const ARGS_FILE: &str = "turu-args.txt";
 
 static ENGINE: Once = Once::new();
 /// The activity's app, once it started (the service has none): the soft keyboard, the key
-/// maps, the browser. Android makes a new activity for some configuration changes (a new
-/// assets path, after boot), and its `android_main` puts its app here.
-static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
+/// maps, the browser. Guarded by an `RwLock` and cleared on `MainEvent::Destroy` so background
+/// threads (`shell_updates.rs`) cannot call JNI on a destroyed `ANativeActivity`.
+static APP: RwLock<Option<AndroidApp>> = RwLock::new(None);
+/// Signaled once `android_main` finishes installing the rustls crypto provider, Android
+/// certificate verifier, `APP`, and `java::check`, so shell background threads wait for init.
+static SHELL_READY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 pub(crate) struct EngineTls {
     /// The engine thread's screen, once the first window came. Declared before `gpu` so the
@@ -116,7 +120,24 @@ thread_local! {
 
 /// The latest activity's app, when one has started.
 pub(crate) fn app() -> Option<AndroidApp> {
-    APP.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    APP.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Runs `work` with the live `AndroidApp` while holding `APP`'s read lock so `MainEvent::Destroy`
+/// waits for the JNI call to finish before clearing `APP` and letting `GameActivity` destroy it.
+pub(crate) fn with_live_app<R>(work: impl FnOnce(&AndroidApp) -> R) -> Option<R> {
+    let guard = APP.read().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(work)
+}
+
+/// Blocks a background thread until `android_main` has finished initializing TLS, `APP`, and JNI
+/// bindings.
+pub(crate) fn wait_shell_ready() {
+    let (lock, cvar) = &SHELL_READY;
+    let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*ready {
+        ready = cvar.wait(ready).unwrap_or_else(|e| e.into_inner());
+    }
 }
 /// Work for the engine thread's loop.
 static ENGINE_TX: OnceLock<Sender<EngineEvent>> = OnceLock::new();
@@ -126,7 +147,6 @@ static WINDOW: Mutex<Option<NativeWindow>> = Mutex::new(None);
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     init_logging();
-    *APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app.clone());
     // The shell's native Accounts fetches the server list (`shell_accounts.rs`): reqwest needs
     // the crypto provider here as in a slot.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -140,6 +160,14 @@ fn android_main(app: AndroidApp) {
     }) {
         log::error!("Couldn't check the Kotlin bindings: {e}");
     }
+    *APP.write().unwrap_or_else(|e| e.into_inner()) = Some(app.clone());
+    {
+        let (lock, cvar) = &SHELL_READY;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_all();
+    }
+    // Catch up a recreated activity if a background update check/download finished while APP was None.
+    shell_updates::push_if_started();
     // Each tab is a process of its own (M6): the slot services' processes run the engines, and
     // this one is only their shell (`SlotShell.kt`, `slot_shell.rs`).
     tracing::info!("The activity's process is the shell: the tabs' engines run in the slots");
@@ -153,6 +181,8 @@ fn android_main(app: AndroidApp) {
             _ => {}
         });
     }
+    // Block until any in-flight `with_live_app` JNI call finishes before GameActivity tears down.
+    *APP.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Starts the engine thread once per process, with `root` as the data folder. The caller set up

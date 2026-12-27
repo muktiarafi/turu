@@ -114,6 +114,29 @@ pub(crate) fn shell_root() -> Option<(PathBuf, Logins)> {
         .map(|(shell, root)| (root.clone(), shell.usernames()))
 }
 
+/// All open slot IDs in the shell.
+pub(crate) fn open_slots() -> Vec<u32> {
+    let shell = SHELL.lock().unwrap_or_else(|e| e.into_inner());
+    shell
+        .as_ref()
+        .map_or_else(Vec::new, |(shell, _)| shell.slots())
+}
+
+/// Labels of live (not down/starting) tabs currently busy running a script or Auto.
+pub(crate) fn busy_tab_labels() -> Vec<String> {
+    let shell = SHELL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((shell, _)) = shell.as_ref() else {
+        return Vec::new();
+    };
+    shell
+        .native_tabs()
+        .tabs
+        .into_iter()
+        .filter(|t| t.busy && t.down.is_none())
+        .map(|t| t.label)
+        .collect()
+}
+
 /// An open tab's Streamer Mode is on: the activity's Accounts hide the account names.
 pub(crate) fn shell_streamer() -> bool {
     let shell = SHELL.lock().unwrap_or_else(|e| e.into_inner());
@@ -237,8 +260,13 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeShellStart<'local>(
             // The activity's Tabs item, before any slot is up.
             actions.push(Action::Tabs(shell.native_tabs()));
             tracing::info!("Shell: process tabs in slots {:?}", shell.slots());
-            let answer = activity_actions(&root, actions);
-            *SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some((shell, root));
+            let mut answer = activity_actions(&root, actions);
+            *SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some((shell, root.clone()));
+            // Start the shell-owned updater so update checks and APK installs survive slot crashes.
+            crate::shell_updates::start(root);
+            answer.push(ShellAction::Update {
+                update: Box::new(crate::shell_updates::current_view()),
+            });
             env.new_string(actions_json(&answer))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
@@ -256,21 +284,40 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeFromSlot<'local>(
         .with_env(|env| -> jni::errors::Result<JString<'local>> {
             let json = json.try_to_string(env)?;
             let answer = match serde_json::from_str::<ToShell>(&json) {
+                Ok(ToShell::CheckUpdates) => {
+                    crate::shell_updates::check_now();
+                    Vec::new()
+                }
+                Ok(ToShell::InstallUpdate { .. }) => {
+                    if let Err(e) = crate::shell_updates::install() {
+                        tracing::warn!("Shell: slot {slot} asked for update: {e}");
+                    }
+                    Vec::new()
+                }
                 Ok(message) => {
                     // Read again whatever its time says: two saves can share one.
                     if matches!(message, ToShell::TabLimitSaved) {
                         *TAB_LIMIT_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     }
                     // A hello first: the activity sends a slot that's (back) up the window's insets
-                    // and the display's refresh rate before anything else.
-                    let hello = match &message {
-                        ToShell::Hello { api, .. } => Some(ShellAction::Hello {
+                    // and the display's refresh rate before anything else. Also push the shell's
+                    // current update state so classic egui windows and the monitor stay in sync.
+                    let mut prefix = Vec::new();
+                    if let ToShell::Hello { api, .. } = &message {
+                        prefix.push(ShellAction::Hello {
                             slot: slot as u32,
                             ready: api.is_some(),
-                        }),
-                        _ => None,
-                    };
-                    hello
+                        });
+                        if let Ok(json) = serde_json::to_string(&ToClient::Updates {
+                            updates: Box::new(crate::shell_updates::update_info()),
+                        }) {
+                            prefix.push(ShellAction::Send {
+                                slot: slot as u32,
+                                json,
+                            });
+                        }
+                    }
+                    prefix
                         .into_iter()
                         .chain(with_shell(|shell| shell.message(slot as u32, message)))
                         .collect()

@@ -231,6 +231,27 @@ jni::bind_java_type! {
     },
 }
 
+jni::bind_java_type! {
+    rust_type = UpdatePanel,
+    rust_type_vis = pub(crate),
+    java_type = com.muktiarafi.turu.UpdatePanel,
+    native_methods_export = false,
+    native_methods {
+        static raw fn native_update_view {
+            sig = () -> JString,
+            fn = crate::shell_updates::Java_com_muktiarafi_turu_UpdatePanel_nativeUpdateView,
+        },
+        static raw fn native_update_check {
+            sig = () -> void,
+            fn = crate::shell_updates::Java_com_muktiarafi_turu_UpdatePanel_nativeUpdateCheck,
+        },
+        static raw fn native_update_install {
+            sig = () -> JString,
+            fn = crate::shell_updates::Java_com_muktiarafi_turu_UpdatePanel_nativeUpdateInstall,
+        },
+    },
+}
+
 /// Looks up every bound class's methods and registers its native methods, through `loader` (a
 /// native thread's own class loader doesn't see the app's classes). Each mismatch is logged with
 /// what Java said, and the app stops: a mismatch shows the first time a build is started.
@@ -245,6 +266,7 @@ pub(crate) fn check(env: &mut Env, loader: &LoaderContext) {
             "AccountsPanel",
             AccountsPanelAPI::get(env, loader).map(drop),
         ),
+        ("UpdatePanel", UpdatePanelAPI::get(env, loader).map(drop)),
     ];
     let count = checked.len();
     let failures: Vec<String> = checked

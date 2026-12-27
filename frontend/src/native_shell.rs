@@ -58,6 +58,22 @@ pub enum ShellAction {
         notice: Option<CoolingNoticeView>,
         withdraw: bool,
     },
+    /// The Android shell process's update state (`android/src/shell_updates.rs`), pushed to
+    /// `NativeRail` and `UpdatePage` so updates work with 0 tabs or crash-looping slots.
+    Update { update: Box<ShellUpdateView> },
+}
+
+/// What the Android shell's updater shows in the rail and on `UpdatePage`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
+#[serde(rename_all = "camelCase")]
+pub struct ShellUpdateView {
+    /// Whether the shell has completed at least one check (or loaded a cached release).
+    pub checked: bool,
+    /// The rail item's summary when a newer release is available.
+    pub badge: Option<crate::models::rail::UpdateView>,
+    /// The full `UpdatePage` view.
+    pub page: crate::models::client_update::ClientUpdateView,
 }
 
 /// A cooling notice, as the activity shows it: Options opens Options > Application at `option`.
@@ -646,5 +662,53 @@ mod tests {
                 "option": "Cool Down When Hot" } })
         );
         assert_eq!(serde_json::from_value::<ShellAction>(text).unwrap(), action);
+    }
+
+    /// `ShellAction::Update` round-trips cleanly with the fields Kotlin decodes.
+    #[test]
+    fn shell_update_reads_as_kotlin_expects() {
+        let page = crate::models::client_update::build(crate::models::client_update::Input {
+            app: "Turu",
+            current: "0.5.0-beta.4",
+            release: Some(&turu_bot::updates::Release {
+                version: "0.5.0-beta.5".into(),
+                tag: "v0.5.0-beta.5".into(),
+                html_url: "https://example.com/r".into(),
+                prerelease: true,
+                asset: Some(turu_bot::updates::Asset {
+                    name: "turu-0.5.0-beta.5-android-arm64.apk".into(),
+                    url: "https://example.com/apk".into(),
+                    size: 10,
+                }),
+                sums: Some(turu_bot::updates::Asset {
+                    name: "SHA256SUMS.txt".into(),
+                    url: "https://example.com/sums".into(),
+                    size: 1,
+                }),
+            }),
+            install: &turu_bot::updates::Install::Idle,
+            installs_packages: true,
+            in_place: false,
+            running: false,
+            others: Vec::new(),
+        });
+        let action = ShellAction::Update {
+            update: Box::new(ShellUpdateView {
+                checked: true,
+                badge: Some(crate::models::rail::UpdateView {
+                    version: "0.5.0-beta.5".into(),
+                    busy: None,
+                    waiting: false,
+                    failed: None,
+                }),
+                page,
+            }),
+        };
+        let value = serde_json::to_value(&action).unwrap();
+        assert_eq!(value["kind"], "update");
+        assert_eq!(value["update"]["checked"], true);
+        assert_eq!(value["update"]["badge"]["version"], "0.5.0-beta.5");
+        assert_eq!(value["update"]["page"]["way"], "package");
+        assert_eq!(serde_json::from_value::<ShellAction>(value).unwrap(), action);
     }
 }

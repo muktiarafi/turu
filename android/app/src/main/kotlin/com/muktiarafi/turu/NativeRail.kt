@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.muktiarafi.turu.models.Status
+import com.muktiarafi.turu.models.UpdateView
 import kotlinx.coroutines.launch
 
 /** What the rail asks of the shell. */
@@ -130,12 +131,18 @@ fun railItemHeight(): Dp = 36.dp + labelLine()
  * items at the font scale, so larger text folds rather than crowds.
  */
 @Composable
-fun NativeRail(state: ShellState, models: TabModels, actions: RailActions, onTabs: () -> Unit) {
+fun NativeRail(
+    state: ShellState,
+    models: TabModels,
+    shellUpdate: UpdateView?,
+    actions: RailActions,
+    onTabs: () -> Unit,
+) {
     val open = state.open
     val page = state.page
     val auto = models.auto
     val bank = models.bank
-    val update = models.rail?.update
+    val update = shellUpdate
     val entries = listOfNotNull(
         Entry("Logs", RailIcons.Logs, 3, Page.Logs) { actions.open(Page.Logs) },
         Entry("Army", RailIcons.Army, 6, Page.Army) { actions.open(Page.Army) },
