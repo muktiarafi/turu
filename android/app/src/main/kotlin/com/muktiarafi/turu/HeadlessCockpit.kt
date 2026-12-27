@@ -364,7 +364,6 @@ private sealed interface CockpitConfirm {
 
     data class StopScript(override val askedAtMs: Long) : CockpitConfirm
     data class LogOut(override val askedAtMs: Long) : CockpitConfirm
-    data class PublicRoomsOff(override val askedAtMs: Long) : CockpitConfirm
     data class EquipLoadout(val id: String, val name: String, override val askedAtMs: Long) : CockpitConfirm
     data class EquipItem(
         val container: CockpitVaultContainer,
@@ -693,9 +692,6 @@ internal fun HeadlessCockpitContent(
             when {
                 c is CockpitConfirm.StopScript && v.script.stop?.enabled != true -> confirm = null
                 c is CockpitConfirm.LogOut && !v.canLogOut -> confirm = null
-                c is CockpitConfirm.PublicRoomsOff && (!optsVisible || v.options.toggles.any { it.key == "private_rooms" && !it.on }) -> {
-                    confirm = null
-                }
                 c is CockpitConfirm.EquipLoadout && (
                     !optsVisible ||
                         v.options.equipping ||
@@ -3869,60 +3865,33 @@ private fun OptionsAndLoadoutsSubPane(
             }
         }
 
-        // Two to a line where they fit; the public rooms question takes the whole line under them.
+        // Two to a line where they fit.
         itemsIndexed(
             view.options.toggles.chunked(if (wideRows) 2 else 1),
             key = { i, line -> "opt_${line.first().key}_$i" },
         ) { _, line ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (toggle in line) {
-                        OptionToggleCard(
-                            toggle = toggle,
-                            onToggle = { nextOn ->
-                                if (toggle.warnOff && !nextOn) {
-                                    onAskConfirm(CockpitConfirm.PublicRoomsOff(SystemClock.uptimeMillis()))
-                                } else {
-                                    if (toggle.warnOff && confirm is CockpitConfirm.PublicRoomsOff) onDismissConfirm()
-                                    onAct(
-                                        HeadlessCockpitAct.set_option(
-                                            CockpitOptionReq(toggle.key, nextOn, confirmed = false),
-                                        ),
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                        )
-                    }
-                    if (wideRows && line.size == 1) Spacer(Modifier.weight(1f))
-                }
-                val asked = line.firstOrNull { it.warnOff }?.takeIf { confirm is CockpitConfirm.PublicRoomsOff }
-                if (asked != null) {
-                    val warning = view.options.publicRoomsWarning
-                    InlineConfirmStrip(
-                        tint = Turu.Warning,
-                        text = "${warning.title} ${warning.text}",
-                        confirmLabel = warning.confirm,
-                        cancelLabel = warning.cancel,
-                        confirmEnabled = confirmReady,
-                        onConfirm = {
-                            onDismissConfirm()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (toggle in line) {
+                    OptionToggleCard(
+                        toggle = toggle,
+                        onToggle = { nextOn ->
                             onAct(
                                 HeadlessCockpitAct.set_option(
-                                    CockpitOptionReq(asked.key, on = false, confirmed = true),
+                                    CockpitOptionReq(toggle.key, nextOn),
                                 ),
                             )
                         },
-                        onCancel = onDismissConfirm,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                 }
+                if (wideRows && line.size == 1) Spacer(Modifier.weight(1f))
             }
         }
 

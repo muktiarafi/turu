@@ -61,8 +61,6 @@ pub struct GameOptionsWindow {
     /// The options changed here since the last Save or Revert (by label): what differs from
     /// `options.json` and isn't here was changed by something else, most often a script.
     edited: HashSet<&'static str>,
-    /// The switch whose [warning](Entry::warn_off) is up (Private Rooms going off), by label.
-    ask_off: Option<&'static str>,
 }
 
 impl Default for GameOptionsWindow {
@@ -77,7 +75,6 @@ impl Default for GameOptionsWindow {
             save_result: None,
             footer_height: None,
             edited: HashSet::new(),
-            ask_off: None,
         }
     }
 }
@@ -88,7 +85,6 @@ impl GameOptionsWindow {
             self.saved = None;
             self.confirm = None;
             self.save_result = None;
-            self.ask_off = None;
             return;
         }
         // VibeSkua's size; on a phone a full-screen sheet (`super::window`), so the footer's
@@ -96,31 +92,6 @@ impl GameOptionsWindow {
         super::window(ctx, "Game Options", [612.0, 720.0], 1)
             .open(open)
             .show(ctx, |ui| self.ui(ui));
-        self.warning(ctx);
-    }
-
-    /// The question a switch asks before it goes off (Private Rooms: [`model::PUBLIC_ROOMS`]);
-    /// the option changes only on its confirm.
-    fn warning(&mut self, ctx: &Context) {
-        let Some(label) = self.ask_off else { return };
-        let Some(entry) = self.entries.iter().find(|e| e.label == label) else {
-            self.ask_off = None;
-            return;
-        };
-        let (Some(warning), Field::Bool(access)) = (entry.warn_off, &entry.field) else {
-            self.ask_off = None;
-            return;
-        };
-        match warning_modal(ctx, egui::Id::new(("game_options_warn_off", label)), warning) {
-            // Escape or a click outside keeps the option as it is.
-            Some(Answer::Keep | Answer::Dismiss) => self.ask_off = None,
-            Some(Answer::Confirm) => {
-                self.ask_off = None;
-                *access(&mut crate::turu::bot().options.write()) = false;
-                self.edited.insert(label);
-            }
-            None => {}
-        }
     }
 
     /// Whether the list shows `entry`: the search finds it, and it differs from the saved
@@ -225,7 +196,7 @@ impl GameOptionsWindow {
                                 ui.label(RichText::new(group).small().strong().color(MUTED));
                             }
                             for entry in run {
-                                if row(ui, entry, mark(entry), &mut snapshot, &bot, &mut self.ask_off) {
+                                if row(ui, entry, mark(entry), &mut snapshot, &bot) {
                                     changed.push(entry.label);
                                 }
                             }
@@ -337,7 +308,8 @@ impl GameOptionsWindow {
     /// changed options) and Save; Revert and Save only when the live options differ from the
     /// saved ones.
     fn footer(&mut self, ui: &mut Ui, bot: &std::sync::Arc<turu_bot::Bot>, live: BotOptions, saved: BotOptions) {
-        let unsaved = live != saved;
+        let differs = differing(&self.entries, &live, &saved);
+        let unsaved = !differs.is_empty();
         if let Some((Ok(()), at)) = &self.save_result {
             if unsaved || at.elapsed() >= SAVED_FOR {
                 self.save_result = None;
@@ -348,7 +320,6 @@ impl GameOptionsWindow {
         let reset = defaults(&live);
         let to_reset = differing(&self.entries, &live, &reset).len();
         let running = bot.scripts.is_running();
-        let differs = differing(&self.entries, &live, &saved);
         let mine = differs.iter().filter(|l| self.edited.contains(*l)).count();
         let outside = differs.len() - mine;
         // What a pending confirm was about is gone: nothing to reset, the script stopped, or
@@ -398,10 +369,11 @@ impl GameOptionsWindow {
                 if widgets::button(ui, "Revert all", Kind::Danger, true, size, "").clicked()
                     && self.confirmed(Confirm::Revert)
                 {
-                    *bot.options.write() = saved.clone();
+                    model::revert(bot, None);
                     self.edited.clear();
                     self.confirm = None;
                     self.save_result = None;
+                    self.saved = None;
                 }
                 if mine > 0
                     && widgets::button(ui, "Revert mine", Kind::Normal, true, size, "").clicked()
@@ -431,7 +403,7 @@ impl GameOptionsWindow {
                 {
                     // Defaults is an edit made here, of every option it changes.
                     self.edited.extend(differing(&self.entries, &live, &reset));
-                    *bot.options.write() = reset.clone();
+                    model::reset(bot);
                     self.confirm = None;
                     self.save_result = None;
                 }
@@ -467,9 +439,10 @@ impl GameOptionsWindow {
                         // It would undo what the running script set: ask first.
                         self.confirm = Some((Confirm::Revert, Instant::now()));
                     } else {
-                        *bot.options.write() = saved.clone();
+                        model::revert(bot, None);
                         self.edited.clear();
                         self.save_result = None;
+                        self.saved = None;
                     }
                 }
                 self.save_button(ui, bot, unsaved, size);
@@ -520,9 +493,9 @@ pub(super) enum Answer {
     Dismiss,
 }
 
-/// `warning` as a modal: its title, its text, then its danger button and its other button. Game
-/// Options and CoreBots Options ask about public rooms with it ([`model::PUBLIC_ROOMS`]), so the
-/// question looks and reads the same in both, as Android's `PublicRoomsDialog` does.
+/// `warning` as a modal: its title, its text, then its danger button and its other button.
+/// CoreBots Options asks about public rooms with it ([`model::PUBLIC_ROOMS`]), matching Android's
+/// `PublicRoomsDialog`.
 pub(super) fn warning_modal(ctx: &Context, id: egui::Id, warning: &Warning) -> Option<Answer> {
     let mut answer = None;
     // Each button as wide as its words (`min_size`), finger-tall on a touch screen.
@@ -548,8 +521,7 @@ pub(super) fn warning_modal(ctx: &Context, id: egui::Id, warning: &Warning) -> O
 }
 
 /// One option's row ([`widgets::setting_row`]): its label, `mark` and description, with its
-/// control at the right (under them on a phone, when they'd be too narrow beside it). An option
-/// that [requires](Entry::requires) another is indented, and dimmed while that one is off.
+/// control at the right (under them on a phone, when they'd be too narrow beside it).
 /// Returns whether the control changed the option.
 fn row(
     ui: &mut Ui,
@@ -557,31 +529,15 @@ fn row(
     mark: Option<Mark>,
     snapshot: &mut BotOptions,
     bot: &std::sync::Arc<turu_bot::Bot>,
-    ask_off: &mut Option<&'static str>,
 ) -> bool {
     let mut changed = false;
-    // Some(whether to dim) for an option that requires another.
-    let dim = entry.requires.map(|requires| !requires(snapshot));
-    let mut draw = |ui: &mut Ui| {
-        widgets::setting_row(
-            ui,
-            |ui| title(ui, entry, mark),
-            entry.description,
-            field_width(&entry.field),
-            |ui| changed = control(ui, entry, snapshot, bot, ask_off),
-        );
-    };
-    match dim {
-        Some(dim) => {
-            ui.indent(entry.label, |ui| {
-                if dim {
-                    ui.multiply_opacity(0.55);
-                }
-                draw(ui);
-            });
-        }
-        None => draw(ui),
-    }
+    widgets::setting_row(
+        ui,
+        |ui| title(ui, entry, mark),
+        entry.description,
+        field_width(&entry.field),
+        |ui| changed = control(ui, entry, snapshot, bot),
+    );
     changed
 }
 
@@ -615,14 +571,7 @@ fn title(ui: &mut Ui, entry: &Entry, mark: Option<Mark>) {
 }
 
 /// `entry`'s control; returns whether it changed the option.
-/// A switch with a [warning](Entry::warn_off) that the user turns off stays on and sets `ask_off`.
-fn control(
-    ui: &mut Ui,
-    entry: &Entry,
-    snapshot: &mut BotOptions,
-    bot: &std::sync::Arc<turu_bot::Bot>,
-    ask_off: &mut Option<&'static str>,
-) -> bool {
+fn control(ui: &mut Ui, entry: &Entry, snapshot: &mut BotOptions, bot: &std::sync::Arc<turu_bot::Bot>) -> bool {
     if entry.label == "Headless Mode" && crate::turu::is_protocol_tab() {
         let mut always_on = true;
         ui.add_enabled_ui(false, |ui| widgets::switch(ui, &mut always_on))
@@ -630,15 +579,7 @@ fn control(
             .on_disabled_hover_text("No Flash tabs have no game to show");
         return false;
     }
-    let warn = entry.warn_off.is_some().then_some(&mut *ask_off);
-    edit(
-        ui,
-        entry.label,
-        &entry.field,
-        snapshot,
-        bot,
-        warn.map(|a| (entry.label, a)),
-    )
+    edit(ui, entry.label, &entry.field, snapshot, bot)
 }
 
 /// One option's control. Writes to the live options as soon as it changes, and returns whether
@@ -649,7 +590,6 @@ fn edit(
     field: &Field,
     snapshot: &mut BotOptions,
     bot: &std::sync::Arc<turu_bot::Bot>,
-    ask_off: Option<(&'static str, &mut Option<&'static str>)>,
 ) -> bool {
     let mut changed = false;
     // Combo boxes are as tall as `interact_size`: finger-sized on a touch screen.
@@ -658,14 +598,8 @@ fn edit(
         Field::Bool(access) => {
             let mut value = *access(snapshot);
             if widgets::switch(ui, &mut value).changed() {
-                match ask_off {
-                    // Turu: asks before Private Rooms goes off; `GameOptionsWindow::warning` turns it off.
-                    Some((label, ask)) if !value => *ask = Some(label),
-                    _ => {
-                        *access(&mut bot.options.write()) = value;
-                        changed = true;
-                    }
-                }
+                *access(&mut bot.options.write()) = value;
+                changed = true;
             }
         }
         Field::Int(access, min, suffix) => {
@@ -824,29 +758,27 @@ mod tests {
         assert_eq!(differing(&entries, &reverted, &saved), ["Aggro Monsters"]);
     }
 
+    /// Private Rooms and Private Number live in CoreBots Options, not Game Options, so runtime
+    /// script changes to them don't appear as unsaved Game Options.
     #[test]
-    fn only_private_rooms_asks_before_going_off() {
-        let asking: Vec<&str> = entries()
-            .iter()
-            .filter(|e| e.warn_off.is_some())
-            .map(|e| e.label)
-            .collect();
-        assert_eq!(asking, ["Private Rooms"]);
-        let entries = entries();
-        let entry = entries.iter().find(|e| e.label == "Private Rooms").unwrap();
-        assert!(matches!(entry.field, Field::Bool(_)));
-        assert!(entry.warn_off.unwrap().text.contains("report"));
+    fn omits_private_room_options() {
+        let list = entries();
+        assert!(
+            list.iter()
+                .all(|e| e.label != "Private Rooms" && e.label != "Private Number")
+        );
+        let saved = BotOptions::default();
+        let mut live = saved.clone();
+        live.private_rooms = true;
+        live.private_number = 4242;
+        assert!(differing(&list, &live, &saved).is_empty());
     }
 
-    /// Sections stay together in the chips' order; Private Number follows Private Rooms, which it
-    /// requires.
+    /// Sections stay together in the chips' order.
     #[test]
     fn entries_order() {
         let list = entries();
         let order: Vec<usize> = list.iter().map(|e| e.section as usize).collect();
         assert!(order.is_sorted());
-        let at = |label| list.iter().position(|e| e.label == label).unwrap();
-        assert_eq!(at("Private Number"), at("Private Rooms") + 1);
-        assert!(list[at("Private Number")].requires.is_some());
     }
 }

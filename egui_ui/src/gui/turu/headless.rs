@@ -100,9 +100,6 @@ enum InlineConfirm {
     LogOut {
         asked: Instant,
     },
-    PublicRoomsOff {
-        asked: Instant,
-    },
     EquipLoadout {
         id: String,
         name: String,
@@ -138,7 +135,6 @@ impl InlineConfirm {
         match self {
             Self::StopScript { asked }
             | Self::LogOut { asked }
-            | Self::PublicRoomsOff { asked }
             | Self::EquipLoadout { asked, .. }
             | Self::EquipItem { asked, .. }
             | Self::MoveItem { asked, .. }
@@ -433,17 +429,6 @@ impl CockpitDraft {
                 self.confirm = None;
             }
             Some(InlineConfirm::LogOut { .. }) if !view.can_log_out => self.confirm = None,
-            Some(InlineConfirm::PublicRoomsOff { .. })
-                if !options_visible
-                    || view
-                        .options
-                        .toggles
-                        .iter()
-                        .find(|t| t.key == "private_rooms")
-                        .is_some_and(|t| !t.on) =>
-            {
-                self.confirm = None;
-            }
             Some(InlineConfirm::EquipLoadout { id, .. })
                 if !options_visible
                     || view.options.equipping
@@ -4344,7 +4329,7 @@ fn draw_options_contents(
             ui.spacing_mut().item_spacing.y = 8.0;
             for toggle in &view.options.toggles {
                 ui.push_id(("opt", toggle.key.as_str()), |ui| {
-                    draw_option_toggle_row(ui, toggle, view, draft, actions);
+                    draw_option_toggle_row(ui, toggle, actions);
                 });
             }
         });
@@ -4517,13 +4502,7 @@ fn draw_options_contents(
     }
 }
 
-fn draw_option_toggle_row(
-    ui: &mut Ui,
-    toggle: &CockpitOption,
-    view: &HeadlessCockpitView,
-    draft: &mut CockpitDraft,
-    actions: &mut Vec<QueuedAction>,
-) {
+fn draw_option_toggle_row(ui: &mut Ui, toggle: &CockpitOption, actions: &mut Vec<QueuedAction>) {
     let mut on = toggle.on;
     let mut toggled = false;
     widgets::setting_row(
@@ -4540,43 +4519,10 @@ fn draw_option_toggle_row(
         },
     );
     if toggled {
-        if toggle.warn_off && !on {
-            draft.confirm = Some(InlineConfirm::PublicRoomsOff { asked: Instant::now() });
-        } else {
-            if toggle.warn_off && on {
-                draft.confirm = None;
-            }
-            actions.push(QueuedAction::plain(HeadlessCockpitAct::SetOption(CockpitOptionReq {
-                key: toggle.key.clone(),
-                on,
-                confirmed: false,
-            })));
-        }
-    }
-
-    if toggle.warn_off
-        && let Some(ref c @ InlineConfirm::PublicRoomsOff { .. }) = draft.confirm.clone()
-    {
-        let w = &view.options.public_rooms_warning;
-        match draw_confirm_strip(
-            ui,
-            DANGER,
-            &format!("{}: {}", w.title, w.text),
-            &w.confirm,
-            &w.cancel,
-            c.ready(),
-        ) {
-            Some(ConfirmChoice::Confirm) => {
-                actions.push(QueuedAction::plain(HeadlessCockpitAct::SetOption(CockpitOptionReq {
-                    key: toggle.key.clone(),
-                    on: false,
-                    confirmed: true,
-                })));
-                draft.confirm = None;
-            }
-            Some(ConfirmChoice::Cancel) => draft.confirm = None,
-            None => {}
-        }
+        actions.push(QueuedAction::plain(HeadlessCockpitAct::SetOption(CockpitOptionReq {
+            key: toggle.key.clone(),
+            on,
+        })));
     }
 }
 
@@ -5190,7 +5136,7 @@ mod tests {
     use crate::models::Control;
     use crate::models::headless_cockpit::{
         CockpitAuto, CockpitChat, CockpitCombat, CockpitDrop, CockpitLoadout, CockpitLogLine, CockpitOptions,
-        CockpitQuestReward, CockpitScript, CockpitTarget, CockpitTelemetry, CockpitVault, CockpitWarning,
+        CockpitQuestReward, CockpitScript, CockpitTarget, CockpitTelemetry, CockpitVault,
     };
     use crate::models::scripts::Status as ScriptState;
 
@@ -5491,28 +5437,12 @@ mod tests {
                 pending_loadout_overwrite: None,
             },
             options: CockpitOptions {
-                toggles: vec![
-                    CockpitOption {
-                        key: "infinite_range".into(),
-                        label: "Infinite Attack Range".into(),
-                        description: "Attack monsters from anywhere in the cell.".into(),
-                        on: true,
-                        warn_off: false,
-                    },
-                    CockpitOption {
-                        key: "private_rooms".into(),
-                        label: "Private Rooms".into(),
-                        description: "Join private rooms when scripts don't set a number.".into(),
-                        on: true,
-                        warn_off: true,
-                    },
-                ],
-                public_rooms_warning: CockpitWarning {
-                    title: "Join public rooms?".into(),
-                    text: "Public rooms make botting visible to other players.".into(),
-                    confirm: "Turn off".into(),
-                    cancel: "Keep on".into(),
-                },
+                toggles: vec![CockpitOption {
+                    key: "infinite_range".into(),
+                    label: "Infinite Attack Range".into(),
+                    description: "Attack monsters from anywhere in the cell.".into(),
+                    on: true,
+                }],
                 equipped_class: Some("Legion Revenant".into()),
                 loadouts: vec![CockpitLoadout {
                     id: "account:Farm".into(),
@@ -5834,7 +5764,8 @@ mod tests {
         let opts_out = click_pos(&ctx, size, &bot, &view, opts_rect.center());
         let opts_texts = collect_texts(&opts_out).join("\n");
         assert!(opts_texts.contains("Daily Game Options"));
-        assert!(opts_texts.contains("Private Rooms"));
+        assert!(opts_texts.contains("Infinite Attack Range"));
+        assert!(!opts_texts.contains("Private Rooms"));
         assert!(opts_texts.contains("Farm"));
 
         // Clicking "Equip" while a script is running opens the inline "Stop & equip" prompt.

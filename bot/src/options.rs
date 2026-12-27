@@ -134,6 +134,11 @@ impl BotOptions {
         self.aggro_all_monsters = false;
         self.aggro_monsters = false;
         self.skip_cutscenes = false;
+        // Turu: Private Rooms and Private Number are omitted from Game Options UI (CoreBots
+        // Options owns botting rooms), so a custom script's runtime values must not linger.
+        let defaults = Self::default();
+        self.private_rooms = defaults.private_rooms;
+        self.private_number = defaults.private_number;
     }
 
     /// Reads one option by its camelCase name (as scripts use it: `bot.options.get("lagKiller")`).

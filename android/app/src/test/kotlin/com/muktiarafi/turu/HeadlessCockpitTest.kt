@@ -125,11 +125,10 @@ class HeadlessCockpitTest {
         assertEquals(2098L, quest["id"]!!.jsonPrimitive.long)
         assertEquals(456L, quest["reward"]!!.jsonPrimitive.long)
 
-        val option = encode(HeadlessCockpitAct.set_option(CockpitOptionReq("private_rooms", false, true)))
+        val option = encode(HeadlessCockpitAct.set_option(CockpitOptionReq("infinite_range", true)))
         assertEquals("set-option", option["action"]!!.jsonPrimitive.content)
-        assertEquals("private_rooms", option["key"]!!.jsonPrimitive.content)
-        assertFalse(option["on"]!!.jsonPrimitive.boolean)
-        assertTrue(option["confirmed"]!!.jsonPrimitive.boolean)
+        assertEquals("infinite_range", option["key"]!!.jsonPrimitive.content)
+        assertTrue(option["on"]!!.jsonPrimitive.boolean)
 
         val equip = encode(HeadlessCockpitAct.equip_loadout(CockpitEquipReq("account:Farm", true)))
         assertEquals("equip-loadout", equip["action"]!!.jsonPrimitive.content)

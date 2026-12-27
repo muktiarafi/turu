@@ -457,14 +457,26 @@ impl Paths {
     }
 
     pub fn load_options(&self) -> Option<BotOptions> {
-        load_or_keep(&self.options_file())
+        load_or_keep::<BotOptions>(&self.options_file()).map(|mut options| {
+            // Turu: Private Rooms and Private Number are configured per character in CoreBots
+            // Options (omitted from Game Options UI). Reset any stale values from options.json
+            // so they cannot stay stuck on with no UI control; scripts can still set them live.
+            let defaults = BotOptions::default();
+            options.private_rooms = defaults.private_rooms;
+            options.private_number = defaults.private_number;
+            options
+        })
     }
 
     /// Written beside it and renamed over it: several processes save it (each tab's client),
     /// and half a file would be read as no options at all.
     pub fn save_options(&self, options: &BotOptions) -> io::Result<()> {
         self.ensure()?;
-        let text = serde_json::to_string_pretty(options).map_err(io::Error::other)?;
+        let mut to_save = options.clone();
+        let defaults = BotOptions::default();
+        to_save.private_rooms = defaults.private_rooms;
+        to_save.private_number = defaults.private_number;
+        let text = serde_json::to_string_pretty(&to_save).map_err(io::Error::other)?;
         write_atomically(&self.options_file(), &text)
     }
 }

@@ -260,7 +260,9 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   nothing says so, with Clear search (and Search all sections when another section has
   matches). Reload Map is enabled only in game. The descriptions
   say what Turu does (e.g. Safe Timings notes that only scripts read it); VibeSkua's unused options
-  (Hunt Buffer, Hunt Priority, Use Function Based Skills) are omitted from the UI while staying in
+  (Hunt Buffer, Hunt Priority, Use Function Based Skills) and Private Rooms / Private Number
+  (CoreBots Options owns botting rooms, and `Core.setOptions()` resets `bot.options.privateRooms =
+  false` on every script start) are omitted from the UI while staying in
   `BotOptions` for compatibility. Options sit one per row, as in Application
   Options (`widgets::setting_row`, shared by both): label and description on the left, the
   control at the right edge, centred on them; when the text would be narrower than 150 px beside
@@ -277,11 +279,11 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   Application Options owns; Revert and Save are enabled only while the live options differ from
   `options.json` (read again every 2 s). Number boxes have floors (1 for the tries and Walk Speed,
   1000 ms for Login and Load Timeout), and the Drops card warns when Accept All and Reject All
-  Drops are both on. Turning Private Rooms off asks first ("Bot in public rooms?": other players
-  there can see the bot and report the account, which can get it banned; Use public rooms or Keep
-  private, and Escape or a click outside keeps it on), in words both shells share
-  (`models::game_options::PUBLIC_ROOMS`) and with CoreBots Options' Save (`warning_modal`);
-  Defaults and Revert don't ask. On a touch screen smaller than 700x760 it opens as a full-screen sheet,
+  Drops are both on. Private Rooms and Private Number live only in CoreBots Options (`Options >
+  CoreBots`), where saving public rooms asks first ("Bot in public rooms?": other players there
+  can see the bot and report the account, which can get it banned; Use public rooms or Keep
+  private, and Escape or a click outside cancels saving, `models::game_options::PUBLIC_ROOMS` /
+  `warning_modal`). On a touch screen smaller than 700x760 it opens as a full-screen sheet,
   and every control (switches, number boxes, text boxes, combos and their rows, buttons) is
   40 points tall; a row too narrow for its text beside the control (under 160 points left)
   puts the control under the text. In a window under 480 points tall (a phone, which Turu holds
@@ -748,8 +750,9 @@ the steps in the Auto popup row above. Both are disabled while a script or a Con
   grouped rows, searchable too (the PvP and Story Test Mode ones reworded: VibeSkua's have
   typos). Opening the window
   loads `options/CBO_Storage(<username>).txt` (cached per character), closing it saves; Save asks
-  before saving public rooms, with Game Options' question ("Bot in public rooms?", the same dialog:
-  `game_options::warning_modal`): Keep private saves with private rooms (as does a save without
+  before saving public rooms, with Turu's shared public-room warning ("Bot in public rooms?",
+  `models::game_options::PUBLIC_ROOMS` / `game_options::warning_modal`, matching Android's
+  `PublicRoomsDialog`): Keep private saves with private rooms (as does a save without
   the answer, and the window shows them on again), Escape or a click outside doesn't save. Game reads
   (username, equipped class, inventory) run through `spawn_action`; VibeSkua's message boxes are
   egui modals. A `[Current]` class with no skill set gets VibeSkua's default `Base` set in the
@@ -1282,11 +1285,9 @@ above, and why:
   anything differs from options.json), the options under their section's heading (and group's)
   with a switch, a number box, Set FPS with its presets, a text box (Relogin Server's a text box
   too: the page has no server list), a choice or Reload Map; "Edited" or "Changed outside"
-  outlined after the label; an option that depends on another indented and dimmed while that one
-  is off; an unused one dimmed with "Coming soon". Turning Private Rooms off asks first, as the
-  egui window does ("Bot in public rooms?", Use public rooms or Keep private; the switch stays on
-  until confirmed, and the question goes when the tab on screen changes); CoreBots' Save asks
-  with the same dialog (`PublicRoomsDialog`). At the foot one status line, Defaults (asks
+  outlined after the label. Private Rooms and Private Number are omitted
+  from Game Options and configured in CoreBots Options instead (where Save asks with
+  `PublicRoomsDialog` before saving public rooms). At the foot one status line, Defaults (asks
   first), Revert (asks first while a script changed options) and Save.
 * **Application Options and CoreBots** (L5b, 2026-11-20), pages of the panel from More > Options.
   Application Options: search and section chips, each setting with its control and saved as it

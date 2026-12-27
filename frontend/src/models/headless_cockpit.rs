@@ -15,7 +15,6 @@
 //!   equipped class + saved loadouts (`Options`).
 
 use super::Control;
-use super::game_options::PUBLIC_ROOMS;
 use super::jump::PADS;
 use super::scripts::Status as ScriptState;
 use super::tab_state::{PerTab, Shared, lock};
@@ -468,17 +467,6 @@ pub struct CockpitOption {
     pub label: String,
     pub description: String,
     pub on: bool,
-    pub warn_off: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "typegen", derive(facet::Facet), facet(rename_all = "camelCase"))]
-#[serde(rename_all = "camelCase")]
-pub struct CockpitWarning {
-    pub title: String,
-    pub text: String,
-    pub confirm: String,
-    pub cancel: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -498,7 +486,6 @@ pub struct CockpitLoadout {
 #[serde(rename_all = "camelCase")]
 pub struct CockpitOptions {
     pub toggles: Vec<CockpitOption>,
-    pub public_rooms_warning: CockpitWarning,
     pub equipped_class: Option<String>,
     pub loadouts: Vec<CockpitLoadout>,
     pub loadouts_loaded: bool,
@@ -591,8 +578,6 @@ pub struct CockpitQuestCompleteReq {
 pub struct CockpitOptionReq {
     pub key: String,
     pub on: bool,
-    /// Must be `true` when turning `"private_rooms"` off (confirms [`PUBLIC_ROOMS`]).
-    pub confirmed: bool,
 }
 
 /// Request payload for [`HeadlessCockpitAct::EquipLoadout`].
@@ -1931,12 +1916,6 @@ fn view_inner(bot: &Arc<Bot>, allow_poll: bool) -> HeadlessCockpitView {
 
     let options = CockpitOptions {
         toggles: daily_options(&opts),
-        public_rooms_warning: CockpitWarning {
-            title: PUBLIC_ROOMS.title.to_owned(),
-            text: PUBLIC_ROOMS.text.to_owned(),
-            confirm: PUBLIC_ROOMS.confirm.to_owned(),
-            cancel: PUBLIC_ROOMS.cancel.to_owned(),
-        },
         equipped_class,
         loadouts: loadouts_cached,
         loadouts_loaded,
@@ -3293,9 +3272,6 @@ fn send_chat(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitChatReq) -> Res
 }
 
 fn set_daily_option(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitOptionReq) -> Result<(), String> {
-    if req.key == "private_rooms" && !req.on && !req.confirmed {
-        return Err("Confirm before turning Private Rooms off".into());
-    }
     let label = {
         let mut opts = bot.options.write();
         match req.key.as_str() {
@@ -3318,10 +3294,6 @@ fn set_daily_option(bot: &Arc<Bot>, shared: &Shared<State>, req: CockpitOptionRe
             "auto_relogin" => {
                 opts.auto_relogin = req.on;
                 "Auto Relogin"
-            }
-            "private_rooms" => {
-                opts.private_rooms = req.on;
-                "Private Rooms"
             }
             other => return Err(format!("Unknown cockpit option {other:?}")),
         }
@@ -4389,42 +4361,30 @@ fn daily_options(opts: &BotOptions) -> Vec<CockpitOption> {
             label: "Infinite Range".into(),
             description: "Hits targets at any distance without walking".into(),
             on: opts.infinite_range,
-            warn_off: false,
         },
         CockpitOption {
             key: "aggro_monsters".into(),
             label: "Aggro Monsters".into(),
             description: "Pulls every monster in your room".into(),
             on: opts.aggro_monsters,
-            warn_off: false,
         },
         CockpitOption {
             key: "skip_cutscenes".into(),
             label: "Skip Cutscenes".into(),
             description: "Skips map and story cutscenes".into(),
             on: opts.skip_cutscenes,
-            warn_off: false,
         },
         CockpitOption {
             key: "lag_killer".into(),
             label: "Lag Killer".into(),
             description: "Hides the game world to cut CPU use".into(),
             on: opts.lag_killer,
-            warn_off: false,
         },
         CockpitOption {
             key: "auto_relogin".into(),
             label: "Auto Relogin".into(),
             description: "Logs back in automatically after disconnects".into(),
             on: opts.auto_relogin,
-            warn_off: false,
-        },
-        CockpitOption {
-            key: "private_rooms".into(),
-            label: "Private Rooms".into(),
-            description: "Joins private rooms instead of public ones".into(),
-            on: opts.private_rooms,
-            warn_off: true,
         },
     ]
 }
@@ -4752,37 +4712,25 @@ mod tests {
     }
 
     #[test]
-    fn private_rooms_requires_confirmation_and_other_options_toggle_immediately() {
+    fn daily_options_toggle_immediately_and_omit_private_rooms() {
         let bot = Bot::new();
-        bot.options.write().private_rooms = true;
-        let refused = act(
+        let toggles = daily_options(&bot.opts());
+        assert!(toggles.iter().all(|t| t.key != "private_rooms"));
+
+        let removed = act(
             &bot,
             HeadlessCockpitAct::SetOption(CockpitOptionReq {
                 key: "private_rooms".into(),
-                on: false,
-                confirmed: false,
+                on: true,
             }),
         );
-        assert!(refused.is_err());
-        assert!(bot.opts().private_rooms, "must remain on until confirmed");
-
-        act(
-            &bot,
-            HeadlessCockpitAct::SetOption(CockpitOptionReq {
-                key: "private_rooms".into(),
-                on: false,
-                confirmed: true,
-            }),
-        )
-        .unwrap();
-        assert!(!bot.opts().private_rooms);
+        assert!(removed.is_err());
 
         act(
             &bot,
             HeadlessCockpitAct::SetOption(CockpitOptionReq {
                 key: "infinite_range".into(),
                 on: true,
-                confirmed: false,
             }),
         )
         .unwrap();
@@ -4793,7 +4741,6 @@ mod tests {
             HeadlessCockpitAct::SetOption(CockpitOptionReq {
                 key: "not_a_real_option".into(),
                 on: true,
-                confirmed: true,
             }),
         );
         assert!(unknown.is_err());

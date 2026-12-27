@@ -155,3 +155,35 @@ fn an_old_files_frame_rate_becomes_30_and_a_chosen_24_stays_24() {
     assert_eq!(after.starting_frame_rate, 24);
     assert_eq!(paths.load_settings().unwrap().starting_frame_rate, 24);
 }
+
+#[test]
+fn stale_private_room_options_are_reset_on_load_save_and_script_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: dir.path().to_owned(),
+    };
+    std::fs::write(
+        paths.options_file(),
+        r#"{"privateRooms": true, "privateNumber": 4242, "hidePlayers": true}"#,
+    )
+    .unwrap();
+    let loaded = paths.load_options().unwrap();
+    let defaults = turu_bot::options::BotOptions::default();
+    assert!(!loaded.private_rooms);
+    assert_eq!(loaded.private_number, defaults.private_number);
+    assert!(loaded.hide_players);
+
+    let mut live = loaded;
+    live.private_rooms = true;
+    live.private_number = 7777;
+    paths.save_options(&live).unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.options_file()).unwrap()).unwrap();
+    assert_eq!(raw["privateRooms"], false);
+    assert_eq!(raw["privateNumber"], defaults.private_number);
+    assert_eq!(raw["hidePlayers"], true);
+
+    live.reset_after_script();
+    assert!(!live.private_rooms);
+    assert_eq!(live.private_number, defaults.private_number);
+}

@@ -1673,14 +1673,19 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   while any other tab runs a script or Auto, naming it, as they wait for this tab's script. The
   shell's tab list says only "busy", so Auto counts in other tabs. On Android two tabs can't
   download the update at once either (a lock in `jobs/`): the second is told another tab is.
-- **Game Options asks before Private Rooms goes off, in CoreBots' words** (2026-11-22,
-  `models::game_options::PUBLIC_ROOMS`, `warning_modal`, Android's `PublicRoomsDialog`): VibeSkua
-  turns it off without a word, and only CoreBots Options warns, on Save ("Public Room Warning",
-  Yes/No). Botting in a public room lets other players see the bot and report the account, which
-  can get it banned, so Turu says so and keeps the option on unless the user confirms. CoreBots'
-  Save asks with the same dialog ("Bot in public rooms?", Use public rooms or Keep private, both
-  shells); Escape or a click outside closes it without saving. Scripts, Defaults, Revert and the
-  control API set Game Options' without asking.
+- **Private Rooms configuration lives only in CoreBots Options, not Game Options** (2026-12-27,
+  `models::game_options`, `models::headless_cockpit`, `bot::paths`, `bot::options`): VibeSkua
+  exposes `PrivateRooms` and `PrivateNumber` in Game Options as well as CoreBots Options, which
+  confused users because `Core.setOptions()` immediately forces `bot.options.privateRooms = false`
+  and uses `CoreBots` (`CBO_Storage(<user>).txt`) instead. Turu omits `Private Rooms` and
+  `Private Number` from Game Options (desktop and Android) and removes the `Private Rooms` toggle
+  from the Headless Live Cockpit. Both fields stay on `BotOptions` and `bot.options` for custom
+  non-CoreBots scripts and API compatibility, but `load_options`, `save_options`, and
+  `reset_after_script` reset them to defaults (`false` / `100000`) so old `options.json` files or
+  stopped custom scripts cannot leave hidden private-room overrides stuck on. CoreBots Options'
+  Save still asks before saving public rooms (`models::game_options::PUBLIC_ROOMS`,
+  `warning_modal`, Android's `PublicRoomsDialog`: "Bot in public rooms?", Use public rooms or
+  Keep private; Escape or a tap outside closes without saving).
 - **Streamer Mode hides names in Turu's own screens too** (2026-11-21, `turu::tab_label`,
   `slots::SlotShell::label`, `shell_accounts::accounts_view`, the Loadouts and Cosmetics models):
   VibeSkua's tabs and Manager keep the account names, but in Turu the tab list, Android's Accounts

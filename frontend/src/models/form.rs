@@ -31,7 +31,7 @@ pub struct OptionView {
     pub value: OptionValue,
     pub saved: OptionValue,
     pub differs: bool,
-    /// It matters now: the option it depends on (Private Rooms for Private Number) is on.
+    /// It matters now: e.g. Test Webhook is enabled only while Discord Webhook URL is set.
     pub applies: bool,
     /// Turu stores it but nothing reads it yet.
     pub unused: bool,

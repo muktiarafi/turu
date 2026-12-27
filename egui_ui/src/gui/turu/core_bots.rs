@@ -353,7 +353,8 @@ impl CoreBotsWindow {
     /// VibeSkua's message boxes: the public room warning and the Load/Save messages.
     fn dialogs(&mut self, ctx: &egui::Context) {
         if self.confirm_public {
-            // Turu: Game Options' public room question (VibeSkua's CoreBots asks in its own words).
+            // Turu: shared public-rooms warning (`models::game_options::PUBLIC_ROOMS`; VibeSkua's
+            // CoreBots asks in its own words).
             let answer = super::game_options::warning_modal(ctx, egui::Id::new("cbo_public_rooms"), &PUBLIC_ROOMS);
             match answer {
                 // Escape or a click outside: no save, as on Android.

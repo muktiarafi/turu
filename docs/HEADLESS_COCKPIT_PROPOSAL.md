@@ -123,8 +123,6 @@ and Protocol hosts.
     system dialog).
   * Equipping a loadout while a script runs presents an inline **"Stop script & equip"** prompt
     (matching Loadouts Manager's rule).
-  * Turning **Private Rooms** off uses Turu's shared `models::game_options::PUBLIC_ROOMS`
-    confirmation.
 * **Search Scripts everywhere:** **Change script…** on the cockpit opens **Search Scripts**
   (`script_repo` window on desktop, `Page.Search` on Android), never only Script Loader.
 * **Relogin server rule:** Relogin uses the bot's configured Relogin Server (or a quiet server like
@@ -172,8 +170,8 @@ Per `AGENTS.md` and `docs/NATIVE_UI_PROPOSAL.md`:
      re-read on class change rather than every tick—no skill cooldown polling loop).
    * **Drops & Quests / Vault pane open:** active quests list & completion progress.
    * **Options / Vault pane open:** equipped class name, saved loadouts summary, and current values
-     for the 5–6 daily `BotOptions` switches (Infinite Range, Provoke/Aggro Monsters, Skip
-     Cutscenes, Lag Killer, Auto Relogin, Private Rooms).
+     for the 5 daily `BotOptions` switches (Infinite Range, Provoke/Aggro Monsters, Skip
+     Cutscenes, Lag Killer, Auto Relogin). Private Rooms is configured in CoreBots Options instead.
 
 ---
 
@@ -190,7 +188,7 @@ Per `AGENTS.md` and `docs/NATIVE_UI_PROPOSAL.md`:
     Log in/Relogin/Log out, Join map / Jump cell+pad / Go to house / Rest, Target monster / Attack /
     Auto Attack / Auto Hunt / Cancel target / Leave combat / Use skill 1–5, Send chat
     (Zone/Party/Guild/Whisper), Pick up / Pick up all / Reject all drops, Turn in quest, Toggle
-    daily `BotOptions` (including `PUBLIC_ROOMS` guard), Equip loadout (with running-script stop
+    daily `BotOptions`, Equip loadout (with running-script stop
     guard), and Show game (Ruffle only).
   * Apply Streamer Mode masking inside the model so desktop and Android stay identical.
   * Register the model route on the control API for Android's `ModelClient`.

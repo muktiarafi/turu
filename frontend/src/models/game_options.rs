@@ -66,12 +66,6 @@ pub struct Entry {
     pub field: Field,
     /// The small heading this option sits under inside its section ("" for none).
     pub group: &'static str,
-    /// The option this one only matters with (Private Number: Private Rooms): when that is off,
-    /// the row is indented and dimmed, but stays editable.
-    pub requires: Option<fn(&BotOptions) -> bool>,
-    /// What a shell asks before this switch goes off (Private Rooms: [`PUBLIC_ROOMS`]); the
-    /// option stays on unless the user confirms.
-    pub warn_off: Option<&'static Warning>,
 }
 
 /// A question a shell asks before it changes an option, in the words both shells use.
@@ -85,10 +79,9 @@ pub struct Warning {
     pub cancel: &'static str,
 }
 
-/// Turu: asked before Private Rooms goes off (VibeSkua's Game Options turns it off without a
-/// word), and by CoreBots Options before it saves public rooms (VibeSkua's asks in other words):
-/// one question in both windows (`gui::turu::game_options::warning_modal`, Android's
-/// `PublicRoomsDialog`, which has the same words).
+/// Asked by CoreBots Options before it saves public rooms (VibeSkua's asks in other words), in
+/// both shells (`gui::turu::game_options::warning_modal`, Android's `PublicRoomsDialog`, which
+/// has the same words).
 pub const PUBLIC_ROOMS: Warning = Warning {
     title: "Bot in public rooms?",
     text: "Other players in a public room can see the bot and report your account, and a report can get it \
@@ -105,8 +98,6 @@ macro_rules! b {
             description: $description,
             field: Field::Bool(|o| &mut o.$f),
             group: "",
-            requires: None,
-            warn_off: None,
         }
     };
 }
@@ -118,8 +109,6 @@ macro_rules! n {
             description: $description,
             field: Field::Int(|o| &mut o.$f, $min, None),
             group: "",
-            requires: None,
-            warn_off: None,
         }
     };
     ($section:ident, $label:expr, $f:ident, $min:expr, $suffix:expr, $description:expr) => {
@@ -129,8 +118,6 @@ macro_rules! n {
             description: $description,
             field: Field::Int(|o| &mut o.$f, $min, Some($suffix)),
             group: "",
-            requires: None,
-            warn_off: None,
         }
     };
 }
@@ -143,8 +130,6 @@ fn entry(section: Section, label: &'static str, field: Field, description: &'sta
         description,
         field,
         group: "",
-        requires: None,
-        warn_off: None,
     }
 }
 
@@ -308,25 +293,6 @@ pub fn entries() -> Vec<Entry> {
     list.extend(grouped(
         "World",
         vec![
-            Entry {
-                warn_off: Some(&PUBLIC_ROOMS),
-                ..b!(
-                    Gameplay,
-                    "Private Rooms",
-                    private_rooms,
-                    "Joins maps in a numbered private room (Private Number) instead of a public one"
-                )
-            },
-            Entry {
-                requires: Some(|o| o.private_rooms),
-                ..n!(
-                    Gameplay,
-                    "Private Number",
-                    private_number,
-                    0,
-                    "The room number private joins use; 0 uses 100000. Used only while Private Rooms is on"
-                )
-            },
             n!(
                 Gameplay,
                 "Walk Speed",
@@ -486,12 +452,14 @@ pub fn revert_mine(
     result
 }
 
-/// What Defaults sets: the default options, but Relogin Try Delay and Relogin Watchdog, which
-/// Application Options shows (and saves), stay as they are.
+/// What Defaults sets: the default options, keeping Relogin Try Delay and Relogin Watchdog
+/// (which Application Options owns) and runtime-only Private Rooms / Private Number as they are.
 pub fn defaults(current: &BotOptions) -> BotOptions {
     BotOptions {
         relogin_try_delay: current.relogin_try_delay,
         relogin_watchdog: current.relogin_watchdog,
+        private_rooms: current.private_rooms,
+        private_number: current.private_number,
         ..BotOptions::default()
     }
 }
@@ -670,7 +638,7 @@ pub fn view(bot: &Bot) -> GameOptionsView {
                 saved: e.field.get(&saved),
                 restart: false,
                 differs: differs.contains(&e.label),
-                applies: e.requires.is_none_or(|requires| requires(&live)),
+                applies: true,
                 unused: false,
             })
             .collect(),
@@ -734,17 +702,23 @@ pub fn save(bot: &Bot) -> Result<(), String> {
     bot.save_options().map_err(|e| e.to_string())
 }
 
-/// Revert: the saved options back, all of them. With `edited`, only those (Revert mine).
+/// Revert: the saved options back, all of them (preserving runtime-only Private Rooms / Private
+/// Number). With `edited`, only those (Revert mine).
 pub fn revert(bot: &Bot, edited: Option<&HashSet<&'static str>>) {
     let saved = saved(bot);
     let mut options = bot.options.write();
     *options = match edited {
         Some(edited) => revert_mine(&entries(), edited, &options, &saved),
-        None => saved,
+        None => BotOptions {
+            private_rooms: options.private_rooms,
+            private_number: options.private_number,
+            ..saved
+        },
     };
 }
 
-/// Defaults: every option back to its default (but the two Application Options shows).
+/// Defaults: every option back to its default, keeping Application Options' two fields and
+/// runtime-only Private Rooms / Private Number as [`defaults`] does.
 pub fn reset(bot: &Bot) {
     let mut options = bot.options.write();
     *options = defaults(&options);
@@ -793,5 +767,38 @@ mod tests {
             serde_json::from_value::<super::super::bank::BankAct>(json!({ "action": "open" })).unwrap(),
             super::super::bank::BankAct::Open
         );
+    }
+
+    #[test]
+    fn private_room_options_are_omitted_from_game_options_and_preserved_across_reset_and_revert() {
+        let labels: Vec<&str> = entries().into_iter().map(|e| e.label).collect();
+        assert!(!labels.contains(&"Private Rooms"));
+        assert!(!labels.contains(&"Private Number"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let bot = Bot::with_paths(turu_bot::paths::Paths {
+            root: dir.path().to_owned(),
+        });
+        {
+            let mut opts = bot.options.write();
+            opts.private_rooms = true;
+            opts.private_number = 4242;
+        }
+        let v = view(&bot);
+        assert_eq!(v.unsaved, 0);
+        assert!(
+            v.options
+                .iter()
+                .all(|o| o.label != "Private Rooms" && o.label != "Private Number")
+        );
+        assert!(set(&bot, "Private Rooms", &json!(true)).is_err());
+
+        reset(&bot);
+        assert!(bot.opts().private_rooms);
+        assert_eq!(bot.opts().private_number, 4242);
+
+        revert(&bot, None);
+        assert!(bot.opts().private_rooms);
+        assert_eq!(bot.opts().private_number, 4242);
     }
 }
