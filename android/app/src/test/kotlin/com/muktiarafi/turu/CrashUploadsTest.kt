@@ -284,6 +284,43 @@ class CrashUploadsTest {
         assertEquals(SentryLevel.INFO, windowLowMem.level)
         assertNull(windowLowMem.getTag("process"))
         assertEquals("yes", windowLowMem.getTag("window_alone"))
+
+        // REASON_SIGNALED native crash signals split from OS kills into per-signal ERROR issues.
+        val sigabrt = CrashUploads.buildExitEvent(
+            reason = "SIGNALED",
+            summary = "Turu crashed: native code aborted (signal 6)",
+            process = "com.muktiarafi.turu:c1",
+            kind = CrashReports.ExitKind.RUNNING,
+            signal = 6,
+        )
+        assertEquals(SentryLevel.ERROR, sigabrt.level)
+        assertEquals("6", sigabrt.getTag("signal"))
+        assertEquals("yes", sigabrt.getTag("native_crash"))
+        assertEquals(listOf("android-exit", "SIGNALED", "native-crash", "signal-6"), sigabrt.fingerprints)
+
+        val sigsegv = CrashUploads.buildExitEvent(
+            reason = "SIGNALED",
+            summary = "Turu crashed in native code (signal 11)",
+            process = "com.muktiarafi.turu:c1",
+            kind = CrashReports.ExitKind.RUNNING,
+            signal = 11,
+        )
+        assertEquals(SentryLevel.ERROR, sigsegv.level)
+        assertEquals("11", sigsegv.getTag("signal"))
+        assertEquals("yes", sigsegv.getTag("native_crash"))
+        assertEquals(listOf("android-exit", "SIGNALED", "native-crash", "signal-11"), sigsegv.fingerprints)
+
+        val sigkill = CrashUploads.buildExitEvent(
+            reason = "SIGNALED",
+            summary = "The system killed Turu (signal 9)",
+            process = "com.muktiarafi.turu:c1",
+            kind = CrashReports.ExitKind.RUNNING,
+            signal = 9,
+        )
+        assertEquals(SentryLevel.WARNING, sigkill.level)
+        assertEquals("9", sigkill.getTag("signal"))
+        assertNull(sigkill.getTag("native_crash"))
+        assertEquals(listOf("android-exit", "SIGNALED"), sigkill.fingerprints)
     }
 
     @Test

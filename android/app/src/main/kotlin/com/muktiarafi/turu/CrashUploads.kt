@@ -239,7 +239,9 @@ object CrashUploads {
      * `process`: the process that ended (Turu's process tabs: `com.muktiarafi.turu:c1` for slot 1);
      * `kind`: whether something ran in it ([CrashReports.ExitKind]); `tabProcesses`: for the
      * window's process, the tabs' processes running as the exit was read, by count ("2 before");
-     * `tabLogs`: for the window's process, how many tabs' logs (`memory`/`tabs`) ran on past its exit.
+     * `tabLogs`: for the window's process, how many tabs' logs (`memory`/`tabs`) ran on past its exit;
+     * `signal`: for `REASON_SIGNALED`, the POSIX signal number (native crash signals get their own
+     * fingerprint and error level instead of merging into OS-kill issues).
      */
     fun exit(
         reason: String,
@@ -250,6 +252,7 @@ object CrashUploads {
         kind: CrashReports.ExitKind = CrashReports.ExitKind.RUNNING,
         tabProcesses: String? = null,
         tabLogs: Int? = null,
+        signal: Int? = null,
     ) {
         if (!started) {
             return
@@ -262,6 +265,7 @@ object CrashUploads {
             kind = kind,
             tabProcesses = tabProcesses,
             tabLogs = tabLogs,
+            signal = signal,
         )
         val hint = Hint.withAttachment(Attachment(report.absolutePath, report.name, "text/plain"))
         Sentry.captureEvent(event, hint)
@@ -292,14 +296,22 @@ object CrashUploads {
         }
     }
 
-    internal fun exitLevel(kind: CrashReports.ExitKind, reason: String): SentryLevel = when (kind) {
-        // Nothing ran in an idle process, or Android reclaimed the cached window while tabs kept
-        // running (non-CPU evictions like `[TOO MANY EMPTY PROCS]` / `SwipeUpClean`): record as
-        // info, keeping CPU kills (`EXCESSIVE_RESOURCE_USAGE`) and running-tab kills as warnings.
-        CrashReports.ExitKind.IDLE -> SentryLevel.INFO
-        CrashReports.ExitKind.WINDOW_ALONE ->
-            if (reason == "EXCESSIVE_RESOURCE_USAGE") SentryLevel.WARNING else SentryLevel.INFO
-        CrashReports.ExitKind.RUNNING -> SentryLevel.WARNING
+    internal fun exitLevel(
+        kind: CrashReports.ExitKind,
+        reason: String,
+        nativeCrash: Boolean = false,
+    ): SentryLevel = if (nativeCrash) {
+        SentryLevel.ERROR
+    } else {
+        when (kind) {
+            // Nothing ran in an idle process, or Android reclaimed the cached window while tabs kept
+            // running (non-CPU evictions like `[TOO MANY EMPTY PROCS]` / `SwipeUpClean`): record as
+            // info, keeping CPU kills (`EXCESSIVE_RESOURCE_USAGE`) and running-tab kills as warnings.
+            CrashReports.ExitKind.IDLE -> SentryLevel.INFO
+            CrashReports.ExitKind.WINDOW_ALONE ->
+                if (reason == "EXCESSIVE_RESOURCE_USAGE") SentryLevel.WARNING else SentryLevel.INFO
+            CrashReports.ExitKind.RUNNING -> SentryLevel.WARNING
+        }
     }
 
     internal fun buildExitEvent(
@@ -310,6 +322,7 @@ object CrashUploads {
         kind: CrashReports.ExitKind = CrashReports.ExitKind.RUNNING,
         tabProcesses: String? = null,
         tabLogs: Int? = null,
+        signal: Int? = null,
     ): SentryEvent {
         val tags = linkedMapOf("exit_reason" to reason)
         // The process that ended, not the one sending this (options' own "process" tag).
@@ -320,24 +333,32 @@ object CrashUploads {
         }
         tabProcesses?.let { tags["tab_processes"] = it }
         tabLogs?.let { tags["tab_logs"] = it.toString() }
+        signal?.let { tags["signal"] = it.toString() }
+        val nativeCrash = reason == "SIGNALED" && signal != null && CrashReports.isNativeCrashSignal(signal)
         // One issue per exit reason: Sentry otherwise groups every exit by this call's stack,
         // and a ColorOS CPU kill, low-memory kills and a start timeout became one issue. The
         // window's process ending alone has its own (the tabs played on); so has a process with
-        // nothing running, cleared from the background ("empty #9", low memory).
-        val fingerprint = when (kind) {
-            CrashReports.ExitKind.WINDOW_ALONE -> {
+        // nothing running, cleared from the background ("empty #9", low memory). Native crash
+        // signals reported via REASON_SIGNALED (e.g. SIGABRT) get their own per-signal crash
+        // issue instead of merging into OS kills.
+        val fingerprint = when {
+            nativeCrash -> {
+                tags["native_crash"] = "yes"
+                listOf("android-exit", reason, "native-crash", "signal-$signal")
+            }
+            kind == CrashReports.ExitKind.WINDOW_ALONE -> {
                 tags["window_alone"] = "yes"
                 listOf("android-exit", reason, "window-alone")
             }
-            CrashReports.ExitKind.IDLE -> {
+            kind == CrashReports.ExitKind.IDLE -> {
                 tags["idle"] = "yes"
                 listOf("android-exit", reason, "idle")
             }
-            CrashReports.ExitKind.RUNNING -> listOf("android-exit", reason)
+            else -> listOf("android-exit", reason)
         }
         return buildMessageEvent(
             message = summary,
-            level = exitLevel(kind, reason),
+            level = exitLevel(kind, reason, nativeCrash),
             fingerprint = fingerprint,
             tags = tags,
         )

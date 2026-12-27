@@ -314,7 +314,7 @@ object CrashReports {
         /** A process with something running: a tab playing, the window on screen. */
         RUNNING,
 
-        /** The window's process alone, its tabs' went on ([Api30.windowEndedAlone]). */
+        /** The window's process alone, its tabs' went on ([windowEndedAlone]). */
         WINDOW_ALONE,
 
         /** A process cached in the background with nothing running in it ([idle]). */
@@ -406,19 +406,97 @@ object CrashReports {
     }
 
     /**
+     * POSIX signals on Linux/Android that indicate an in-process native crash or abort rather than
+     * an external kill from the OS or a battery saver: `SIGILL` (4), `SIGTRAP` (5), `SIGABRT` (6),
+     * `SIGBUS` (7), `SIGFPE` (8), `SIGSEGV` (11), and `SIGSYS` (31, seccomp-bpf).
+     */
+    private val NATIVE_CRASH_SIGNALS = setOf(4, 5, 6, 7, 8, 11, 31)
+
+    internal fun isNativeCrashSignal(status: Int): Boolean = status in NATIVE_CRASH_SIGNALS
+
+    /**
      * Whether nothing ran in the process when Android closed it: a phone's cleaner or Android's own
      * reclaim ("empty #9", low memory) of a process cached in the background, with no tab open in
      * it and, for the window's, no tab's process that may have outlived it ([WindowTabs]). A
      * process playing has its foreground service, the window on screen is foreground: neither is
-     * cached. Not a CPU kill: something used the CPU. Such an exit gets no notice and its own
-     * issue in Sentry (tag `idle`); TURU-ANDROID-A and -F had them as kills of a running Turu.
+     * cached. Not a CPU kill: something used the CPU. Not a native abort/crash signal reported via
+     * `REASON_SIGNALED` (e.g. `SIGABRT` from `pthread_key_t` exhaustion, TURU-ANDROID-1N). Such an
+     * exit gets no notice and its own issue in Sentry (tag `idle`); TURU-ANDROID-A and -F had them
+     * as kills of a running Turu.
      */
-    internal fun idle(reason: Int, importance: Int, tabsOpen: Int?, windowTabs: WindowTabs?): Boolean =
+    internal fun idle(
+        reason: Int,
+        importance: Int,
+        tabsOpen: Int?,
+        windowTabs: WindowTabs?,
+        status: Int = 0,
+    ): Boolean =
         reason in IDLE_REASONS &&
+            !(reason == ApplicationExitInfo.REASON_SIGNALED && isNativeCrashSignal(status)) &&
             importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED &&
             importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE &&
             (tabsOpen ?: 0) == 0 &&
             (windowTabs == null || !windowTabs.mayHavePlayedOn())
+
+    /**
+     * Whether Turu's window alone was closed: the activity's process (process tabs' shell) ended
+     * by a kill, not a crash or native abort signal, while a tab's process that started before it
+     * still runs. Android closes the shell, which has no foreground service, on its own in the
+     * background (2% of a core at most, TURU-ANDROID-D), and the tabs play on.
+     */
+    internal fun windowEndedAlone(reason: Int, status: Int, tabs: WindowTabs): Boolean {
+        when (reason) {
+            ApplicationExitInfo.REASON_CRASH,
+            ApplicationExitInfo.REASON_CRASH_NATIVE,
+            ApplicationExitInfo.REASON_ANR,
+            ApplicationExitInfo.REASON_EXIT_SELF,
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
+            -> return false
+            ApplicationExitInfo.REASON_SIGNALED ->
+                if (isNativeCrashSignal(status)) return false
+        }
+        return tabs.processes.any { it.startedBeforeExit == true } || tabs.logs.isNotEmpty()
+    }
+
+    internal fun summaryFor(
+        reason: Int,
+        status: Int,
+        description: String?,
+        kind: ExitKind = ExitKind.RUNNING,
+        appName: String = APP_NAME,
+    ): String {
+        val detail = if (!description.isNullOrEmpty()) " ($description)" else ""
+        val turu = if (kind == ExitKind.WINDOW_ALONE) "$appName's window" else appName
+        if (kind == ExitKind.IDLE) {
+            val why = if (reason == ApplicationExitInfo.REASON_LOW_MEMORY) " (low memory)" else detail
+            return "Android cleared $turu from the background while nothing ran in it$why"
+        }
+        return when (reason) {
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "Android closed $turu to free memory: the phone ran low"
+            ApplicationExitInfo.REASON_CRASH_NATIVE ->
+                if (status == 6) {
+                    "$turu crashed: native code aborted (signal 6)"
+                } else {
+                    "$turu crashed in native code (signal $status)"
+                }
+            ApplicationExitInfo.REASON_CRASH -> "$turu crashed: a Java exception$detail"
+            ApplicationExitInfo.REASON_ANR -> "$turu stopped responding and Android closed it"
+            ApplicationExitInfo.REASON_SIGNALED ->
+                when {
+                    status == 6 -> "$turu crashed: native code aborted (signal 6)$detail"
+                    isNativeCrashSignal(status) -> "$turu crashed in native code (signal $status)$detail"
+                    else -> "The system killed $turu (signal $status)$detail"
+                }
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ->
+                "Android closed $turu for using too much CPU in the background$detail"
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "$turu failed to start$detail"
+            ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "Android closed $turu after a permission changed"
+            ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "Android closed $turu after a process it depends on died"
+            ApplicationExitInfo.REASON_FREEZER -> "Android closed $turu while it was frozen in the background"
+            ApplicationExitInfo.REASON_EXIT_SELF -> "$turu exited with status $status"
+            else -> "The system closed $turu$detail"
+        }
+    }
 
     private val IDLE_REASONS = setOf(
         ApplicationExitInfo.REASON_LOW_MEMORY,
@@ -444,33 +522,39 @@ object CrashReports {
         memoryHint: String,
         manufacturer: String? = Build.MANUFACTURER,
         brand: String? = Build.BRAND,
-    ): String? = when (reason) {
-        ApplicationExitInfo.REASON_LOW_MEMORY -> memoryHint.takeIf { it.isNotEmpty() }
-        ApplicationExitInfo.REASON_SIGNALED,
-        ApplicationExitInfo.REASON_OTHER,
-        ApplicationExitInfo.REASON_UNKNOWN,
-        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
-        ApplicationExitInfo.REASON_FREEZER,
-        ->
-            if (transsion(manufacturer, brand)) {
-                "If nobody stopped $appName: HiOS, XOS and itel OS (Infinix, TECNO, itel) close or pause apps in " +
-                    "the background on their own, even with battery optimisation off. Open Phone Master (or " +
-                    "Settings > Battery / Power Marathon) and allow Auto-start and background running for $appName, " +
-                    "then lock $appName in recent apps."
-            } else if (colorOs(manufacturer, brand)) {
-                // EXCESSIVE_RESOURCE_USAGE "o-kill:6" on an OPPO A9 2020 running as a foreground
-                // service: ColorOS's own background manager (Android's CPU check spares those).
-                "If nobody stopped $appName: ColorOS (OPPO, realme, OnePlus) closes apps in the background on " +
-                    "its own, even with battery optimisation off. In Settings > Battery > App battery " +
-                    "management > $appName, allow background activity and auto launch; also lock $appName in the " +
-                    "recent apps (hold its card, then the lock)."
-            } else {
-                "If nobody stopped $appName: some phones' battery savers (Xiaomi's MIUI and HyperOS, Huawei, " +
-                    "Samsung's sleeping apps, ColorOS on OPPO, realme and OnePlus, HiOS/XOS/itel OS on Infinix, " +
-                    "TECNO and itel) close apps in the background. Allow $appName to start on its own (Autostart) " +
-                    "and set its battery saver to No restrictions."
-            }
-        else -> null
+        status: Int = 0,
+    ): String? {
+        if (reason == ApplicationExitInfo.REASON_SIGNALED && isNativeCrashSignal(status)) {
+            return null
+        }
+        return when (reason) {
+            ApplicationExitInfo.REASON_LOW_MEMORY -> memoryHint.takeIf { it.isNotEmpty() }
+            ApplicationExitInfo.REASON_SIGNALED,
+            ApplicationExitInfo.REASON_OTHER,
+            ApplicationExitInfo.REASON_UNKNOWN,
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+            ApplicationExitInfo.REASON_FREEZER,
+            ->
+                if (transsion(manufacturer, brand)) {
+                    "If nobody stopped $appName: HiOS, XOS and itel OS (Infinix, TECNO, itel) close or pause apps in " +
+                        "the background on their own, even with battery optimisation off. Open Phone Master (or " +
+                        "Settings > Battery / Power Marathon) and allow Auto-start and background running for $appName, " +
+                        "then lock $appName in recent apps."
+                } else if (colorOs(manufacturer, brand)) {
+                    // EXCESSIVE_RESOURCE_USAGE "o-kill:6" on an OPPO A9 2020 running as a foreground
+                    // service: ColorOS's own background manager (Android's CPU check spares those).
+                    "If nobody stopped $appName: ColorOS (OPPO, realme, OnePlus) closes apps in the background on " +
+                        "its own, even with battery optimisation off. In Settings > Battery > App battery " +
+                        "management > $appName, allow background activity and auto launch; also lock $appName in the " +
+                        "recent apps (hold its card, then the lock)."
+                } else {
+                    "If nobody stopped $appName: some phones' battery savers (Xiaomi's MIUI and HyperOS, Huawei, " +
+                        "Samsung's sleeping apps, ColorOS on OPPO, realme and OnePlus, HiOS/XOS/itel OS on Infinix, " +
+                        "TECNO and itel) close apps in the background. Allow $appName to start on its own (Autostart) " +
+                        "and set its battery saver to No restrictions."
+                }
+            else -> null
+        }
     }
 
     /**
@@ -596,8 +680,8 @@ object CrashReports {
             } else {
                 null
             }
-            val windowAlone = windowTabs != null && windowEndedAlone(exit, windowTabs)
-            val idle = !windowAlone && idle(exit.reason, exit.importance, tabs?.first, windowTabs)
+            val windowAlone = windowTabs != null && windowEndedAlone(exit.reason, exit.status, windowTabs)
+            val idle = !windowAlone && idle(exit.reason, exit.importance, tabs?.first, windowTabs, exit.status)
             val kind = when {
                 windowAlone -> ExitKind.WINDOW_ALONE
                 idle -> ExitKind.IDLE
@@ -689,27 +773,10 @@ object CrashReports {
                     kind,
                     windowTabs?.let { tabProcessesTag(it.processes) },
                     windowTabs?.logs?.size,
+                    signal = exit.status.takeIf { reason == ApplicationExitInfo.REASON_SIGNALED },
                 )
             }
             Log.w(TAG, "The last run ended: $summary ($file)")
-        }
-
-        /**
-         * Whether Turu's window alone was closed: the activity's process (process tabs' shell) ended
-         * by a kill, not a crash, while a tab's process that started before it still runs. Android
-         * closes the shell, which has no foreground service, on its own in the background (2% of a core
-         * at most, TURU-ANDROID-D), and the tabs play on.
-         */
-        private fun windowEndedAlone(exit: ApplicationExitInfo, tabs: WindowTabs): Boolean {
-            when (exit.reason) {
-                ApplicationExitInfo.REASON_CRASH,
-                ApplicationExitInfo.REASON_CRASH_NATIVE,
-                ApplicationExitInfo.REASON_ANR,
-                ApplicationExitInfo.REASON_EXIT_SELF,
-                ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
-                -> return false
-            }
-            return tabs.processes.any { it.startedBeforeExit == true } || tabs.logs.isNotEmpty()
         }
 
         /**
@@ -768,39 +835,12 @@ object CrashReports {
             "Nothing was running in $APP_NAME: Android clears apps left in the background when it needs " +
                 "the memory, or a cleaner did. Nothing was lost."
 
-        private fun summary(exit: ApplicationExitInfo, kind: ExitKind = ExitKind.RUNNING): String {
-            val description = exit.description
-            val detail = if (!description.isNullOrEmpty()) " ($description)" else ""
-            val turu = if (kind == ExitKind.WINDOW_ALONE) "$APP_NAME's window" else APP_NAME
-            if (kind == ExitKind.IDLE) {
-                val why = if (exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY) " (low memory)" else detail
-                return "Android cleared $turu from the background while nothing ran in it$why"
-            }
-            return when (exit.reason) {
-                ApplicationExitInfo.REASON_LOW_MEMORY -> "Android closed $turu to free memory: the phone ran low"
-                ApplicationExitInfo.REASON_CRASH_NATIVE ->
-                    if (exit.status == 6) {
-                        "$turu crashed: native code aborted (signal 6)"
-                    } else {
-                        "$turu crashed in native code (signal ${exit.status})"
-                    }
-                ApplicationExitInfo.REASON_CRASH -> "$turu crashed: a Java exception$detail"
-                ApplicationExitInfo.REASON_ANR -> "$turu stopped responding and Android closed it"
-                ApplicationExitInfo.REASON_SIGNALED -> "The system killed $turu (signal ${exit.status})$detail"
-                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ->
-                    "Android closed $turu for using too much CPU in the background$detail"
-                ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "$turu failed to start$detail"
-                ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "Android closed $turu after a permission changed"
-                ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "Android closed $turu after a process it depends on died"
-                ApplicationExitInfo.REASON_FREEZER -> "Android closed $turu while it was frozen in the background"
-                ApplicationExitInfo.REASON_EXIT_SELF -> "$turu exited with status ${exit.status}"
-                else -> "The system closed $turu$detail"
-            }
-        }
+        private fun summary(exit: ApplicationExitInfo, kind: ExitKind = ExitKind.RUNNING): String =
+            summaryFor(exit.reason, exit.status, exit.description, kind, APP_NAME)
 
         /** What the person can do about it, when there is something. */
         private fun hint(exit: ApplicationExitInfo): String? =
-            hintFor(exit.reason, APP_NAME, MEMORY_HINT)
+            hintFor(exit.reason, APP_NAME, MEMORY_HINT, status = exit.status)
 
         private fun appendDevice(context: Context, activities: ActivityManager, report: StringBuilder) {
             report.append("Phone: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (")

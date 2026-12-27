@@ -202,6 +202,103 @@ class CrashReportsTest {
     }
 
     @Test
+    fun signaledNativeCrashSignalsAreDistinguishedFromOsKills() {
+        val signaled = ApplicationExitInfo.REASON_SIGNALED
+        val nativeSignals = listOf(4, 5, 6, 7, 8, 11, 31)
+        val osKillSignals = listOf(0, 1, 2, 3, 9, 15)
+
+        for (sig in nativeSignals) {
+            assertTrue("signal $sig should be native crash", CrashReports.isNativeCrashSignal(sig))
+            assertFalse(
+                "cached native crash signal $sig must not be idle",
+                CrashReports.idle(signaled, cached, 0, noTabs, status = sig),
+            )
+            assertFalse(
+                "window native crash signal $sig must not be windowEndedAlone",
+                CrashReports.windowEndedAlone(
+                    signaled,
+                    sig,
+                    WindowTabs(listOf(TabProcess("c1", true)), emptyList()),
+                ),
+            )
+            for ((manufacturer, brand) in listOf("Google" to "google", "OPPO" to "OPPO", "ITEL MOBILE LIMITED" to "itel")) {
+                assertNull(
+                    "signal $sig must not show battery-saver hint on $brand",
+                    CrashReports.hintFor(signaled, "Turu", "mem", manufacturer, brand, status = sig),
+                )
+            }
+        }
+
+        for (sig in osKillSignals) {
+            assertFalse("signal $sig should not be native crash", CrashReports.isNativeCrashSignal(sig))
+            assertTrue(
+                "cached OS kill signal $sig stays idle",
+                CrashReports.idle(signaled, cached, 0, noTabs, status = sig),
+            )
+            assertTrue(
+                "window OS kill signal $sig stays windowEndedAlone",
+                CrashReports.windowEndedAlone(
+                    signaled,
+                    sig,
+                    WindowTabs(listOf(TabProcess("c1", true)), emptyList()),
+                ),
+            )
+            val hint = CrashReports.hintFor(signaled, "Turu", "mem", "Google", "google", status = sig)
+            assertTrue("signal $sig should keep battery-saver hint", hint != null && "battery saver" in hint)
+        }
+
+        assertEquals(
+            "Turu crashed: native code aborted (signal 6)",
+            CrashReports.summaryFor(signaled, status = 6, description = null),
+        )
+        assertEquals(
+            "Turu crashed: native code aborted (signal 6) (abort)",
+            CrashReports.summaryFor(signaled, status = 6, description = "abort"),
+        )
+        for (sig in listOf(4, 5, 7, 8, 11, 31)) {
+            assertEquals(
+                "Turu crashed in native code (signal $sig)",
+                CrashReports.summaryFor(signaled, status = sig, description = null),
+            )
+        }
+        // windowEndedAlone with only tab logs (no live process list) still rejects native crashes.
+        val logsOnly = WindowTabs(emptyList(), listOf(TabLog(20630, 0)))
+        assertFalse(CrashReports.windowEndedAlone(signaled, 6, logsOnly))
+        assertTrue(CrashReports.windowEndedAlone(signaled, 9, logsOnly))
+        // Non-SIGNALED reasons carrying status = 6 keep their existing idle/hint/window classification.
+        assertTrue(CrashReports.idle(other, cached, 0, noTabs, status = 6))
+        assertTrue(CrashReports.idle(lowMemory, cached, 0, noTabs, status = 6))
+        assertTrue(CrashReports.windowEndedAlone(other, 6, WindowTabs(listOf(TabProcess("c1", true)), emptyList())))
+        assertEquals(
+            "mem",
+            CrashReports.hintFor(lowMemory, "Turu", "mem", "Google", "google", status = 6),
+        )
+        assertTrue(
+            CrashReports.hintFor(other, "Turu", "mem", "Google", "google", status = 6) != null,
+        )
+        assertEquals(
+            "The system killed Turu (signal 9)",
+            CrashReports.summaryFor(signaled, status = 9, description = null),
+        )
+        assertEquals(
+            "The system killed Turu (signal 15) (stop)",
+            CrashReports.summaryFor(signaled, status = 15, description = "stop"),
+        )
+        assertEquals(
+            "Turu crashed: native code aborted (signal 6)",
+            CrashReports.summaryFor(ApplicationExitInfo.REASON_CRASH_NATIVE, status = 6, description = null),
+        )
+        assertEquals(
+            "Turu crashed in native code (signal 11)",
+            CrashReports.summaryFor(ApplicationExitInfo.REASON_CRASH_NATIVE, status = 11, description = null),
+        )
+        assertEquals(
+            "Android cleared Turu from the background while nothing ran in it (low memory)",
+            CrashReports.summaryFor(lowMemory, status = 0, description = null, kind = CrashReports.ExitKind.IDLE),
+        )
+    }
+
+    @Test
     fun slotStartStampIdentifiesRunningTabsWithoutProc() {
         val base = Files.createTempDirectory("crash-reports-slot-start").toFile()
         val dir = File(base, "nested/crash") // nonexistent initially
