@@ -11,7 +11,10 @@ name: Release
 # or macOS builds, run it by hand with `platforms: android` and `release_tag: v0.5.0-beta.4`:
 # only `test` and `android` run, the release is published with `--latest=false` (so GitHub's
 # Latest badge stays on the previous multi-platform release for desktop visitors), and existing
-# Android users still receive the in-app update prompt from the releases list.
+# Android users still receive the in-app update prompt from the releases list. To backfill desktop
+# binaries onto an existing Android-only release later, run it on the same commit with
+# `platforms: desktop` and the same `release_tag`: it uploads the desktop packages, updates
+# `SHA256SUMS.txt` for all assets, and promotes the release to Latest when non-prerelease.
 #
 # Nightly: every night (when main has new commits), or by hand with "Publish as the nightly
 # release" ticked, it builds as `<next version>-nightly.<date>` (0.4.0-nightly.20261118) and
@@ -34,12 +37,13 @@ on:
         type: boolean
         default: false
       platforms:
-        description: Platforms to build (use android for a fast Android-only release)
+        description: Platforms to build (android for a fast Android-only release; desktop to backfill desktop binaries)
         type: choice
         default: all
         options:
           - all
           - android
+          - desktop
       release_tag:
         description: Publish a GitHub release with this tag (e.g. v0.5.0-beta.4; creates the tag on this ref if needed; leave empty for artifact-only build)
         type: string
@@ -65,7 +69,11 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       publish: ${{ steps.version.outputs.publish }}
+      build_desktop: ${{ steps.version.outputs.build_desktop }}
+      build_android: ${{ steps.version.outputs.build_android }}
+      desktop_only: ${{ steps.version.outputs.desktop_only }}
       android_only: ${{ steps.version.outputs.android_only }}
+      backfill: ${{ steps.version.outputs.backfill }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       # A nightly build (published as the `nightly` release), and its `CFG_RELEASE_CHANNEL`.
       nightly: ${{ steps.version.outputs.nightly }}
@@ -91,7 +99,17 @@ jobs:
           publish=false
           tag=""
           android_only=false
-          [[ "$PLATFORMS" == android ]] && android_only=true
+          desktop_only=false
+          backfill=false
+          build_desktop=true
+          build_android=true
+          if [[ "$PLATFORMS" == android ]]; then
+            android_only=true
+            build_desktop=false
+          elif [[ "$PLATFORMS" == desktop ]]; then
+            desktop_only=true
+            build_android=false
+          fi
 
           # Trim surrounding whitespace on manual release_tag input.
           release_tag="${RELEASE_TAG#"${RELEASE_TAG%%[![:space:]]*}"}"
@@ -101,12 +119,12 @@ jobs:
             echo "::error::Choose either nightly or release_tag, not both"
             exit 1
           fi
-          if [[ "$NIGHTLY" == true && "$android_only" == true ]]; then
-            echo "::error::Nightly builds must include all platforms (an Android-only nightly would remove desktop assets from the rolling nightly release)"
+          if [[ "$NIGHTLY" == true && "$PLATFORMS" != all ]]; then
+            echo "::error::Nightly builds must include all platforms (a single-platform nightly would remove assets from the rolling nightly release)"
             exit 1
           fi
 
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             tag="$GITHUB_REF_NAME"
             version="${tag#v}"
             publish=true
@@ -116,11 +134,25 @@ jobs:
               exit 1
             fi
             if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "::error::Release $release_tag already exists"
-              exit 1
-            fi
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag" >/dev/null 2>&1; then
-              existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$release_tag" --jq .sha)
+              if [[ "$desktop_only" == true ]]; then
+                # Backfilling desktop binaries onto an existing release (e.g. an Android-only hotfix):
+                # require the existing tag to point at this exact commit.
+                if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag" >/dev/null 2>&1; then
+                  echo "::error::Release $release_tag exists, but tag ref could not be verified"
+                  exit 1
+                fi
+                existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$release_tag" --jq .sha)
+                if [[ "$existing_sha" != "$GITHUB_SHA" ]]; then
+                  echo "::error::Tag $release_tag points to $existing_sha (this backfill run is on $GITHUB_SHA)"
+                  exit 1
+                fi
+                backfill=true
+              else
+                echo "::error::Release $release_tag already exists"
+                exit 1
+              fi
+            elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag" >/dev/null 2>&1; then
+              existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$release_tag" --jq .sha)
               if [[ "$existing_sha" != "$GITHUB_SHA" ]]; then
                 echo "::error::Tag $release_tag already points to $existing_sha (this run is on $GITHUB_SHA)"
                 exit 1
@@ -156,7 +188,11 @@ jobs:
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
           echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+          echo "build_desktop=$build_desktop" | tee -a "$GITHUB_OUTPUT"
+          echo "build_android=$build_android" | tee -a "$GITHUB_OUTPUT"
+          echo "desktop_only=$desktop_only" | tee -a "$GITHUB_OUTPUT"
           echo "android_only=$android_only" | tee -a "$GITHUB_OUTPUT"
+          echo "backfill=$backfill" | tee -a "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" | tee -a "$GITHUB_OUTPUT"
           echo "nightly=$nightly" | tee -a "$GITHUB_OUTPUT"
           echo "channel=$channel" | tee -a "$GITHUB_OUTPUT"
@@ -201,7 +237,7 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: version
-    if: needs.version.outputs.skip != 'true' && needs.version.outputs.android_only != 'true'
+    if: needs.version.outputs.skip != 'true' && needs.version.outputs.build_desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -336,7 +372,7 @@ jobs:
   macos-app:
     name: Build macos-universal
     needs: [version, build]
-    if: needs.version.outputs.skip != 'true' && needs.version.outputs.android_only != 'true'
+    if: needs.version.outputs.skip != 'true' && needs.version.outputs.build_desktop == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
@@ -426,7 +462,7 @@ jobs:
   android:
     name: Build android-arm64
     needs: version
-    if: needs.version.outputs.skip != 'true'
+    if: needs.version.outputs.skip != 'true' && needs.version.outputs.build_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -562,15 +598,16 @@ jobs:
   release:
     name: Publish release
     needs: [version, test, build, macos-app, android]
-    # Use `always()` because `build` and `macos-app` are intentionally skipped on `android_only` runs.
+    # Use `always()` because skipped platform jobs are expected on single-platform runs.
     if: >-
       always() &&
+      !cancelled() &&
       needs.version.result == 'success' &&
       needs.version.outputs.publish == 'true' &&
       needs.version.outputs.skip != 'true' &&
       needs.test.result == 'success' &&
-      needs.android.result == 'success' &&
-      (needs.version.outputs.android_only == 'true' ||
+      (needs.version.outputs.build_android != 'true' || needs.android.result == 'success') &&
+      (needs.version.outputs.build_desktop != 'true' ||
         (needs.build.result == 'success' && needs.macos-app.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -583,31 +620,123 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Create the release
+      - name: Create or backfill the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
           ANDROID_ONLY: ${{ needs.version.outputs.android_only }}
+          DESKTOP_ONLY: ${{ needs.version.outputs.desktop_only }}
+          BACKFILL: ${{ needs.version.outputs.backfill }}
         run: |
           ls -l dist
-          (cd dist && sha256sum * > SHA256SUMS.txt)
+          if [[ "$BACKFILL" == true ]]; then
+            shopt -s nullglob
+            mkdir -p existing combined
+            asset_count=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')
+            if [[ "$asset_count" -gt 0 ]]; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir existing
+            fi
+            rm -f existing/SHA256SUMS.txt
+            # Copy in two commands so retries or re-backfills with overlapping filenames overwrite cleanly.
+            existing_files=(existing/*)
+            if [[ ${#existing_files[@]} -gt 0 ]]; then
+              cp -f "${existing_files[@]}" combined/
+            fi
+            cp -f dist/* combined/
+            (cd combined && LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt)
+            # Upload packages first and SHA256SUMS.txt last to avoid advertising missing/old binaries.
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber SHA256SUMS.txt
+            has_apk=false
+            [[ -f "existing/turu-$VERSION-android-arm64.apk" ]] && has_apk=true
+            if [[ "$has_apk" == true ]]; then
+              edit_flags=(--title "Turu $VERSION")
+              # Strip the Android-only disclaimer banner if present in the existing release notes.
+              gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
+              python3 - "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/notes.md" <<'PY'
+          import sys
+          banner = "Android-only release. Desktop builds (Windows, macOS, Linux) are unchanged; see the Latest release for desktop downloads."
+          with open(sys.argv[1], encoding="utf-8") as f:
+              text = f.read()
+          text = text.replace(banner, "").lstrip("\r\n")
+          with open(sys.argv[2], "w", encoding="utf-8") as f:
+              f.write(text)
+          PY
+              edit_flags+=(--notes-file "$RUNNER_TEMP/notes.md")
+              if [[ "$PRERELEASE" == true ]]; then
+                edit_flags+=(--prerelease)
+              else
+                latest_tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+                promote=$(python3 - "$VERSION" "$latest_tag" <<'PY'
+          import re, sys
+          def parse(tag):
+              t = tag.strip().lstrip("vV")
+              m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?", t)
+              if not m:
+                  return None
+              core = tuple(int(x) for x in m.groups()[:3])
+              pre = m.group(4).split(".") if m.group(4) else None
+              return (core, pre)
+          def cmp_ver(a, b):
+              if a[0] != b[0]:
+                  return -1 if a[0] < b[0] else 1
+              pa, pb = a[1], b[1]
+              if pa is None and pb is None:
+                  return 0
+              if pa is None:
+                  return 1
+              if pb is None:
+                  return -1
+              for xa, xb in zip(pa, pb):
+                  na, nb = xa.isdigit(), xb.isdigit()
+                  if na and nb:
+                      ia, ib = int(xa), int(xb)
+                      if ia != ib:
+                          return -1 if ia < ib else 1
+                  elif na != nb:
+                      return -1 if na else 1
+                  elif xa != xb:
+                      return -1 if xa < xb else 1
+              return -1 if len(pa) < len(pb) else (1 if len(pa) > len(pb) else 0)
+          cur, lat = parse(sys.argv[1]), parse(sys.argv[2])
+          print("true" if (lat is None or (cur is not None and cmp_ver(cur, lat) >= 0)) else "false")
+          PY
+                )
+                if [[ "$promote" == true ]]; then
+                  edit_flags+=(--latest)
+                fi
+              fi
+            else
+              edit_flags=(--title "Turu $VERSION (Desktop)")
+              if [[ "$PRERELEASE" == true ]]; then
+                edit_flags+=(--prerelease)
+              fi
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${edit_flags[@]}"
+            exit 0
+          fi
+          (cd dist && LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt dist/SHA256SUMS.txt
           title="Turu $VERSION"
           flags=(--generate-notes)
           if [[ "$ANDROID_ONLY" == true ]]; then
             title="Turu $VERSION (Android)"
             flags+=(--notes "Android-only release. Desktop builds (Windows, macOS, Linux) are unchanged; see the Latest release for desktop downloads.")
+          elif [[ "$DESKTOP_ONLY" == true ]]; then
+            title="Turu $VERSION (Desktop)"
+            flags+=(--notes "Desktop-only release. Android build is unchanged; see the Latest release for Android downloads.")
           fi
           flags+=(--title "$title")
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             flags+=(--verify-tag)
           else
             flags+=(--target "$GITHUB_SHA")
           fi
           if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease)
-          elif [[ "$ANDROID_ONLY" == true ]]; then
+          elif [[ "$ANDROID_ONLY" == true || "$DESKTOP_ONLY" == true ]]; then
             flags+=(--latest=false)
           else
             flags+=(--latest)
