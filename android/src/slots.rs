@@ -31,7 +31,9 @@ static SLOT: OnceLock<u32> = OnceLock::new();
 static VM: OnceLock<JavaVM> = OnceLock::new();
 /// The activity's density, which a slot process has no activity to ask (`attach_surface`).
 static DENSITY: Mutex<f32> = Mutex::new(1.0);
-/// The slot's control API (its address and token), for its hello to the shell.
+/// Whether [`start_link`] has finished engine initialization and published the control API.
+static ENGINE_READY: AtomicBool = AtomicBool::new(false);
+/// The slot's control API (its address and token), for its hello to the shell once ready.
 static API: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// Whether the app is currently on screen, as reported by `SlotService`.
 static APP_ON_SCREEN: AtomicBool = AtomicBool::new(false);
@@ -147,15 +149,21 @@ pub(crate) fn start_link(root: &Path) {
     }));
     // One slot runs the web monitor and the update checks: the first to take its lock.
     turu::start_monitor_election();
+    // Engine initialization has succeeded: from now on hello() includes the control API so the
+    // shell's SlotRecovery treats this slot as ready and resets its retry budget.
+    ENGINE_READY.store(true, Ordering::Release);
     // A shell that bound while the engine started up got a hello without the control API.
     hello();
     start_status(root.to_path_buf());
 }
 
 /// Says hello to the shell (dropped while none is bound), with the control API once the engine
-/// set it up.
+/// finished initializing ([`ENGINE_READY`]).
 fn hello() {
-    let api = API.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let api = ENGINE_READY
+        .load(Ordering::Acquire)
+        .then(|| API.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .flatten();
     to_shell(ToShell::Hello {
         token: String::new(),
         pid: std::process::id(),

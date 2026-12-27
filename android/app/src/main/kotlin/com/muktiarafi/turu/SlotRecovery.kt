@@ -36,6 +36,8 @@ internal class SlotRecovery(
 
     private val openSlots = linkedSetOf<Int>()
     private val neverConnected = linkedMapOf<Int, Long>()
+    /** Bound slots whose engine has not reported `ready` yet; a crash here burns a recovery attempt even if the OS restarted the service before the timer fired. */
+    private val awaitingEngineReady = mutableSetOf<Int>()
     private val disconnectedSlots = linkedMapOf<Int, DisconnectKind>()
     private val recoveryAttempts = mutableMapOf<Int, Int>()
     private val lastAttemptAtMs = mutableMapOf<Int, Long>()
@@ -45,10 +47,18 @@ internal class SlotRecovery(
 
     fun isDisconnected(slot: Int): Boolean = slot in disconnectedSlots
 
+    /** True when [slot] is disconnected and has exhausted its automatic recovery attempts (even while backgrounded). */
+    fun isExhausted(slot: Int): Boolean {
+        val kind = disconnectedSlots[slot] ?: return false
+        val limit = if (kind == DisconnectKind.BINDING_DIED) bindingDiedDelaysMs.size else disconnectDelaysMs.size
+        return (recoveryAttempts[slot] ?: 0) >= limit
+    }
+
     /** Records a slot opened by the shell (`startSlot`). */
     fun onStartSlot(slot: Int, nowMs: Long) {
         openSlots.add(slot)
         neverConnected[slot] = nowMs
+        awaitingEngineReady.remove(slot)
         disconnectedSlots.remove(slot)
         recoveryAttempts.remove(slot)
         lastAttemptAtMs.remove(slot)
@@ -59,6 +69,7 @@ internal class SlotRecovery(
     fun onInitialBindFailed(slot: Int, foreground: Boolean): Long? {
         if (slot !in openSlots) return null
         neverConnected.remove(slot)
+        awaitingEngineReady.remove(slot)
         return onDisconnected(slot, bindingDead = true, foreground = foreground)
     }
 
@@ -73,12 +84,33 @@ internal class SlotRecovery(
         return (connectWatchdogMs - elapsed).coerceAtLeast(0L)
     }
 
-    /** Records `onServiceConnected`: the slot's binder is live again. */
+    /** Records `onServiceConnected`: the slot's binder is live again. Keeps [recoveryAttempts] until [onEngineReady]. */
     fun onConnected(slot: Int) {
         neverConnected.remove(slot)
         disconnectedSlots.remove(slot)
+        awaitingEngineReady.add(slot)
+    }
+
+    /**
+     * Records that a slot's engine actually came up (`ToShell::Hello` with control API), resetting
+     * its automatic retry budget so repeated connect-then-exit-88 init failures remain bounded.
+     */
+    fun onEngineReady(slot: Int) {
+        neverConnected.remove(slot)
+        awaitingEngineReady.remove(slot)
+        disconnectedSlots.remove(slot)
         recoveryAttempts.remove(slot)
         lastAttemptAtMs.remove(slot)
+    }
+
+    /**
+     * Records that a slot bound while still in pre-start (`foregroundDenied` awaiting foreground
+     * `startForegroundService` promotion). Schedules recovery with the faster `BINDING_DIED`
+     * backoff while foregrounded without resetting [recoveryAttempts], or defers until foreground.
+     */
+    fun onPreStartBound(slot: Int, foreground: Boolean): Long? {
+        awaitingEngineReady.remove(slot)
+        return onDisconnected(slot, bindingDead = true, foreground = foreground)
     }
 
     /**
@@ -86,15 +118,20 @@ internal class SlotRecovery(
      * (`bindingDead = true`). Returns the delay in ms before attempting recovery, or `null` when
      * the slot is closed, the activity is in the background, or automatic retries are exhausted.
      *
-     * Does not increment the attempt count until [takeRecoveryAttempt] runs, so an
-     * `onServiceDisconnected` followed shortly by `onBindingDied` upgrades the schedule without
-     * burning two attempts.
+     * Does not increment the attempt count for follow-up `onBindingDied` upgrades on an already
+     * disconnected slot. If the slot had connected via `BIND_AUTO_CREATE` restart and died before
+     * reaching [onEngineReady], counts that crash immediately so OS restarts cannot bypass the cap.
      */
     fun onDisconnected(slot: Int, bindingDead: Boolean, foreground: Boolean): Long? {
         attachAttempts.remove(slot)
         if (slot !in openSlots) return null
         neverConnected.remove(slot)
-        val kind = if (bindingDead || disconnectedSlots[slot] == DisconnectKind.BINDING_DIED) {
+        val prevKind = disconnectedSlots[slot]
+        val preReadyCrash = awaitingEngineReady.remove(slot)
+        if (preReadyCrash && prevKind == null) {
+            recoveryAttempts[slot] = (recoveryAttempts[slot] ?: 0) + 1
+        }
+        val kind = if (bindingDead || prevKind == DisconnectKind.BINDING_DIED) {
             DisconnectKind.BINDING_DIED
         } else {
             DisconnectKind.PROCESS_DIED
@@ -221,6 +258,7 @@ internal class SlotRecovery(
     fun onStopSlot(slot: Int) {
         openSlots.remove(slot)
         neverConnected.remove(slot)
+        awaitingEngineReady.remove(slot)
         disconnectedSlots.remove(slot)
         recoveryAttempts.remove(slot)
         lastAttemptAtMs.remove(slot)
@@ -231,6 +269,7 @@ internal class SlotRecovery(
     fun onStopAll() {
         openSlots.clear()
         neverConnected.clear()
+        awaitingEngineReady.clear()
         disconnectedSlots.clear()
         recoveryAttempts.clear()
         lastAttemptAtMs.clear()

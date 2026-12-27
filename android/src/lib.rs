@@ -170,7 +170,7 @@ pub(crate) fn start_engine(root: PathBuf) {
             .name("Turu Engine".into())
             .spawn(move || engine(&root, &events));
         if let Err(e) = spawned {
-            log::error!("Couldn't start the engine thread: {e}");
+            fatal_slot_init(&format!("Couldn't start the engine thread: {e}"));
         }
     });
 }
@@ -617,6 +617,23 @@ fn take_background_audio(
     mode
 }
 
+/// Exit code when a slot's engine fails fatally during initialization before `slots::start_link`
+/// runs, so `SlotService` terminates instead of hanging on "Starting tab…". Distinct from
+/// `EXIT_GPU_LOST` (86) and `EXIT_START_AGAIN` (87) so `CrashReports` records and uploads it.
+const EXIT_INIT_FAILED: i32 = 88;
+
+fn fatal_slot_init(message: &str) -> ! {
+    log::error!("{message}");
+    if let Some(dir) = CRASH_DIR.get() {
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join(format!("init-error-{}.txt", std::process::id()));
+        let _ = std::fs::write(path, message);
+    }
+    // SAFETY: Terminate immediately without running C/C++/ART atexit handlers concurrently with
+    // live Java, Binder, and background threads (same reason SlotService.onDestroy calls halt(0)).
+    unsafe { libc::_exit(EXIT_INIT_FAILED) }
+}
+
 /// The engine thread: sets the bot up from `turu-args.txt`, then runs the player, drawing while
 /// there is a window.
 fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
@@ -630,8 +647,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     turu::mark_shell_tab();
     // A slot starts from its record (`turu_frontend::slots`).
     let Some(slot) = slots::slot() else {
-        tracing::error!("An engine outside a slot: not started");
-        return;
+        fatal_slot_init("An engine outside a slot: not started");
     };
     // Turu: after kills for memory, a slot may come back held (no login, no script), or wait a
     // little for memory before it logs in (`memory_kills`): VibeSkua has no processes Android
@@ -759,10 +775,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             .build()
         {
             Ok(runtime) => runtime,
-            Err(e) => {
-                log::error!("Couldn't start the async runtime: {e}");
-                return;
-            }
+            Err(e) => fatal_slot_init(&format!("Couldn't start the async runtime: {e}")),
         };
         let _guard = runtime.enter();
         turu::init_main_thread();
@@ -792,10 +805,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
-        Err(e) => {
-            log::error!("Couldn't start the async runtime: {e}");
-            return;
-        }
+        Err(e) => fatal_slot_init(&format!("Couldn't start the async runtime: {e}")),
     };
     let _guard = runtime.enter();
     // The UI runs here too: a Flash call from this thread would wait for itself.
@@ -838,14 +848,8 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
 
     let movie_url = match turu::host_swf_url().map(|url| Url::parse(&url)) {
         Ok(Ok(url)) => url,
-        Ok(Err(e)) => {
-            tracing::error!("Bad host SWF URL: {e}");
-            return;
-        }
-        Err(e) => {
-            tracing::error!("Couldn't write the host SWF: {e}");
-            return;
-        }
+        Ok(Err(e)) => fatal_slot_init(&format!("Bad host SWF URL: {e}")),
+        Err(e) => fatal_slot_init(&format!("Couldn't write the host SWF: {e}")),
     };
     // Automatic tries Vulkan first where OpenGL ES stopped Turu in its last starts or crashed
     // natively while running (`gl_guard`); a start on OpenGL ES under Automatic is watched.
@@ -859,8 +863,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // turu.swf's stage until a window sets the game's size.
     let Some((descriptors, blit, renderer)) = screen::gpu(graphics, vulkan_first, engine::STAGE)
     else {
-        tracing::error!("No graphics API worked; the game can't start");
-        return;
+        fatal_slot_init("No graphics API worked; the game can't start");
     };
     gl_guard::started(
         root,
@@ -1027,10 +1030,7 @@ fn run_protocol_slot(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent
     let bot = turu::bot();
     let host = match turu_protocol::bridge::ProtocolHost::live(bot.clone()) {
         Ok(host) => host,
-        Err(e) => {
-            tracing::error!("Couldn't start protocol host: {e}");
-            return;
-        }
+        Err(e) => fatal_slot_init(&format!("Couldn't start protocol host: {e}")),
     };
     bot.set_host(Some(host.clone()));
     bot.state.lock().hidden_tab = true;

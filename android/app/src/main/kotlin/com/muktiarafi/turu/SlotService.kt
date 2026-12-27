@@ -40,7 +40,10 @@ abstract class SlotService(private val slot: Int) : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     /** True if Android blocked `startForeground` during a background restart; stops cleanly instead of crash-looping. */
     private var foregroundDenied = false
+    @Volatile
     private var startedEngine = false
+    /** True when the previous run of this slot exited with [CrashReports.EXIT_INIT_FAILED]; avoids OS auto-restart loops. */
+    private var fatalInitLastTime = false
     private var title = "Turu"
     private var text = "Starting"
     private var running = false
@@ -104,6 +107,9 @@ abstract class SlotService(private val slot: Int) : Service() {
         // How this slot's process last ended: after kills for memory, it may come back held
         // (`memory_kills.rs`).
         val exit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
+        fatalInitLastTime = exit?.reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF &&
+            exit.status == CrashReports.EXIT_INIT_FAILED &&
+            (System.currentTimeMillis() - exit.timestamp) in 0L..60_000L
         nativeStartSlot(applicationContext, files.absolutePath, slot, exit?.timestamp ?: 0, exit?.reason ?: 0, exit?.status ?: 0)
         nativeOnScreen(appOnScreen)
     }
@@ -131,7 +137,7 @@ abstract class SlotService(private val slot: Int) : Service() {
             ACTION_QUIT_NOW -> quit()
             ACTION_QUIT_CANCEL -> setConfirming(false)
         }
-        return START_STICKY
+        return if (fatalInitLastTime) START_NOT_STICKY else START_STICKY
     }
 
     /**
@@ -208,8 +214,13 @@ abstract class SlotService(private val slot: Int) : Service() {
         Runtime.getRuntime().halt(0)
     }
 
-    override fun onBind(intent: Intent?): IBinder? =
-        if (foregroundDenied) null else messenger.binder
+    /**
+     * Always returns [messenger]'s binder, even while [foregroundDenied] is true. Returning `null`
+     * causes Android to permanently cache `onNullBinding` for this `Service` instance, so a later
+     * foreground `onStartCommand` that promotes the same instance could never be bound by
+     * [SlotShell]. Pre-start messages are gated on [startedEngine] in [messenger].
+     */
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     private fun startForegroundSafe(id: Int, notification: Notification): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -233,7 +244,7 @@ abstract class SlotService(private val slot: Int) : Service() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        nativeTrimMemory(level)
+        if (startedEngine) nativeTrimMemory(level)
     }
 
     /** The notification: the tab's script and state, grouped with the other tabs'; a tap opens Turu. */
@@ -397,6 +408,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         Log.w(TAG, "Slot $slot: the shell died; letting its surface go")
         shell = null
         appOnScreen = false
+        if (!startedEngine) return@DeathRecipient
         nativeOnScreen(false)
         handler.post { if (instance === this) updateLocks() }
         thread(name = "Turu Detach") { nativeDetach() }
@@ -428,8 +440,29 @@ abstract class SlotService(private val slot: Int) : Service() {
         }
     }
 
+    /** Tells the shell this slot is bound before `completeStartup()` ran (needs foreground promotion). */
+    private fun notifyPreStart(replyTo: Messenger?) {
+        try {
+            replyTo?.send(Message.obtain(null, MSG_PRE_START, slot, 0))
+        } catch (e: Exception) {
+            Log.w(TAG, "Slot $slot: couldn't report pre-start state to the shell: $e")
+        }
+    }
+
     private val messenger = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
+            if (!startedEngine) {
+                if (msg.what == MSG_HELLO) {
+                    watchShell(msg.replyTo)
+                    notifyPreStart(msg.replyTo)
+                } else if (msg.what == MSG_ATTACH) {
+                    watchShell(msg.replyTo)
+                } else if (msg.what == MSG_ON_SCREEN) {
+                    appOnScreen = msg.data.getBoolean("on")
+                }
+                answer(msg.what, msg.arg2, msg.replyTo, preStartSlotMessageReply(msg.what))
+                return
+            }
             if (msg.what == MSG_DETACH) {
                 // The engine lets go when it gets to it (later while it's starting up): waited for
                 // on a thread of its own, answered then.
@@ -540,6 +573,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         /** The app's activity came to the screen or left it (`on` in the data): for [Alerts]. */
         const val MSG_ON_SCREEN = 9
+
+        /** Sent to the shell when `MSG_HELLO` arrives before `completeStartup()` ran (arg1 = slot). */
+        const val MSG_PRE_START = 10
 
         /** Each slot's alerts are numbered from this times its slot, apart from the others'. */
         private const val ALERT_IDS = 100_000
@@ -681,3 +717,22 @@ class Slot18Service : SlotService(18)
 class Slot19Service : SlotService(19)
 
 class Slot20Service : SlotService(20)
+
+/**
+ * Immediate reply code for a [SlotService] message arriving before `completeStartup()` runs
+ * (for example, while a `foregroundDenied` instance awaits foreground promotion in
+ * `onStartCommand`). Keeps `MSG_ATTACH` unaccepted (`0`) so the shell retries once the engine
+ * starts, answers `MSG_DETACH` immediately (`1`) because no surface is attached yet, and never
+ * touches native engine entry points before `nativeStartSlot`.
+ */
+internal fun preStartSlotMessageReply(what: Int): Int = when (what) {
+    SlotService.MSG_ATTACH -> 0
+    SlotService.MSG_DETACH,
+    SlotService.MSG_HELLO,
+    SlotService.MSG_TO_CLIENT,
+    SlotService.MSG_RESIZE,
+    SlotService.MSG_ON_SCREEN,
+    SlotService.MSG_TOUCH,
+    -> 1
+    else -> -1
+}

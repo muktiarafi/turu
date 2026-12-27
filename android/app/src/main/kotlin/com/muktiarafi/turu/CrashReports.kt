@@ -117,6 +117,7 @@ object CrashReports {
 
     private val PROCESS_LOG = Regex("""(memory|tabs)-(\d+)\.log""")
     private val SLOT_START_FILE = Regex("""(?:\.tmp-)?slot-(\d+)\.started""")
+    private val INIT_ERROR_FILE = Regex("""init-error-(\d+)\.txt""")
 
     /**
      * Writes `slot-<pid>.started` atomically (`"<epochMs> <bootCount>\n"`, or `"<epochMs>\n"` when
@@ -287,6 +288,7 @@ object CrashReports {
         dir.listFiles { file ->
             val pid = PROCESS_LOG.matchEntire(file.name)?.groupValues?.get(2)?.toIntOrNull()
                 ?: SLOT_START_FILE.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+                ?: INIT_ERROR_FILE.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
             pid != null && pid !in runningPids
         }?.forEach { it.delete() }
     }
@@ -308,6 +310,9 @@ object CrashReports {
 
     /** The exit status of a Turu slot started again by hand (`android/src/memory_kills.rs`). */
     private const val EXIT_START_AGAIN = 87
+
+    /** The exit status of a Turu slot that failed fatally during init (`android/src/lib.rs`). */
+    internal const val EXIT_INIT_FAILED = 88
 
     /** What an unexpected exit ended. */
     enum class ExitKind {
@@ -458,6 +463,21 @@ object CrashReports {
         return tabs.processes.any { it.startedBeforeExit == true } || tabs.logs.isNotEmpty()
     }
 
+    /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
+    internal fun isUnexpectedExit(reason: Int, status: Int): Boolean = when (reason) {
+        ApplicationExitInfo.REASON_USER_REQUESTED,
+        ApplicationExitInfo.REASON_USER_STOPPED,
+        ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+        ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
+        -> false
+        // A slot that lost its GPU ends itself to start again (`memory.rs`, `EXIT_GPU_LOST`): that
+        // went to Sentry as a warning already.
+        // Nor one started again by hand after kills for memory (`memory_kills.rs`, `EXIT_START_AGAIN`).
+        ApplicationExitInfo.REASON_EXIT_SELF ->
+            status != 0 && status != EXIT_GPU_LOST && status != EXIT_START_AGAIN
+        else -> true
+    }
+
     internal fun summaryFor(
         reason: Int,
         status: Int,
@@ -493,7 +513,16 @@ object CrashReports {
             ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "Android closed $turu after a permission changed"
             ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "Android closed $turu after a process it depends on died"
             ApplicationExitInfo.REASON_FREEZER -> "Android closed $turu while it was frozen in the background"
-            ApplicationExitInfo.REASON_EXIT_SELF -> "$turu exited with status $status"
+            ApplicationExitInfo.REASON_EXIT_SELF ->
+                if (status == EXIT_INIT_FAILED) {
+                    if (!description.isNullOrEmpty()) {
+                        "$turu failed to start: $description (exit $status)"
+                    } else {
+                        "$turu failed to start (exit $status)"
+                    }
+                } else {
+                    "$turu exited with status $status"
+                }
             else -> "The system closed $turu$detail"
         }
     }
@@ -643,19 +672,8 @@ object CrashReports {
         }
 
         /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
-        private fun unexpected(exit: ApplicationExitInfo): Boolean = when (exit.reason) {
-            ApplicationExitInfo.REASON_USER_REQUESTED,
-            ApplicationExitInfo.REASON_USER_STOPPED,
-            ApplicationExitInfo.REASON_PACKAGE_UPDATED,
-            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
-            -> false
-            // A slot that lost its GPU ends itself to start again (`memory.rs`, `EXIT_GPU_LOST`): that
-            // went to Sentry as a warning already.
-            // Nor one started again by hand after kills for memory (`memory_kills.rs`, `EXIT_START_AGAIN`).
-            ApplicationExitInfo.REASON_EXIT_SELF ->
-                exit.status != 0 && exit.status != EXIT_GPU_LOST && exit.status != EXIT_START_AGAIN
-            else -> true
-        }
+        private fun unexpected(exit: ApplicationExitInfo): Boolean =
+            isUnexpectedExit(exit.reason, exit.status)
 
         private fun write(context: Context, activities: ActivityManager, dir: File, exit: ApplicationExitInfo) {
             ensureDir(dir)
@@ -687,7 +705,13 @@ object CrashReports {
                 idle -> ExitKind.IDLE
                 else -> ExitKind.RUNNING
             }
-            val summary = summary(exit, kind)
+            val initErrorFile = if (reason == ApplicationExitInfo.REASON_EXIT_SELF && exit.status == EXIT_INIT_FAILED) {
+                File(dir, "init-error-${exit.pid}.txt").takeIf { it.isFile }
+            } else {
+                null
+            }
+            val initErrorText = initErrorFile?.runCatching { readText().trim() }?.getOrNull()?.takeIf { it.isNotEmpty() }
+            val summary = summary(exit, kind, initErrorText?.lineSequence()?.firstOrNull()?.take(200))
             val report = StringBuilder()
             report.append(summary).append("\n\n")
             when (kind) {
@@ -723,6 +747,9 @@ object CrashReports {
                 report.append("Tab logs across the exit: ").append(describeTabLogs(windowTabs.logs)).append('\n')
             }
             appendDevice(context, activities, report)
+            if (initErrorText != null) {
+                report.append("\nStartup failure\n").append(initErrorText).append('\n')
+            }
             if (tabsText != null) {
                 report.append("\nTabs over the run (").append(tabsLog.name).append(", a line per change)\n")
                     .append(tabsText)
@@ -835,8 +862,11 @@ object CrashReports {
             "Nothing was running in $APP_NAME: Android clears apps left in the background when it needs " +
                 "the memory, or a cleaner did. Nothing was lost."
 
-        private fun summary(exit: ApplicationExitInfo, kind: ExitKind = ExitKind.RUNNING): String =
-            summaryFor(exit.reason, exit.status, exit.description, kind, APP_NAME)
+        private fun summary(
+            exit: ApplicationExitInfo,
+            kind: ExitKind = ExitKind.RUNNING,
+            detailOverride: String? = null,
+        ): String = summaryFor(exit.reason, exit.status, detailOverride ?: exit.description, kind, APP_NAME)
 
         /** What the person can do about it, when there is something. */
         private fun hint(exit: ApplicationExitInfo): String? =

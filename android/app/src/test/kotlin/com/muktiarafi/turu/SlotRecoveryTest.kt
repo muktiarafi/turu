@@ -59,6 +59,7 @@ class SlotRecoveryTest {
         val recovery = SlotRecovery()
         recovery.onStartSlot(1, nowMs = 1_000L)
         recovery.onConnected(1)
+        recovery.onEngineReady(1)
 
         // Initial grace period after onServiceDisconnected.
         assertEquals(2_000L, recovery.onDisconnected(1, bindingDead = false, foreground = true))
@@ -82,6 +83,7 @@ class SlotRecoveryTest {
         val recovery = SlotRecovery()
         recovery.onStartSlot(1, nowMs = 1_000L)
         recovery.onConnected(1)
+        recovery.onEngineReady(1)
 
         // onServiceDisconnected schedules the grace-period delay without consuming an attempt.
         assertEquals(2_000L, recovery.onDisconnected(1, bindingDead = false, foreground = true))
@@ -109,6 +111,9 @@ class SlotRecoveryTest {
         recovery.onConnected(1)
         recovery.onConnected(2)
         recovery.onConnected(3)
+        recovery.onEngineReady(1)
+        recovery.onEngineReady(2)
+        recovery.onEngineReady(3)
 
         assertNull(recovery.onDisconnected(1, bindingDead = false, foreground = false))
         assertNull(recovery.onDisconnected(3, bindingDead = true, foreground = false))
@@ -123,7 +128,7 @@ class SlotRecoveryTest {
     }
 
     @Test
-    fun onConnectedClearsDisconnectedStateAndResetsBackoff() {
+    fun onConnectedClearsDisconnectedStateAndOnlyEngineReadyResetsBackoff() {
         val recovery = SlotRecovery()
         recovery.onStartSlot(1, nowMs = 1_000L)
 
@@ -131,12 +136,87 @@ class SlotRecoveryTest {
         assertTrue(recovery.takeRecoveryAttempt(1, nowMs = 2_000L))
         assertEquals(2_000L, recovery.onDisconnected(1, bindingDead = true, foreground = true))
 
+        // onConnected alone clears disconnected state without resetting attempts (prevents
+        // infinite connect-then-exit-88 loops).
         recovery.onConnected(1)
         assertFalse(recovery.isDisconnected(1))
         assertFalse(recovery.takeRecoveryAttempt(1, nowMs = 3_000L))
+        // Pre-ready crash bumps attempt from 1 -> 2, returning DISCONNECT_DELAYS_MS[2] = 8_000.
+        assertEquals(8_000L, recovery.onDisconnected(1, bindingDead = false, foreground = true))
 
-        // Next death starts fresh at attempt 0.
+        // Once the engine actually reaches ready, backoff resets to attempt 0.
+        recovery.onEngineReady(1)
+        assertFalse(recovery.isDisconnected(1))
         assertEquals(2_000L, recovery.onDisconnected(1, bindingDead = false, foreground = true))
+    }
+
+    @Test
+    fun preStartBoundSchedulesPromotionWithoutResettingAttemptsAndDefersInBackground() {
+        val recovery = SlotRecovery()
+        recovery.onStartSlot(1, nowMs = 1_000L)
+
+        // Background pre-start bind stays marked disconnected so onStart promotes it.
+        assertNull(recovery.onPreStartBound(1, foreground = false))
+        assertTrue(recovery.isDisconnected(1))
+        val plan = recovery.onForeground(prioritize = 1, nowMs = 2_000L)
+        assertEquals(listOf(1), plan.recoverNow)
+
+        // Foreground pre-start binds use the BINDING_DIED schedule and eventually cap out.
+        assertTrue(recovery.takeRecoveryAttempt(1, nowMs = 2_000L))
+        recovery.onConnected(1)
+        assertEquals(2_000L, recovery.onPreStartBound(1, foreground = true))
+        assertTrue(recovery.takeRecoveryAttempt(1, nowMs = 4_000L))
+        recovery.onConnected(1)
+        assertEquals(5_000L, recovery.onPreStartBound(1, foreground = true))
+        assertTrue(recovery.takeRecoveryAttempt(1, nowMs = 9_000L))
+        recovery.onConnected(1)
+        assertNull(recovery.onPreStartBound(1, foreground = true))
+    }
+
+    @Test
+    fun connectBeforeFatalInitExitRemainsBounded() {
+        val recovery = SlotRecovery()
+        recovery.onStartSlot(1, nowMs = 1_000L)
+
+        // Simulate OS BIND_AUTO_CREATE restarts that reconnect and crash before onEngineReady,
+        // never giving takeRecoveryAttempt a chance to fire.
+        recovery.onConnected(1)
+        assertEquals(4_000L, recovery.onDisconnected(1, bindingDead = false, foreground = true))
+        // Follow-up onBindingDied in the same death does not double-count.
+        assertEquals(2_000L, recovery.onDisconnected(1, bindingDead = true, foreground = true))
+
+        recovery.onConnected(1)
+        assertEquals(8_000L, recovery.onDisconnected(1, bindingDead = false, foreground = true))
+
+        recovery.onConnected(1)
+        assertNull(recovery.onDisconnected(1, bindingDead = false, foreground = true))
+        assertTrue(recovery.isExhausted(1))
+        assertFalse(recovery.takeRecoveryAttempt(1, nowMs = 25_000L))
+    }
+
+    @Test
+    fun backgroundPreReadyCrashesExhaustCapAndResetOnForeground() {
+        val recovery = SlotRecovery()
+        recovery.onStartSlot(1, nowMs = 1_000L)
+
+        // 3 background BIND_AUTO_CREATE restart-then-crash cycles before onEngineReady.
+        recovery.onConnected(1)
+        assertNull(recovery.onDisconnected(1, bindingDead = false, foreground = false))
+        assertFalse(recovery.isExhausted(1))
+
+        recovery.onConnected(1)
+        assertNull(recovery.onDisconnected(1, bindingDead = false, foreground = false))
+        assertFalse(recovery.isExhausted(1))
+
+        recovery.onConnected(1)
+        assertNull(recovery.onDisconnected(1, bindingDead = false, foreground = false))
+        assertTrue(recovery.isExhausted(1))
+
+        // Returning to foreground resets the budget and recovers the slot.
+        val plan = recovery.onForeground(prioritize = 1, nowMs = 30_000L)
+        assertFalse(recovery.isExhausted(1))
+        assertEquals(listOf(1), plan.recoverNow)
+        assertTrue(recovery.takeRecoveryAttempt(1, nowMs = 30_000L))
     }
 
     @Test
@@ -177,6 +257,7 @@ class SlotRecoveryTest {
         assertNull(recovery.onAttachFailed(1, timedOut = false, foreground = true))
 
         recovery.onConnected(1)
+        recovery.onEngineReady(1)
         assertNull(recovery.onAttachFailed(1, timedOut = false, foreground = false))
         assertEquals(500L, recovery.onAttachFailed(1, timedOut = false, foreground = true))
         assertEquals(1_500L, recovery.onAttachFailed(1, timedOut = false, foreground = true))

@@ -494,6 +494,7 @@ class CrashReportsTest {
                 File(dir, "tabs-100.log"),
                 File(dir, "slot-100.started"),
                 File(dir, ".tmp-slot-100.started"),
+                File(dir, "init-error-100.txt"),
                 File(dir, "collect.lock"),
                 File(dir, ".seen"),
                 File(dir, "exit-2026-12-23_11-17-00-low_memory.txt"),
@@ -503,6 +504,7 @@ class CrashReportsTest {
                 File(dir, "tabs-200.log"),
                 File(dir, "slot-200.started"),
                 File(dir, ".tmp-slot-200.started"),
+                File(dir, "init-error-200.txt"),
             )
             (keep + stale).forEach { it.writeText("x") }
 
