@@ -1,12 +1,13 @@
-//! OpenGL ES as a safe default (docs/GL_RENDERER_PROPOSAL.md, "Step 1"): OpenGL ES that crashes
-//! Turu, while it starts drawing or later, falls back to Vulkan, and GL errors reach the debug log
-//! ([`report_gl_errors`]).
+//! OpenGL ES as a safe default (docs/GL_RENDERER_PROPOSAL.md, "Step 1"): GL errors reach the debug
+//! log ([`report_gl_errors`]), and OpenGL ES that crashes Turu, while it starts drawing or later,
+//! can fall back to Vulkan. **That fallback is off** ([`VULKAN_AFTER_CRASHES`]).
 //!
 //! Automatic tries OpenGL ES first (`screen::gpu`). A GL driver that fails to make a device
-//! falls through to Vulkan there, but one that crashes later (compiling the shaders, the first
-//! draws, or mid-session in the driver) took the slot down, with nothing to fall back to. The
-//! rules and their files live in `turu_frontend::gl_guard` so host unit tests run them; this is
-//! the slot's side: when it marks itself, and how its last process ended (`memory_kills`).
+//! falls through to Vulkan there, whatever the switch says. One that crashes later (compiling the
+//! shaders, the first draws, or mid-session in the driver) takes the slot down, and only the
+//! fallback, when it's on, changes what the next start tries. Its rules and their files live in
+//! `turu_frontend::gl_guard` so host unit tests run them; this is the slot's side: when it marks
+//! itself, and how its last process ended (`memory_kills`).
 //!
 //! Marked at the first picture, not at the device: a slot started again without a window (the
 //! service after a kill) draws nothing and mustn't count. The slots share the crash files (one GPU,
@@ -22,6 +23,13 @@ use turu_frontend::turu;
 const SURVIVED_AFTER: Duration = Duration::from_secs(60);
 /// ...and how many pictures at least.
 const SURVIVED_PICTURES: u32 = 300;
+
+/// Whether Automatic tries Vulkan first once Turu crashed with OpenGL ES. Off since 2026-12-28 (the
+/// owner's choice): a native crash that isn't the graphics driver's looks the same and counted, so
+/// phones whose OpenGL ES was fine kept landing on Vulkan, which misdraws or crashes on some. Off,
+/// no slot marks itself and counts already in the data folder are ignored: a phone that had fallen
+/// back draws with OpenGL ES from each slot's next start.
+const VULKAN_AFTER_CRASHES: bool = false;
 
 struct Watch {
     root: PathBuf,
@@ -47,8 +55,13 @@ fn watch() -> std::sync::MutexGuard<'static, Option<Watch>> {
 
 /// At the slot's start, with Automatic chosen: whether to try Vulkan first, because OpenGL ES
 /// crashed Turu [`gl_guard::LIMIT`] times (`root`: the data folder, `last_exit`: how the slot's
-/// process last ended).
+/// process last ended). Never while [`VULKAN_AFTER_CRASHES`] is off; without a [`Watch`] the rest
+/// of the guard does nothing either.
 pub(crate) fn vulkan_first(root: &Path, slot: u32, last_exit: LastExit) -> bool {
+    if !VULKAN_AFTER_CRASHES {
+        gl_guard::clear_mark(root, slot);
+        return false;
+    }
     let decision = gl_guard::check_at_start(root, slot, turu::VERSION, last_exit);
     let logs = &turu::bot().logs.debug;
     let limit = gl_guard::LIMIT;
@@ -89,6 +102,12 @@ pub(crate) fn vulkan_first(root: &Path, slot: u32, last_exit: LastExit) -> bool 
         closed: false,
     });
     decision.vulkan_first
+}
+
+/// Whether Automatic tries Vulkan first from a slot's next start, for Options (`root`: the data
+/// folder).
+pub(crate) fn fell_back(root: &Path) -> bool {
+    VULKAN_AFTER_CRASHES && gl_guard::vulkan_first(root, turu::VERSION)
 }
 
 /// Once the GPU is set up: whether the game draws with OpenGL ES under Automatic. Otherwise

@@ -881,8 +881,8 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
         Ok(Err(e)) => fatal_slot_init(&format!("Bad host SWF URL: {e}")),
         Err(e) => fatal_slot_init(&format!("Couldn't write the host SWF: {e}")),
     };
-    // Automatic tries Vulkan first where Turu crashed with OpenGL ES (`gl_guard`); a slot on
-    // OpenGL ES under Automatic is watched.
+    // Automatic tries OpenGL ES first. `gl_guard` can put Vulkan first where Turu crashed with
+    // OpenGL ES, and watches the slots for that: off now (`gl_guard::VULKAN_AFTER_CRASHES`).
     let vulkan_first = if graphics == Graphics::Auto {
         let (time_ms, reason, status) = memory_kills::last_exit();
         let last_exit = turu_frontend::gl_guard::LastExit::new(time_ms, reason, status);
@@ -1214,7 +1214,8 @@ pub(crate) fn saved_graphics() -> Graphics {
 pub(crate) fn save_graphics(graphics: Graphics) {
     *SAVED_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner()) = Some(graphics);
     let root = turu_bot::paths::Paths::new().root;
-    // A choice made (Automatic again too): OpenGL ES gets its tries again.
+    // A choice made (Automatic again too): `gl_guard`'s counts and marks go, also those left from
+    // when its fallback was on.
     gl_guard::reset(&root);
     let path = root.join(GRAPHICS_FILE);
     let result = match graphics {

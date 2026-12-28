@@ -372,7 +372,8 @@ fn gpu_lost(why: &str) {
         // Sentry keeps the warning on disk before sending it; a moment for the log to be written.
         std::thread::sleep(Duration::from_secs(1));
         // `CrashReports.kt` doesn't report this status as a crash: the loss went to Sentry already.
-        // `gl_guard` counts it against OpenGL ES if the slot was still starting.
+        // `gl_guard`, when its fallback is on, counts it against OpenGL ES if the slot was still
+        // starting.
         std::process::exit(EXIT_GPU_LOST);
     }
 }

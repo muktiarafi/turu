@@ -1,5 +1,7 @@
 //! Android's Automatic graphics: when OpenGL ES gives way to Vulkan
-//! (docs/GL_RENDERER_PROPOSAL.md, "Step 1").
+//! (docs/GL_RENDERER_PROPOSAL.md, "Step 1"). **Android doesn't use these rules now**
+//! (`VULKAN_AFTER_CRASHES` in `android/src/gl_guard.rs`): Automatic stays on OpenGL ES whatever
+//! crashed, and takes Vulkan only where OpenGL ES can't start. What follows is with them on.
 //!
 //! Automatic tries OpenGL ES first (`android/src/screen.rs`, `screen::gpu`), and Vulkan first once
 //! OpenGL ES stopped Turu [`LIMIT`] times. That holds for Turu's version (an upgrade gives OpenGL ES

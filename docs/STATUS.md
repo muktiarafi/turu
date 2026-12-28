@@ -1152,13 +1152,14 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
   instead of 19, twice the pictures drawn, nearly no hitches (docs/GL_RENDERER_PROPOSAL.md,
   "Step 4").
 
-Android's Automatic tries Vulkan first after Turu crashed twice in 24 hours with OpenGL ES
-(`gl-runtime-crashes.txt` in the data folder), or on Android 10 and older, which don't record how a
-process ended, after 2 starts in a row that didn't finish (`gl-starts.txt`). Options > Application >
-Graphics, or a new version, gives OpenGL ES its tries again: docs/GL_RENDERER_PROPOSAL.md, "Step 1".
-PowerVR graphics keep OpenGL ES first instead: their Vulkan is worse (not run on such a phone).
-Since 2026-12-28 a tab closed in its first minute no longer counts, nor, from Android 11, one swiped
-away or killed for memory; checked on the emulator, not on a phone.
+Android's Automatic stays on OpenGL ES however often Turu crashed (since 2026-12-28), and takes
+Vulkan only where OpenGL ES can't start. Until then it tried Vulkan first after 2 crashes in 24
+hours, for the rest of that version. A crash that wasn't the graphics driver's counted too, so phones
+kept landing on Vulkan without OpenGL ES being at fault. Those go back to OpenGL ES by themselves at
+each tab's next start. Vulkan chosen in Options > Application > Graphics stays. The cost: where the
+OpenGL ES driver itself crashes after it started, nothing changes to Vulkan any more; choose it
+there, or with `--graphics vulkan` in `turu-args.txt`. The rules are kept, switched off
+(`VULKAN_AFTER_CRASHES` in `android/src/gl_guard.rs`): docs/GL_RENDERER_PROPOSAL.md, "Step 1".
 - `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1). On
   PowerVR OpenGL ES GPUs (such as PowerVR Rogue GE8320), `base_vertex` defaults off automatically
   while keeping `BufferArena`, `RenderThread`, and Mugetsu's drawing speed-ups active; set

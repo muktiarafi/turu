@@ -5,8 +5,8 @@ How to build, run and check the Android app. The design and the plan are in
 
 > **Status:** Android runs each tab as an isolated foreground service (`Slot1Service`–`Slot20Service`,
 > `:c1`–`:c20`) under `TuruActivity` as a Compose shell (rail, tabs, Accounts, and daily bot windows
-> in Jetpack Compose; remaining tools in egui over the game), with OpenGL ES by default and Vulkan
-> fallback (`gl_guard`), AAudio sound, native text fields above the soft keyboard, SAF file pickers,
+> in Jetpack Compose; remaining tools in egui over the game), with OpenGL ES by default (Vulkan
+> only where it can't start), AAudio sound, native text fields above the soft keyboard, SAF file pickers,
 > Android Keystore passwords, thermal cooling, and ADPF performance hints.
 >
 > **Twenty slots since 2026-12-26** (`Slot1Service` ... `Slot20Service`, `slots::POOL`; nine since
@@ -93,8 +93,7 @@ How to build, run and check the Android app. The design and the plan are in
 > handles and text toolbar); the windows are the desktop's, at the phone's
 > density: a window too big for the screen opens as a full-screen sheet, and the side bar hides
 > (its logo, or Menu > Hide Side Bar; the `›` tab at the left edge brings it back; it stays
-> hidden when Turu opens again: `sideBarHidden` in `settings.json`); OpenGL ES draws only parts of the game (use
-> Vulkan, the default); after a restart a Scheduler playlist started by hand doesn't come back
+> hidden when Turu opens again: `sideBarHidden` in `settings.json`); after a restart a Scheduler playlist started by hand doesn't come back
 > (a script does); phone makers' own battery managers (Xiaomi, Samsung, Huawei) can still kill
 > the service: see their settings.
 >
@@ -279,8 +278,8 @@ The data folder is the app's files folder on shared storage,
 `/sdcard/Android/data/com.muktiarafi.turu/files` (Turu's usual data folder layout: `scripts/`,
 `options/`, `options.json`, ...). The app reads `turu-args.txt` there at start: the desktop's
 startup flags (`docs/HEADLESS.md`), **one argument per line**, `#` for comments, plus
-`--graphics auto|vulkan|gl` (auto, the default: OpenGL ES, else Vulkan, and Vulkan first after
-Turu crashed twice in 24 hours with OpenGL ES: docs/GL_RENDERER_PROPOSAL.md, "Step 1"; without the flag,
+`--graphics auto|vulkan|gl` (auto, the default: OpenGL ES, and Vulkan only where OpenGL ES can't
+start; crashes don't change it: docs/GL_RENDERER_PROPOSAL.md, "Step 1"; without the flag,
 Options > Application > Graphics, saved as `graphics.txt`, from each tab's next start), `--background-audio auto|on|off` (Options > Application > Background Audio Keep-Alive, saved as `background-audio.txt`, applied live: silent low-power audio stream off screen while active background work or relogin runs, auto-armed on Transsion phones or after a detected background freeze), `--test-gpu-loss` (destroys the GPU device
 20 s after the start: "A lost GPU device" below), `--test-memory-kills` (every `SIGKILL` of a
 slot counts as a kill for memory, so `kill -9` tries "Tabs closed for memory" below), `--test-low-prompt` and `--test-performance-offer`

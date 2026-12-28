@@ -105,8 +105,9 @@ abstract class SlotService(private val slot: Int) : Service() {
         Storage.init(applicationContext)
         val files = getExternalFilesDir(null) ?: filesDir
         // How this slot's process last ended: after kills for memory, it may come back held
-        // (`memory_kills.rs`), and after crashes with OpenGL ES, Automatic graphics tries Vulkan
-        // first (`gl_guard.rs`), which has to know where Android keeps no records (-1).
+        // (`memory_kills.rs`). `gl_guard.rs` reads it too when its fallback to Vulkan after
+        // crashes is on (`VULKAN_AFTER_CRASHES`, off now), and has to know where Android keeps no
+        // records (-1).
         val exit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
         fatalInitLastTime = exit?.reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF &&
             exit.status == CrashReports.EXIT_INIT_FAILED &&
@@ -200,8 +201,8 @@ abstract class SlotService(private val slot: Int) : Service() {
             }
         }
         if (instance === this) instance = null
-        // Not a crash of OpenGL ES's (`gl_guard.rs`): Android 10 and older don't record how a
-        // process ended.
+        // Not a crash of OpenGL ES's, for `gl_guard.rs` when its fallback is on: Android 10 and
+        // older don't record how a process ended.
         runCatching { nativeAction("closed") }
         wakeLock?.let { lock ->
             if (lock.isHeld) lock.release()

@@ -427,8 +427,8 @@ Checked on the emulator, with no `--graphics` flag:
 Not done:
 
 - The "Vulkan crashed last time" marker is moot while GL is first. The reverse case, GL
-  crashing at startup and falling back to Vulkan, is handled since 2026-11-28 (see "Step 1:
-  OpenGL ES as a safe default").
+  crashing at startup and falling back to Vulkan, was handled from 2026-11-28 to 2026-12-28 (see
+  "Step 1: OpenGL ES as a safe default").
 - The 30-minute farm.
 - A real phone.
 
@@ -643,6 +643,14 @@ The plan after G5 and G6, with OpenGL ES staying the renderer for as many phones
 can't stand in), which also decides G5b, G5c and G6; 3, fewer draws, the one lever that helps
 every driver (ANGLE included).
 
+**The fallback after crashes is off since 2026-12-28** (`VULKAN_AFTER_CRASHES` in
+`android/src/gl_guard.rs`, the owner's choice). Its known limit below decided it: a native crash that
+isn't the driver's counts, so phones whose OpenGL ES was fine kept landing on Vulkan, which misdraws
+or crashes on some. Automatic now takes Vulkan only where OpenGL ES can't make a device. No slot
+marks itself, and counts already in the data folder are ignored. The first point below describes the
+rules with the switch on. Before it is turned on again, crashes should be told apart by their cause,
+and Vulkan's own should count too.
+
 Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
 
 - **A GL that stops Turu while starting falls back to Vulkan.** G4 left it open: a GL device
@@ -766,7 +774,7 @@ against 128), 516 gear SWFs freed in 25 minutes.
 
 Found on the way: two lost devices in a GL start's first minute count for
 step 1's fallback (`gl_guard`), so Automatic then tries Vulkan first. Left so: a GPU lost twice
-right after starting on GL is a reason to try Vulkan.
+right after starting on GL is a reason to try Vulkan. (Not since 2026-12-28: that fallback is off.)
 
 Not checked: several tabs at once, Vulkan with the render thread beyond the lost-device test,
 a farm with a script, a real phone other than this one.

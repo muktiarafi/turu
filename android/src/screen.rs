@@ -43,7 +43,8 @@ const UI_FRAME: Duration = Duration::from_millis(33);
 pub enum Graphics {
     /// OpenGL ES, else Vulkan (docs/GL_RENDERER_PROPOSAL.md, G4: phones whose Vulkan driver
     /// crashes or runs out of memory, the Redmi 10's Mali-G52 among them, had nothing to fall
-    /// back to). Vulkan first where Turu crashed with OpenGL ES (`gl_guard`).
+    /// back to). Crashes with OpenGL ES don't put Vulkan first
+    /// (`gl_guard::VULKAN_AFTER_CRASHES`).
     Auto,
     Vulkan,
     Gl,
@@ -179,7 +180,8 @@ fn vulkan_is_worse() -> bool {
 
 /// The GPU, set up without a window (the API `graphics` asks for), the blit the screen draws the
 /// game with, and the renderer the player draws with, at `size`. None when no API works.
-/// `vulkan_first`: Automatic tries Vulkan before OpenGL ES (`gl_guard`), unless it's worse there.
+/// `vulkan_first`: Automatic tries Vulkan before OpenGL ES (`gl_guard`, whose fallback is off now),
+/// unless it's worse there.
 pub fn gpu(
     graphics: Graphics,
     vulkan_first: bool,
@@ -1036,7 +1038,7 @@ impl Screen {
         let descriptors = self.descriptors.clone();
         // Headless Mode's screen hides the game: it isn't rendered, as on the desktop (`app.rs`).
         if new_picture && !turu::headless_mode() {
-            // The slot marks that it draws with OpenGL ES (`gl_guard`).
+            // The slot marks that it draws with OpenGL ES, if `gl_guard`'s fallback is on.
             crate::gl_guard::before_picture();
             if render_thread() {
                 // Only handed to the render thread: recorded there while the game goes on.
