@@ -2232,3 +2232,83 @@ fn exit_area_clears_target_player_uid_and_cross_cleans_maps() {
     assert_eq!(w.target_player_uid, None);
     assert!(!w.auto_attacking);
 }
+
+/// Binky's and Mechabinky's `Skill Locked`: the skill in `val`, not the one in the message.
+#[test]
+fn a_skill_locked_aura_bars_the_skill_it_names_until_it_is_taken_off() {
+    let mut w = WorldState::new();
+    w.connected = true;
+    w.uid = 42;
+    w.username = "Questwalker".into();
+    w.uo_tree.insert(
+        "questwalker".into(),
+        json!({ "entID": 42, "strUsername": "Questwalker", "intHP": 3000, "intState": 1 }),
+    );
+    w.uo_tree.insert(
+        "moonfarer".into(),
+        json!({ "entID": 43, "strUsername": "Moonfarer", "intHP": 3000, "intState": 1 }),
+    );
+    w.mon_tree
+        .insert(9, json!({ "intHP": 1000, "intState": 2 }));
+    w.target_mon_map_id = Some(9);
+    let class = json!({ "active": [
+        { "ref": "aa", "nam": "Auto Attack", "auto": true, "tgt": "h", "cd": 2000 },
+        { "ref": "a1", "nam": "Soul Fracture", "tgt": "h", "cd": 1500 },
+        { "ref": "a2", "nam": "Doom Spikes", "tgt": "h", "cd": 1500 },
+    ] });
+    let sact = json_packet(json!({ "cmd": "sAct", "actions": class }));
+    w.on_packet(&sact, 1_000);
+    let lock = |uid: i64, val: &str, msg: &str| {
+        json_packet(json!({ "cmd": "ct", "a": [{
+            "cmd": "aura+", "tInf": format!("p:{uid}"), "cInf": "m:9",
+            "auras": [{ "nam": "Skill Locked", "dur": 45, "t": "s", "val": val,
+                "msgOn": format!("@{msg} has been locked!") }]
+        }] }))
+    };
+    let unlock = |uid: i64, val: &str| {
+        json_packet(json!({ "cmd": "ct", "a": [{
+            "cmd": "aura-", "tInf": format!("p:{uid}"),
+            "aura": { "nam": "Skill Locked", "val": val, "msgOff": "" }
+        }] }))
+    };
+    let usable = |w: &WorldState, now| [1, 2].map(|slot| w.can_use_skill(slot, now));
+
+    // Someone else's lock, on a skill of the same name.
+    w.on_packet(&lock(43, "Doom Spikes", "Doom Spikes"), 10_000);
+    assert_eq!(usable(&w, 10_000), [true, true]);
+
+    // Yours, set off by another skill.
+    w.on_packet(&lock(42, "Doom Spikes", "Soul Fracture"), 11_000);
+    assert_eq!(usable(&w, 11_000), [true, false]);
+    assert!(w.use_skill(2, 11_000).is_none());
+    assert_eq!(
+        path::resolve_path(&w, "world.actions.active.2.skillLock"),
+        Some(json!(true))
+    );
+
+    // It lasts across maps, and someone else's end isn't yours.
+    let join = json!({ "cmd": "moveToArea", "areaId": 7, "strMapName": "grimchallenge",
+        "monmap": [{ "MonMapID": 1, "MonID": 5, "strFrame": "Enter" }],
+        "mondef": [{ "MonID": 5, "strMonName": "Raxborg" }],
+        "monBranch": [{ "MonMapID": 1, "MonID": 5, "intHP": 1000, "intHPMax": 1000, "intState": 1 }],
+        "uoBranch": [{ "entID": 42, "strUsername": "Questwalker", "uoName": "questwalker",
+            "intHP": 3000, "intState": 1, "strFrame": "Enter" }] });
+    w.on_packet(&json_packet(join), 20_000);
+    w.target_mon_map_id = Some(1);
+    w.on_packet(&unlock(43, "Doom Spikes"), 20_500);
+    assert_eq!(usable(&w, 21_000), [true, false]);
+
+    // The server takes it off.
+    w.on_packet(&unlock(42, "Doom Spikes"), 56_000);
+    assert_eq!(usable(&w, 56_000), [true, true]);
+
+    // A weapon special is locked: none of your skills is.
+    w.on_packet(&lock(42, "Mana Vampire", "Soul Fracture"), 60_000);
+    assert_eq!(usable(&w, 60_000), [true, true]);
+
+    // A class change clears the auras, without an `aura-`.
+    w.on_packet(&lock(42, "Soul Fracture", "Soul Fracture"), 61_000);
+    assert_eq!(usable(&w, 61_000), [false, true]);
+    w.on_packet(&json_packet(json!({ "cmd": "clearAuras" })), 62_000);
+    assert_eq!(usable(&w, 62_000), [true, true]);
+}

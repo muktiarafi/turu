@@ -1525,7 +1525,9 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   VibeSkua waits for it as for a cooldown, up to the skill set's timeout each time the rotation
   comes to it: a tape shows 37 s of auto attacks only with `2 | 1 | 1 | 1 | 3 | 1 | 4`. Turu goes
   on to the next skill when `skillLock` is set or `isOK` is false, and still waits for a cooldown.
-  Not yet run in game. The Flashless client doesn't set `skillLock` from the aura (known gap).
+  Not yet run in game. The Flashless client sets `skillLock` from the aura too (2026-12-28,
+  `protocol/src/world/auras.rs` `sync_skill_lock`), but only from your own: the game doesn't look
+  whose aura it is, so another player's locks your skill of the same name as well.
 - **The Flashless client while its connection is being resumed** (2026-12-22,
   `protocol/src/resume.rs`; `docs/HEADLESS.md`): the game keeps a session over a dropped
   connection, and so does Turu, with these differences. It casts no skills and pulls no monsters

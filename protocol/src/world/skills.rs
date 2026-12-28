@@ -210,6 +210,30 @@ impl WorldState {
         self.active_ranges.remove(&5);
     }
 
+    /// Sets `skillLock` on your skill called `name`, if you have one: a weapon special can be the
+    /// locked skill as well.
+    pub(super) fn set_skill_lock(&mut self, name: &str, locked: bool) {
+        if name.is_empty() {
+            return;
+        }
+        for skill in &mut self.active_skills {
+            if val_str(skill.get("nam")) == name
+                && let Some(obj) = skill.as_object_mut()
+            {
+                obj.insert("skillLock".into(), json!(locked));
+            }
+        }
+    }
+
+    /// Unlocks every skill.
+    pub(super) fn unlock_skills(&mut self) {
+        for skill in &mut self.active_skills {
+            if let Some(obj) = skill.as_object_mut() {
+                obj.remove("skillLock");
+            }
+        }
+    }
+
     pub(super) fn clear_skills(&mut self) {
         self.active_skills.clear();
         self.passive_skills.clear();

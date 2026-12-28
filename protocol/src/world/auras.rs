@@ -5,6 +5,10 @@ use super::{WorldState, opt_i64, val_f64};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Bars one of a player's skills, the one its `val` names, for 45 s (Binky, Mechabinky & Raxborg
+/// 2.0). Its message names the skill just cast instead.
+const SKILL_LOCKED: &str = "Skill Locked";
+
 /// An AQW 5.0 HUD aura entry (`leaf.hudAuras[name]`), used by `GetAuraSnapshots` / `getAuraStacks`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudAura {
@@ -89,6 +93,7 @@ impl WorldState {
                             self.update_aura_stacks(target, &name, stk, aura.get("dur"), now_ms);
                         } else {
                             self.remove_aura(target, &name);
+                            self.sync_skill_lock(target, aura, false);
                         }
                     }
                     "aura=" => {
@@ -111,6 +116,7 @@ impl WorldState {
                             continue;
                         }
                         self.upsert_aura(target, aura, now_ms);
+                        self.sync_skill_lock(target, aura, true);
                     }
                     _ => {}
                 }
@@ -129,6 +135,19 @@ impl WorldState {
         }
         if let Some(hud) = self.player_hud_auras.get_mut(&me) {
             hud.retain(|_, a| a.persist);
+        }
+        self.unlock_skills();
+    }
+
+    /// A `Skill Locked` aura locks a skill of yours until the server takes it off: 45 s after the
+    /// last hit that renewed it, or when you die. It lasts across maps.
+    // Turu: the game (`World/showAuraChange`) doesn't look whose aura it is, so another player's
+    // locks your skill of the same name too.
+    fn sync_skill_lock(&mut self, target: &AuraTarget, aura: &Value, locked: bool) {
+        if val_str(aura.get("nam")) == SKILL_LOCKED
+            && matches!(target, AuraTarget::Player(name) if *name == self.me_key())
+        {
+            self.set_skill_lock(val_str(aura.get("val")), locked);
         }
     }
 
