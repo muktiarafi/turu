@@ -280,7 +280,7 @@ The data folder is the app's files folder on shared storage,
 `options/`, `options.json`, ...). The app reads `turu-args.txt` there at start: the desktop's
 startup flags (`docs/HEADLESS.md`), **one argument per line**, `#` for comments, plus
 `--graphics auto|vulkan|gl` (auto, the default: OpenGL ES, else Vulkan, and Vulkan first after
-OpenGL ES stopped Turu in 2 starts in a row: `gl-starts.txt`, docs/GL_RENDERER_PROPOSAL.md, "Step 1"; without the flag,
+Turu crashed twice in 24 hours with OpenGL ES: docs/GL_RENDERER_PROPOSAL.md, "Step 1"; without the flag,
 Options > Application > Graphics, saved as `graphics.txt`, from each tab's next start), `--background-audio auto|on|off` (Options > Application > Background Audio Keep-Alive, saved as `background-audio.txt`, applied live: silent low-power audio stream off screen while active background work or relogin runs, auto-armed on Transsion phones or after a detected background freeze), `--test-gpu-loss` (destroys the GPU device
 20 s after the start: "A lost GPU device" below), `--test-memory-kills` (every `SIGKILL` of a
 slot counts as a kill for memory, so `kill -9` tries "Tabs closed for memory" below), `--test-low-prompt` and `--test-performance-offer`
@@ -507,11 +507,17 @@ any of AQW's Quality settings). On PowerVR GPUs using OpenGL ES (such as OPPO A1
 while keeping `RenderThread`, `BufferArena` (per-slice sub-buffers), and Mugetsu's drawing
 speed-ups active; both can still be overridden for testing (`--env RUFFLE_BASE_VERTEX=1`,
 `--env RUFFLE_GL_LEVERS=...`). Safe Drawing (Options > Application, or `--safe-drawing` in
-`turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off and ruffle-aqw's
-skipped OpenGL calls (`RUFFLE_GL_LEVERS`), and the debug log says so after the GPU's line. If the
+`turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off, and ruffle-aqw's
+skipped OpenGL calls (`RUFFLE_GL_LEVERS`) and merged Vulkan command buffers (`RUFFLE_VK_NO_MERGE`),
+and the debug log says so after the GPU's line. If the
 game then draws right, a speed-up is at fault: `--env` lines find which (`--env RUFFLE_LEAN_RENDER=1`
 brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off; two of Mugetsu 3.0.0's are off on
 Android, below), and it should then be turned off for that GPU alone.
+
+**Open: Vulkan on a Mali-G57** (vivo V2157, driver r32p1, 0.5.0-beta.4, 2026-12-28): the game's
+picture, not Turu's own screens, showed garbage in a grid of 16 pixels, the size of Mali's tiles.
+Cause not found; ruffle-aqw's merged command buffers are one suspect, which Safe Drawing turns off
+(untried there).
 
 **Compute blur and piles** (Mugetsu 3.0.0; `android/src/lib.rs` turns both off). `--env
 RUFFLE_NO_BLUR_SUMS`, without a value, turns the first on (with OpenGL ES, `--env

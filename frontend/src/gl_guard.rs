@@ -1,53 +1,151 @@
-//! Android Automatic OpenGL ES startup and mid-session native-crash fallback rules
+//! Android's Automatic graphics: when OpenGL ES gives way to Vulkan
 //! (docs/GL_RENDERER_PROPOSAL.md, "Step 1").
 //!
-//! Automatic tries OpenGL ES first (`android/src/screen.rs`, `screen::gpu`). Two failure modes
-//! promote Automatic to try Vulkan first (scoped to Turu's version so an upgrade gives OpenGL ES
-//! a fresh try, and reset when the user chooses in Options > Application > Graphics):
+//! Automatic tries OpenGL ES first (`android/src/screen.rs`, `screen::gpu`), and Vulkan first once
+//! OpenGL ES stopped Turu [`LIMIT`] times. That holds for Turu's version (an upgrade gives OpenGL ES
+//! a fresh try) and until the user chooses in Options > Application > Graphics.
 //!
-//! 1. **Startup crashes (`gl-starts.txt`)**: a start on OpenGL ES under Automatic writes a count
-//!    before its first picture and removes the file once it survives 60 s and 300 pictures. After
-//!    [`LIMIT`] unfinished starts in a row, Automatic tries Vulkan first.
-//! 2. **Mid-session native crashes (`gl-runtime-crashes.txt` + `gl-active-c<slot>.txt`)**: drivers
-//!    (Mali / PowerVR, Sentry TURU-ANDROID-V) can survive startup and crash natively (`SIGSEGV`,
-//!    `ApplicationExitInfo.REASON_CRASH_NATIVE = 5`) minutes later. Once a slot finishes starting
-//!    on OpenGL ES under Automatic (60 s and 300 pictures), it writes `gl-active-c<slot>.txt`
-//!    containing `<version>`. On restart, if the slot had that marker and its last exit was
-//!    `REASON_CRASH_NATIVE`, the crash is counted in `gl-runtime-crashes.txt` (regardless of
-//!    whether another slot currently has an unfinished start in `gl-starts.txt`). Crashes within
-//!    [`RUNTIME_MIN_GAP_MS`] count as one event (a simultaneous multi-slot driver reset); after
-//!    [`LIMIT`] distinct crashes within [`RUNTIME_WINDOW_MS`], Automatic tries Vulkan first.
+//! Each slot marks that it draws with OpenGL ES under Automatic (`gl-active-c<slot>.txt`,
+//! [`mark`]): from its first picture ([`Phase::Starting`]), then as one that started well, after
+//! 60 s and 300 pictures ([`Phase::Running`]). The slot's next start reads the mark and how the
+//! marked process ended ([`check_at_start`]): Android's record of it (`ApplicationExitInfo`) is one
+//! newer than the newest there was when that process started, which the mark keeps.
+//!
+//! * **It crashed** ([`Exit::blames_gl`]): counted in `gl-runtime-crashes.txt`, for every slot (one
+//!   GPU, one driver). [`LIMIT`] of them within [`CRASH_WINDOW_MS`] and Automatic tries Vulkan first.
+//! * **It ended any other way** (the tab closed, Turu swiped away, a kill for memory): not OpenGL
+//!   ES's doing, not counted. A slot that still runs isn't either: its mark is only read at its own
+//!   next start.
+//! * **No new record** (the phone went off): not counted.
+//! * **Android 10 and older keep no records**: a start that didn't finish is counted in
+//!   `gl-starts.txt`, which any slot that finishes starting clears; [`LIMIT`] in a row and Automatic
+//!   tries Vulkan first. A closed tab takes its mark away itself ([`clear_mark`]).
+//!
+//! A native crash that isn't the driver's looks the same as one that is, and counts.
 //!
 //! The rules live here, apart from Android, so host unit tests run them.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use turu_bot::shared_job::{self, Held};
 
 /// In the data folder: `<starts that didn't finish> <Turu's version>`.
 pub const STARTS_FILE: &str = "gl-starts.txt";
-/// In the data folder: `<version>\n<count>\n<last_exit_time_ms>\n`.
-pub const RUNTIME_CRASHES_FILE: &str = "gl-runtime-crashes.txt";
-/// Prefix of per-slot active-GL marker files (`gl-active-c<slot>.txt`).
+/// In the data folder: `<version>\n<count>\n<last_exit_time_ms>\n<slot>\n`.
+pub const CRASHES_FILE: &str = "gl-runtime-crashes.txt";
+/// Prefix of the slots' marks (`gl-active-c<slot>.txt`: `<version>\n<phase>\n<seen_ms>\n`).
 const ACTIVE_PREFIX: &str = "gl-active-c";
-/// Unfinished starts in a row, or runtime native crashes in [`RUNTIME_WINDOW_MS`], before
-/// Automatic tries Vulkan first.
+/// In the data folder: `gl-guard.lock`, held while the counts change ([`lock`]).
+const LOCK: &str = "gl-guard";
+/// Crashes within [`CRASH_WINDOW_MS`], or unfinished starts in a row, before Automatic tries
+/// Vulkan first.
 pub const LIMIT: u32 = 2;
+/// Crashes further apart than this don't add up (24 hours).
+pub const CRASH_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+/// Crashes of two slots closer than this are one event: a driver reset takes every tab down.
+pub const CRASH_MIN_GAP_MS: i64 = 5 * 1000;
+
+/// `ApplicationExitInfo.REASON_EXIT_SELF`: the process ended itself, with a status.
+const REASON_EXIT_SELF: i32 = 1;
+/// `ApplicationExitInfo.REASON_SIGNALED`: a signal ended it (the status), which some phones say of
+/// native crashes too.
+const REASON_SIGNALED: i32 = 2;
 /// `ApplicationExitInfo.REASON_CRASH_NATIVE`.
-pub const REASON_CRASH_NATIVE: i32 = 5;
-/// Rolling window for runtime OpenGL ES native crashes (24 hours).
-pub const RUNTIME_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-/// Minimum gap between two runtime native crashes to count as distinct events (5 seconds), so a
-/// simultaneous multi-slot GPU driver reset counts as one event.
-pub const RUNTIME_MIN_GAP_MS: i64 = 5 * 1000;
+const REASON_CRASH_NATIVE: i32 = 5;
+/// The signals of a native crash (`CrashReports.kt`, `NATIVE_CRASH_SIGNALS`): SIGILL, SIGTRAP,
+/// SIGABRT, SIGBUS, SIGFPE, SIGSEGV and SIGSYS.
+const CRASH_SIGNALS: [i32; 7] = [4, 5, 6, 7, 8, 11, 31];
+
+/// The exit status of a slot that lost its GPU and ends to start again (`android/src/memory.rs`;
+/// `CrashReports.kt` has it too).
+pub const EXIT_GPU_LOST: i32 = 86;
+
+/// How far a slot drawing with OpenGL ES got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// It drew its first picture.
+    Starting,
+    /// It drew for a while: the start finished.
+    Running,
+}
+
+impl Phase {
+    fn word(self) -> &'static str {
+        match self {
+            Phase::Starting => "starting",
+            Phase::Running => "running",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Self> {
+        [Phase::Starting, Phase::Running].into_iter().find(|p| p.word() == word)
+    }
+}
+
+/// How a slot's process last ended: Android's `ApplicationExitInfo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exit {
+    pub time_ms: i64,
+    pub reason: i32,
+    pub status: i32,
+}
+
+impl Exit {
+    /// Whether OpenGL ES may have ended a process that got as far as `phase`: a native crash, or a
+    /// GPU lost while starting (one lost later mostly comes from memory or heat, which Vulkan
+    /// doesn't help).
+    pub fn blames_gl(self, phase: Phase) -> bool {
+        match self.reason {
+            REASON_CRASH_NATIVE => true,
+            REASON_SIGNALED => CRASH_SIGNALS.contains(&self.status),
+            REASON_EXIT_SELF => phase == Phase::Starting && self.status == EXIT_GPU_LOST,
+            _ => false,
+        }
+    }
+}
+
+/// What Android tells a slot that starts about how its process ended before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastExit {
+    /// Nothing: Android 10 and older keep no records.
+    NotKept,
+    /// Its newest record, if it has one.
+    Newest(Option<Exit>),
+}
+
+impl LastExit {
+    /// As `SlotService.kt` hands it over: a time of 0 is no record, one below 0 no records kept.
+    pub fn new(time_ms: i64, reason: i32, status: i32) -> Self {
+        match time_ms {
+            ..0 => LastExit::NotKept,
+            0 => LastExit::Newest(None),
+            _ => LastExit::Newest(Some(Exit {
+                time_ms,
+                reason,
+                status,
+            })),
+        }
+    }
+
+    /// The newest record's time (0: none), for the slot's [`mark`]: the marked process's own record
+    /// will be newer. Told by the records alone, not the clock, which may be set back meanwhile.
+    pub fn seen_ms(self) -> i64 {
+        match self {
+            LastExit::Newest(Some(exit)) => exit.time_ms,
+            LastExit::NotKept | LastExit::Newest(None) => 0,
+        }
+    }
+}
 
 /// What [`check_at_start`] decided for Automatic graphics at a slot's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
     /// Try Vulkan before OpenGL ES in this slot.
     pub vulkan_first: bool,
-    /// Consecutive unfinished startup attempts on OpenGL ES for this version.
+    /// Starts on OpenGL ES in a row that didn't finish, where Android keeps no records.
     pub unfinished: u32,
-    /// Runtime OpenGL ES native crashes recorded for this version.
-    pub runtime_crashes: u32,
+    /// Crashes on OpenGL ES that count.
+    pub crashes: u32,
 }
 
 /// Path to `gl-starts.txt` in `root`.
@@ -56,125 +154,151 @@ pub fn starts_file(root: &Path) -> PathBuf {
 }
 
 /// Path to `gl-runtime-crashes.txt` in `root`.
-pub fn runtime_crashes_file(root: &Path) -> PathBuf {
-    root.join(RUNTIME_CRASHES_FILE)
+pub fn crashes_file(root: &Path) -> PathBuf {
+    root.join(CRASHES_FILE)
 }
 
-/// Path to slot `slot`'s active-GL marker (`gl-active-c<slot>.txt`) in `root`.
-pub fn active_gl_file(root: &Path, slot: u32) -> PathBuf {
+/// Path to slot `slot`'s mark (`gl-active-c<slot>.txt`) in `root`.
+pub fn active_file(root: &Path, slot: u32) -> PathBuf {
     root.join(format!("{ACTIVE_PREFIX}{slot}.txt"))
 }
 
+/// Marks slot `slot` as drawing with OpenGL ES under Automatic (`seen_ms`: [`LastExit::seen_ms`] at
+/// its start). A start that finished ([`Phase::Running`]) ends the row of unfinished ones, but
+/// takes back no choice of Vulkan made since it began.
+pub fn mark(root: &Path, slot: u32, version: &str, phase: Phase, seen_ms: i64) {
+    write(
+        &active_file(root, slot),
+        &format!("{version}\n{}\n{seen_ms}\n", phase.word()),
+    );
+    if phase == Phase::Running {
+        let _lock = lock(root);
+        if unfinished_in(root, version) < LIMIT {
+            remove_file(&starts_file(root));
+        }
+    }
+}
+
+/// Takes slot `slot`'s mark away: it doesn't draw with OpenGL ES under Automatic, or its tab was
+/// closed.
+pub fn clear_mark(root: &Path, slot: u32) {
+    remove_file(&active_file(root, slot));
+}
+
+/// Slot `slot`'s mark by `version` (its phase and `seen_ms`), which is removed: it counts once.
+fn take_mark(root: &Path, slot: u32, version: &str) -> Option<(Phase, i64)> {
+    let path = active_file(root, slot);
+    let text = std::fs::read_to_string(&path).ok()?;
+    remove_file(&path);
+    let mut lines = text.lines().map(str::trim);
+    if lines.next() != Some(version) {
+        return None;
+    }
+    let phase = lines.next().and_then(Phase::from_word)?;
+    Some((phase, lines.next()?.parse().ok()?))
+}
+
 /// Starts in a row that didn't finish, for `version` (another version's: none).
-pub fn unfinished_in(root: &Path, version: &str) -> u32 {
+fn unfinished_in(root: &Path, version: &str) -> u32 {
     let text = std::fs::read_to_string(starts_file(root)).unwrap_or_default();
     let mut words = text.split_whitespace();
     let count = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
     if words.next() == Some(version) { count } else { 0 }
 }
 
-/// Increments and persists the unfinished startup counter in `gl-starts.txt`, returning the new
-/// count.
-pub fn record_start_in(root: &Path, version: &str) -> u32 {
-    let path = starts_file(root);
-    let count = unfinished_in(root, version) + 1;
-    if let Err(e) = write_atomic(&path, &format!("{count} {version}\n")) {
-        tracing::warn!("Couldn't write {}: {e}", path.display());
-    }
-    count
+/// The crashes counted, and the last one's time and slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Crashes {
+    count: u32,
+    last_ms: i64,
+    slot: u32,
 }
 
-/// Removes `gl-starts.txt` once a start on OpenGL ES has finished.
-pub fn clear_starts_in(root: &Path) {
-    remove_file(&starts_file(root));
-}
-
-/// Marks or clears slot `slot` as having finished starting on OpenGL ES under Automatic for
-/// `version`.
-pub fn set_active_gl(root: &Path, slot: u32, version: &str, active: bool) {
-    let path = active_gl_file(root, slot);
-    if active {
-        if let Err(e) = write_atomic(&path, &format!("{version}\n")) {
-            tracing::warn!("Couldn't write {}: {e}", path.display());
+impl Crashes {
+    /// Those of `version` (another version's: none).
+    fn read(root: &Path, version: &str) -> Self {
+        let text = std::fs::read_to_string(crashes_file(root)).unwrap_or_default();
+        let mut lines = text.lines().map(str::trim);
+        if lines.next() != Some(version) {
+            return Self::default();
         }
-    } else {
-        remove_file(&path);
+        let mut number = || lines.next().and_then(|line| line.parse::<i64>().ok()).unwrap_or(0);
+        Self {
+            count: u32::try_from(number()).unwrap_or(0),
+            last_ms: number(),
+            slot: u32::try_from(number()).unwrap_or(0),
+        }
+    }
+
+    /// With slot `slot`'s crash at `at_ms`. The slots start again in any order, so it may be
+    /// older than the last one counted.
+    fn with(self, slot: u32, at_ms: i64) -> Self {
+        let first = Self {
+            count: 1,
+            last_ms: at_ms,
+            slot,
+        };
+        if self.count == 0 {
+            return first;
+        }
+        let apart = at_ms.saturating_sub(self.last_ms).saturating_abs();
+        if apart < CRASH_MIN_GAP_MS && slot != self.slot {
+            // One driver reset, seen by two slots.
+            return self;
+        }
+        let newest = if at_ms >= self.last_ms { first } else { self };
+        if apart > CRASH_WINDOW_MS {
+            return Self { count: 1, ..newest };
+        }
+        Self {
+            count: self.count + 1,
+            ..newest
+        }
+    }
+
+    fn write(self, root: &Path, version: &str) {
+        let Self { count, last_ms, slot } = self;
+        write(&crashes_file(root), &format!("{version}\n{count}\n{last_ms}\n{slot}\n"));
     }
 }
 
-/// Returns whether slot `slot` had an active-GL marker for `version`, and removes the marker file
-/// so it is not re-consumed unless [`set_active_gl`] re-arms it.
-pub fn take_active_gl(root: &Path, slot: u32, version: &str) -> bool {
-    let path = active_gl_file(root, slot);
-    let matched = std::fs::read_to_string(&path).is_ok_and(|text| text.trim() == version);
-    remove_file(&path);
-    matched
-}
-
-/// Reads `(count, last_exit_time_ms)` from `gl-runtime-crashes.txt` for `version`.
-fn read_runtime_crashes(root: &Path, version: &str) -> (u32, i64) {
-    let Ok(text) = std::fs::read_to_string(runtime_crashes_file(root)) else {
-        return (0, 0);
-    };
-    let mut lines = text.lines().map(str::trim);
-    if lines.next() != Some(version) {
-        return (0, 0);
-    }
-    let count = lines.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let last_time_ms = lines.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    (count, last_time_ms)
-}
-
-/// Persists `(count, last_exit_time_ms)` for `version` to `gl-runtime-crashes.txt`.
-fn write_runtime_crashes(root: &Path, version: &str, count: u32, last_time_ms: i64) {
-    let path = runtime_crashes_file(root);
-    let contents = format!("{version}\n{count}\n{last_time_ms}\n");
-    if let Err(e) = write_atomic(&path, &contents) {
-        tracing::warn!("Couldn't write {}: {e}", path.display());
-    }
-}
-
-/// Evaluates Automatic graphics startup and runtime native-crash state for `slot` at start.
-///
-/// `last_exit` is `(exit_time_ms, exit_reason)` from Android's `ApplicationExitInfo` (`(0, 0)`
-/// when there is no record).
-pub fn check_at_start(root: &Path, slot: u32, version: &str, last_exit: (i64, i32)) -> Decision {
-    let unfinished = unfinished_in(root, version);
-    let was_active_gl = take_active_gl(root, slot, version);
-    let (mut runtime_count, last_time_ms) = read_runtime_crashes(root, version);
-    let (exit_time_ms, exit_reason) = last_exit;
-
-    if was_active_gl && exit_reason == REASON_CRASH_NATIVE && exit_time_ms > 0 && runtime_count < LIMIT {
-        if runtime_count > 0 && last_time_ms > 0 && exit_time_ms >= last_time_ms {
-            let elapsed_ms = exit_time_ms - last_time_ms;
-            if elapsed_ms < RUNTIME_MIN_GAP_MS {
-                // Simultaneous multi-slot or duplicate exit within 5 s: keep unchanged.
-            } else if elapsed_ms <= RUNTIME_WINDOW_MS {
-                runtime_count += 1;
-                write_runtime_crashes(root, version, runtime_count, exit_time_ms);
-            } else {
-                // Previous runtime crash expired (> 24 hours ago): restart count at 1.
-                runtime_count = 1;
-                write_runtime_crashes(root, version, runtime_count, exit_time_ms);
+/// At slot `slot`'s start under Automatic: counts how its last process ended, if that one drew
+/// with OpenGL ES, and says whether to try Vulkan first.
+pub fn check_at_start(root: &Path, slot: u32, version: &str, last_exit: LastExit) -> Decision {
+    // Every slot starts at once when Turu opens again.
+    let _lock = lock(root);
+    let mut unfinished = unfinished_in(root, version);
+    let mut crashes = Crashes::read(root, version);
+    if let Some((phase, seen_ms)) = take_mark(root, slot, version) {
+        // At a limit the choice is made: it stands until a new version or the user's choice.
+        match last_exit {
+            LastExit::Newest(Some(exit)) if exit.time_ms > seen_ms => {
+                if exit.blames_gl(phase) && crashes.count < LIMIT {
+                    crashes = crashes.with(slot, exit.time_ms);
+                    crashes.write(root, version);
+                }
             }
-        } else {
-            runtime_count = 1;
-            write_runtime_crashes(root, version, runtime_count, exit_time_ms);
+            LastExit::Newest(_) => {}
+            LastExit::NotKept => {
+                if phase == Phase::Starting && unfinished < LIMIT {
+                    unfinished += 1;
+                    write(&starts_file(root), &format!("{unfinished} {version}\n"));
+                }
+            }
         }
     }
-
-    let vulkan_first = unfinished >= LIMIT || runtime_count >= LIMIT;
     Decision {
-        vulkan_first,
+        vulkan_first: unfinished >= LIMIT || crashes.count >= LIMIT,
         unfinished,
-        runtime_crashes: runtime_count,
+        crashes: crashes.count,
     }
 }
 
-/// Clears startup, runtime crash, and all per-slot active-GL state in `root`.
+/// Forgets every crash, unfinished start and mark in `root`: OpenGL ES gets its tries again.
 pub fn reset_in(root: &Path) {
+    let _lock = lock(root);
     remove_file(&starts_file(root));
-    remove_file(&runtime_crashes_file(root));
+    remove_file(&crashes_file(root));
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -189,13 +313,33 @@ pub fn reset_in(root: &Path) {
     }
 }
 
-fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+/// Held while the counts are read and written back: the slots share them. Without it after a second
+/// (a slot Android froze holding it), as a slot's start mustn't wait for another's.
+fn lock(root: &Path) -> Option<Held> {
+    for _ in 0..100 {
+        match shared_job::try_hold(root, LOCK) {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(held) => return held,
+            Err(e) => {
+                tracing::warn!("Couldn't lock OpenGL ES's crash counts: {e}");
+                return None;
+            }
+        }
+    }
+    tracing::warn!("OpenGL ES's crash counts stayed locked for a second");
+    None
+}
+
+/// Writes `path` whole (through a file of this process's own: several slots write here).
+fn write(path: &Path, contents: &str) {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     if std::fs::write(&tmp, contents).is_ok() && std::fs::rename(&tmp, path).is_ok() {
-        return Ok(());
+        return;
     }
     let _ = std::fs::remove_file(&tmp);
-    std::fs::write(path, contents)
+    if let Err(e) = std::fs::write(path, contents) {
+        tracing::warn!("Couldn't write {}: {e}", path.display());
+    }
 }
 
 fn remove_file(path: &Path) {
@@ -208,256 +352,304 @@ fn remove_file(path: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use super::LastExit::NotKept;
     use super::*;
 
     const V1: &str = "0.5.0";
     const V2: &str = "0.5.1";
-    const HOUR_MS: i64 = 60 * 60 * 1000;
-    const BASE_MS: i64 = 1_700_000_000_000;
+    const MINUTE: i64 = 60 * 1000;
+    const HOUR: i64 = 60 * MINUTE;
+    const T0: i64 = 1_700_000_000_000;
+
+    /// `ApplicationExitInfo`'s reasons that never blame OpenGL ES, but for `EXIT_SELF`'s status.
+    const LOW_MEMORY: i32 = 3;
+    const ANR: i32 = 6;
+    const USER_REQUESTED: i32 = 10;
+    const USER_STOPPED: i32 = 11;
+    const OTHER: i32 = 13;
+    const PACKAGE_UPDATED: i32 = 16;
+
+    fn exit(time_ms: i64, reason: i32, status: i32) -> LastExit {
+        LastExit::Newest(Some(Exit {
+            time_ms,
+            reason,
+            status,
+        }))
+    }
+
+    fn crash(time_ms: i64) -> LastExit {
+        exit(time_ms, REASON_CRASH_NATIVE, 11)
+    }
+
+    fn decision(vulkan_first: bool, unfinished: u32, crashes: u32) -> Decision {
+        Decision {
+            vulkan_first,
+            unfinished,
+            crashes,
+        }
+    }
+
+    /// Slot `slot` starts with its newest record at `seen`, draws, ends as `last_exit` says and
+    /// starts again.
+    fn run(root: &Path, slot: u32, phase: Phase, seen: i64, last_exit: LastExit) -> Decision {
+        mark(root, slot, V1, phase, seen);
+        check_at_start(root, slot, V1, last_exit)
+    }
 
     #[test]
-    fn startup_unfinished_promotes_after_limit_and_resets_on_version_change() {
+    fn crashes_while_starting_or_running_add_up_and_stick_for_the_version() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        assert_eq!(check_at_start(root, 1, V1, NotKept), decision(false, 0, 0));
 
+        assert_eq!(run(root, 1, Phase::Starting, T0, crash(T0 + 1)), decision(false, 0, 1));
+        // The mark was taken: the same exit isn't counted again.
+        assert_eq!(check_at_start(root, 1, V1, crash(T0 + 1)), decision(false, 0, 1));
+        let later = T0 + 10 * MINUTE;
         assert_eq!(
-            check_at_start(root, 1, V1, (0, 0)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 0,
-            }
+            run(root, 1, Phase::Running, later, crash(later + 1)),
+            decision(true, 0, 2)
         );
 
-        assert_eq!(record_start_in(root, V1), 1);
+        // Every slot, days later too, until a new version.
+        assert_eq!(check_at_start(root, 2, V1, NotKept), decision(true, 0, 2));
+        let days = T0 + 72 * HOUR;
         assert_eq!(
-            check_at_start(root, 1, V1, (0, 0)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 1,
-                runtime_crashes: 0,
-            }
+            run(root, 3, Phase::Running, days, crash(days + 1)),
+            decision(true, 0, 2)
         );
+        assert_eq!(check_at_start(root, 1, V2, NotKept), decision(false, 0, 0));
+    }
 
-        assert_eq!(record_start_in(root, V1), 2);
-        assert_eq!(
-            check_at_start(root, 1, V1, (0, 0)),
-            Decision {
-                vulkan_first: true,
-                unfinished: 2,
-                runtime_crashes: 0,
+    #[test]
+    fn tabs_closed_early_and_kills_are_not_opengls() {
+        let ends = [
+            (REASON_EXIT_SELF, 0),
+            (REASON_EXIT_SELF, 87),
+            (REASON_SIGNALED, 9),
+            (REASON_SIGNALED, 15),
+            (LOW_MEMORY, 0),
+            (ANR, 0),
+            (USER_REQUESTED, 0),
+            (USER_STOPPED, 0),
+            (OTHER, 0),
+            (PACKAGE_UPDATED, 0),
+        ];
+        for (reason, status) in ends {
+            for phase in [Phase::Starting, Phase::Running] {
+                let dir = tempfile::tempdir().unwrap();
+                for n in 0..5 {
+                    let at = T0 + n * MINUTE;
+                    assert_eq!(
+                        run(dir.path(), 1, phase, at, exit(at + 1, reason, status)),
+                        decision(false, 0, 0),
+                        "reason {reason}, status {status}, {phase:?}"
+                    );
+                }
             }
-        );
+        }
+    }
 
-        // Version upgrade gives OpenGL ES a fresh try.
-        assert_eq!(
-            check_at_start(root, 1, V2, (0, 0)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 0,
+    #[test]
+    fn tabs_opened_together_are_not_unfinished_starts() {
+        for last_exit in [
+            NotKept,
+            LastExit::Newest(None),
+            exit(T0 - HOUR, REASON_EXIT_SELF, 0),
+            crash(T0 - HOUR),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for slot in 1..=9 {
+                assert_eq!(check_at_start(dir.path(), slot, V1, last_exit), decision(false, 0, 0));
+                mark(dir.path(), slot, V1, Phase::Starting, T0 + i64::from(slot));
             }
+        }
+    }
+
+    #[test]
+    fn a_tab_that_finishes_starting_hides_no_other_tabs_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(run(root, 2, Phase::Starting, T0, crash(T0 + 1)), decision(false, 0, 1));
+        mark(root, 1, V1, Phase::Running, T0 + MINUTE);
+        let later = T0 + 2 * MINUTE;
+        assert_eq!(
+            run(root, 2, Phase::Starting, later, crash(later + 1)),
+            decision(true, 0, 2)
         );
     }
 
     #[test]
-    fn runtime_native_crashes_promote_to_vulkan_and_stick_for_version() {
+    fn what_blames_opengl_depends_on_how_far_it_got() {
+        let blames = |reason, status, phase| {
+            Exit {
+                time_ms: T0,
+                reason,
+                status,
+            }
+            .blames_gl(phase)
+        };
+        for phase in [Phase::Starting, Phase::Running] {
+            assert!(blames(REASON_CRASH_NATIVE, 0, phase));
+            for signal in CRASH_SIGNALS {
+                assert!(blames(REASON_SIGNALED, signal, phase));
+            }
+        }
+        assert!(blames(REASON_EXIT_SELF, EXIT_GPU_LOST, Phase::Starting));
+        assert!(!blames(REASON_EXIT_SELF, EXIT_GPU_LOST, Phase::Running));
+    }
+
+    #[test]
+    fn without_a_record_unfinished_starts_in_a_row_count() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        assert_eq!(run(root, 1, Phase::Starting, T0, NotKept), decision(false, 1, 0));
+        // A closed tab takes its mark away.
+        mark(root, 1, V1, Phase::Starting, T0);
+        clear_mark(root, 1);
+        assert_eq!(check_at_start(root, 1, V1, NotKept), decision(false, 1, 0));
+        // A start that finished ends the row, however its process ends later.
+        assert_eq!(run(root, 2, Phase::Running, T0, NotKept), decision(false, 0, 0));
 
-        // Slot 1 survived startup on OpenGL ES and crashed natively mid-session.
-        set_active_gl(root, 1, V1, true);
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 1,
-            }
-        );
-        // Active marker was consumed, so a second check without re-arming does not double count.
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS + 60_000, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 1,
-            }
-        );
+        assert_eq!(run(root, 1, Phase::Starting, T0, NotKept), decision(false, 1, 0));
+        assert_eq!(run(root, 1, Phase::Starting, T0, NotKept), decision(true, 2, 0));
+        assert_eq!(check_at_start(root, 2, V1, NotKept), decision(true, 2, 0));
+        assert_eq!(check_at_start(root, 2, V2, NotKept), decision(false, 0, 0));
+    }
 
-        // Slot 1 runs on OpenGL ES again and crashes natively 10 minutes later: promotes to Vulkan.
-        set_active_gl(root, 1, V1, true);
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS + 10 * 60_000, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: true,
-                unfinished: 0,
-                runtime_crashes: 2,
+    #[test]
+    fn a_phone_that_went_off_counts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // No record, or still the one there was at the start: that crash was counted, or wasn't
+        // OpenGL ES's.
+        for last_exit in [LastExit::Newest(None), crash(T0), crash(T0 - 1)] {
+            for phase in [Phase::Starting, Phase::Running] {
+                for slot in 1..=3 {
+                    assert_eq!(
+                        run(root, slot, phase, T0, last_exit),
+                        decision(false, 0, 0),
+                        "{last_exit:?}, {phase:?}"
+                    );
+                }
             }
-        );
+        }
+        assert_eq!(crash(T0).seen_ms(), T0);
+        assert_eq!(LastExit::Newest(None).seen_ms(), 0);
+        assert_eq!(NotKept.seen_ms(), 0);
+        assert_eq!(LastExit::new(-1, 0, 0), NotKept);
+        assert_eq!(LastExit::new(0, 0, 0), LastExit::Newest(None));
+        assert_eq!(LastExit::new(T0, REASON_CRASH_NATIVE, 11), crash(T0));
+    }
 
-        // Subsequent starts on the same version stay on Vulkan first even without new crashes.
-        assert_eq!(
-            check_at_start(root, 2, V1, (0, 0)),
-            Decision {
-                vulkan_first: true,
-                unfinished: 0,
-                runtime_crashes: 2,
+    #[test]
+    fn a_start_that_finishes_takes_back_no_choice_of_vulkan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run(root, 2, Phase::Starting, 0, NotKept);
+        assert_eq!(run(root, 2, Phase::Starting, 0, NotKept), decision(true, 2, 0));
+        mark(root, 1, V1, Phase::Running, 0);
+        assert_eq!(check_at_start(root, 2, V1, NotKept), decision(true, 2, 0));
+        // Nor does the count go on past the limit.
+        assert_eq!(run(root, 3, Phase::Starting, 0, NotKept), decision(true, 2, 0));
+    }
+
+    #[test]
+    fn slots_that_start_at_once_all_count() {
+        for last_exit in [NotKept, crash(T0)] {
+            for _ in 0..20 {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let slots = [1, 2];
+                for slot in slots {
+                    mark(root, slot, V1, Phase::Starting, 0);
+                }
+                let together = std::sync::Barrier::new(slots.len());
+                std::thread::scope(|scope| {
+                    for slot in slots {
+                        let together = &together;
+                        // Two crashes a minute apart.
+                        let last_exit = match last_exit {
+                            NotKept => NotKept,
+                            LastExit::Newest(_) => crash(T0 + i64::from(slot) * MINUTE),
+                        };
+                        scope.spawn(move || {
+                            together.wait();
+                            check_at_start(root, slot, V1, last_exit);
+                        });
+                    }
+                });
+                assert!(check_at_start(root, 3, V1, NotKept).vulkan_first, "{last_exit:?}");
             }
+        }
+    }
+
+    #[test]
+    fn one_driver_reset_counts_once_but_a_slots_crash_loop_adds_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(run(root, 1, Phase::Running, T0, crash(T0 + 100)), decision(false, 0, 1));
+        // Another slot, 4.9 s apart, before it or after it.
+        for at in [T0 + 5_000, T0 + 1] {
+            assert_eq!(run(root, 2, Phase::Running, T0, crash(at)), decision(false, 0, 1));
+        }
+        // The same slot started again and crashed again.
+        assert_eq!(
+            run(root, 1, Phase::Starting, T0 + 2_000, crash(T0 + 3_000)),
+            decision(true, 0, 2)
         );
     }
 
     #[test]
-    fn simultaneous_crashes_deduplicate_and_expired_window_restarts_count() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        // Two slots crash within 5 s (driver reset): counts as 1 crash, not 2.
-        set_active_gl(root, 1, V1, true);
-        set_active_gl(root, 2, V1, true);
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 1,
-            }
-        );
-        assert_eq!(
-            check_at_start(root, 2, V1, (BASE_MS + 4_999, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 1,
-            }
-        );
-
-        // A crash more than 24 hours later expires the old crash and restarts at 1.
-        set_active_gl(root, 1, V1, true);
-        let after_window = BASE_MS + 24 * HOUR_MS + 1;
-        assert_eq!(
-            check_at_start(root, 1, V1, (after_window, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 1,
-            }
-        );
-
-        // A second crash 5 s later within the new window promotes to Vulkan.
-        set_active_gl(root, 1, V1, true);
-        assert_eq!(
-            check_at_start(root, 1, V1, (after_window + RUNTIME_MIN_GAP_MS, REASON_CRASH_NATIVE),),
-            Decision {
-                vulkan_first: true,
-                unfinished: 0,
-                runtime_crashes: 2,
-            }
-        );
+    fn crashes_a_day_apart_start_over_in_any_order() {
+        let day = CRASH_WINDOW_MS;
+        let one = Crashes::default().with(1, T0);
+        let crashes = |count, last_ms, slot| Crashes { count, last_ms, slot };
+        assert_eq!(one, crashes(1, T0, 1));
+        assert_eq!(one.with(1, T0 + day), crashes(2, T0 + day, 1));
+        assert_eq!(one.with(1, T0 + day + 1), crashes(1, T0 + day + 1, 1));
+        // Slot 2 starts again after slot 1, but crashed before it.
+        assert_eq!(one.with(2, T0 - HOUR), crashes(2, T0, 1));
+        assert_eq!(one.with(2, T0 - day - 1), crashes(1, T0, 1));
     }
 
     #[test]
-    fn startup_crash_non_native_exit_inactive_slot_reset_and_version_bump() {
+    fn a_choice_in_options_forgets_everything() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-
-        // Startup crash (without active_gl armed yet) must NOT be counted as a runtime crash.
-        record_start_in(root, V1);
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 1,
-                runtime_crashes: 0,
-            }
-        );
-        clear_starts_in(root);
-
-        // Non-native exit reason (e.g. REASON_LOW_MEMORY = 3) is ignored.
-        set_active_gl(root, 1, V1, true);
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS + 10_000, 3)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 0,
-            }
-        );
-
-        // Slot without active_gl marker (e.g. Vulkan / explicit GL / Protocol) is ignored.
-        set_active_gl(root, 1, V1, false);
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS + 20_000, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 0,
-            }
-        );
-
-        // Promote via 2 runtime crashes, then verify version bump clears fallback.
-        set_active_gl(root, 1, V1, true);
-        check_at_start(root, 1, V1, (BASE_MS + 30_000, REASON_CRASH_NATIVE));
-        set_active_gl(root, 1, V1, true);
-        let promoted = check_at_start(root, 1, V1, (BASE_MS + 40_000, REASON_CRASH_NATIVE));
-        assert!(promoted.vulkan_first);
-        assert_eq!(
-            check_at_start(root, 1, V2, (0, 0)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 0,
-            }
-        );
-
-        // reset_in clears startup, runtime crashes, and all gl-active-c*.txt files.
-        record_start_in(root, V1);
-        set_active_gl(root, 1, V1, true);
-        set_active_gl(root, 3, V1, true);
+        run(root, 1, Phase::Starting, T0, NotKept);
+        run(root, 1, Phase::Starting, T0, crash(T0 + 1));
+        mark(root, 1, V1, Phase::Starting, T0);
+        mark(root, 3, V1, Phase::Running, T0);
+        run(root, 2, Phase::Starting, T0, NotKept);
+        assert!(starts_file(root).exists() && crashes_file(root).exists());
         reset_in(root);
-        assert!(!starts_file(root).exists());
-        assert!(!runtime_crashes_file(root).exists());
-        assert!(!active_gl_file(root, 1).exists());
-        assert!(!active_gl_file(root, 3).exists());
-        assert_eq!(
-            check_at_start(root, 1, V1, (0, 0)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 0,
-                runtime_crashes: 0,
-            }
-        );
+        let left: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["gl-guard.lock"]);
+        assert_eq!(check_at_start(root, 1, V1, crash(T0 + 1)), decision(false, 0, 0));
     }
 
     #[test]
-    fn multi_slot_runtime_crash_recorded_while_other_slot_starting() {
+    fn files_of_an_older_build_or_garbage_count_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-
-        // Slot 1 survived startup on OpenGL ES, while Slot 2 is still in its startup window.
-        set_active_gl(root, 1, V1, true);
-        assert_eq!(record_start_in(root, V1), 1);
-
-        // If Slot 2 crashes natively during startup (no active_gl marker yet), it only sees
-        // unfinished == 1 and is not counted as a runtime crash.
+        for text in ["", "0.5.0\n", "0.5.0\nstarting\n", "0.5.0\nrunning\nx\n"] {
+            std::fs::write(active_file(root, 1), text).unwrap();
+            assert_eq!(
+                check_at_start(root, 1, V1, crash(T0)),
+                decision(false, 0, 0),
+                "{text:?}"
+            );
+            assert!(!active_file(root, 1).exists());
+        }
+        // An older build's crash (no slot) still counts.
+        std::fs::write(crashes_file(root), format!("{V1}\n1\n{T0}\n")).unwrap();
         assert_eq!(
-            check_at_start(root, 2, V1, (BASE_MS, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 1,
-                runtime_crashes: 0,
-            }
-        );
-
-        // If Slot 1 crashes natively while Slot 2's start is unfinished, Slot 1's runtime crash
-        // IS still recorded.
-        assert_eq!(
-            check_at_start(root, 1, V1, (BASE_MS, REASON_CRASH_NATIVE)),
-            Decision {
-                vulkan_first: false,
-                unfinished: 1,
-                runtime_crashes: 1,
-            }
+            run(root, 1, Phase::Running, T0 + HOUR, crash(T0 + HOUR + 1)),
+            decision(true, 0, 2)
         );
     }
 }

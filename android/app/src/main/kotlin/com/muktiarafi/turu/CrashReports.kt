@@ -314,6 +314,9 @@ object CrashReports {
     /** The exit status of a Turu slot that failed fatally during init (`android/src/lib.rs`). */
     internal const val EXIT_INIT_FAILED = 88
 
+    /** The exit status of a Turu slot Android didn't let start in the background (`SlotService.onDestroy`). */
+    internal const val EXIT_NOT_STARTED = 89
+
     /** What an unexpected exit ended. */
     enum class ExitKind {
         /** A process with something running: a tab playing, the window on screen. */
@@ -339,6 +342,14 @@ object CrashReports {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return Api30.lastExit(context, processName)
     }
+
+    /**
+     * The newest of a process's exits, but for those of a slot Android started again and didn't let
+     * run ([EXIT_NOT_STARTED]): they would hide the crash or the kill it was started again for.
+     */
+    internal fun lastRealExit(exits: List<ProcessExit>): ProcessExit? = exits
+        .filterNot { it.reason == ApplicationExitInfo.REASON_EXIT_SELF && it.status == EXIT_NOT_STARTED }
+        .maxByOrNull { it.timestamp }
 
     /** What says whether the window's tabs outlived it: their running processes and their logs. */
     internal data class WindowTabs(val processes: List<TabProcess>, val logs: List<TabLog>) {
@@ -472,9 +483,10 @@ object CrashReports {
         -> false
         // A slot that lost its GPU ends itself to start again (`memory.rs`, `EXIT_GPU_LOST`): that
         // went to Sentry as a warning already.
-        // Nor one started again by hand after kills for memory (`memory_kills.rs`, `EXIT_START_AGAIN`).
+        // Nor one started again by hand after kills for memory (`memory_kills.rs`, `EXIT_START_AGAIN`),
+        // nor one that never started (`EXIT_NOT_STARTED`).
         ApplicationExitInfo.REASON_EXIT_SELF ->
-            status != 0 && status != EXIT_GPU_LOST && status != EXIT_START_AGAIN
+            status != 0 && status != EXIT_GPU_LOST && status != EXIT_START_AGAIN && status != EXIT_NOT_STARTED
         else -> true
     }
 
@@ -652,8 +664,8 @@ object CrashReports {
             context.getSystemService(ActivityManager::class.java)
                 .getHistoricalProcessExitReasons(context.packageName, 0, 0)
                 .filter { it.processName == processName }
-                .maxByOrNull { it.timestamp }
-                ?.let { ProcessExit(it.timestamp, it.reason, it.status) }
+                .map { ProcessExit(it.timestamp, it.reason, it.status) }
+                .let(::lastRealExit)
         } catch (e: Throwable) {
             Log.w(TAG, "Couldn't read how $processName last ended", e)
             null

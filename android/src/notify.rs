@@ -14,7 +14,8 @@ use turu_frontend::turu;
 /// The slot process's JVM (`TuruService`'s methods are bound in `java.rs`).
 static SERVICE: OnceLock<JavaVM> = OnceLock::new();
 
-/// `SlotService.nativeAction(action)`: the slot's notification's buttons, for its tab.
+/// `SlotService.nativeAction(action)`: the slot's notification's buttons, for its tab, and
+/// "closed" as the service ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeAction<'local>(
     mut unowned_env: EnvUnowned<'local>,
@@ -31,6 +32,11 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeAction<'local>(
             // Quit Turu: on the calling thread, done before the slots are stopped.
             if action == "quit" {
                 crate::restart::quit();
+                return Ok(());
+            }
+            // The tab was closed: also done on the calling thread, which ends the process next.
+            if action == "closed" {
+                crate::gl_guard::closed();
                 return Ok(());
             }
             // Off the calling thread: stopping waits for the script's stop handlers.

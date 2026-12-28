@@ -105,6 +105,17 @@ class SlotLifecycleTest {
     }
 
     @Test
+    fun aRefusedStartHidesNoCrash() {
+        val crash = CrashReports.ProcessExit(1_000, ApplicationExitInfo.REASON_CRASH_NATIVE, 11)
+        val refused = CrashReports.ProcessExit(2_000, ApplicationExitInfo.REASON_EXIT_SELF, CrashReports.EXIT_NOT_STARTED)
+        val closed = CrashReports.ProcessExit(3_000, ApplicationExitInfo.REASON_EXIT_SELF, 0)
+        assertEquals(crash, CrashReports.lastRealExit(listOf(refused, crash)))
+        assertEquals(closed, CrashReports.lastRealExit(listOf(closed, refused, crash)))
+        assertEquals(null, CrashReports.lastRealExit(listOf(refused)))
+        assertFalse(CrashReports.isUnexpectedExit(ApplicationExitInfo.REASON_EXIT_SELF, CrashReports.EXIT_NOT_STARTED))
+    }
+
+    @Test
     fun fatalInitExitStatusIsUnexpectedAndGetsClearSummary() {
         assertTrue(CrashReports.isUnexpectedExit(ApplicationExitInfo.REASON_EXIT_SELF, CrashReports.EXIT_INIT_FAILED))
         assertFalse(CrashReports.isUnexpectedExit(ApplicationExitInfo.REASON_EXIT_SELF, 0))

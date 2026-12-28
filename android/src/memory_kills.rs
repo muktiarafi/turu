@@ -11,7 +11,7 @@ use std::time::Duration;
 use turu_frontend::memory_kills::{self, Kills, Start};
 
 /// How this slot's process last ended (`SlotService`): Android's timestamp (ms), reason and
-/// status; a time of 0 when there's no record.
+/// status; a time of 0 when there's no record, -1 where Android keeps none (10 and older).
 static LAST_EXIT: OnceLock<(i64, i32, i32)> = OnceLock::new();
 /// Held after this many kills for memory (0: not held).
 static HELD: AtomicUsize = AtomicUsize::new(0);
@@ -30,7 +30,7 @@ pub(crate) fn set_last_exit(time: i64, reason: i32, status: i32) {
 }
 
 /// How this slot's process last ended (`SlotService`): `(timestamp_ms, reason, status)`, or
-/// `(0, 0, 0)` when there's no record.
+/// `(0, 0, 0)` when there's no record, `(-1, 0, 0)` where Android keeps none (10 and older).
 pub(crate) fn last_exit() -> (i64, i32, i32) {
     LAST_EXIT.get().copied().unwrap_or_default()
 }

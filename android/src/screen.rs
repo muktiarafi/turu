@@ -43,7 +43,7 @@ const UI_FRAME: Duration = Duration::from_millis(33);
 pub enum Graphics {
     /// OpenGL ES, else Vulkan (docs/GL_RENDERER_PROPOSAL.md, G4: phones whose Vulkan driver
     /// crashes or runs out of memory, the Redmi 10's Mali-G52 among them, had nothing to fall
-    /// back to). Vulkan first where OpenGL ES stopped Turu in its last starts (`gl_guard`).
+    /// back to). Vulkan first where Turu crashed with OpenGL ES (`gl_guard`).
     Auto,
     Vulkan,
     Gl,
@@ -1013,7 +1013,7 @@ impl Screen {
         let descriptors = self.descriptors.clone();
         // Headless Mode's screen hides the game: it isn't rendered, as on the desktop (`app.rs`).
         if new_picture && !turu::headless_mode() {
-            // A start on OpenGL ES is counted until it has drawn a while (`gl_guard`).
+            // The slot marks that it draws with OpenGL ES (`gl_guard`).
             crate::gl_guard::before_picture();
             if render_thread() {
                 // Only handed to the render thread: recorded there while the game goes on.

@@ -46,14 +46,12 @@ use ruffle_core::Player;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use turu_frontend::gl_guard::EXIT_GPU_LOST;
 use turu_frontend::process_memory::{self, Reading, ThreadCpu};
 use turu_frontend::turu;
 
 use crate::screen::MovieTexture;
 
-/// The exit status of a slot that lost its GPU ([`gpu_lost`]): `CrashReports.kt` doesn't report it
-/// as a crash (the loss went to Sentry already). The desktop client's.
-const EXIT_GPU_LOST: i32 = 86;
 /// A slot starts again for a lost GPU at most this many times in this window.
 const GPU_RESTARTS: usize = 3;
 const GPU_RESTART_WINDOW: Duration = Duration::from_secs(600);
@@ -373,6 +371,8 @@ fn gpu_lost(why: &str) {
     if restart {
         // Sentry keeps the warning on disk before sending it; a moment for the log to be written.
         std::thread::sleep(Duration::from_secs(1));
+        // `CrashReports.kt` doesn't report this status as a crash: the loss went to Sentry already.
+        // `gl_guard` counts it against OpenGL ES if the slot was still starting.
         std::process::exit(EXIT_GPU_LOST);
     }
 }

@@ -647,18 +647,27 @@ Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
 
 - **A GL that stops Turu while starting falls back to Vulkan.** G4 left it open: a GL device
   that fails to be made falls through to Vulkan, but a driver that crashes after that (compiling
-  shaders, the first draws) took the slot down at every start. Under Automatic, a start on
-  OpenGL ES is counted in the data folder's `gl-starts.txt` (`<count> <version>`) at its first
-  picture, and the count goes away once it has drawn 60 s and 300 pictures. After 2 starts in a
-  row that didn't get that far, Automatic tries Vulkan first, logged in the debug log and shown
-  in Options as "Automatic (Vulkan: OpenGL ES stopped)". Choosing in Options > Application >
-  Graphics (Automatic again too) or a new Turu version gives OpenGL ES its tries again.
-  Counted at the first picture, not at the device, so a slot started again without a window
-  (the service after a kill) doesn't count; two, not one, so a swipe away in the first minute
-  doesn't switch anyone. OpenGL ES or Vulkan chosen in Options isn't watched.
-  Checked: a start's count, cleared after 62 s; the slot crashed (`kill -11`) in its first
-  minute twice, then the next start was "Vulkan first" and drew on Vulkan; a crash before the
-  first picture not counted.
+  shaders, the first draws) took the slot down at every start. Under Automatic, a slot on
+  OpenGL ES marks itself in the data folder (`gl-active-c<slot>.txt`) at its first picture, and
+  as started once it has drawn 60 s and 300 pictures. Its next start reads the mark and Android's
+  record of how the process ended: a native crash, at any time, or a GPU lost while starting is
+  counted in `gl-runtime-crashes.txt`, for every slot. After 2 within 24 hours, Automatic tries
+  Vulkan first, logged in the debug log and shown in Options as "Automatic (Vulkan: OpenGL ES
+  stopped)". Choosing in Options > Application > Graphics (Automatic again too) or a new Turu
+  version gives OpenGL ES its tries again.
+  A phone that goes off leaves no new record, and counts nothing.
+  Android 10 and older keep no such records: there, starts that didn't finish are counted
+  (`gl-starts.txt`), 2 in a row, and a closed tab takes its mark away (`SlotService.onDestroy`).
+  Marked at the first picture, not at the device, so a slot started again without a window
+  (the service after a kill) doesn't count. OpenGL ES or Vulkan chosen in Options isn't watched.
+  Until 2026-12-28 every phone counted unfinished starts, whatever ended them, in one count for all
+  slots: tabs closed, swiped away or killed for memory in their first minute, or a third opened
+  while two were starting, switched a phone to Vulkan with no crash, and a tab that finished
+  starting wiped another's crash. Known limit: a native crash that isn't the driver's looks the
+  same, and counts.
+  Checked on the phone with those older rules: the slot crashed (`kill -11`) in its first minute
+  twice, then the next start was "Vulkan first" and drew on Vulkan; a crash before the first
+  picture not counted. The rules since are unit-tested only (`turu_frontend::gl_guard`).
 - **GL errors reach the debug log.** A failed GL call only sets a flag (G6's first build drew
   garbage with nothing in the log). wgpu-hal reads the flags once a second at the end of a
   submit (`gles::aqw::check_errors`: GL keeps one flag per code until read, so that finds every
@@ -743,7 +752,7 @@ busy battleon: 217 SWFs loaded, the heap +15 MB (474 -> 489, flat at ~450-520 MB
 minutes; +92 MB and climbing before), 420 KB kept per SWF loaded against 577 (89 MB sampled
 against 128), 516 gear SWFs freed in 25 minutes.
 
-Found on the way: two lost devices in a GL start's first minute count as unfinished starts for
+Found on the way: two lost devices in a GL start's first minute count for
 step 1's fallback (`gl_guard`), so Automatic then tries Vulkan first. Left so: a GPU lost twice
 right after starting on GL is a reason to try Vulkan.
 

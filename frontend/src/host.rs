@@ -366,7 +366,7 @@ const LAZY_SHAPES: &str = "RUFFLE_LAZY_SHAPES";
 /// [`drawing_switches`] leaves [`DEFAULT_ON`] off too (but for `lazy-shapes`), as Mugetsu 2.0.0's `safe-drawing` does.
 /// It only tells whether a speed-up is at fault; single `no-<name>` files (a computer) or
 /// `--env` lines (`turu-args.txt` on Android) find which.
-pub const SAFE_DRAWING: [(&str, &str); 7] = [
+pub const SAFE_DRAWING: [(&str, &str); 8] = [
     ("RUFFLE_NO_SHARED_SHAPES", "1"),
     ("RUFFLE_NO_ATLAS", "1"),
     ("RUFFLE_NO_CACHE_BATCH", "1"),
@@ -378,6 +378,10 @@ pub const SAFE_DRAWING: [(&str, &str); 7] = [
     // unless `RUFFLE_GL_LEVERS` lists them): a suspect on phones drawing with OpenGL, which
     // Mugetsu doesn't have. An empty list turns both off.
     ("RUFFLE_GL_LEVERS", ""),
+    // Turu: ruffle-aqw merges a frame's Vulkan command buffers into a few (wgpu-hal's
+    // `vulkan::record`), which Mugetsu doesn't: a suspect where Vulkan draws garbage. Without it
+    // each pass has its own again, which takes more memory on Adreno.
+    ("RUFFLE_VK_NO_MERGE", "1"),
 ];
 
 /// The switches to set (with their values) before Ruffle reads them. Without Safe Drawing
@@ -522,6 +526,9 @@ mod tests {
         assert!(!vars(&["no-lazy-shapes"], true).contains(&super::LAZY_SHAPES));
         // The GL levers' empty list turns both off (`gles::aqw::levers`).
         assert!(switches.contains(&("RUFFLE_GL_LEVERS", "")));
+        // Vulkan's merged command buffers (wgpu-hal's `merge_enabled`).
+        assert!(switches.contains(&("RUFFLE_VK_NO_MERGE", "1")));
+        assert!(!vars(&[], false).contains(&"RUFFLE_VK_NO_MERGE"));
     }
 
     #[test]

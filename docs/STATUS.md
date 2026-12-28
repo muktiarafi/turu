@@ -207,7 +207,8 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   (every process reads it, the shell's clients too), from each tab's next start. It turns
   Mugetsu's drawing speed-ups off (`platform::SAFE_DRAWING`: the five old switches and all of
   `DEFAULT_ON`'s but `lazy-shapes`, which only frees memory, as Mugetsu's `safe-drawing` does) and, Turu's own, ruffle-aqw's skipped OpenGL calls
-  (`RUFFLE_GL_LEVERS`, a suspect on phones drawing with OpenGL). A speed-up's own file
+  (`RUFFLE_GL_LEVERS`, a suspect on phones drawing with OpenGL) and, since 2026-12-28, its merging
+  of Vulkan command buffers (`RUFFLE_VK_NO_MERGE`, a suspect with Vulkan). A speed-up's own file
   (`lean-render`) brings it back under Safe Drawing; single `no-<switch>` files and `--env` lines
   still turn one off. It only says whether a speed-up is at fault, and costs game time in crowds
   (the lean walks are off). Unit-tested; the log lines checked on the Mac; not run on a phone.
@@ -1143,9 +1144,12 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
   instead of 19, twice the pictures drawn, nearly no hitches (docs/GL_RENDERER_PROPOSAL.md,
   "Step 4").
 
-Android's Automatic tries Vulkan first after OpenGL ES stopped Turu in 2 starts in a row
-(`gl-starts.txt` in the data folder; Options > Application > Graphics, or a new version, gives
-OpenGL ES its tries again: docs/GL_RENDERER_PROPOSAL.md, "Step 1").
+Android's Automatic tries Vulkan first after Turu crashed twice in 24 hours with OpenGL ES
+(`gl-runtime-crashes.txt` in the data folder), or on Android 10 and older, which don't record how a
+process ended, after 2 starts in a row that didn't finish (`gl-starts.txt`). Options > Application >
+Graphics, or a new version, gives OpenGL ES its tries again: docs/GL_RENDERER_PROPOSAL.md, "Step 1".
+Since 2026-12-28 a tab closed in its first minute no longer counts, nor, from Android 11, one swiped
+away or killed for memory; unit-tested, not run on a phone.
 - `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1). On
   PowerVR OpenGL ES GPUs (such as PowerVR Rogue GE8320), `base_vertex` defaults off automatically
   while keeping `BufferArena`, `RenderThread`, and Mugetsu's drawing speed-ups active; set

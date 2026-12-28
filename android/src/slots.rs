@@ -325,8 +325,8 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeOnScreen<'local>(
 }
 
 /// `SlotService.nativeStartSlot(context, filesDir, slot, exitTime, exitReason, exitStatus)`: starts
-/// this slot process's engine; how its process last ended (Android's record, a time of 0 without
-/// one) for `memory_kills`.
+/// this slot process's engine; how its process last ended (Android's record; a time of 0 without
+/// one, -1 where Android keeps none) for `memory_kills` and `gl_guard`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeStartSlot<'local>(
     mut unowned_env: EnvUnowned<'local>,

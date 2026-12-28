@@ -105,12 +105,14 @@ abstract class SlotService(private val slot: Int) : Service() {
         Storage.init(applicationContext)
         val files = getExternalFilesDir(null) ?: filesDir
         // How this slot's process last ended: after kills for memory, it may come back held
-        // (`memory_kills.rs`).
+        // (`memory_kills.rs`), and after crashes with OpenGL ES, Automatic graphics tries Vulkan
+        // first (`gl_guard.rs`), which has to know where Android keeps no records (-1).
         val exit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
         fatalInitLastTime = exit?.reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF &&
             exit.status == CrashReports.EXIT_INIT_FAILED &&
             (System.currentTimeMillis() - exit.timestamp) in 0L..60_000L
-        nativeStartSlot(applicationContext, files.absolutePath, slot, exit?.timestamp ?: 0, exit?.reason ?: 0, exit?.status ?: 0)
+        val exitTime = exit?.timestamp ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 0L else -1L
+        nativeStartSlot(applicationContext, files.absolutePath, slot, exitTime, exit?.reason ?: 0, exit?.status ?: 0)
         nativeOnScreen(appOnScreen)
     }
 
@@ -198,6 +200,9 @@ abstract class SlotService(private val slot: Int) : Service() {
             }
         }
         if (instance === this) instance = null
+        // Not a crash of OpenGL ES's (`gl_guard.rs`): Android 10 and older don't record how a
+        // process ended.
+        runCatching { nativeAction("closed") }
         wakeLock?.let { lock ->
             if (lock.isHeld) lock.release()
         }
@@ -210,8 +215,9 @@ abstract class SlotService(private val slot: Int) : Service() {
         // `Process.killProcess`: Android records a SIGKILL as a kill by the system (`SIGNALED`,
         // status 9), which CrashReports then sent to Sentry for every closed tab (TURU-ANDROID-C);
         // an exit with status 0 is `EXIT_SELF`, which it leaves out. `halt`, as the kill did, runs
-        // no shutdown hooks that could hold the process up.
-        Runtime.getRuntime().halt(0)
+        // no shutdown hooks that could hold the process up. One Android didn't let start (its
+        // notification refused) says so, for `lastExit` to look past it at how the tab ended.
+        Runtime.getRuntime().halt(if (startedEngine) 0 else CrashReports.EXIT_NOT_STARTED)
     }
 
     /**
