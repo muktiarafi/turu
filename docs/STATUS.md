@@ -208,10 +208,18 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   Mugetsu's drawing speed-ups off (`platform::SAFE_DRAWING`: the five old switches and all of
   `DEFAULT_ON`'s but `lazy-shapes`, which only frees memory, as Mugetsu's `safe-drawing` does) and, Turu's own, ruffle-aqw's skipped OpenGL calls
   (`RUFFLE_GL_LEVERS`, a suspect on phones drawing with OpenGL) and, since 2026-12-28, its merging
-  of Vulkan command buffers (`RUFFLE_VK_NO_MERGE`, a suspect with Vulkan). A speed-up's own file
+  of Vulkan command buffers (`RUFFLE_VK_NO_MERGE`, a suspect with Vulkan) and Mugetsu's partial
+  redraws (`RUFFLE_NO_STILL`, which Mugetsu's `safe-drawing` leaves on). A speed-up's own file
   (`lean-render`) brings it back under Safe Drawing; single `no-<switch>` files and `--env` lines
   still turn one off. It only says whether a speed-up is at fault, and costs game time in crowds
-  (the lean walks are off). Unit-tested; the log lines checked on the Mac; not run on a phone.
+  (the lean walks are off, and the whole stage is drawn for every picture). Unit-tested; the log
+  lines checked on the Mac; not run on a phone.
+  Fixed in those partial redraws (2026-12-28): a blend that draws nothing (Alpha or Erase with no
+  layer above it) could leave what was drawn after it clipped to a few 16x16 tiles, with every
+  graphics API. Seen in a test program on the Mac and the Android emulator,
+  not yet matched to a report from a phone (docs/ANDROID_RENDERER_HANDOVER.md). Finding the
+  rectangles to redraw is also 7 to 17 times faster when 192 to 512 separate places change (measured
+  in the emulator; how often rooms get there isn't known).
 - **Engine (`bot/`):** every `call("x.y")` in `bot/js/turu.ts` has a Rust implementation;
   background loops for drops, registered quests, skills and boosts; Stop and Pause.
 - **Servers and auto-relogin:** `bot.servers` (VibeSkua `Bot.Servers`: server list, login,

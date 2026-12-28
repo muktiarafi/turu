@@ -1,0 +1,240 @@
+vk original
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+vk original RUFFLE_VK_NO_MERGE=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+vk original RUFFLE_NO_STILL=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+vk fix
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+vk original FILL_STAGE=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=256/40960 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=256/40960 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=256/40960 center=Rgba([0, 0, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=256/40960 center=Rgba([0, 0, 0, 255])
+vk fix FILL_STAGE=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+gl original
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl original RUFFLE_GL_LEVERS=none
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl original RUFFLE_NO_STILL=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl fix
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl original FILL_STAGE=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=256/40960 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=256/40960 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=40960/40960 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl fix FILL_STAGE=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=40960/40960 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+vk safe
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+vk safe_full
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+vk omit_alpha
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+gl safe
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=0/64 center=Rgba([0, 0, 0, 255])
+GL warm-up finished before exit
+gl safe_full
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl omit_alpha
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+
+With the fix in ruffle-aqw (2026-12-28, same emulator). "safe": all nine Safe Drawing values.
+vk fixed RUFFLE_PAGE_BLENDS=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+vk fixed RUFFLE_PAGE_BLENDS=1 FILL_STAGE=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+vk fixed RUFFLE_PAGE_BLENDS=1 OMIT_ALPHA=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+vk fixed safe
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+vk fixed safe FILL_STAGE=1
+Backend Vulkan on Apple M5 1.4.0
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+gl fixed RUFFLE_PAGE_BLENDS=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl fixed RUFFLE_PAGE_BLENDS=1 FILL_STAGE=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=40960/40960 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl fixed RUFFLE_PAGE_BLENDS=1 OMIT_ALPHA=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=1 repairs=1 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=1 repairs=1 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=1 repairs=0 skipped_alpha=0 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl fixed safe
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=64/64 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit
+gl fixed safe FILL_STAGE=1
+Backend Gl on Android Emulator OpenGL ES Translator (Apple M5) OpenGL ES 3.0 (4.1 Metal - 91.7)
+frame 0 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 1 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 2 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 3 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 4 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+frame 5 kept=0 repairs=0 skipped_alpha=1 green=40960/40960 center=Rgba([0, 255, 0, 255])
+GL warm-up finished before exit

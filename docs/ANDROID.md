@@ -513,6 +513,7 @@ speed-ups active; both can still be overridden for testing (`--env RUFFLE_BASE_V
 `--env RUFFLE_GL_LEVERS=...`). Safe Drawing (Options > Application, or `--safe-drawing` in
 `turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off, and ruffle-aqw's
 skipped OpenGL calls (`RUFFLE_GL_LEVERS`) and merged Vulkan command buffers (`RUFFLE_VK_NO_MERGE`),
+and draws the whole stage for every picture instead of the tiles that change (`RUFFLE_NO_STILL`),
 and the debug log says so after the GPU's line. If the
 game then draws right, a speed-up is at fault: `--env` lines find which (`--env RUFFLE_LEAN_RENDER=1`
 brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off; two of Mugetsu 3.0.0's are off on
@@ -522,6 +523,15 @@ Android, below), and it should then be turned off for that GPU alone.
 picture, not Turu's own screens, showed garbage in a grid of 16 pixels, the size of Mali's tiles.
 Cause not found; ruffle-aqw's merged command buffers are one suspect, which Safe Drawing turns off
 (untried there).
+
+Ruffle also redraws the game in 16×16 tiles (`surface/still.rs`). Until 2026-12-28 a blend that
+draws nothing (Alpha or Erase with no layer above it) could leave what was drawn after it clipped to
+some of those tiles, on every graphics API: parts of the picture missing until a later picture drew
+them, which can look like flicker. That is fixed in ruffle-aqw. Whether it is what the Mali-G57 showed isn't known.
+To see whether partial redraws are at fault, add `--env=RUFFLE_NO_STILL=1` on its own line in
+`turu-args.txt` (Safe Drawing includes it), restart the slot and compare the same scene. Remove the
+line and restart afterwards. The [renderer handover](ANDROID_RENDERER_HANDOVER.md) has the emulator
+results and the checks still needed on phones.
 
 **Compute blur and piles** (Mugetsu 3.0.0; `android/src/lib.rs` turns both off). `--env
 RUFFLE_NO_BLUR_SUMS`, without a value, turns the first on (with OpenGL ES, `--env
