@@ -199,6 +199,12 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// Whether Automatic draws with its second choice, the first having stopped Turu too often
+    /// (Android's `gl_guard`): the choice made again gives the first its tries again.
+    fn graphics_fell_back(&self) -> bool {
+        false
+    }
+
     /// Restarts Turu with the graphics API `value` names (from `graphics_choices`), after asking.
     fn set_graphics(&self, _value: &str) {}
 

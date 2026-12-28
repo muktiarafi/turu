@@ -89,9 +89,11 @@ pub enum KindView {
     },
     /// A server's name (Relogin Server).
     Server,
-    /// One of `choices`: (key, words).
+    /// One of `choices`: (key, words). `again`: the one chosen can be chosen again, which does
+    /// something (Graphics, after Automatic fell back).
     Choice {
         choices: Vec<(String, String)>,
+        again: bool,
     },
     /// A secret (a key), shown as dots.
     Secret,

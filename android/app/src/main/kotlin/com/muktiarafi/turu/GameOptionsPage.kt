@@ -370,7 +370,15 @@ fun OptionRow(
                 ) { Text(kind.label) }
                 is KindView.elsewhere -> TextButton(onClick = fullWindow, modifier = Modifier.heightIn(min = 40.dp)) { Text("Open") }
                 is KindView.choice -> Box(Modifier.width(150.dp)) {
-                    Picker(label = "", value = o.value.string(), options = kind.choices.map { it.first to it.second }, loading = false, enabled = live) { onSet(it) }
+                    Picker(
+                        label = "",
+                        value = o.value.string(),
+                        options = kind.choices.map { it.first to it.second },
+                        loading = false,
+                        enabled = live,
+                        lines = 4,
+                        again = kind.again,
+                    ) { onSet(it) }
                 }
                 is KindView.number -> NumberField(o.value.long(), kind.min.toLong(), kind.max?.toLong() ?: Long.MAX_VALUE, kind.unit, enabled = live) { onSet(it) }
                 is KindView.fps -> Row(verticalAlignment = Alignment.CenterVertically) {

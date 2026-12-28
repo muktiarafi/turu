@@ -271,7 +271,9 @@ impl ApplicationOptionsWindow {
                                         if let Some((choices, saved)) = platform.graphics_choices() {
                                             ui.horizontal_wrapped(|ui| {
                                                 for (value, name) in choices {
-                                                    if widgets::chip(ui, name, value == saved) && value != saved {
+                                                    if widgets::chip(ui, name, value == saved)
+                                                        && (value != saved || platform.graphics_fell_back())
+                                                    {
                                                         platform.set_graphics(value);
                                                     }
                                                 }

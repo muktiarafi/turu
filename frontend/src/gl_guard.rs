@@ -294,6 +294,11 @@ pub fn check_at_start(root: &Path, slot: u32, version: &str, last_exit: LastExit
     }
 }
 
+/// Whether Automatic tries Vulkan first from a slot's next start.
+pub fn vulkan_first(root: &Path, version: &str) -> bool {
+    unfinished_in(root, version) >= LIMIT || Crashes::read(root, version).count >= LIMIT
+}
+
 /// Forgets every crash, unfinished start and mark in `root`: OpenGL ES gets its tries again.
 pub fn reset_in(root: &Path) {
     let _lock = lock(root);
@@ -623,7 +628,11 @@ mod tests {
         mark(root, 3, V1, Phase::Running, T0);
         run(root, 2, Phase::Starting, T0, NotKept);
         assert!(starts_file(root).exists() && crashes_file(root).exists());
+        assert!(!vulkan_first(root, V1));
+        run(root, 2, Phase::Starting, T0, NotKept);
+        assert!(vulkan_first(root, V1) && !vulkan_first(root, V2));
         reset_in(root);
+        assert!(!vulkan_first(root, V1));
         let left: Vec<_> = std::fs::read_dir(root)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())

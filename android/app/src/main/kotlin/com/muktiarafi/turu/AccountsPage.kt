@@ -877,7 +877,10 @@ fun LaunchOptionsPage(state: ShellState, accounts: AccountsPanel) {
     }
 }
 
-/** A drop-down field: `options` are (value, what the menu shows). */
+/**
+ * A drop-down field: `options` are (value, what the menu shows, on up to `lines` lines). `again`:
+ * the value it has can be picked again.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Picker(
@@ -891,6 +894,8 @@ fun Picker(
     none: String = "None",
     /** Off: it shows its value, dimmed, and doesn't open. */
     enabled: Boolean = true,
+    lines: Int = 1,
+    again: Boolean = false,
     onPick: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -921,10 +926,10 @@ fun Picker(
             }
             for ((option, text) in options) {
                 DropdownMenuItem(
-                    text = { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text(text, maxLines = lines, overflow = TextOverflow.Ellipsis) },
                     onClick = {
                         open = false
-                        if (option != value) onPick(option)
+                        if (option != value || again) onPick(option)
                     },
                     contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
                 )

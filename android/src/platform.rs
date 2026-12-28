@@ -18,6 +18,7 @@ use std::path::Path;
 use turu_frontend::crash_reports::{SHARE_BYTES, shareable};
 use turu_frontend::host::{Alert, Answer, FileDialog, Host, Question};
 use turu_frontend::shell::ToShell;
+use turu_frontend::turu;
 
 pub struct AndroidHost;
 
@@ -69,7 +70,7 @@ impl Host for AndroidHost {
     // The graphics API, from each slot's next start (`--graphics` in turu-args.txt wins).
     fn graphics_choices(&self) -> Option<(Vec<(&'static str, &'static str)>, &'static str)> {
         // Automatic tries Vulkan first where Turu crashed with OpenGL ES (`gl_guard`).
-        let automatic = if crate::gl_guard::falling_back() {
+        let automatic = if self.graphics_fell_back() {
             "Automatic (Vulkan: OpenGL ES stopped)"
         } else {
             "Automatic"
@@ -80,6 +81,12 @@ impl Host for AndroidHost {
             graphics => graphics.arg(),
         };
         Some((choices, saved))
+    }
+
+    fn graphics_fell_back(&self) -> bool {
+        let root = turu_bot::paths::Paths::new().root;
+        matches!(crate::saved_graphics(), crate::screen::Graphics::Auto)
+            && turu_frontend::gl_guard::vulkan_first(&root, turu::VERSION)
     }
 
     fn set_graphics(&self, value: &str) {

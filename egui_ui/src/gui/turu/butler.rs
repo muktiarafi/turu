@@ -548,7 +548,7 @@ fn settings_card(ui: &mut Ui, bot: &Arc<Bot>) {
                         }
                         response
                     }
-                    (KindView::Choice { choices }, OptionValue::Text(key)) => {
+                    (KindView::Choice { choices, .. }, OptionValue::Text(key)) => {
                         let mut picked = None;
                         let response = ComboBox::from_id_salt(("turu_butler_choice", o.label))
                             .selected_text(key.as_str())

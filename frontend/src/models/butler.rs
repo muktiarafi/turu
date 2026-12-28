@@ -562,6 +562,7 @@ pub fn options(settings: &ButlerSettings, me: &str) -> Vec<OptionView> {
                     .iter()
                     .map(|k| ((*k).to_owned(), (*k).to_owned()))
                     .collect(),
+                again: false,
             },
             OptionValue::Text(park_key(s.park).to_owned()),
         ),
@@ -648,6 +649,7 @@ pub fn options(settings: &ButlerSettings, me: &str) -> Vec<OptionView> {
                     .iter()
                     .map(|(_, k)| ((*k).to_owned(), (*k).to_owned()))
                     .collect(),
+                again: false,
             },
             OptionValue::Text(class_key(account.class_type).to_owned()),
         ));
@@ -956,7 +958,7 @@ mod tests {
             let value = match &row.kind {
                 KindView::Switch => json!(true),
                 KindView::Number { min, .. } => json!(min),
-                KindView::Choice { choices } => json!(choices.last().unwrap().0),
+                KindView::Choice { choices, .. } => json!(choices.last().unwrap().0),
                 KindView::Text { .. } => json!("1234"),
                 other => panic!("unexpected kind {other:?}"),
             };

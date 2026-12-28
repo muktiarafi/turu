@@ -33,8 +33,6 @@ struct Watch {
     pictures: u32,
     /// Nothing (more) to watch: not on OpenGL ES, this start finished, or the tab was closed.
     done: bool,
-    /// Automatic tries Vulkan first in this slot.
-    vulkan_first: bool,
 }
 
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
@@ -83,7 +81,6 @@ pub(crate) fn vulkan_first(root: &Path, slot: u32, last_exit: LastExit) -> bool 
         marked: None,
         pictures: 0,
         done: decision.vulkan_first,
-        vulkan_first: decision.vulkan_first,
     });
     decision.vulkan_first
 }
@@ -135,11 +132,6 @@ pub(crate) fn before_picture() {
         }
     };
     gl_guard::mark(&watch.root, watch.slot, turu::VERSION, phase, watch.seen_ms);
-}
-
-/// Whether Automatic tries Vulkan first in this slot (for Options' label).
-pub(crate) fn falling_back() -> bool {
-    watch().as_ref().is_some_and(|watch| watch.vulkan_first)
 }
 
 /// Options' choice of graphics changed: OpenGL ES gets its tries again (`root`: the data

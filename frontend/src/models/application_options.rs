@@ -665,6 +665,7 @@ fn kind(field: &Field) -> KindView {
         | Field::FreezeAnimations
         | Field::MemoryLimit => KindView::Choice {
             choices: choices(field).unwrap_or_default(),
+            again: matches!(field, Field::Graphics) && crate::host::host().graphics_fell_back(),
         },
         Field::Test => action("Test"),
         Field::ClearFlashCache => action("Clear"),
@@ -745,6 +746,7 @@ pub fn description(entry: &Entry, settings: &AppSettings, lightens: Lightens) ->
         Field::Int(..) if entry.description == TAB_LIMIT_ABOUT && settings.tab_limit > TAB_LIMIT_SAFE => {
             TAB_LIMIT_ABOVE_SAFE
         }
+        Field::Graphics if crate::host::host().graphics_fell_back() => GRAPHICS_FELL_BACK,
         Field::Performance if lightens.render_scale && lightens.battery_saver => PERFORMANCE_SAVER,
         Field::Performance if lightens.render_scale => PERFORMANCE_HOT,
         Field::FrameInterpolation if lightens.interpolation && lightens.battery_saver => INTERPOLATION_SAVER,
@@ -752,6 +754,9 @@ pub fn description(entry: &Entry, settings: &AppSettings, lightens: Lightens) ->
         _ => entry.description,
     }
 }
+
+/// Graphics' row while Automatic draws with Vulkan because OpenGL ES stopped Turu (Android).
+const GRAPHICS_FELL_BACK: &str = "OpenGL ES stopped Turu on this phone, so Automatic draws with Vulkan. Choose Automatic again to try OpenGL ES once more, from each tab's next start";
 
 /// Performance Mode's and Frame Interpolation's rows while cooling draws more lightly than they say
 /// (docs/THERMAL_PROPOSAL.md).

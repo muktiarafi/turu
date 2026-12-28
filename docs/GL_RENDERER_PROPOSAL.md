@@ -653,7 +653,7 @@ Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
   record of how the process ended: a native crash, at any time, or a GPU lost while starting is
   counted in `gl-runtime-crashes.txt`, for every slot. After 2 within 24 hours, Automatic tries
   Vulkan first, logged in the debug log and shown in Options as "Automatic (Vulkan: OpenGL ES
-  stopped)". Choosing in Options > Application > Graphics (Automatic again too) or a new Turu
+  stopped)", with why and what to do in the row's description. Choosing in Options > Application > Graphics (Automatic again too) or a new Turu
   version gives OpenGL ES its tries again.
   A phone that goes off leaves no new record, and counts nothing.
   Android 10 and older keep no such records: there, starts that didn't finish are counted
@@ -667,7 +667,12 @@ Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
   same, and counts.
   Checked on the phone with those older rules: the slot crashed (`kill -11`) in its first minute
   twice, then the next start was "Vulkan first" and drew on Vulkan; a crash before the first
-  picture not counted. The rules since are unit-tested only (`turu_frontend::gl_guard`).
+  picture not counted.
+  Checked with the rules since, on the emulator (Android 16, `-gpu host`, 2026-12-28): 2 crashes
+  (`kill -11`) in the first minute, or the second after it, then Vulkan; 2 tabs crashed at once
+  counted once; tabs closed, Turu force stopped, a tab killed (`kill -9`), 3 tabs opened together:
+  nothing counted. Not checked: a phone, Android 10 and older, a GPU lost while starting, a start in
+  the background that Android refuses.
 - **GL errors reach the debug log.** A failed GL call only sets a flag (G6's first build drew
   garbage with nothing in the log). wgpu-hal reads the flags once a second at the end of a
   submit (`gles::aqw::check_errors`: GL keeps one flag per code until read, so that finds every
