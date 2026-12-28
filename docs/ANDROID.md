@@ -470,6 +470,10 @@ Sentry (`io.sentry:sentry-android`, auto-init off in the manifest):
   passes, tagged with the crashed process. `files/sentry-exits.txt` (updated atomically under
   `sentry-exits.txt.lock`) claims each tombstone and ANR by its exit's time so only one process
   sends it (logcat: "sent by another process already").
+* `libturu_android.so` has a GNU build ID (`android/build.rs`, since 2026-12-28; `llvm-readelf -n`
+  shows it): a tombstone's frames name their library by it, and Sentry should find the uploaded
+  symbols by it. Before, crashes read from a tombstone had no names, and different ones shared an
+  issue (TURU-ANDROID-7 and -H). Not yet seen on Sentry with a release.
 * A Rust panic's message goes with the native crash (`TuruService.panicked`, from the panic
   hook: a breadcrumb and the `panic` extra); the next start clears stale `panic` scope markers
   after startup integrations queue their reads.
