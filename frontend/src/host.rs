@@ -372,7 +372,7 @@ const LAZY_SHAPES: &str = "RUFFLE_LAZY_SHAPES";
 /// [`drawing_switches`] leaves [`DEFAULT_ON`] off too (but for `lazy-shapes`), as Mugetsu 2.0.0's `safe-drawing` does.
 /// It only tells whether a speed-up is at fault; single `no-<name>` files (a computer) or
 /// `--env` lines (`turu-args.txt` on Android) find which.
-pub const SAFE_DRAWING: [(&str, &str); 8] = [
+pub const SAFE_DRAWING: [(&str, &str); 9] = [
     ("RUFFLE_NO_SHARED_SHAPES", "1"),
     ("RUFFLE_NO_ATLAS", "1"),
     ("RUFFLE_NO_CACHE_BATCH", "1"),
@@ -388,6 +388,10 @@ pub const SAFE_DRAWING: [(&str, &str); 8] = [
     // `vulkan::record`), which Mugetsu doesn't: a suspect where Vulkan draws garbage. Without it
     // each pass has its own again, which takes more memory on Adreno.
     ("RUFFLE_VK_NO_MERGE", "1"),
+    // Turu: Mugetsu keeps what stands still as a finished picture and draws only the 16 x 16
+    // tiles that change (`surface::still`), which its `safe-drawing` leaves on: a suspect where
+    // the game's picture is garbled in such a grid, or parts of it are missing or flicker.
+    ("RUFFLE_NO_STILL", "1"),
 ];
 
 /// The switches to set (with their values) before Ruffle reads them. Without Safe Drawing
@@ -535,6 +539,9 @@ mod tests {
         // Vulkan's merged command buffers (wgpu-hal's `merge_enabled`).
         assert!(switches.contains(&("RUFFLE_VK_NO_MERGE", "1")));
         assert!(!vars(&[], false).contains(&"RUFFLE_VK_NO_MERGE"));
+        // The part of the stage that stands still is drawn for every picture (`surface::still`).
+        assert!(switches.contains(&("RUFFLE_NO_STILL", "1")));
+        assert!(!vars(&[], false).contains(&"RUFFLE_NO_STILL"));
     }
 
     #[test]
