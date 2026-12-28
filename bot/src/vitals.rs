@@ -1,17 +1,22 @@
-//! The Player HUD's numbers (Turu: VibeSkua has no HUD): every player's HP and MP in your room,
-//! kept from the packets that carry them, without polling the game:
+//! The Player HUD's numbers (Turu: VibeSkua has no HUD): every player's HP, MP and class in your
+//! room, kept from the packets that carry them, without polling the game:
 //!
 //! * `moveToArea`: the room you arrive in, everyone in its `uoBranch`;
 //! * JSON `uotls` (`unm`, `o`): a player arriving (their whole entry), or their max HP and MP
 //!   changing with their gear (`intHPMax`, `intHP`, ...);
 //! * string `uotls` (`key:value,...`): a player moving to another cell, resting;
 //! * `ct`: combat ticks, a `p` entry per player hit or healed;
-//! * `exitArea`: a player leaving.
+//! * `exitArea`: a player leaving;
+//! * `initUserData`, `initUserDatas`: the players' classes, which the client asks for once it is in
+//!   the room (yours only at login), and `updateClass`: anyone changing theirs. They name players
+//!   by `uid`, the `entID` of the packets above.
 //!
 //! The game is read ([`Vitals::refresh`], by the bot's timer) only when the packets can't say:
 //! the HUD switched on in a room already entered, a packet about a player the table doesn't
-//! know, an arrival without its max, or a figure that makes no sense (HP over its max). The UI
-//! reads [`Vitals::snapshot`]. While the HUD is off nothing here runs past one flag check.
+//! know, an arrival without its max, or a figure that makes no sense (HP over its max). The
+//! classes still unknown after such a read, or when you enter a room with yours unknown (the HUD
+//! switched on just before), are looked up once on the players' avatars. The UI reads
+//! [`Vitals::snapshot`]. While the HUD is off nothing here runs past one flag check.
 
 use crate::Bot;
 use crate::error::BotResult;
@@ -30,7 +35,8 @@ pub fn set_shown(bot: &Bot, on: bool) {
 }
 
 /// What [`Vitals::refresh`] reads of each player's `world.uoTree` entry.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
+    "entID",
     "uoName",
     "strUsername",
     "intHP",
@@ -56,6 +62,8 @@ pub struct Vital {
     pub me: bool,
     /// `intState` 0, or no HP left.
     pub dead: bool,
+    /// Their class ("Lord of Order"); `None` until the game says.
+    pub class: Option<String>,
 }
 
 /// The players in your cell, you first and the others by name.
@@ -68,6 +76,8 @@ pub struct RoomVitals {
 #[derive(Debug, Clone, Default)]
 struct Entry {
     name: String,
+    /// `entID`, the `uid` of the packets that carry the classes; 0 when the game didn't say.
+    id: i64,
     hp: i64,
     max_hp: i64,
     mp: i64,
@@ -81,8 +91,12 @@ struct Entry {
 struct Table {
     /// Keyed by the lower-case name, as `world.uoTree` is.
     players: HashMap<String, Entry>,
+    /// Classes by `entID`, apart from `players`: they may come before the player's own entry.
+    classes: HashMap<i64, String>,
     /// Your name, lower case.
     me: Option<String>,
+    /// Up at each room and each [`Vitals::clear`]: a read begun before is of another room.
+    generation: u64,
 }
 
 #[derive(Debug, Default)]
@@ -93,11 +107,17 @@ pub struct Vitals {
     active: AtomicBool,
     /// The packets left something unknown: the timer reads the room once.
     stale: AtomicBool,
+    /// Classes to look up once ([`Vitals::read_classes`]).
+    classes_due: AtomicBool,
 }
 
 impl Vitals {
-    /// Whether the timer should read the room: there is none yet, or the packets left a gap.
+    /// Whether the timer should read the game: there is no room yet, or the packets left a gap.
     pub fn refresh_due(&self) -> bool {
+        self.room_due() || self.classes_due.load(Ordering::Relaxed)
+    }
+
+    fn room_due(&self) -> bool {
         !self.is_active() || self.stale.load(Ordering::Relaxed)
     }
 
@@ -106,10 +126,20 @@ impl Vitals {
         self.active.load(Ordering::Relaxed)
     }
 
-    /// Reads the room's players from `world.uoTree` (Flash calls: never from the UI thread or a
-    /// packet handler): the names in `world.areaUsers`, then each one's fields in one `getMany`.
-    /// Not the whole tree at once: its entries reference one another, which JSON can't write.
+    /// Reads what the packets left unknown (Flash calls: never from the UI thread or a packet
+    /// handler): the room's players, then the classes no packet gave.
     pub fn refresh(&self, bot: &Bot) -> BotResult<()> {
+        let generation = self.table.lock().generation;
+        if self.room_due() {
+            self.read_room(bot, generation)?;
+        }
+        self.read_classes(bot, generation)
+    }
+
+    /// Reads the room's players from `world.uoTree`: the names in `world.areaUsers`, then each
+    /// one's fields in one `getMany`. Not the whole tree at once: its entries reference one
+    /// another, which JSON can't write.
+    fn read_room(&self, bot: &Bot, generation: u64) -> BotResult<()> {
         let names: Vec<String> = bot.flash.get_opt("world.areaUsers")?.unwrap_or_default();
         let mut paths = Vec::with_capacity(names.len() * FIELDS.len());
         for (i, name) in names.iter().enumerate() {
@@ -148,13 +178,87 @@ impl Vitals {
             tree.insert(name.to_lowercase(), Value::Object(entry));
         }
         let me = my_name(bot)?;
-        self.set_tree(Some(&Value::Object(tree)), Some(&me));
+        let mut table = self.table.lock();
+        // Another room, or the HUD switched off, during the read.
+        if table.generation == generation {
+            self.fill(&mut table, Some(&Value::Object(tree)), Some(&me));
+            self.classes_due.store(true, Ordering::Relaxed);
+        }
         Ok(())
+    }
+
+    /// Reads the classes no packet gave from the players' avatars, in one `getMany`.
+    fn read_classes(&self, bot: &Bot, generation: u64) -> BotResult<()> {
+        let paths: Vec<(String, String)> = {
+            let table = self.table.lock();
+            if table.generation != generation {
+                return Ok(());
+            }
+            let me = table.me.as_ref().and_then(|me| table.players.get(me));
+            let my_id = me.map_or(0, |e| e.id);
+            table
+                .players
+                .values()
+                .filter(|e| e.id > 0 && !table.classes.contains_key(&e.id))
+                .map(|e| {
+                    let avatar = if e.id == my_id {
+                        "myAvatar".to_owned()
+                    } else {
+                        format!("avatars.{}", e.id)
+                    };
+                    let path = format!("world.{avatar}.objData.strClassName");
+                    (e.id.to_string(), path)
+                })
+                .collect()
+        };
+        let refs: Vec<(&str, &str)> = paths
+            .iter()
+            .map(|(k, p)| (k.as_str(), p.as_str()))
+            .collect();
+        let values = if refs.is_empty() {
+            Default::default()
+        } else {
+            bot.flash.get_many(&refs)?
+        };
+        let mut table = self.table.lock();
+        // Another room, or the HUD switched off, during the read.
+        if table.generation != generation {
+            return Ok(());
+        }
+        // Once: one the avatars don't have yet comes with its packet.
+        self.classes_due.store(false, Ordering::Relaxed);
+        for (id, class) in &values {
+            if let (Ok(id), Some(class)) = (id.parse(), class.as_str().filter(|c| !c.is_empty()))
+                // Not one who left during the read.
+                && table.players.values().any(|e| e.id == id)
+            {
+                // A packet that came meanwhile is newer than the read.
+                table.classes.entry(id).or_insert_with(|| class.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// An `initUserData` (or one of `initUserDatas`) or `updateClass` packet: the class of the
+    /// player with this `uid`.
+    pub fn on_class(&self, uid: i64, class: &str) {
+        if !self.is_active() || uid <= 0 || class.is_empty() {
+            return;
+        }
+        let mut table = self.table.lock();
+        // Not after a `clear` that came in between: nothing would drop it, and it goes out of date.
+        if self.is_active() {
+            table.classes.insert(uid, class.to_owned());
+        }
     }
 
     /// Replaces the table with `world.uoTree`-shaped entries (`tree`, by lower-case name), `me`
     /// being your username.
     pub fn set_tree(&self, tree: Option<&Value>, me: Option<&str>) {
+        self.fill(&mut self.table.lock(), tree, me);
+    }
+
+    fn fill(&self, table: &mut Table, tree: Option<&Value>, me: Option<&str>) {
         let players = tree
             .and_then(Value::as_object)
             .map(|entries| {
@@ -166,7 +270,6 @@ impl Vitals {
                     .collect()
             })
             .unwrap_or_default();
-        let mut table = self.table.lock();
         table.players = players;
         table.me = me.map(str::to_lowercase);
         self.stale.store(false, Ordering::Relaxed);
@@ -174,7 +277,8 @@ impl Vitals {
     }
 
     /// A `moveToArea` packet's `uoBranch` (only while the HUD is shown): the room you arrived
-    /// in. An entry without its max, or a branch without you, asks for a read.
+    /// in. An entry without its max, or a branch without you, asks for a read; your class unknown
+    /// (you had the HUD off at login), for a look-up of the classes.
     pub fn on_room(&self, branch: &[Value], me: Option<&str>) {
         let mut players = HashMap::with_capacity(branch.len());
         for info in branch.iter().filter_map(Value::as_object) {
@@ -188,17 +292,31 @@ impl Vitals {
             .is_none_or(|mine: &Entry| mine.cell.is_empty())
             || players.values().any(|e| e.max_hp <= 0);
         let mut table = self.table.lock();
+        // Yours stays (the server gives it only at login), and so do those of anyone who came along.
+        table
+            .classes
+            .retain(|id, _| players.values().any(|e| e.id == *id));
+        let classless = me
+            .as_ref()
+            .and_then(|me| players.get(me))
+            .is_some_and(|mine| mine.id > 0 && !table.classes.contains_key(&mine.id));
+        table.generation += 1;
         table.players = players;
         table.me = me;
         self.stale.store(gaps, Ordering::Relaxed);
+        self.classes_due.store(classless, Ordering::Relaxed);
         self.active.store(true, Ordering::Relaxed);
     }
 
     /// Forgets everyone (the HUD hidden, a logout); the next room fills it again.
     pub fn clear(&self) {
+        let mut table = self.table.lock();
         self.active.store(false, Ordering::Relaxed);
         self.stale.store(false, Ordering::Relaxed);
-        self.table.lock().players.clear();
+        self.classes_due.store(false, Ordering::Relaxed);
+        table.generation += 1;
+        table.players.clear();
+        table.classes.clear();
     }
 
     /// A `ct` packet's `p` object: each player's changed `intHP`, `intMP`, `intState`, ...
@@ -281,7 +399,10 @@ impl Vitals {
         if !self.is_active() {
             return;
         }
-        self.table.lock().players.remove(&name.to_lowercase());
+        let mut table = self.table.lock();
+        if let Some(gone) = table.players.remove(&name.to_lowercase()) {
+            table.classes.remove(&gone.id);
+        }
     }
 
     /// `fields` into `entry` (yours when `mine`). You coming back to life: the client puts you
@@ -332,6 +453,7 @@ impl Vitals {
                 max_mp: e.max_mp.max(0),
                 me: key == me_key,
                 dead: e.state == Some(0) || (e.max_hp > 0 && e.hp <= 0),
+                class: table.classes.get(&e.id).cloned(),
             })
             .collect();
         players.sort_by(|a, b| {
@@ -382,6 +504,7 @@ impl Entry {
         };
         let text = || value.as_str().filter(|s| !s.is_empty());
         match key {
+            "entID" => self.id = num().unwrap_or(self.id),
             "intHP" => self.hp = num().unwrap_or(self.hp),
             "intHPMax" => self.max_hp = num().unwrap_or(self.max_hp),
             "intMP" => self.mp = num().unwrap_or(self.mp),
@@ -493,6 +616,65 @@ mod tests {
                 .all(|p| p.name != "Lumenward")
         );
         assert!(!vitals.refresh_due());
+    }
+
+    #[test]
+    fn classes_come_by_user_id_and_follow_the_room() {
+        let vitals = Vitals::default();
+        let player = |name: &str, id: i64| json!({"uoName": name, "entID": id, "intHP": 10, "intHPMax": 20, "strFrame": "Enter"});
+        let classes = || -> Vec<(String, Option<String>)> {
+            vitals
+                .snapshot()
+                .unwrap()
+                .players
+                .into_iter()
+                .map(|p| (p.name, p.class))
+                .collect()
+        };
+        let line = |name: &str, class: Option<&str>| (name.to_owned(), class.map(str::to_owned));
+        vitals.on_class(70171, "Healer");
+        let room = [player("questwalker", 70171), player("moonfarer", 70177)];
+        vitals.on_room(&room, Some("Questwalker"));
+        assert_eq!(
+            classes(),
+            [line("questwalker", None), line("moonfarer", None)],
+            "nothing is kept while the HUD is off"
+        );
+        assert!(vitals.refresh_due(), "yours is looked up");
+        assert!(!vitals.room_due(), "the room isn't read for it");
+
+        vitals.on_class(70171, "Legion Revenant");
+        vitals.on_class(70177, "Lord of Order");
+        // Astra's class comes before Astra does.
+        vitals.on_class(70186, "ArchPaladin");
+        vitals.on_object("astra", &object(player("astra", 70186)));
+        vitals.on_class(70177, "StoneCrusher");
+        assert_eq!(
+            classes(),
+            [
+                line("questwalker", Some("Legion Revenant")),
+                line("astra", Some("ArchPaladin")),
+                line("moonfarer", Some("StoneCrusher")),
+            ]
+        );
+
+        // Moonfarer leaves and is back: the server says their class again.
+        vitals.on_leave("moonfarer");
+        vitals.on_object("moonfarer", &object(player("moonfarer", 70177)));
+        assert_eq!(classes()[2], line("moonfarer", None));
+
+        // The next room: yours isn't sent again.
+        let room = [player("questwalker", 70171), player("lumenward", 70191)];
+        vitals.on_room(&room, Some("Questwalker"));
+        assert_eq!(
+            classes(),
+            [
+                line("questwalker", Some("Legion Revenant")),
+                line("lumenward", None)
+            ]
+        );
+        assert_eq!(vitals.table.lock().classes.len(), 1);
+        assert!(!vitals.refresh_due(), "the others' come by packet");
     }
 
     #[test]

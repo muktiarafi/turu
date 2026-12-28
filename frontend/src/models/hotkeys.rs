@@ -252,7 +252,7 @@ pub static ACTIONS: &[Action] = &[
     action(
         "TogglePlayerHud",
         "Player HUD",
-        "Shows or hides the HP and MP of the players in your cell over the game.",
+        "Shows or hides the class, HP and MP of the players in your cell over the game.",
         Display,
         Run::Own,
     ),

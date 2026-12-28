@@ -158,6 +158,34 @@ fn on_json(bot: &Arc<Bot>, data: &Value) {
                 bot.control.fire(topics);
             }
         }
+        // The players' classes (the Player HUD): the room's once you are in it, and a change.
+        "initUserData" | "initUserDatas" | "updateClass" if bot.vitals.is_active() => {
+            let class = |user: &Value, class: Option<&Value>| {
+                if let (Some(uid), Some(class)) =
+                    (num(user.get("uid")), class.and_then(Value::as_str))
+                {
+                    bot.vitals.on_class(uid, class);
+                }
+            };
+            match cmd {
+                "updateClass" => class(data, data.get("sClassName")),
+                "initUserData" => class(data, data.pointer("/data/strClassName")),
+                _ => {
+                    for user in data
+                        .get("a")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        class(user, user.pointer("/data/strClassName"));
+                    }
+                }
+            }
+            if cmd == "updateClass" {
+                // As without the HUD (below).
+                bot.control.fire(Topics::ITEMS);
+            }
+        }
         // A monster's HP and max, its respawn (the Target Auras and Monster HUDs).
         "mtls" => {
             if (bot.target_auras.is_active() || bot.monster_hud.is_active())

@@ -166,7 +166,7 @@ pub struct Bot {
     pub army: api::army::ArmyLocks,
     /// Diagnostics > Notification Center: the feed of game and script events.
     pub notifications: notifications::Feed,
-    /// The Player HUD's HP and MP of the players in your room.
+    /// The Player HUD's class, HP and MP of the players in your room.
     pub vitals: vitals::Vitals,
     /// The Target Auras HUD's auras on your target and who cast them.
     pub target_auras: target_auras::TargetAuras,

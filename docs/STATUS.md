@@ -1598,10 +1598,14 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
 - **Player HUD** (2026-11-25, Turu's own: VibeSkua has none; `turu_bot::vitals`,
   `egui_ui/src/gui/turu/player_hud.rs`): Combat > Player HUD (also Options > Application, and the
-  TogglePlayerHud hotkey) shows the HP and MP of the players in your cell in a small panel in the
+  TogglePlayerHud hotkey) shows the class, HP and MP of the players in your cell in a small panel in the
   game's left, under its portrait of you (drag it anywhere: it stays there, a double-click puts it
   back), you first, then by name, 8 rows (5 on a short screen) and "+N more";
-  under a quarter of their HP a player's bar turns red and says "Low HP". On Android (its menus
+  under a quarter of their HP a player's bar turns red and says "Low HP" where the class was.
+  The class (2026-12-28) is under the name, for checking an Ultra's party; the panel grew from 216
+  to 256 points for it, which fits 29 of the 30 classes seen in the recorded sessions (a longer one
+  is cut, whole under the pointer; a phone has none), and the line is empty until it is known.
+  On Android (its menus
   are native, `models::rail`) the switch is in Options > Application.
   Options > Application > HUD Size (`hudSize`, 60 to 150 %) sizes it and Target Auras together:
   100 % on the desktop, 70 % on Android (2026-12-05: a phone has about 400 points of game
@@ -1614,6 +1618,13 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   player in one `getMany`) is read only when they can't say: switched on in a room already
   entered, a packet about a player it doesn't know, an arrival without its max, HP over its max,
   you coming back to life without a cell.
+  Classes come from `initUserData` and `initUserDatas` (the client asks for the room's players once
+  it is in; for you only at login, so yours is kept from room to room) and `updateClass` (yours and
+  the others'), by `uid`, which is the player's `entID`; checked against the tapes. Those no packet
+  gave are looked up once, after that read or on entering a room with yours unknown (the HUD
+  switched on just before), from `world.avatars.<entID>.objData.strClassName`, yours from
+  `world.myAvatar` (tested with a fake game, not yet in the real one). A read overtaken by another
+  room, a departure or the switch is dropped.
   Off, every handler stops at one flag. A bar needs the player's max; without one only the
   figure shows. Saved in `settings.json` (`showPlayerHud`), so new tabs start with it; an open
   tab takes another tab's change when it next reads its settings. Hidden in Grid View and

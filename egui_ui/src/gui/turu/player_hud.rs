@@ -1,9 +1,9 @@
-//! Combat > Player HUD (Turu's): the HP and MP of the players in your cell, in a small panel over
+//! Combat > Player HUD (Turu's): the class, HP and MP of the players in your cell, in a small panel over
 //! the game (`turu_bot::vitals` follows the numbers). It starts on the left under the game's portrait of you; dragged
 //! elsewhere it stays there (`AppSettings::player_hud_pos`), and a double-click puts it back. Its
 //! size, shared with Target Auras, is `AppSettings::hud_size` (Options > Application > HUD Size):
-//! every length of the panel below is at 100 %, scaled by [`Hud`]; the tooltip of a name cut short
-//! stays at the UI's size, as egui's own tooltips.
+//! every length of the panel below is at 100 %, scaled by [`Hud`]; the tooltip of a name or class cut
+//! short stays at the UI's size, as egui's own tooltips.
 
 use super::theme::{DANGER, EDGE, MANA, MUTED, PANEL, SMALL_RADIUS, SUCCESS, TEXT, TRACK, WARNING};
 use egui::text::{LayoutJob, TextWrapping};
@@ -14,16 +14,17 @@ use egui::{
 use std::time::Duration;
 use turu_bot::vitals::{RoomVitals, Vital};
 
-const WIDTH: f32 = 216.0;
+const WIDTH: f32 = 256.0;
 pub(super) const PAD: f32 = 8.0;
-/// The name column; the bars take what's left of the row but the figures.
-const NAME_WIDTH: f32 = 82.0;
+/// The name column, wide enough for "ShadowWeaver of Time" (the few longer classes are cut); the
+/// bars take what's left of the row but the figures.
+const NAME_WIDTH: f32 = 122.0;
 /// Room for "12.3k" or "Dead".
 const VALUE_WIDTH: f32 = 34.0;
 const GAP: f32 = 6.0;
 const HP_BAR: f32 = 5.0;
 const MP_BAR: f32 = 3.0;
-/// A player's two lines: the name with HP, then MP.
+/// A player's two lines: the name with HP, then the class with MP.
 pub(super) const LINE: f32 = 14.0;
 const ROW_GAP: f32 = 5.0;
 const HEADER: f32 = 18.0;
@@ -77,7 +78,7 @@ pub fn show(ctx: &Context) {
         bot.settings.write().player_hud_pos = spot;
         bot.save_settings();
     }
-    // A name cut short shows whole under the pointer.
+    // A name or class cut short shows whole under the pointer.
     if let Some(pointer) = ctx.pointer_hover_pos()
         && let Some((_, name)) = cut.iter().find(|(rect, _)| rect.contains(pointer))
     {
@@ -309,7 +310,7 @@ fn spot(rect: Rect, area: Rect) -> [f32; 2] {
     [across, down]
 }
 
-/// Draws the panel in `rect`; the names cut short, with where they are.
+/// Draws the panel in `rect`; the names and classes cut short, with where they are.
 fn draw(hud: &Hud, rect: Rect, room: &RoomVitals, max_rows: usize) -> Vec<(Rect, String)> {
     let painter = hud.painter;
     let shown = room.players.len().min(max_rows);
@@ -347,10 +348,7 @@ fn draw(hud: &Hud, rect: Rect, room: &RoomVitals, max_rows: usize) -> Vec<(Rect,
     let mut y = inner.top() + hud.px(HEADER);
     let mut cut = Vec::new();
     for player in &room.players[..shown] {
-        if row(hud, inner.left(), inner.right(), y, player) {
-            let rect = Rect::from_min_size(pos2(inner.left(), y), vec2(hud.px(NAME_WIDTH), hud.line()));
-            cut.push((rect, player.name.clone()));
-        }
+        row(hud, inner.left(), inner.right(), y, player, &mut cut);
         y += hud.px(2.0 * LINE + ROW_GAP);
     }
     if more > 0 {
@@ -360,14 +358,22 @@ fn draw(hud: &Hud, rect: Rect, room: &RoomVitals, max_rows: usize) -> Vec<(Rect,
     cut
 }
 
-/// One player: the name, the HP bar and its figure; under them "Low HP" (under a quarter) or
-/// nothing, the MP bar and its figure. True when the name was cut short.
-fn row(hud: &Hud, left: f32, right: f32, top: f32, player: &Vital) -> bool {
+/// One player: the name, the HP bar and its figure; under them "Low HP" (under a quarter) or the
+/// class (nothing until it is known), the MP bar and its figure. A name or class cut short goes to
+/// `cut`, with where it is.
+fn row(hud: &Hud, left: f32, right: f32, top: f32, player: &Vital, cut: &mut Vec<(Rect, String)>) {
     let name_color = if player.dead { MUTED } else { TEXT };
     let name_width = hud.px(NAME_WIDTH);
-    let galley = hud.text(pos2(left, top), &player.name, 12.0, name_color, name_width, Align::Min);
-    let whole = hud.layout(player.name.clone(), hud.font(12.0), name_color);
-    let cut = whole.size().x > name_width;
+    let mut label = |top: f32, value: &str, size: f32, color: Color32| {
+        let at = pos2(left, top);
+        let galley = hud.text(at, value, size, color, name_width, Align::Min);
+        if galley.elided {
+            let rect = Rect::from_min_size(at, vec2(name_width, hud.line()));
+            cut.push((rect, value.to_owned()));
+        }
+        galley
+    };
+    let galley = label(top, &player.name, 12.0, name_color);
     if player.me {
         // You: a strong name, not a colour.
         hud.strong(pos2(left, top), galley, name_color);
@@ -399,14 +405,15 @@ fn row(hud: &Hud, left: f32, right: f32, top: f32, player: &Vital) -> bool {
     hud.figure(right, top, &hp_text, value_color);
 
     let mp_top = top + line;
-    // In words too, so the colour isn't the only sign.
     if hp_color == DANGER {
-        hud.text(pos2(left, mp_top), "Low HP", 11.0, DANGER, name_width, Align::Min);
+        // In words too, so the colour isn't the only sign; the class is back once they heal.
+        label(mp_top, "Low HP", 11.0, DANGER);
+    } else if let Some(class) = &player.class {
+        label(mp_top, class, 11.0, MUTED);
     }
     let mp_fraction = fraction(player.mp, player.max_mp);
     hud.bar(bar_left, bar_right, mp_top + line / 2.0, MP_BAR, mp_fraction, MANA);
     hud.figure(right, mp_top, &short(player.mp), MUTED);
-    cut
 }
 
 /// How full a bar is, `None` when the max isn't known.

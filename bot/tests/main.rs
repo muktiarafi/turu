@@ -50,6 +50,7 @@ mod monitor_m6;
 mod monitor_vault;
 mod monster_hud;
 mod notifications;
+mod player_hud;
 mod player_packets;
 mod protocol_audit;
 mod quest_accept;
