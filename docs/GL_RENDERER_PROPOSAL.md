@@ -656,6 +656,13 @@ Step 1 is built (`android/src/gl_guard.rs`), checked on the Galaxy S24 FE:
   stopped)", with why and what to do in the row's description. Choosing in Options > Application > Graphics (Automatic again too) or a new Turu
   version gives OpenGL ES its tries again.
   A phone that goes off leaves no new record, and counts nothing.
+  PowerVR graphics keep OpenGL ES first whatever the counts (2026-12-28,
+  `gl_guard::vulkan_is_worse`, asked of OpenGL ES's adapter in `screen::gpu`, only once Vulkan is
+  due), with a line in the debug log. Wherever Vulkan was due and OpenGL ES draws all the same, a
+  Vulkan that can't start included, the slot forgets the counts (`gl_guard::started`). Their Vulkan
+  misdraws, and nothing counts Vulkan's crashes, so a GE8320 that crashed twice with OpenGL ES
+  crashed 28 times in 7 minutes, the one read with Vulkan (Sentry TURU-ANDROID-H). Vulkan is still
+  tried where OpenGL ES can't start. Not run on a PowerVR phone.
   Android 10 and older keep no such records: there, starts that didn't finish are counted
   (`gl-starts.txt`), 2 in a row, and a closed tab takes its mark away (`SlotService.onDestroy`).
   Marked at the first picture, not at the device, so a slot started again without a window

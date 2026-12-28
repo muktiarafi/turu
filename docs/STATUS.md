@@ -1148,6 +1148,7 @@ Android's Automatic tries Vulkan first after Turu crashed twice in 24 hours with
 (`gl-runtime-crashes.txt` in the data folder), or on Android 10 and older, which don't record how a
 process ended, after 2 starts in a row that didn't finish (`gl-starts.txt`). Options > Application >
 Graphics, or a new version, gives OpenGL ES its tries again: docs/GL_RENDERER_PROPOSAL.md, "Step 1".
+PowerVR graphics keep OpenGL ES first instead: their Vulkan is worse (not run on such a phone).
 Since 2026-12-28 a tab closed in its first minute no longer counts, nor, from Android 11, one swiped
 away or killed for memory; checked on the emulator, not on a phone.
 - `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1). On

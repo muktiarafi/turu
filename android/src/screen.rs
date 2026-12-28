@@ -161,14 +161,37 @@ pub struct Screen {
     last_draw_skipped: bool,
 }
 
+/// Whether this phone's Vulkan is no way out of OpenGL ES's crashes
+/// (`turu_frontend::gl_guard::vulkan_is_worse`). Asks OpenGL ES's adapter, which got as far as the
+/// first picture on this phone; the Vulkan driver in question may crash when asked.
+fn vulkan_is_worse() -> bool {
+    let instance = create_wgpu_instance(wgpu::Backends::GL, Default::default(), None);
+    let adapter =
+        futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }));
+    adapter.is_ok_and(|adapter| {
+        let info = adapter.get_info();
+        turu_frontend::gl_guard::vulkan_is_worse(info.vendor, &info.name)
+    })
+}
+
 /// The GPU, set up without a window (the API `graphics` asks for), the blit the screen draws the
 /// game with, and the renderer the player draws with, at `size`. None when no API works.
-/// `vulkan_first`: Automatic tries Vulkan before OpenGL ES (`gl_guard`).
+/// `vulkan_first`: Automatic tries Vulkan before OpenGL ES (`gl_guard`), unless it's worse there.
 pub fn gpu(
     graphics: Graphics,
     vulkan_first: bool,
     size: (u32, u32),
 ) -> Option<(Arc<Descriptors>, Arc<Blit>, WgpuRenderBackend<MovieTexture>)> {
+    let keep_gl = vulkan_first && graphics == Graphics::Auto && vulkan_is_worse();
+    if keep_gl {
+        turu::bot().logs.debug.push(
+            "Graphics: OpenGL ES first after all: Vulkan is worse on this phone's PowerVR graphics",
+        );
+    }
+    let vulkan_first = vulkan_first && !keep_gl;
     let tries: &[wgpu::Backends] = match graphics {
         Graphics::Auto if vulkan_first => &[wgpu::Backends::VULKAN, wgpu::Backends::GL],
         Graphics::Auto => &[wgpu::Backends::GL, wgpu::Backends::VULKAN],

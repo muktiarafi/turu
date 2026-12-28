@@ -23,6 +23,9 @@
 //!
 //! A native crash that isn't the driver's looks the same as one that is, and counts.
 //!
+//! A GPU whose Vulkan is worse than its OpenGL ES ([`vulkan_is_worse`]) keeps OpenGL ES first: the
+//! slot that finds Vulkan due forgets the counts ([`forget_counts`]), as where Vulkan can't start.
+//!
 //! The rules live here, apart from Android, so host unit tests run them.
 
 use std::path::{Path, PathBuf};
@@ -294,16 +297,36 @@ pub fn check_at_start(root: &Path, slot: u32, version: &str, last_exit: LastExit
     }
 }
 
+/// Whether Vulkan is no way out for this GPU (its adapter's vendor and name), however often OpenGL
+/// ES stopped Turu: PowerVR, whose Vulkan driver misdraws (docs/ANDROID.md, "Misdrawing") and on a
+/// GE8320 crashed in the driver (Sentry TURU-ANDROID-H: 28 crashes in 7 minutes after 2 with
+/// OpenGL ES; the one decoded was Vulkan's). Nothing counts Vulkan's crashes, so a phone sent there stays there.
+pub fn vulkan_is_worse(vendor: u32, name: &str) -> bool {
+    const VENDOR_IMGTEC: u32 = 0x1010;
+    vendor == VENDOR_IMGTEC || name.to_ascii_lowercase().contains("powervr")
+}
+
 /// Whether Automatic tries Vulkan first from a slot's next start.
 pub fn vulkan_first(root: &Path, version: &str) -> bool {
     unfinished_in(root, version) >= LIMIT || Crashes::read(root, version).count >= LIMIT
 }
 
+/// Forgets every crash and unfinished start in `root`, but not the slots' marks (another slot may
+/// be drawing): OpenGL ES draws although Vulkan was due, and gets its tries again.
+pub fn forget_counts(root: &Path) {
+    let _lock = lock(root);
+    remove_counts(root);
+}
+
+fn remove_counts(root: &Path) {
+    remove_file(&starts_file(root));
+    remove_file(&crashes_file(root));
+}
+
 /// Forgets every crash, unfinished start and mark in `root`: OpenGL ES gets its tries again.
 pub fn reset_in(root: &Path) {
     let _lock = lock(root);
-    remove_file(&starts_file(root));
-    remove_file(&crashes_file(root));
+    remove_counts(root);
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -616,6 +639,31 @@ mod tests {
         // Slot 2 starts again after slot 1, but crashed before it.
         assert_eq!(one.with(2, T0 - HOUR), crashes(2, T0, 1));
         assert_eq!(one.with(2, T0 - day - 1), crashes(1, T0, 1));
+    }
+
+    #[test]
+    fn powervr_never_falls_back_to_vulkan() {
+        assert!(vulkan_is_worse(0x1010, "PowerVR Rogue GE8320"));
+        assert!(vulkan_is_worse(0x1010, ""));
+        assert!(vulkan_is_worse(0, "powervr b-series"));
+        assert!(!vulkan_is_worse(0x5143, "Adreno (TM) 618"));
+        assert!(!vulkan_is_worse(0x13b5, "Mali-G57"));
+        assert!(!vulkan_is_worse(0x144d, "Samsung Xclipse 940"));
+    }
+
+    #[test]
+    fn forgetting_the_counts_keeps_the_other_slots_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for slot in [1, 2] {
+            run(root, slot, Phase::Running, T0, crash(T0 + i64::from(slot) * HOUR));
+        }
+        assert!(vulkan_first(root, V1));
+        // Slot 3 draws with OpenGL ES already; slot 1 then finds Vulkan is worse.
+        mark(root, 3, V1, Phase::Running, T0);
+        forget_counts(root);
+        assert!(!vulkan_first(root, V1));
+        assert_eq!(check_at_start(root, 3, V1, crash(T0 + 3 * HOUR)), decision(false, 0, 1));
     }
 
     #[test]

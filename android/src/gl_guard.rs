@@ -33,6 +33,10 @@ struct Watch {
     pictures: u32,
     /// Nothing (more) to watch: not on OpenGL ES, this start finished, or the tab was closed.
     done: bool,
+    /// Vulkan was due at the start.
+    vulkan_due: bool,
+    /// The tab was closed ([`closed`]).
+    closed: bool,
 }
 
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
@@ -81,16 +85,35 @@ pub(crate) fn vulkan_first(root: &Path, slot: u32, last_exit: LastExit) -> bool 
         marked: None,
         pictures: 0,
         done: decision.vulkan_first,
+        vulkan_due: decision.vulkan_first,
+        closed: false,
     });
     decision.vulkan_first
 }
 
 /// Once the GPU is set up: whether the game draws with OpenGL ES under Automatic. Otherwise
 /// there's nothing to watch (Vulkan, or OpenGL ES chosen in Options: the user's choice stands).
+/// Where Vulkan was due and OpenGL ES draws all the same (Vulkan can't start, or is worse:
+/// [`gl_guard::vulkan_is_worse`]), OpenGL ES gets its tries again, so that Options doesn't say
+/// Vulkan draws, and is watched as before.
 pub(crate) fn started(watched_gl: bool) {
-    if !watched_gl && let Some(watch) = watch().as_mut() {
-        watch.done = true;
-    }
+    let root = {
+        let mut guard = watch();
+        let Some(watch) = guard.as_mut() else {
+            return;
+        };
+        if !watched_gl {
+            watch.done = true;
+            return;
+        }
+        if !std::mem::take(&mut watch.vulkan_due) {
+            return;
+        }
+        watch.done = watch.closed;
+        watch.root.clone()
+    };
+    // Waits for the other slots, so not under `WATCH`: `closed` runs on the main thread.
+    gl_guard::forget_counts(&root);
 }
 
 /// Takes slot `slot`'s mark away when it isn't running under Automatic graphics (explicit
@@ -105,6 +128,7 @@ pub(crate) fn clear_mark(root: &Path, slot: u32) {
 pub(crate) fn closed() {
     if let Some(watch) = watch().as_mut() {
         watch.done = true;
+        watch.closed = true;
         gl_guard::clear_mark(&watch.root, watch.slot);
     }
 }
