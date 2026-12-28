@@ -74,6 +74,9 @@ pub struct GameState {
     /// The logged-in username (`loginResponse`, then `loginInfo.strUsername`), as the game
     /// spells it. Used by packet handlers, which can't ask Flash.
     pub username: Option<String>,
+    /// Every account that logged in here since Turu started, or was to, each once: the logs keep
+    /// lines that name others than [`GameState::username`], which a diagnostic report takes out.
+    pub usernames: Vec<String>,
     /// `moveToArea`: `strMapName` of the current map (what `world.strMapName` reads).
     pub map_name: Option<String>,
     /// `moveToArea`: `strMapFileName` of the current map (VibeSkua `Map.FilePath`).
@@ -200,6 +203,27 @@ impl GameState {
         self.refused_accepts.clear();
         self.accept_replies.clear();
         self.server_accepted_quests.clear();
+    }
+
+    /// An account logged in, spelled as the game does.
+    pub fn set_username(&mut self, username: String) {
+        self.note_username(&username);
+        self.username = Some(username);
+    }
+
+    /// An account that logs in, or is about to: the logs may name it, even if the login fails.
+    pub fn note_username(&mut self, username: &str) {
+        let username = username.trim();
+        // The path itself where the game has no name yet (`servers::cached_username`).
+        if !username.is_empty()
+            && username != "loginInfo.strUsername"
+            && !self
+                .usernames
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(username))
+        {
+            self.usernames.push(username.to_owned());
+        }
     }
 
     /// Forgets what belongs to the last session (drops, bank, applied options).

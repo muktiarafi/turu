@@ -269,7 +269,13 @@ impl Bot {
     /// Connects the bot to a running player (or disconnects it with `None`).
     pub fn set_host(&self, host: Option<Arc<dyn FlashHost>>) {
         if host.is_none() {
-            *self.state.lock() = GameState::default();
+            let mut state = self.state.lock();
+            // The logs outlive the game, and so must the names a report takes out of them.
+            let usernames = std::mem::take(&mut state.usernames);
+            *state = GameState {
+                usernames,
+                ..Default::default()
+            };
         }
         // Another game (or none): its session isn't the last one's.
         self.guild.reset();

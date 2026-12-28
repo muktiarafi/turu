@@ -592,7 +592,7 @@ fn on_str(bot: &Arc<Bot>, data: &Value) {
                 state.intentional_logout = false;
                 state.player_dead = false;
                 if !username.is_empty() {
-                    state.username = Some(username.clone());
+                    state.set_username(username.clone());
                 }
             }
             if !username.is_empty() {

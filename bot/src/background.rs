@@ -548,7 +548,8 @@ fn on_login(bot: &Bot) {
     }
     let username = crate::api::player::username(bot)
         .ok()
-        .filter(|u| !u.is_empty());
+        // The path itself where the game has none (`servers::cached_username`).
+        .filter(|u| !u.trim().is_empty() && u != "loginInfo.strUsername");
     bot.servers.set_last(
         crate::api::player::server_ip(bot).unwrap_or_default(),
         bot.flash
@@ -568,8 +569,8 @@ fn on_login(bot: &Bot) {
     }
     let mut state = bot.state.lock();
     state.catching_packets = true;
-    if username.is_some() {
-        state.username = username;
+    if let Some(username) = username {
+        state.set_username(username);
     }
 }
 

@@ -296,6 +296,7 @@ pub fn login_name(bot: &Bot) -> Option<String> {
 }
 
 pub fn set_login_info(bot: &Bot, username: &str, password: &str) {
+    bot.state.lock().note_username(username);
     *bot.servers.login_info.lock() = Some((username.to_owned(), password.to_owned()));
 }
 
@@ -310,6 +311,7 @@ pub fn login(bot: &Bot, username: &str, password: &str) -> BotResult<()> {
         state.intentional_logout = false;
         // The bot's login, not one from the server list by hand.
         state.hand_login = false;
+        state.note_username(username);
     }
     bot.flash
         .call_game_function("login", vec![username.into(), password.into()])

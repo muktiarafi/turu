@@ -99,13 +99,13 @@ pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
     } else {
         "Normal (Ruffle)"
     };
-    let (in_game, map, relogins, username) = {
+    let (in_game, map, relogins, usernames) = {
         let state = bot.state.lock();
         (
             state.in_game,
             state.map_name.clone(),
             state.stats.relogins,
-            state.username.clone(),
+            state.username.iter().chain(&state.usernames).cloned().collect(),
         )
     };
     let session = if in_game {
@@ -180,7 +180,7 @@ pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
     let (script_lines, script_total) = recent_lines(&bot.logs.script, DIAGNOSTIC_LOG_LINES);
     let (client_lines, client_total) = recent_lines(&bot.logs.debug, DIAGNOSTIC_LOG_LINES);
     let client_startup = bot.logs.debug.startup();
-    let (accounts, token) = collect_secrets(bot, username);
+    let (accounts, token) = collect_secrets(bot, usernames);
     let (text, cut) = assemble_diagnostic_text(
         &header,
         (&script_lines, script_total),
@@ -416,12 +416,13 @@ fn memory_log_tail(crash_dir: &std::path::Path, pid: u32) -> Option<String> {
     Some(out)
 }
 
-/// Collects account names and any API token to scrub from diagnostic text.
-fn collect_secrets(bot: &Bot, current_username: Option<String>) -> (Vec<String>, Option<String>) {
-    let mut accounts = Vec::new();
-    if let Some(u) = current_username {
-        let trimmed = u.trim();
-        if trimmed.len() >= 2 {
+/// Collects account names and any API token to scrub from diagnostic text. `usernames`: every
+/// account that logged in since Turu started, or was to: the logs name more than the current one.
+fn collect_secrets(bot: &Bot, usernames: Vec<String>) -> (Vec<String>, Option<String>) {
+    let mut accounts: Vec<String> = Vec::new();
+    for username in usernames {
+        let trimmed = username.trim();
+        if trimmed.len() >= 2 && !accounts.iter().any(|a| a.eq_ignore_ascii_case(trimmed)) {
             accounts.push(trimmed.to_owned());
         }
     }
@@ -612,6 +613,29 @@ mod tests {
         assert!(redacted.contains("Logged in as <account>"));
         assert!(redacted.contains("house-<redacted>"));
         assert!(redacted.contains("token=<token>"));
+    }
+
+    #[test]
+    fn diagnostics_redacts_the_accounts_logged_in_before() {
+        let bot = Bot::new();
+        bot.state.lock().set_username("Questwalker".to_owned());
+        bot.logs.script.push("Loading mailbox for questwalker.");
+        bot.state.lock().set_username("Moonherald".to_owned());
+        bot.logs.script.push("Loading mailbox for moonherald.");
+        // Logging in again doesn't list an account twice.
+        bot.state.lock().set_username("Questwalker".to_owned());
+        assert_eq!(bot.state.lock().usernames, ["Questwalker", "Moonherald"]);
+        // An account whose login hasn't finished, or failed, is named too.
+        turu_bot::api::servers::set_login_info(&bot, "Dawnseeker", "");
+        bot.logs.script.push("Logging in as Dawnseeker");
+        // The logs outlive the tab's game.
+        bot.set_host(None);
+
+        let text = diagnostics(&bot).text.to_ascii_lowercase();
+        assert_eq!(text.matches("loading mailbox for <account>.").count(), 2);
+        for name in ["questwalker", "moonherald", "dawnseeker"] {
+            assert!(!text.contains(name), "{name}");
+        }
     }
 
     #[test]
