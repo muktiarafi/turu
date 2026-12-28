@@ -1462,6 +1462,11 @@ marked `C#` and listed in `scripts/docs/PORTING.md` (the Nation fixes: "Known ga
 they are unverified in game). Don't remove one to match the C#. What VibeSkua has that Turu lacks
 is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
+- **CoreBots' `ensureLoad` and `ensureLoadMany` wait about 10 s for a quest, asking about once a
+  second** (2026-12-28, `scripts/core/CoreBots.ts`, `waitForQuests`): C# waits 2 s, then reads
+  Skua's `QuestData.json`, which Turu's scripts don't. A slow or dropped reply ("Please slow
+  down") ended the script with "Failed to get the Quest Object" (Sentry TURU-ANDROID-1B). Tested
+  against a fake game, not in the real one.
 - **Turning Infinite Range off takes effect at once** (2026-12-26, `host/as3/turu/host/Options.as`,
   `protocol/src/world/skills.rs`): each skill gets its own range back. VibeSkua only stops setting
   20000, so skills keep reaching across the map until the game sends them again, at a class change
