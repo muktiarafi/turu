@@ -12,7 +12,7 @@ and graphics crashes still need device verification.
 | --- | --- | --- | --- |
 | 1 | [Tab switch leaves the old tab blank or blocks the next tab](#1-late-or-missing-detach) | Rust queue and Kotlin latch reproduced separately | Open |
 | 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Open |
-| 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Open |
+| 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Fixed. A stuck driver on a device still to check |
 | 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
 | 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Open |
 | 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
@@ -112,6 +112,17 @@ and [surface configuration](https://docs.rs/wgpu/30.0.2/wgpu/struct.Surface.html
 the activity. No reconfiguration occurs until the frame is released. No retired job presents
 to a destroyed window. Repeat without Render Thread as a control. For missing tiles or flicker,
 also see the separate [renderer clipping handover](ANDROID_RENDERER_HANDOVER.md).
+
+**Fixed.** The surface and its window are one thing (`turu_frontend::window_target::WindowTarget`),
+which the screen and every paint share: the surface goes with the last of them, and the window
+after the surface. A window that goes away is retired first: a paint still queued acquires nothing,
+and one already drawing drops its frame instead of presenting it. Whoever is
+last lets the surface go after the GPU's work, with nothing submitted meanwhile. The surface is configured only
+once no paint is left. With one still there after 50 ms, nothing new is drawn and it's tried again
+4 times a second, so the engine thread isn't held up either. Each window counts its own paints: one
+stuck on the last window doesn't hold up the next. The host tests pause a paint after it has the
+surface, then ask for a resize and for the window. **Not checked on a device:** resize, Home and the
+lock screen with a slow or stuck driver, on Vulkan and OpenGL ES, with and without Render Thread.
 
 ## 4. GPU cleanup can stall game traffic
 
@@ -299,14 +310,14 @@ stdlib=$(find "$cache/org.jetbrains.kotlin/kotlin-stdlib/$version" \
 java -cp "$classes:$stdlib" docs/android-reliability/LifecycleAudit.java
 ```
 
-### Rust detach and paint
+### Rust detach
 
 [slot_probe.rs](android-reliability/slot_probe.rs) supplies stand-ins for the engine queue,
 window and player. These commands append the checkout's functions and compile
 a temporary host executable. Inspect the selected functions first if their signatures or
-layout changed. The detach wait uses 10 ms instead of 30 seconds. The paint wait uses the
-real two-second limit. No driver or Android API is involved. (It also showed finding 7's restart
-selection, now `cargo test -p turu_frontend --lib restart::`.)
+layout changed. The detach wait uses 10 ms instead of 30 seconds. No driver or Android API is
+involved. (It also showed finding 7's restart selection and finding 3's paint wait, now
+`cargo test -p turu_frontend --lib -- restart:: window_target::`.)
 
 ```bash
 set -eu
@@ -314,9 +325,6 @@ out=$(mktemp -d)
 cat docs/android-reliability/slot_probe.rs > "$out/probe.rs"
 sed -n '/^pub(crate) fn run_on_engine(/,/^}/p; /^pub(crate) fn detach_surface(/,/^}/p' \
     android/src/lib.rs >> "$out/probe.rs"
-sed -n '/^struct PendingPaint(/p; /^impl PendingPaint {/,/^}/p
-    /^impl Drop for PendingPaint {/,/^}/p; /^fn wait_for_paints(/,/^}/p' \
-    android/src/screen.rs >> "$out/probe.rs"
 rustc --edition=2024 -D warnings "$out/probe.rs" -o "$out/probe"
 "$out/probe"
 ```

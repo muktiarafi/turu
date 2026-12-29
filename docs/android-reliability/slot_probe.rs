@@ -1,10 +1,10 @@
 //! Host stand-ins for the Android reliability handover at f849008e9.
 //! The commands in ANDROID_RELIABILITY_HANDOVER.md append the functions under review.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel, sync_channel};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 // The detach probe holds the engine queue until the caller has timed out.
 struct Player;
@@ -81,17 +81,4 @@ fn main() {
     work(&mut Player);
     assert!(!ATTACHED.load(Ordering::SeqCst));
     println!("The queued detach ran after the caller reported failure");
-
-    let count = Arc::new(AtomicUsize::new(0));
-    let ticket = PendingPaint::new(&count);
-    let begin = Instant::now();
-    wait_for_paints(&count);
-    assert_eq!(count.load(Ordering::Acquire), 1);
-    println!(
-        "The wait returned after {:?} with one pending paint",
-        begin.elapsed()
-    );
-    drop(ticket);
-    wait_for_paints(&count);
-    assert_eq!(count.load(Ordering::Acquire), 0);
 }

@@ -23,7 +23,6 @@ use ruffle_render_wgpu::backend::{
     WgpuRenderBackend, create_wgpu_instance, request_adapter_and_device,
 };
 use ruffle_render_wgpu::descriptors::Descriptors;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use turu_egui::gui::turu::TuruUi;
@@ -32,11 +31,22 @@ pub use turu_frontend::movie_texture::{Blit, MovieTexture};
 use turu_frontend::pacing::{self, Pacing};
 use turu_frontend::touch::GameTouches;
 use turu_frontend::turu;
+use turu_frontend::window_target::{PaintTicket, WindowTarget};
 
 /// The longest the screen goes undrawn while the game is behind (see [`Screen::behind`]).
 const MAX_DRAW_GAP: Duration = Duration::from_millis(250);
 /// The shortest time between two draws of the UI alone, between the game's frames (30 a second).
 const UI_FRAME: Duration = Duration::from_millis(33);
+
+/// The longest a window being configured waits for the paints still to come: the next try is
+/// [`CONFIGURE_AGAIN`] later, and meanwhile the game goes on.
+const CONFIGURE_WAIT: Duration = Duration::from_millis(50);
+const CONFIGURE_AGAIN: Duration = Duration::from_millis(250);
+/// The longest a window going away waits for them (a render thread stuck on a lost device).
+const DETACH_WAIT: Duration = Duration::from_secs(2);
+
+/// The window's surface and the window.
+type Target = WindowTarget<WindowSurface, NativeWindow>;
 
 /// The graphics API: `--graphics` in `turu-args.txt`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,13 +82,11 @@ impl Graphics {
 
 pub struct Screen {
     descriptors: Arc<Descriptors>,
-    /// The window's surface, while there is a window. Shared with the paint of a frame, which
-    /// may run on ruffle-aqw's render thread (see [`Paint`]).
-    surface: Option<Arc<wgpu::Surface<'static>>>,
-    /// The window `surface` is on, held (a reference of the screen's own) for as long as the
-    /// surface: the engine may still draw after `detach_surface` gave up waiting and let its
-    /// reference go. Declared after `surface`, so it's dropped after it.
-    window: Option<NativeWindow>,
+    /// The window's surface, while there is a window, with a reference to the window of its own:
+    /// the engine may still draw after `detach_surface` gave up waiting and let its reference go.
+    /// Shared with the paint of a frame, which may run on ruffle-aqw's render thread (see
+    /// [`Paint`]).
+    target: Option<Arc<Target>>,
     format: wgpu::TextureFormat,
     /// The window, in pixels.
     size: (u32, u32),
@@ -88,11 +96,6 @@ pub struct Screen {
     egui: egui::Context,
     /// Shared with the paint of a frame (see [`Paint`]).
     egui_renderer: Arc<Mutex<egui_wgpu::Renderer>>,
-    /// Frames handed to a paint not done yet (see [`Paint`]): the surface isn't reconfigured or
-    /// let go before they are.
-    paints: Arc<AtomicUsize>,
-    /// A paint found the surface lost or out of date: configured again at the next draw.
-    lost: Arc<AtomicBool>,
     /// The game's texture's bind group for the blit, and the render thread's target state it
     /// was read at (`render_thread::target_state`; None without a render thread, read each
     /// time then): reading it again would wait for the picture being recorded.
@@ -303,13 +306,13 @@ impl Screen {
             tracing::warn!("Skipping screen setup because the GPU device is lost: {why}");
             return None;
         }
-        // SAFETY: the screen keeps a reference to the window (`window`) as long as the surface.
+        // SAFETY: the target keeps a reference to the window as long as the surface.
         let surface = match unsafe {
             descriptors
                 .wgpu_instance
                 .create_surface_unsafe(crate::surface_target(window))
         } {
-            Ok(surface) => surface,
+            Ok(surface) => WindowSurface::new(surface, &descriptors),
             Err(e) => {
                 tracing::error!("Couldn't draw in the window: {e}");
                 return None;
@@ -338,8 +341,7 @@ impl Screen {
         );
         let screen = Self {
             descriptors,
-            surface: Some(Arc::new(surface)),
-            window: Some(window.clone()),
+            target: Some(WindowTarget::new(surface, window.clone())),
             format,
             size: crate::window_size(window),
             pixels_per_point,
@@ -347,8 +349,6 @@ impl Screen {
             pipeline,
             egui,
             egui_renderer: Arc::new(Mutex::new(egui_renderer)),
-            paints: Arc::new(AtomicUsize::new(0)),
-            lost: Arc::new(AtomicBool::new(false)),
             movie: None,
             ui: TuruUi::new(),
             events: Vec::new(),
@@ -392,22 +392,29 @@ impl Screen {
     /// `get_current_texture` then aborted (Sentry TURU-ANDROID-9: an Infinix back in front after
     /// running out of GPU memory; TURU-ANDROID-8: an OPPO whose window "does not support the
     /// adapter's queue family", one going away). So it runs in error scopes; until it works, the
-    /// screen isn't drawn and `draw` tries again once a second.
+    /// screen isn't drawn and `draw` tries again once a second ([`CONFIGURE_AGAIN`] after waiting
+    /// for a paint in vain).
     fn configure(&mut self) {
-        let Some(surface) = &self.surface else {
+        let Some(target) = &self.target else {
             self.configured = false;
             return;
         };
-        // Not under a paint still to come, nor while the render thread submits (wgpu can't
-        // reconfigure a surface then: `render_thread::reconfiguring`).
-        wait_for_paints(&self.paints);
-        // Any `lost` flag set by a paint drained above belonged to the previous configuration.
-        self.lost.store(false, Ordering::Release);
+        // Not under a paint still to come, which may hold the surface's texture (wgpu can't
+        // configure it then). Nothing new is drawn until it is, so a late paint is the last.
+        if !target.drained(CONFIGURE_WAIT) {
+            self.configured = false;
+            self.surface_dirty = true;
+            self.retry_configure = Instant::now() + CONFIGURE_AGAIN;
+            return;
+        }
+        // Said by a paint done by now: it belonged to the previous configuration.
+        target.take_lost();
+        // Nor while the render thread submits (`render_thread::reconfiguring`).
         let _gate = ruffle_render_wgpu::render_thread::reconfiguring();
         let device = &self.descriptors.device;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        surface.configure(
+        target.surface().configure(
             device,
             &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -438,33 +445,25 @@ impl Screen {
         }
     }
 
-    /// Drains in-flight GPU work and drops the surface before its window, while holding
-    /// `render_thread::reconfiguring()` so drivers (Mali / PowerVR / Adreno) don't race
-    /// `eglDestroySurface` / `vkDestroySurfaceKHR` with submitted command buffers referencing
-    /// swapchain images.
+    /// Lets the window go: the paints still to come draw nothing in it any more. One that still has
+    /// the surface after [`DETACH_WAIT`] takes it along, and lets it go ([`WindowSurface`]).
     fn drop_surface(&mut self) {
-        if self.surface.is_none() && self.window.is_none() {
+        let Some(target) = self.target.take() else {
             return;
+        };
+        target.retire();
+        self.configured = false;
+        if !target.drained(DETACH_WAIT) {
+            tracing::warn!("A picture is still drawn in the window that went away");
         }
-        wait_for_paints(&self.paints);
-        let _gate = ruffle_render_wgpu::render_thread::reconfiguring();
-        if self.surface.is_some() && ruffle_render_wgpu::device_lost().is_none() {
-            let _ = self.descriptors.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(Duration::from_millis(500)),
-            });
-        }
-        self.surface = None;
-        self.window = None;
     }
 
     /// Draws in `window` from now on (unless it already does: Vulkan allows one surface a window).
     pub fn attach(&mut self, window: &NativeWindow) {
-        if self.surface.is_some()
-            && self
-                .window
-                .as_ref()
-                .is_some_and(|w| w.ptr() == window.ptr())
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.window().ptr() == window.ptr())
         {
             return;
         }
@@ -473,16 +472,15 @@ impl Screen {
             tracing::warn!("Not attaching new window: GPU device was lost ({why})");
             return;
         }
-        // SAFETY: the surface is kept beside a reference to the window (`self.window`), dropped
-        // only after it.
+        // SAFETY: the target keeps a reference to the window as long as the surface.
         match unsafe {
             self.descriptors
                 .wgpu_instance
                 .create_surface_unsafe(crate::surface_target(window))
         } {
             Ok(surface) => {
-                self.surface = Some(Arc::new(surface));
-                self.window = Some(window.clone());
+                let surface = WindowSurface::new(surface, &self.descriptors);
+                self.target = Some(WindowTarget::new(surface, window.clone()));
                 // A new window (the activity came back): its display mode is asked for again.
                 self.asked_refresh = None;
                 self.asked_surface_fps = None;
@@ -497,7 +495,7 @@ impl Screen {
 
     /// Whether the slot is on screen (it has the shell's surface to draw in).
     pub fn has_surface(&self) -> bool {
-        self.surface.is_some()
+        self.target.is_some()
     }
 
     /// Draws the UI again soon (the shell's tab list changed, say).
@@ -507,10 +505,8 @@ impl Screen {
 
     /// The window is going away: no more drawing in it.
     pub fn detach(&mut self) {
-        // A paint still to come draws in the surface: it goes after that.
-        wait_for_paints(&self.paints);
-        if let Some(window) = &self.window {
-            crate::perf_hint::set_window_frame_rate(window, 0.0);
+        if let Some(target) = &self.target {
+            crate::perf_hint::set_window_frame_rate(target.window(), 0.0);
         }
         self.drop_surface();
         self.asked_surface_fps = None;
@@ -537,8 +533,12 @@ impl Screen {
             self.size.1
         );
         self.size = size;
+        // (Nothing is configured or drawn on a lost GPU device: `draw`.)
+        if ruffle_render_wgpu::device_lost().is_some() {
+            return;
+        }
         self.configure();
-        if self.surface.is_some() {
+        if self.target.is_some() {
             self.draw(player, true);
         }
     }
@@ -730,14 +730,14 @@ impl Screen {
         // with frame interpolation (its in-between pictures), or while the phone cools (drawn
         // lightly for heat: `thermal.rs`, which would otherwise be offered Performance mode for
         // good).
-        if self.surface.is_none()
+        if self.target.is_none()
             || turu::headless_mode()
             || ruffle_core::frame_interpolation::enabled()
             || crate::thermal::cooling()
         {
             self.pictures.not_shown();
         }
-        self.surface.as_ref()?;
+        self.target.as_ref()?;
         self.prefer_refresh_rate(player.frame_rate());
         // Headless Mode's screen hides the game: nothing to interpolate.
         let interpolating = ruffle_core::frame_interpolation::enabled()
@@ -955,7 +955,7 @@ impl Screen {
             frame_rate.clamp(1.0, 240.0).round() as u32
         };
         if self.asked_surface_fps != Some(want_hz)
-            && let Some(window) = &self.window
+            && let Some(window) = self.target.as_ref().map(|target| target.window())
         {
             crate::perf_hint::set_window_frame_rate(window, want_hz as f32);
             self.asked_surface_fps = Some(want_hz);
@@ -979,13 +979,18 @@ impl Screen {
         self.draw_started = started;
         // A lost GPU device draws nothing (`memory::gpu_lost`): configuring the window again
         // every second would only make warnings.
-        if self.surface.is_none() || ruffle_render_wgpu::device_lost().is_some() {
+        if self.target.is_none() || ruffle_render_wgpu::device_lost().is_some() {
             return;
         }
         // A surface the last paint found lost or out of date: reconfigure before queuing a new
         // game render so `player.render()` doesn't race `surface.configure()` on the render thread
         // or waste GPU work when the surface isn't configured yet.
-        if self.lost.swap(false, Ordering::AcqRel) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.take_lost())
+            && self.configured
+        {
             self.configure();
         }
         if !self.configured {
@@ -997,9 +1002,6 @@ impl Screen {
                 return;
             }
         }
-        let Some(surface) = self.surface.clone() else {
-            return;
-        };
         // The rail and the tab strip keep clear of a cutout (a punch-hole camera, held sideways).
         let (cutout_left, cutout_right) = crate::ui::cutout();
         turu_egui::gui::set_cutout(
@@ -1140,9 +1142,12 @@ impl Screen {
             )
         });
         self.surface_dirty = false;
+        let Some(target) = self.target.as_ref().map(WindowTarget::paint) else {
+            return;
+        };
         let paint = Paint {
             descriptors: descriptors.clone(),
-            surface,
+            target,
             egui_renderer: self.egui_renderer.clone(),
             blit: self.blit.clone(),
             pipeline: self.pipeline.clone(),
@@ -1151,8 +1156,6 @@ impl Screen {
             primitives,
             screen,
             textures: output.textures_delta,
-            lost: self.lost.clone(),
-            pending: PendingPaint::new(&self.paints),
             started,
         };
         if render_thread() {
@@ -1201,6 +1204,13 @@ impl Screen {
             self.keyboard_shown = wanted;
             crate::ui::soft_keyboard(wanted);
         }
+    }
+}
+
+impl Drop for Screen {
+    /// The paints still to come draw nothing any more.
+    fn drop(&mut self) {
+        self.drop_surface();
     }
 }
 
@@ -1262,7 +1272,7 @@ fn render_thread() -> bool {
 /// (the blit reads it), on the render thread.
 struct Paint {
     descriptors: Arc<Descriptors>,
-    surface: Arc<wgpu::Surface<'static>>,
+    target: PaintTicket<WindowSurface, NativeWindow>,
     egui_renderer: Arc<Mutex<egui_wgpu::Renderer>>,
     blit: Arc<Blit>,
     pipeline: wgpu::RenderPipeline,
@@ -1272,14 +1282,57 @@ struct Paint {
     primitives: Vec<egui::ClippedPrimitive>,
     screen: egui_wgpu::ScreenDescriptor,
     textures: egui::TexturesDelta,
-    lost: Arc<AtomicBool>,
-    pending: PendingPaint,
     /// When the draw started, for the perf log's draw time.
     started: Instant,
 }
 
+/// A window's surface. Whatever lets go of it last (the screen, or a paint that outlived the
+/// window, run or not) does so after the GPU work in flight, and while nothing is submitted
+/// (`render_thread::reconfiguring`), so drivers (Mali / PowerVR / Adreno) don't race
+/// `eglDestroySurface` / `vkDestroySurfaceKHR` with submitted command buffers referencing swapchain
+/// images.
+struct WindowSurface {
+    surface: std::mem::ManuallyDrop<wgpu::Surface<'static>>,
+    descriptors: Arc<Descriptors>,
+}
+
+impl WindowSurface {
+    fn new(surface: wgpu::Surface<'static>, descriptors: &Arc<Descriptors>) -> Self {
+        Self {
+            surface: std::mem::ManuallyDrop::new(surface),
+            descriptors: descriptors.clone(),
+        }
+    }
+}
+
+impl std::ops::Deref for WindowSurface {
+    type Target = wgpu::Surface<'static>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.surface
+    }
+}
+
+impl Drop for WindowSurface {
+    fn drop(&mut self) {
+        let _gate = ruffle_render_wgpu::render_thread::reconfiguring();
+        if ruffle_render_wgpu::device_lost().is_none() {
+            let _ = self.descriptors.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_millis(500)),
+            });
+        }
+        // SAFETY: dropped only here, and not used after.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+    }
+}
+
 impl Paint {
     fn run(self) {
+        // Nothing is drawn on a lost GPU device, as in `Screen::draw`.
+        if ruffle_render_wgpu::device_lost().is_some() {
+            return;
+        }
         let device = &self.descriptors.device;
         let queue = &self.descriptors.queue;
         let mut renderer = self.egui_renderer.lock().unwrap_or_else(|e| e.into_inner());
@@ -1290,17 +1343,25 @@ impl Paint {
             }
         }
         let acquire_started = Instant::now();
-        let acquired = self.surface.get_current_texture();
+        // None: the window went away before this ran.
+        let acquired = self
+            .target
+            .surface()
+            .map(|surface| surface.get_current_texture());
         crate::frame_perf::add(crate::frame_perf::Phase::Acquire, acquire_started.elapsed());
         let frame = match acquired {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.lost.store(true, Ordering::Release);
+            Some(
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame),
+            ) => Some(frame),
+            Some(wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated) => {
+                self.target.lost();
                 None
             }
             _ => None,
         };
+        // It can have gone away while this waited for the picture: nothing is drawn in it then.
+        let frame = frame.filter(|_| self.target.surface().is_some());
         let Some(frame) = frame else {
             for id in &self.textures.free {
                 renderer.free_texture(id);
@@ -1338,39 +1399,22 @@ impl Paint {
         }
         buffers.push(encoder.finish());
         let present_started = Instant::now();
-        queue.submit(buffers);
+        {
+            // Another window's surface may be configured or let go of now (`Screen::configure`).
+            let _gate = ruffle_render_wgpu::render_thread::submitting();
+            queue.submit(buffers);
+        }
         for id in &self.textures.free {
             renderer.free_texture(id);
         }
         drop(renderer);
-        queue.present(frame);
+        // The window can have gone away meanwhile: its picture is dropped then.
+        if self.target.surface().is_some() {
+            queue.present(frame);
+        } else {
+            drop(frame);
+        }
         crate::frame_perf::add(crate::frame_perf::Phase::Present, present_started.elapsed());
         crate::frame_perf::add(crate::frame_perf::Phase::Draw, self.started.elapsed());
-        drop(self.pending);
-    }
-}
-
-/// A [`Paint`] counted in [`Screen`]'s `paints` until it's done (or dropped unrun).
-struct PendingPaint(Arc<AtomicUsize>);
-
-impl PendingPaint {
-    fn new(paints: &Arc<AtomicUsize>) -> Self {
-        paints.fetch_add(1, Ordering::AcqRel);
-        Self(paints.clone())
-    }
-}
-
-impl Drop for PendingPaint {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Waits until the paints handed out are done (at most 2 s: a render thread stuck on a lost
-/// device mustn't hang the window's changes).
-fn wait_for_paints(paints: &AtomicUsize) {
-    let started = Instant::now();
-    while paints.load(Ordering::Acquire) > 0 && started.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(1));
     }
 }
