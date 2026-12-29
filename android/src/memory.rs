@@ -15,11 +15,12 @@
 //!   with 3 GB of the phone free, and 4 concurrent Ruffle slots on 8 GB phones climbed past 1.1 GB
 //!   each before losing the GPU (TURU-ANDROID-B);
 //! * every 10 s, finished GPU work is let go ([`release_finished_gpu_work`]), so its command
-//!   buffers are freed though the game submits nothing new (wgpu only looks after a submit);
+//!   buffers, and the shapes a trim left to it, are freed though the game submits nothing new
+//!   (wgpu only looks after a submit);
 //! * when the phone runs low on memory ([`MemAvailable`](read_meminfo) under 15%) or Android asks
 //!   at a critical trim level, idle textures and shapes not drawn for 30 s are freed; when the
 //!   window goes away or Android sends a non-critical trim, shapes not drawn for 2 minutes are
-//!   freed ([`trim`]).
+//!   freed ([`trim`]), without waiting for the GPU.
 //!
 //! It also logs the process's own memory every minute ([`log_memory`]), with its share of a CPU
 //! core since the reading before and the busiest threads' shares (ColorOS closed Turu "for using
@@ -97,6 +98,10 @@ pub(crate) struct Watch {
     last_own_trim: Option<Instant>,
     /// The last trim for the memory limit (Options > Application > Memory Limit).
     last_limit_trim: Option<Instant>,
+    /// A trim that doesn't wait ([`trim`]), and the look at what the GPU has finished: once the
+    /// render thread is idle ([`do_due`]).
+    trim_due: Option<String>,
+    finish_due: bool,
     /// The GPU device was lost, and that was reported ([`gpu_lost`]).
     gpu_lost: bool,
     log: MemoryLog,
@@ -125,6 +130,8 @@ impl Watch {
             over: false,
             last_own_trim: None,
             last_limit_trim: None,
+            trim_due: None,
+            finish_due: false,
             gpu_lost: false,
             log: MemoryLog {
                 started: Instant::now(),
@@ -217,7 +224,10 @@ pub fn tick(player: &mut Player) {
                 );
             }
         }
-        if now.duration_since(watch.last_check) < CHECK_EVERY {
+        let check = now.duration_since(watch.last_check) >= CHECK_EVERY;
+        watch.finish_due |= check;
+        do_due(watch, player);
+        if !check {
             return;
         }
         watch.last_check = now;
@@ -227,7 +237,6 @@ pub fn tick(player: &mut Player) {
             watch.gpu_lost = true;
             gpu_lost(&why);
         }
-        release_finished_gpu_work(player);
         let Some((available, total)) = read_meminfo() else {
             return;
         };
@@ -261,6 +270,24 @@ fn record_urgent_trim(watch: &mut Watch, now: Instant) {
     watch.last_trim = Some(now);
     watch.last_own_trim = Some(now);
     watch.last_limit_trim = Some(now);
+    // It frees all that this would.
+    watch.trim_due = None;
+}
+
+/// Does what waited for the render thread to be idle, if it is: the engine thread also reads the
+/// game's sockets, and never stops here for a picture that is slow, or stuck, in the driver.
+fn do_due(watch: &mut Watch, player: &mut Player) {
+    if (watch.trim_due.is_none() && !watch.finish_due)
+        || !ruffle_render_wgpu::render_thread::idle::<MovieTexture>(player.renderer_mut())
+    {
+        return;
+    }
+    if let Some(why) = watch.trim_due.take() {
+        trim_with(player, TrimUrgency::Normal, &why);
+    }
+    if std::mem::take(&mut watch.finish_due) {
+        release_finished_gpu_work(player);
+    }
 }
 
 /// Mugetsu 2.0.0's memory limit (Options > Application > Memory Limit, `crate::memory_limit_mb`):
@@ -330,18 +357,11 @@ fn check_own_budget(watch: &mut Watch, player: &mut Player, phone_memory: u64, n
 /// Lets wgpu release the command buffers of GPU work that has finished. It only looks after the
 /// next submit or a poll, and without a window the game may submit nothing for minutes: on the
 /// emulator, the last submission (and its command buffers) then stayed held all that time. A
-/// poll that doesn't wait.
+/// poll that doesn't wait, every 10 s ([`do_due`]).
 fn release_finished_gpu_work(player: &mut Player) {
-    // Nothing finishes on a lost device (its poll no longer panics, but there's no use).
-    if ruffle_render_wgpu::device_lost().is_some() {
-        return;
-    }
-    // (With the render thread, once the picture being recorded is done: every 10 s.)
     ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
         player.renderer_mut(),
-        |renderer| {
-            let _ = renderer.descriptors().device.poll(wgpu::PollType::Poll);
-        },
+        |renderer| renderer.aqw_finish_trim(),
     );
 }
 
@@ -458,23 +478,35 @@ fn trim_urgency_for_level(level: i32) -> TrimUrgency {
     }
 }
 
-/// Frees the idle pooled textures (waiting for the GPU to let them go) and the shapes not drawn
-/// for [`TRIM_UNUSED_SECS`]. On the engine thread.
+/// Frees the idle pooled textures and the shapes not drawn for [`TRIM_UNUSED_SECS`], once the GPU is
+/// done with them, which this doesn't wait for: now, or once the render thread is idle. On the
+/// engine thread.
 pub fn trim(player: &mut Player, why: &str) {
-    trim_with(player, TrimUrgency::Normal, why);
+    with_watch(|watch| {
+        watch.trim_due = Some(why.to_owned());
+        do_due(watch, player);
+    });
 }
 
 fn trim_with(player: &mut Player, urgency: TrimUrgency, why: &str) {
     let before_mb = shape_geometry().1;
     let unused_secs = urgency.unused_secs();
     let shapes = ruffle_core::evict_unused_shapes(unused_secs);
+    let started = Instant::now();
     ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
         player.renderer_mut(),
-        |renderer| renderer.aqw_trim_memory(),
+        |renderer| match urgency {
+            // Nothing needs the memory now, and this thread reads the game's sockets: a GPU slow
+            // to finish isn't worth a disconnection. `release_finished_gpu_work` does the rest.
+            TrimUrgency::Normal => renderer.aqw_trim_memory_later(),
+            // Without it Android may end Turu, or the driver abort it.
+            TrimUrgency::Urgent => renderer.aqw_trim_memory(),
+        },
     );
+    let took_ms = started.elapsed().as_millis();
     tracing::info!(
         target: "ruffle_aqw_perf",
-        "freed spare textures and {shapes} unused shapes (>{unused_secs} s; shape geometry: {before_mb} -> {} MB): {why}",
+        "freed spare textures and {shapes} unused shapes (>{unused_secs} s; shape geometry: {before_mb} -> {} MB; {took_ms} ms): {why}",
         shape_geometry().1
     );
 }
@@ -499,6 +531,7 @@ pub fn free_now(player: &mut Player) {
         player.renderer_mut(),
         |renderer| renderer.aqw_trim_memory(),
     );
+    with_watch(|watch| watch.trim_due = None);
     let after = Reading::now().map_or(0, |reading| reading.rss >> 20);
     tracing::info!(
         target: "ruffle_aqw_perf",
@@ -660,11 +693,15 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeTrimMemory(
 /// Frees what the engine can spare, as Android asked at `level`.
 fn trim_asked(level: jni::sys::jint) {
     crate::run_on_engine(move |player| {
-        trim_with(
-            player,
-            trim_urgency_for_level(level),
-            &format!("Android asked (trim level {level})"),
-        )
+        let why = format!("Android asked (trim level {level})");
+        match trim_urgency_for_level(level) {
+            TrimUrgency::Normal => trim(player, &why),
+            urgency @ TrimUrgency::Urgent => {
+                trim_with(player, urgency, &why);
+                // It freed all that this would.
+                with_watch(|watch| watch.trim_due = None);
+            }
+        }
     });
 }
 

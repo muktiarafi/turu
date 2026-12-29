@@ -13,7 +13,7 @@ and graphics crashes still need device verification.
 | 1 | [Tab switch leaves the old tab blank or blocks the next tab](#1-late-or-missing-detach) | Rust queue and Kotlin latch reproduced separately | Open |
 | 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Open |
 | 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Open |
-| 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Open |
+| 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
 | 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Open |
 | 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
 | 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Open |
@@ -133,6 +133,17 @@ player internals in the Ruffle submodule and Android policy in Turu.
 during routine cleanup. Record the maximum tick gap, packet delay and memory after cleanup
 before and after the change. Check both backends and use No Flash as a control. A real
 disconnect still needs evidence of a corresponding stall.
+
+**Fixed.** A lost window and Android's non-critical trims use `aqw_trim_memory_later`: it submits
+what is recorded, sets the freed shapes aside with that submission and returns. With the
+render thread it first lets that thread finish (`render_thread::idle`, asked each turn of the engine
+loop), so a picture stuck in the driver holds up nothing. The 10 s GPU poll
+(`aqw_finish_trim`), or the next picture's end, releases them once the GPU reports it done, so
+nothing in use is reused. Low memory, the memory budget and Free Memory Now still wait, as they
+need the memory at once. The trim's log line now says how long it held the engine thread. A test on
+a real GPU checks that shapes stay allocated until then and go without another picture. **Not
+measured on a device:** the longest gap between engine ticks and the packet delay with a slow GPU,
+the memory left after cleanup, on both graphics backends and with No Flash as a control.
 
 ## 5. Sticky recovery after an init failure
 

@@ -278,7 +278,7 @@ pub(crate) fn detach_surface(limit: Duration) -> bool {
         set_heard(player, false);
         set_touchable(player, false);
         let _ = done.send(());
-        // Nothing is drawn until a window comes back. After the answer: it waits for the GPU.
+        // Nothing is drawn until a window comes back. After the answer, which needn't wait for it.
         memory::trim(player, "the window went away");
     });
     let answered = wait.recv_timeout(limit).is_ok();
