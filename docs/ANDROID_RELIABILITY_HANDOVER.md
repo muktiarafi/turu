@@ -1,8 +1,8 @@
 # Android reliability handover
 
 Reviewed on 2026-12-29 at Turu `f849008e9` and ruffle-aqw `1044cfdb8`. Links and timings refer
-to that checkout. Fixes land one finding at a time: the table's State column and each finding's
-**Fixed** paragraph say what changed. The [host checks](#host-checks)
+to that checkout. Each finding was fixed in a commit of its own: the table's State column and each
+finding's **Fixed** paragraph say what changed. The [host checks](#host-checks)
 run without accounts or a GPU. Live background disconnects and graphics crashes still need device
 verification.
 
@@ -20,14 +20,14 @@ verification.
 | 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Fixed. Battery cost not measured |
 | 9 | [How to tell if Render Thread is on](#9-render-thread-default) | Checked startup and preference code | Fixed: docs, and the app-wide `turu-args.txt` flags that slots with a saved record ignored |
 
-Work on **1–3 together**. They share the meaning of an attachment and the point at which a
-window is safe to reuse. **4** can be measured independently. **5 and 6** need one definition of
-successful startup. **7** needs a decision about launch overrides. If the symptom is a disconnect,
-first establish which process survived using [device checks](#device-checks).
+All nine are fixed in the code and none has been tried on a device: the **Fixed** paragraphs say
+what is still to check there, and [device checks](#device-checks) says how. Start the rebuilt app
+first: findings 1, 5 and 6 changed JNI bindings, which are only checked as it starts. If a symptom
+comes back as a disconnect, first establish which process survived.
 
 Read [AGENTS.md](../AGENTS.md) and [android/AGENTS.md](../android/AGENTS.md) before editing.
-When a fix lands, update the table with its revision, regression test and any device checks still
-open. Preserve the old observations as a baseline.
+After a device check, update the table and the finding's paragraph. Preserve the old observations as
+a baseline.
 
 ## How the pieces fit
 

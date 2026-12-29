@@ -1245,7 +1245,7 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   only against a fake login screen.
 - **Android reliability.** The [handover](ANDROID_RELIABILITY_HANDOVER.md) covers surface
   handover, startup and restart failures, and possible causes of disconnects in the background.
-  It separates host reproductions from checks that still need a device.
+  Its nine findings are fixed (2026-12-29) with tests on the host; none was tried on a device yet.
 - **Android (phases 4 and 5, `docs/ANDROID.md`):** the game on screen (Vulkan) with Turu's nav
   bar and bot windows (the desktop's, by touch), keys, the soft keyboard and sound (muted in the
   background, as a hidden desktop tab; Notify Drop's beep still sounds); a foreground service
