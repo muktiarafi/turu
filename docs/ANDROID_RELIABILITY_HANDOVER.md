@@ -11,7 +11,7 @@ verification.
 | Order | Symptom | Evidence at review | State |
 | --- | --- | --- | --- |
 | 1 | [Tab switch leaves the old tab blank or blocks the next tab](#1-late-or-missing-detach) | Rust queue and Kotlin latch reproduced separately | Fixed. Switching on a device still to check |
-| 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Open |
+| 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Fixed. Forced failures on a device still to check |
 | 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Fixed. A stuck driver on a device still to check |
 | 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
 | 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Fixed. A device check is left |
@@ -109,6 +109,19 @@ completion. A late successful attach must release its stale window safely.
 **Done when** a forced first-create failure and a forced reattach failure each recover on
 the next successful attempt. Exercise a delayed success after switching away and permanent
 failure after the retry budget. Show a recoverable error if the budget expires.
+
+**Fixed.** A slot answers an attach once the engine has tried it, and says it draws only if there is
+a surface in the window (`Screen::new`, `Screen::attach`). Without one it stays hidden, muted and
+untouchable. A surface that exists but can't be configured yet still counts, and is configured again
+once a second as before. No Flash answers at once. The shell asks a refused slot again after 0.5,
+1.5 and 3 s, each time in a new surface (`SurfaceHandover.giveUpSurface`), then says that the tab's
+game can't be shown, with **Try again** (`TabOverlayState.UNSHOWN`). That leaves the tab and its
+script running, and choosing the tab or coming back to the app tries again too. A success that comes
+after switching away is an answer to an old request: the slot has been told to let go, and stops
+drawing before the engine gets to it (finding 1). `SurfaceHandoverTest`, `SlotRecoveryTest` and
+`ShellBackgroundTest` cover the retries, the late success and the message. **Not checked on a
+device:** a forced failure of the first surface and of a later one, on both backends, and the
+message at font scales 1.0 and 1.3.
 
 ## 3. Paints can outlive the window
 

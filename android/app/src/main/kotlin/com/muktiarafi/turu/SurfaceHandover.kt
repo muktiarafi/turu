@@ -33,7 +33,7 @@ internal class SurfaceHandover {
     var renewing = false
         private set
 
-    /** A slot may still draw in this surface: not for another one. */
+    /** A slot may still draw in this surface, or couldn't at all: not for another try. */
     var suspect = false
         private set
 
@@ -50,9 +50,12 @@ internal class SurfaceHandover {
     /** The last request takes long enough for the user to wonder. */
     private var slow = false
 
+    /** No slot's picture is there to look at meanwhile: the last one asked couldn't draw, or was lost. */
+    private var blank = true
+
     /** The slot that draws, as far as anyone looking can tell (a switch is over in a moment); null for none. */
     val drawing: Int?
-        get() = holder.takeIf { it != 0 && (phase == Phase.ATTACHED || !slow) }
+        get() = holder.takeIf { it != 0 && (phase == Phase.ATTACHED || !(slow || blank)) }
 
     /** The slot drawing for sure: resizes and touches go to it. */
     val attached: Int?
@@ -101,6 +104,7 @@ internal class SurfaceHandover {
     fun onAttachAnswer(token: Int, drawn: Boolean): Boolean {
         if (holder == 0 || phase != Phase.ATTACHING || token != this.token) return false
         if (drawn) phase = Phase.ATTACHED else holder = 0
+        blank = !drawn
         return true
     }
 
@@ -129,9 +133,15 @@ internal class SurfaceHandover {
         if (holder == slot) lost()
     }
 
+    /** The last slot asked couldn't draw in this surface: the next try, whoever's, gets a new one. */
+    fun giveUpSurface() {
+        if (holder == 0) suspect = surfaceValid
+    }
+
     private fun lost() {
         holder = 0
         suspect = surfaceValid
+        blank = true
     }
 
     fun onSurfaceCreated() {

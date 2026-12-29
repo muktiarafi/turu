@@ -135,7 +135,7 @@ pub(crate) fn detach(id: i32) {
 }
 
 /// No window shows the game.
-fn hide(player: &mut Player) {
+pub(crate) fn hide(player: &mut Player) {
     // Not drawn: nothing to draw more lightly, until the shell says so again on screen.
     thermal::off_screen();
     perf_hint::off_screen();

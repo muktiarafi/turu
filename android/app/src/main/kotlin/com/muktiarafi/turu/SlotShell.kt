@@ -71,6 +71,9 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     /** The slot that couldn't draw in the surface: not asked again before [attachRetry], or for good without one. */
     private var attachHeld = 0
+
+    /** [attachHeld] is past its attempts: nothing more happens by itself. */
+    private var attachGaveUp = false
     private val attachRetry = Runnable {
         attachHeld = 0
         handOver()
@@ -635,6 +638,14 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private fun retryTab() {
         val slot = target
         if (stopped || slot == 0) return
+        if (overlay.state == TabOverlayState.UNSHOWN) {
+            // Only its picture is missing: the tab, and a script in it, go on.
+            Log.i(SlotService.TAG, "Shell: trying to show slot $slot again")
+            cancelAttachRetry()
+            recovery.clearAttachAttempts(slot)
+            handOver()
+            return
+        }
         val delay = recovery.onRetry(slot, foreground = activityStarted) ?: return
         Log.i(SlotService.TAG, "Shell: trying slot $slot again")
         cancelRecovery(slot)
@@ -704,10 +715,13 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     /** `slot` couldn't draw in the surface, or didn't say in time ([late]): asked again a few times. */
     private fun attachFailed(slot: Int, late: Boolean) {
         cancelAttachRetry()
-        if (slot != target) return
+        // (A disconnected one is asked again once it's back.)
+        if (slot != target || recovery.isDisconnected(slot)) return
         attachHeld = slot
+        attachGaveUp = false
         val delayMs = recovery.onAttachFailed(slot, timedOut = late, foreground = activityStarted) ?: run {
             Log.w(SlotService.TAG, "Shell: slot $slot can't draw in the surface (late: $late); not asked again by itself")
+            attachGaveUp = true
             return
         }
         Log.i(SlotService.TAG, "Shell: slot $slot couldn't draw in the surface (late: $late); again in $delayMs ms")
@@ -716,6 +730,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     private fun cancelAttachRetry() {
         attachHeld = 0
+        attachGaveUp = false
         main.removeCallbacks(attachRetry)
     }
 
@@ -895,9 +910,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             putParcelable("surface", surface)
             putFloat("density", density)
         }
-        if (!surface.isValid || !ask(step.slot, SlotService.MSG_ATTACH, step.token, data)) {
+        val valid = surface.isValid
+        if (!valid || !ask(step.slot, SlotService.MSG_ATTACH, step.token, data)) {
             // Never got there: nobody has the surface.
             handover.onAttachAnswer(step.token, drawn = false)
+            if (!valid) handover.giveUpSurface()
             attachFailed(step.slot, late = false)
             return
         }
@@ -957,6 +974,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 // The tab coming on screen draws at the cooling level at once, not at the next poll.
                 pollThermal()
             } else {
+                // Its engine is up and got no surface out of this one: the next try gets another.
+                if (slot in ready) handover.giveUpSurface()
                 attachFailed(slot, late = false)
             }
         }
@@ -1050,6 +1069,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             gaveUp = recovery.hasGivenUp(target, now),
             waitedMs = recovery.waitedForEngine(target, now),
             covered = activity.screens.coversGame(),
+            unshown = attachGaveUp && attachHeld == target,
         )
         activity.screens.underOverlay(overlay.state != TabOverlayState.HIDDEN)
     }
@@ -1071,7 +1091,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     private val hideForRenew = Runnable {
         if (stopped || !handover.renewing) return@Runnable
-        Log.i(SlotService.TAG, "Shell: a new surface for the next slot (the last one's died with it)")
+        Log.i(SlotService.TAG, "Shell: a new surface for the next try (a slot may still have the last one, or couldn't draw in it)")
         view.visibility = View.INVISIBLE
         // In a later frame: both in one would change nothing.
         main.postDelayed(showRenewedSurface, 100)
@@ -1185,9 +1205,10 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private fun pollThermal() {
         if (stopped) return
         val slot = handover.attached ?: run {
-            // No tab draws and none is about to (the last stopped, or the one to show died): nothing
-            // is lighter. Not in a tab switch's gap, which would drop a notice still to be read.
-            if (handover.holder == 0 && !messengers.containsKey(target)) activity.screens.noCooling()
+            // No tab draws and none is about to (the last stopped, or the one to show died or can't
+            // draw): nothing is lighter. Not in a tab switch's gap, which would drop a notice still to
+            // be read.
+            if (handover.holder == 0 && (attachGaveUp || !messengers.containsKey(target))) activity.screens.noCooling()
             return
         }
         val thresholds = Thermal.thresholds()

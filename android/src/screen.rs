@@ -396,7 +396,7 @@ impl Screen {
     /// screen isn't drawn and `draw` tries again once a second ([`CONFIGURE_AGAIN`] after waiting
     /// for a paint in vain).
     fn configure(&mut self) {
-        let Some(target) = &self.target else {
+        let Some(target) = self.target.as_ref().filter(|target| !target.retired()) else {
             self.configured = false;
             return;
         };
@@ -470,18 +470,20 @@ impl Screen {
     }
 
     /// Draws in `window` from now on (unless it already does: Vulkan allows one surface a window).
-    pub fn attach(&mut self, window: &NativeWindow) {
+    /// Whether there's a surface in it: one that can't be configured yet is, [`Screen::step`] tries
+    /// that again.
+    pub fn attach(&mut self, window: &NativeWindow) -> bool {
         if self
             .target
             .as_ref()
             .is_some_and(|target| !target.retired() && target.window().ptr() == window.ptr())
         {
-            return;
+            return true;
         }
-        self.drop_surface();
+        self.detach();
         if let Some(why) = ruffle_render_wgpu::device_lost() {
             tracing::warn!("Not attaching new window: GPU device was lost ({why})");
-            return;
+            return false;
         }
         // SAFETY: the target keeps a reference to the window as long as the surface.
         match unsafe {
@@ -500,8 +502,12 @@ impl Screen {
                 self.configure();
                 self.surface_dirty = true;
                 self.request_repaint();
+                true
             }
-            Err(e) => tracing::error!("Couldn't draw in the new window: {e}"),
+            Err(e) => {
+                tracing::error!("Couldn't draw in the new window: {e}");
+                false
+            }
         }
     }
 

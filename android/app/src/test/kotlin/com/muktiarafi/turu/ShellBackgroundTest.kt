@@ -93,8 +93,8 @@ class ShellBackgroundTest {
 
     @Test
     fun overlaySaysWhenATabIsSlowOrCouldNotStart() {
-        fun state(attached: Int? = null, ready: Set<Int> = emptySet(), gaveUp: Boolean = false, waitedMs: Long? = null, started: Boolean = true, covered: Boolean = false) =
-            tabOverlayState(started, target = 1, attached = attached, ready = ready, gaveUp = gaveUp, waitedMs = waitedMs, covered = covered)
+        fun state(attached: Int? = null, ready: Set<Int> = emptySet(), gaveUp: Boolean = false, waitedMs: Long? = null, started: Boolean = true, covered: Boolean = false, unshown: Boolean = false) =
+            tabOverlayState(started, target = 1, attached = attached, ready = ready, gaveUp = gaveUp, waitedMs = waitedMs, covered = covered, unshown = unshown)
 
         assertEquals(TabOverlayState.STARTING, state())
         assertEquals(TabOverlayState.STARTING, state(attached = 1, waitedMs = 200_000L))
@@ -106,6 +106,11 @@ class ShellBackgroundTest {
         assertEquals(TabOverlayState.HIDDEN, state(covered = true))
         assertEquals(TabOverlayState.SLOW, state(covered = true, waitedMs = 300_000L))
         assertEquals(TabOverlayState.FAILED, state(covered = true, gaveUp = true))
+        // It's up, but couldn't draw: said once it's past its tries, and not over the cockpit.
+        assertEquals(TabOverlayState.UNSHOWN, state(ready = setOf(1), unshown = true))
+        assertEquals(TabOverlayState.HIDDEN, state(ready = setOf(1), unshown = true, covered = true))
+        assertEquals(TabOverlayState.HIDDEN, state(ready = setOf(1), attached = 1))
+        assertEquals(TabOverlayState.STARTING, state(unshown = true))
     }
 
     @Test

@@ -184,6 +184,52 @@ class SurfaceHandoverTest {
     }
 
     @Test
+    fun aSlotThatCouldNotDrawGetsANewSurface() {
+        handover.onSurfaceCreated()
+        val first = show(A) as Step.Attach
+        handover.giveUpSurface()
+        assertFalse("still asked", handover.suspect)
+        handover.onAttachAnswer(first.token, drawn = false)
+        handover.giveUpSurface()
+        assertNull("not before its time", next(mayAttach = false))
+        assertEquals(Step.Renew, next())
+        handover.onSurfaceDestroyed()
+        handover.onSurfaceCreated()
+        val second = next() as Step.Attach
+        // Switched away meanwhile: its success comes too late, and it's asked to let go first.
+        val detach = show(B) as Step.Detach
+        assertFalse(handover.onAttachAnswer(second.token, drawn = true))
+        assertTrue(handover.onDetachAnswer(detach.token, letGo = true))
+        assertEquals(B, (next() as Step.Attach).slot)
+    }
+
+    @Test
+    fun theOverlayStaysUntilARetryDraws() {
+        drawing(A)
+        handover.takeBack { ++tokens }?.let { handover.onDetachAnswer(it.token, letGo = true) }
+        handover.onSurfaceDestroyed()
+        handover.onSurfaceCreated()
+        val first = next() as Step.Attach
+        assertEquals("back from Home: over in a moment", A, handover.drawing)
+        handover.onAttachAnswer(first.token, drawn = false)
+        handover.giveUpSurface()
+        assertEquals(Step.Renew, next())
+        handover.onSurfaceDestroyed()
+        handover.onSurfaceCreated()
+        val second = next() as Step.Attach
+        assertNull("no picture in the new surface yet", handover.drawing)
+        handover.onAttachAnswer(second.token, drawn = true)
+        assertEquals(A, handover.drawing)
+        // The same for the next slot after one that was lost.
+        handover.onSlotGone(A)
+        assertEquals(Step.Renew, show(B))
+        handover.onSurfaceDestroyed()
+        handover.onSurfaceCreated()
+        assertEquals(B, (next() as Step.Attach).slot)
+        assertNull(handover.drawing)
+    }
+
+    @Test
     fun anAttachNobodyAnswersIsASurfaceLost() {
         handover.onSurfaceCreated()
         val attach = show(A) as Step.Attach

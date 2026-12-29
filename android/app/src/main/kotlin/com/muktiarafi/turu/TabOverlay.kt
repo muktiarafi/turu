@@ -30,6 +30,9 @@ internal enum class TabOverlayState {
 
     /** It ended each time it was started: nothing more happens by itself. */
     FAILED,
+
+    /** It runs, but couldn't draw in the window, also when asked again. */
+    UNSHOWN,
 }
 
 /** Whether something shows where the game goes: only while the activity is started, a tab is targeted, and no ready slot draws. */
@@ -44,7 +47,8 @@ internal fun shouldShowOverlay(
  * What [TabOverlay] shows. [gaveUp]: the target's recovery is past its attempts
  * ([SlotRecovery.hasGivenUp]); [waitedMs]: how long its engine has been starting, if it is
  * ([SlotRecovery.waitedForEngine]); [covered]: the headless cockpit shows there, and says that the
- * tab is starting, but not that it's slow or failed.
+ * tab is starting, but not that it's slow or failed; [unshown]: the target couldn't draw in the
+ * window each time it was asked (the cockpit has no use for its picture).
  */
 internal fun tabOverlayState(
     activityStarted: Boolean,
@@ -54,18 +58,20 @@ internal fun tabOverlayState(
     gaveUp: Boolean,
     waitedMs: Long?,
     covered: Boolean = false,
+    unshown: Boolean = false,
 ): TabOverlayState = when {
     !shouldShowOverlay(activityStarted, target, attached, ready) -> TabOverlayState.HIDDEN
     gaveUp -> TabOverlayState.FAILED
     waitedMs != null && waitedMs >= SlotRecovery.SLOW_START_MS -> TabOverlayState.SLOW
     covered -> TabOverlayState.HIDDEN
+    unshown && target in ready -> TabOverlayState.UNSHOWN
     else -> TabOverlayState.STARTING
 }
 
 /**
  * What shows where the game goes while no slot draws there: a tab starting, coming back after
  * Android stopped it, or a new surface on its way (the activity's process has no GPU of its own to
- * draw anything), and a tab that doesn't come up, with Try again. A plain view over the surface.
+ * draw anything), and a tab that doesn't come up or can't draw, with Try again. A plain view over the surface.
  */
 internal class TabOverlay(context: Context, density: Float, onRetry: () -> Unit) : FrameLayout(context) {
     private val spinner = ProgressBar(context).apply {
@@ -149,10 +155,12 @@ internal class TabOverlay(context: Context, density: Float, onRetry: () -> Unit)
                     message.text = "This tab is taking longer than usual to start. Keep waiting if scripts are still downloading, or try again."
                 TabOverlayState.FAILED ->
                     message.text = "This tab couldn't start. Try again, or restart Turu if it keeps failing."
+                TabOverlayState.UNSHOWN ->
+                    message.text = "This tab's game can't be shown, but the tab is still running. Try again, or close the tab and open it again if it keeps failing."
             }
-            spinner.visibility = if (value == TabOverlayState.FAILED) View.GONE else View.VISIBLE
-            retry.visibility =
-                if (value == TabOverlayState.SLOW || value == TabOverlayState.FAILED) View.VISIBLE else View.GONE
+            val over = value == TabOverlayState.FAILED || value == TabOverlayState.UNSHOWN
+            spinner.visibility = if (over) View.GONE else View.VISIBLE
+            retry.visibility = if (over || value == TabOverlayState.SLOW) View.VISIBLE else View.GONE
         }
 
     /** Keeps the text and the button off the [left] and [right] pixels, the rail's and the cutouts'. */

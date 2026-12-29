@@ -312,17 +312,13 @@ fn set_touchable(player: &mut Player, on: bool) {
     }
 }
 
-/// Draws in `window` from now on: the first one gets the screen. Whether it does.
+/// Draws in `window` from now on: the first one gets the screen. Whether it does: without a surface
+/// in it the tab stays as hidden as it was, for the shell to ask again.
 pub(crate) fn draw_in(player: &mut Player, window: &NativeWindow) -> bool {
-    set_heard(player, true);
-    set_touchable(player, true);
     let made = ENGINE_TLS.with(|tls| {
         let mut screen = tls.screen.borrow_mut();
         match screen.as_mut() {
-            Some(screen) => {
-                screen.attach(window);
-                true
-            }
+            Some(screen) => screen.attach(window),
             None => {
                 let gpu = tls.gpu.borrow().clone();
                 let density = app()
@@ -337,8 +333,12 @@ pub(crate) fn draw_in(player: &mut Player, window: &NativeWindow) -> bool {
         }
     });
     if made {
+        set_heard(player, true);
+        set_touchable(player, true);
         turu::bot().state.lock().hidden_tab = false;
         turu::set_tab_shown(true);
+    } else {
+        window::hide(player);
     }
     made
 }

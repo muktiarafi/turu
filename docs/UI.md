@@ -1039,8 +1039,8 @@ Back or a tap on the scrim closes it):
 * A row per tab: avatar, the whole label, and a status line: "Script running" (busy), "Waits for
   you: ...", "Restarting..." with a spinner, or "Closed" with **Restart**. The active row is
   selected. A tap switches to it and closes the panel; the native "Starting tab…" view
-  covers the hand-over as now. It offers **Try again** once a tab has taken 5 minutes to start, or
-  couldn't start (`TabOverlay`).
+  covers the hand-over as now. It offers **Try again** once a tab has taken 5 minutes to start,
+  couldn't start, or runs but can't show its game (`TabOverlay`).
 * ✕ on each row closes it, asking first only while its script runs ("Hero's script is running.
   Close the tab?").
 * At the foot, **New tab**; when Ruffle Tab Limit's tabs are open in a Ruffle launch mode, why
