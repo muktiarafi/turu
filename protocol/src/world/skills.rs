@@ -253,6 +253,19 @@ impl WorldState {
         self.active_skills.iter_mut().for_each(unlock_skill);
     }
 
+    /// Unlocks every skill while you are dead: a death ends the lock.
+    // Turu: the game leaves this to the server's `aura-` too, which the guild's bots missed after a
+    // wipe. No lock on a recording landed on a dead player (581), so this ends none too early.
+    pub(super) fn unlock_skills_if_dead(&mut self) {
+        if !self.active_skills.iter().any(has_skill_lock) {
+            return;
+        }
+        let me = self.uo_tree.get(&self.me_key());
+        if me.is_some_and(|leaf| opt_i64(leaf.get("intState")) == Some(0)) {
+            self.unlock_skills();
+        }
+    }
+
     pub(super) fn clear_skills(&mut self) {
         self.active_skills.clear();
         self.passive_skills.clear();

@@ -2386,3 +2386,76 @@ fn a_skill_lock_ends_with_its_aura_and_never_stops_a_cast() {
     w.tick_auto_attack(447_001);
     assert!(!locked(&w));
 }
+
+#[test]
+fn your_own_death_ends_a_skill_lock() {
+    let mut w = WorldState::new();
+    w.connected = true;
+    w.uid = 42;
+    w.username = "Questwalker".into();
+    w.uo_tree.insert(
+        "questwalker".into(),
+        json!({ "entID": 42, "strUsername": "Questwalker", "intHP": 3000, "intState": 2 }),
+    );
+    w.uo_tree.insert(
+        "moonfarer".into(),
+        json!({ "entID": 43, "strUsername": "Moonfarer", "intHP": 3000, "intState": 2 }),
+    );
+    w.mon_tree
+        .insert(9, json!({ "intHP": 1000, "intState": 2 }));
+    w.target_mon_map_id = Some(9);
+    let sact = json_packet(json!({ "cmd": "sAct", "actions": { "active": [
+        { "ref": "aa", "nam": "Auto Attack", "auto": true, "tgt": "h", "cd": 2000 },
+        { "ref": "a1", "nam": "Doom Spikes", "tgt": "h", "cd": 1500 },
+    ] } }));
+    w.on_packet(&sact, 1_000);
+    let aura = json!({
+        "cmd": "aura+", "tInf": "p:42", "cInf": "m:9",
+        "auras": [{ "nam": "Skill Locked", "dur": 45, "t": "s", "val": "Doom Spikes" }]
+    });
+    let lock = json_packet(json!({ "cmd": "ct", "a": [aura] }));
+    let uotls = |unm: &str, o: Value| json_packet(json!({ "cmd": "uotls", "unm": unm, "o": o }));
+    let revive = uotls(
+        "Questwalker",
+        json!({ "intHP": 3000, "intMP": 100, "intState": 1 }),
+    );
+    let locked = |w: &WorldState| {
+        path::resolve_path(w, "world.actions.active.1.skillLock") == Some(json!(true))
+    };
+
+    // Another player's death leaves it, and so does a hit on you.
+    w.on_packet(&lock, 10_000);
+    w.on_packet(
+        &uotls("Moonfarer", json!({ "intHP": 0, "intState": 0 })),
+        11_000,
+    );
+    w.on_packet(&uotls("Questwalker", json!({ "intHP": 900 })), 11_500);
+    assert!(locked(&w));
+
+    // Yours ends it with no `aura-`, and you can use the skill once you're up.
+    w.on_packet(
+        &uotls("Questwalker", json!({ "intHP": 0, "intState": 0 })),
+        12_000,
+    );
+    assert!(!locked(&w));
+    w.on_packet(&revive, 22_000);
+    assert!(w.can_use_skill(1, 22_000));
+
+    // A death told by a `ct`, with the lock's last renewal in it.
+    w.on_packet(&lock, 30_000);
+    assert!(locked(&w));
+    w.on_packet(
+        &json_packet(json!({
+            "cmd": "ct",
+            "p": { "Questwalker": { "intHP": 0, "intState": 0 } },
+            "a": [aura],
+        })),
+        31_000,
+    );
+    assert!(!locked(&w));
+
+    // A lock got after that stays.
+    w.on_packet(&revive, 41_000);
+    w.on_packet(&lock, 42_000);
+    assert!(locked(&w));
+}

@@ -569,7 +569,7 @@ impl WorldState {
     /// Applies an inbound SmartFoxServer [`Packet`] to `WorldState` and returns wake events.
     pub fn on_packet(&mut self, packet: &Packet, now_ms: i64) -> Vec<WorldEvent> {
         self.expire_skill_locks(now_ms);
-        match packet {
+        let events = match packet {
             Packet::Sys { action, room, .. } => self.on_sys(action.as_deref(), *room),
             Packet::Xt { cmd, args, .. } => self.on_xt(cmd, args, now_ms),
             Packet::Json {
@@ -580,7 +580,9 @@ impl WorldState {
                 tracing::debug!("protocol: bad packet ({} bytes): {preview}", raw.len());
                 Vec::new()
             }
-        }
+        };
+        self.unlock_skills_if_dead();
+        events
     }
 
     fn on_sys(&mut self, action: Option<&str>, room: Option<i64>) -> Vec<WorldEvent> {

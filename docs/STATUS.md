@@ -1534,7 +1534,8 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   whose aura it is, so another player's locks your skill of the same name as well. There the lock
   also ends 2 s after the aura's 45 s should the server not end it (2026-12-29,
   `expire_skill_locks`): the game waits for the server, but its `skillLock` only dims the icon.
-  After a wipe two guild bots still had their skill locked 9 minutes later. `useSkill` sends a
+  After a wipe two guild bots still had their skill locked 9 minutes later. Your own death ends it
+  at once as well (`unlock_skills_if_dead`), without waiting for the server's word. `useSkill` sends a
   locked skill, as in the game (`World/testAction`) and in the desktop app; `canUseSkill` is false.
 - **The Flashless client while its connection is being resumed** (2026-12-22,
   `protocol/src/resume.rs`; `docs/HEADLESS.md`): the game keeps a session over a dropped
