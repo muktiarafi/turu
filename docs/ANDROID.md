@@ -855,6 +855,40 @@ tab with a saved login and a script (its flags are tested on the host: `held_arg
 lifting once a held tab gets in game by hand. Each test kill still made an exit report and the
 "Turu closed unexpectedly" prompt, as any `SIGKILL` does.
 
+## Samsung's small cores
+
+Seen on a Galaxy S24 FE (Android 16, One UI 8.5). 10-15 s after Turu left the screen (Home, another
+app, the screen off; within a second the next times), the phone moves every tab's process to a CPU
+group of its own, `/dev/cpuset/moderate`: cores 0-3 of ten. That's for apps with nothing but a
+foreground service to show, and Turu's battery exemption doesn't spare it. What it costs a script in
+the background wasn't measured.
+
+The trouble was coming back: the tab on screen stayed there, and a crowded room drew 4-13 pictures a
+second. Two things of the phone's together, read from this one's system code:
+
+* It drops its mark on the app only when a process that counted as a foreground service's becomes
+  something else by itself, such as the screen, before what is bound to it counts. Turu's window is
+  the shell's process and the services are the slots', so none ever did.
+* The shell's binding (`BIND_IMPORTANT`) should lift the shown slot to the window's group, but
+  Samsung gave the small-core group a higher number than the window's, and a binding only ever
+  raises it.
+
+So once the app or another tab is on screen, the shell looks at the shown slot's group
+(`SlotShell.checkCores`: until it's another, four times in 5 s at most). In `/moderate`, it lets go
+of the important binding, so that the slot counts as a foreground service's again; the slot stops
+that service and starts it again at once (`SlotService.renewForeground`, the notification is meant
+to stay up); and the shell binds it again. The mark is gone then for the whole app. Hidden tabs
+follow when the phone next looks at them, at the latest at a tab switch: seen after 10 s, and not
+yet after 30. If Android refuses the service, the slot asks again for 10 s, and each time the app
+comes back. Other phones have no such group, and nothing happens there.
+
+To check it: `adb shell cat /proc/<pid>/cpuset` for a slot (`/top-app` on screen, `/foreground`
+hidden), after 20 s at Home. The log says `kept on the small cores` (tag `turu-slots`). Checked on
+2026-12-30 with four tabs at the login screen, after Home and after two minutes locked: the shown
+tab off the small cores about half a second after coming back, same processes, services still in the
+foreground, the engine's thread on cores 4-6. Not checked: the frame rate in a crowded room, and
+that the notifications stay up (the test build wasn't allowed any).
+
 ## Things that bit us (pitfalls)
 
 Kept from the original Android handover (`docs/archive/ANDROID_HANDOVER.md`):

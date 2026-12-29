@@ -141,6 +141,8 @@ abstract class SlotService(private val slot: Int) : Service() {
                 return START_NOT_STICKY
             }
         }
+        // Android refused the service before: started now, it has to be one.
+        if (intent != null && lostForeground) startRegaining()
         // The notification's buttons, for this slot's tab.
         when (intent?.action) {
             ACTION_START -> nativeAction("start")
@@ -201,6 +203,7 @@ abstract class SlotService(private val slot: Int) : Service() {
     override fun onDestroy() {
         Log.i(TAG, "Slot $slot: service destroyed")
         handler.removeCallbacks(stopConfirming)
+        handler.removeCallbacks(regainLater)
         if (startedEngine) {
             // Its notification goes with the service: the summary loses its line, or goes with the last.
             val manager = getSystemService(NotificationManager::class.java)
@@ -260,6 +263,42 @@ abstract class SlotService(private val slot: Int) : Service() {
                 false
             }
         }
+
+    /** The tries left to be a foreground service again after [renewForeground] was refused. */
+    private var regainsLeft = 0
+
+    /** Refused, and not a foreground service again yet. */
+    private var lostForeground = false
+    private val regainLater = Runnable { regainForeground() }
+
+    /**
+     * Stops being a foreground service and starts again at once, its notification staying up, for
+     * [SlotShell.leaveSmallCores]. Whether it's one again: when Android refuses, it's asked again
+     * for a while, and whenever the app comes to the screen ([MSG_ON_SCREEN]) or starts the slot, or
+     * the phone would stop the tab in the background. Off screen, where it may well refuse, nothing
+     * is given up.
+     */
+    private fun renewForeground(): Boolean {
+        if (!appOnScreen) return false
+        stopForeground(STOP_FOREGROUND_DETACH)
+        return startRegaining()
+    }
+
+    private fun startRegaining(): Boolean {
+        regainsLeft = REGAINS
+        return regainForeground()
+    }
+
+    private fun regainForeground(): Boolean {
+        handler.removeCallbacks(regainLater)
+        if (startForegroundSafe(NOTIFICATION + slot, build())) {
+            lostForeground = false
+            return true
+        }
+        lostForeground = true
+        if (--regainsLeft > 0) handler.postDelayed(regainLater, REGAIN_MS)
+        return false
+    }
 
     /**
      * Android's memory levels for this slot's process (each process gets its own): the engine frees
@@ -557,9 +596,11 @@ abstract class SlotService(private val slot: Int) : Service() {
                     if (heardOnScreen(msg)) {
                         nativeOnScreen(appOnScreen)
                         updateLocks()
+                        if (appOnScreen && lostForeground) startRegaining()
                     }
                     1
                 }
+                MSG_RENEW_FOREGROUND -> if (renewForeground()) 1 else 0
                 MSG_TOUCH -> {
                     val data = msg.data
                     val kinds = data.getIntArray("kinds") ?: IntArray(0)
@@ -641,6 +682,13 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         /** Has the slot say hello again if its engine is up: nothing otherwise, while it starts. */
         const val MSG_ASK_READY = 11
+
+        /** Has the slot stop its foreground service and start it again; answered with whether it did. */
+        const val MSG_RENEW_FOREGROUND = 12
+
+        /** How often, and how many times, a slot asks to be a foreground service again ([renewForeground]). */
+        private const val REGAIN_MS = 1_000L
+        private const val REGAINS = 10
 
         /** Each slot's alerts are numbered from this times its slot, apart from the others'. */
         private const val ALERT_IDS = 100_000
@@ -842,11 +890,11 @@ internal fun restartMayStartEngine(counted: Boolean, lastExit: CrashReports.Proc
  * Immediate reply code for a [SlotService] message arriving before `completeStartup()` runs
  * (for example, while an instance without an engine awaits foreground promotion in
  * `onStartCommand`). Keeps `MSG_ATTACH` unaccepted (`0`) so the shell retries once the engine
- * starts, answers `MSG_DETACH` immediately (`1`) because no surface is attached yet, and never
+ * starts, renews no foreground service (`0`) where there's none yet, answers `MSG_DETACH` immediately (`1`) because no surface is attached yet, and never
  * touches native engine entry points before `nativeStartSlot`.
  */
 internal fun preStartSlotMessageReply(what: Int): Int = when (what) {
-    SlotService.MSG_ATTACH -> 0
+    SlotService.MSG_ATTACH, SlotService.MSG_RENEW_FOREGROUND -> 0
     SlotService.MSG_DETACH,
     SlotService.MSG_HELLO,
     SlotService.MSG_ASK_READY,

@@ -410,7 +410,8 @@ and after a restart both slots had stopped and the app ran its engine itself.
   and binds the one on screen important too (`BIND_AUTO_CREATE | BIND_IMPORTANT`; without
   `BIND_AUTO_CREATE` Android didn't count it), lifting it to the activity's (adj 0). Checked on the
   emulator (`dumpsys activity oom`): the shown slot at 0 and the hidden at 200, swapped by a
-  switch; a trim level sent to a hidden slot freed its textures.
+  switch; a trim level sent to a hidden slot freed its textures. On Samsung that binding isn't
+  enough to get the shown slot off the small cores: ANDROID.md, "Samsung's small cores".
 * **The surface after a death**: a slot that dies while drawing stays the window's producer, and the
   next one's Vulkan surface on it is refused (`ERROR_NATIVE_WINDOW_IN_USE_KHR`, which wgpu panics
   on). The shell makes a new surface (its view hidden and shown) when that happens, and when it

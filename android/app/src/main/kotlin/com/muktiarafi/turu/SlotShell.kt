@@ -131,6 +131,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 toMain { run(nativeFromSlot(slot, json)) }
                 return
             }
+            if (msg.what == SlotService.MSG_RENEW_FOREGROUND) {
+                val (token, renewed) = msg.arg2 to (msg.arg1 == 1)
+                toMain { leftSmallCores(token, renewed) }
+                return
+            }
             if (msg.what == SlotService.MSG_ATTACH || msg.what == SlotService.MSG_DETACH) {
                 val (what, token, answer) = Triple(msg.what, msg.arg2, msg.arg1)
                 answersLock.withLock {
@@ -152,6 +157,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private fun forgetProcess(slot: Int) {
         generations[slot]++
         replyTos.remove(slot)
+        coresExit.forget(slot)
     }
 
     private val connections = (1..SLOTS).associateWith { slot ->
@@ -243,6 +249,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         cancelAllRecoveries()
         cancelAttachRetry()
         main.removeCallbacks(readyCheck)
+        main.removeCallbacks(coreCheck)
         recovery.onStopAll()
         main.removeCallbacks(hideForRenew)
         main.removeCallbacks(showRenewedSurface)
@@ -898,7 +905,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             unbindImportant()
             current = target
             Log.i(SlotService.TAG, "Shell: showing slot $current")
+            // The slot shown before may have been gone, with nothing to check since the app came back.
+            if (onScreen) checkCores()
         }
+        // Not while the slot renews its foreground service without it ([leaveSmallCores]).
+        if (coresExit.slot == current) return
         if (importantBound != current && !recovery.isDisconnected(current) && (messengers.containsKey(current) || current in bound)) {
             bindImportant(current)
         }
@@ -1050,6 +1061,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             if (recovery.isOpen(slot) && slot !in bound && bindConnection(slot)) bound.add(slot)
             cancelRecovery(slot)
             updateOverlay()
+            // It took longer than the checks since the app came back.
+            if (slot == target && onScreen) checkCores()
             if (slot == target && handover.attached != slot) {
                 cancelAttachRetry()
                 recovery.clearAttachAttempts(slot)
@@ -1131,8 +1144,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     }
 
     /** Sends without waiting; the slot learns who the shell is from `replyTo`. */
-    private fun send(slot: Int, what: Int, data: Bundle? = null) {
-        val message = Message.obtain(null, what).apply {
+    private fun send(slot: Int, what: Int, data: Bundle? = null, token: Int = 0) {
+        val message = Message.obtain(null, what, 0, token).apply {
             replyTo = replyTo(slot)
             data?.let { setData(it) }
         }
@@ -1164,6 +1177,58 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         }
     }
 
+    /** The checks done since [checkCores]. */
+    private var coreChecks = 0
+
+    private val coresExit = SmallCoresExit()
+
+    /**
+     * Looks from now on whether the slot on screen is still on Samsung's small cores, until it's off
+     * them: once on any other phone, [CORE_CHECKS] times at most.
+     */
+    private fun checkCores() {
+        coreChecks = 0
+        main.removeCallbacks(coreCheck)
+        main.postDelayed(coreCheck, CORE_CHECK_FIRST_MS)
+    }
+
+    private val coreCheck = object : Runnable {
+        override fun run() {
+            if (stopped || !activityStarted || !onScreen) return
+            coreChecks++
+            val slot = current
+            if (coresExit.slot == 0 && slot in ready) {
+                if (processOf(slot)?.let(SmallCores::hold) != true) return
+                leaveSmallCores(slot)
+            }
+            if (coreChecks < CORE_CHECKS) main.postDelayed(this, CORE_CHECK_MS)
+        }
+    }
+
+    /**
+     * Gets every slot off the small cores ([SmallCores]). The phone forgets about the whole app once
+     * a process that counted as a foreground service's is none any more. [slot] counts as more than
+     * that while [important] holds it, so that goes first; then the slot stops its foreground service
+     * and starts it again, and [leftSmallCores] binds it as before.
+     */
+    private fun leaveSmallCores(slot: Int) {
+        Log.i(SlotService.TAG, "Shell: slot $slot is kept on the small cores; renewing its foreground service")
+        val token = newToken()
+        coresExit.begin(slot, token)
+        unbindImportant()
+        send(slot, SlotService.MSG_RENEW_FOREGROUND, token = token)
+        // Without an answer it's held as important again all the same.
+        main.postDelayed({ leftSmallCores(token, renewed = false) }, CORE_DEADLINE_MS)
+    }
+
+    private fun leftSmallCores(token: Int, renewed: Boolean) {
+        val slot = coresExit.slot
+        if (stopped || !coresExit.end(token)) return
+        if (!renewed) Log.w(SlotService.TAG, "Shell: slot $slot didn't renew its foreground service")
+        // The slot on screen, which may be another by now.
+        if (handover.holder == 0 || handover.holder == target) follow()
+    }
+
     /** Whether the activity is on screen, for the slots' alerts ([onScreen]). */
     private var onScreen = false
 
@@ -1172,6 +1237,9 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         onScreen = on
         for (slot in messengers.keys) sendOnScreen(slot)
         if (on && !stopped) startThermal() else stopThermal()
+        // Not from `onStart`: only with the app on screen does Android surely let a slot be a
+        // foreground service again.
+        if (on && !stopped) checkCores() else main.removeCallbacks(coreCheck)
     }
 
     /** Stops the thermal listener ([Thermal.listen]) while the poll runs; null when it doesn't. */
@@ -1267,6 +1335,14 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
         /** How often the shell reads the phone's thermal readings while it's on screen. */
         const val THERMAL_POLL_MS = 5000L
+
+        /** When [checkCores] first looks at the slot on screen, how often then, and how many times at most. */
+        private const val CORE_CHECK_FIRST_MS = 500L
+        private const val CORE_CHECK_MS = 1_500L
+        private const val CORE_CHECKS = 4
+
+        /** How long a slot has to renew its foreground service. */
+        private const val CORE_DEADLINE_MS = 1_000L
 
         /** How often a stopped process is looked at before the slot starts again ([stillEnding]). */
         private const val ENDING_CHECK_MS = 100L

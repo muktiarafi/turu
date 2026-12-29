@@ -11,6 +11,7 @@ class SlotLifecycleTest {
     fun preStartSlotMessagesReturnSafeRepliesWithoutNativeDispatch() {
         // MSG_ATTACH must not be accepted before the engine starts so the shell retries later.
         assertEquals(0, preStartSlotMessageReply(SlotService.MSG_ATTACH))
+        assertEquals(0, preStartSlotMessageReply(SlotService.MSG_RENEW_FOREGROUND))
         // MSG_DETACH succeeds immediately because no surface is attached yet.
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_DETACH))
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_HELLO))
