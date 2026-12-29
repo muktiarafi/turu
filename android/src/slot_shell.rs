@@ -385,22 +385,6 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeAskUsageHour<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// `SlotShell.nativeStillShown(slot)`: the surface couldn't go to another slot; `slot` is still on
-/// screen. What to do.
-#[unsafe(no_mangle)]
-pub extern "C" fn Java_com_muktiarafi_turu_SlotShell_nativeStillShown<'local>(
-    mut unowned_env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    slot: jint,
-) -> JString<'local> {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<JString<'local>> {
-            let answer = with_shell(|shell| shell.still_shown(slot as u32));
-            env.new_string(actions_json(&answer))
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
-}
-
 /// The cooling level from the phone's readings (docs/THERMAL_PROPOSAL.md, M1), while the activity
 /// polls them.
 static COOLING: Mutex<Option<turu_frontend::cooling::Cooling>> = Mutex::new(None);

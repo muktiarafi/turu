@@ -26,7 +26,8 @@ import android.view.Surface
 import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.core.os.BundleCompat
-import kotlin.concurrent.thread
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Process tabs (docs/TAB_PROCESSES_PROPOSAL.md, M3): one tab's engine in a process of its own
@@ -451,7 +452,8 @@ abstract class SlotService(private val slot: Int) : Service() {
         if (!startedEngine) return
         nativeOnScreen(false)
         updateLocks()
-        thread(name = "Turu Detach") { nativeDetach() }
+        // Nobody waits for the answer.
+        nativeDetach(0)
     }
 
     /** Whether the app is on screen, as `msg`'s shell says: heard only while it's the one bound, not from one that died. */
@@ -481,14 +483,11 @@ abstract class SlotService(private val slot: Int) : Service() {
         }
     }
 
-    /** Answers a shell's request with `answer`, when it waits for one (its `token`, from arg2). */
-    private fun answer(what: Int, token: Int, replyTo: Messenger?, answer: Int) {
-        if (token == 0) return
-        try {
-            replyTo?.send(Message.obtain(null, what, answer, token))
-        } catch (e: Exception) {
-            Log.w(TAG, "Slot $slot: couldn't answer the shell: $e")
-        }
+    /** Keeps the shell's request `msg` for its answer ([answered]); its ID. */
+    private fun ask(msg: Message): Int {
+        val id = requestIds.incrementAndGet()
+        requests[id] = Request(msg.what, msg.arg2, msg.replyTo)
+        return id
     }
 
     /** Tells the shell this slot is bound before `completeStartup()` ran (needs foreground promotion). */
@@ -517,11 +516,22 @@ abstract class SlotService(private val slot: Int) : Service() {
                 answer(msg.what, msg.arg2, msg.replyTo, preStartSlotMessageReply(msg.what))
                 return
             }
+            // The engine takes the surface and lets it go when it gets to it: [answered] then. Both
+            // from this thread, which keeps their order.
             if (msg.what == MSG_DETACH) {
-                // The engine lets go when it gets to it (later while it's starting up): waited for
-                // on a thread of its own, answered then.
-                val (token, replyTo) = msg.arg2 to msg.replyTo
-                thread(name = "Turu Detach") { answer(MSG_DETACH, token, replyTo, nativeDetach()) }
+                nativeDetach(ask(msg))
+                return
+            }
+            if (msg.what == MSG_ATTACH) {
+                val data = msg.data
+                data.classLoader = Surface::class.java.classLoader
+                val surface = BundleCompat.getParcelable(data, "surface", Surface::class.java)
+                if (surface == null || !surface.isValid) {
+                    answer(MSG_ATTACH, msg.arg2, msg.replyTo, 0)
+                } else {
+                    watchShell(msg.replyTo)
+                    nativeAttach(surface, data.getFloat("density"), ask(msg))
+                }
                 return
             }
             val answer = when (msg.what) {
@@ -538,17 +548,6 @@ abstract class SlotService(private val slot: Int) : Service() {
                 MSG_TO_CLIENT -> {
                     msg.data.getString("json")?.let { nativeFromShell(it) }
                     1
-                }
-                MSG_ATTACH -> {
-                    val data = msg.data
-                    data.classLoader = Surface::class.java.classLoader
-                    val surface = BundleCompat.getParcelable(data, "surface", Surface::class.java)
-                    if (surface == null || !surface.isValid) {
-                        0
-                    } else {
-                        watchShell(msg.replyTo)
-                        nativeAttach(surface, data.getFloat("density"))
-                    }
                 }
                 MSG_RESIZE -> {
                     nativeResize()
@@ -646,6 +645,29 @@ abstract class SlotService(private val slot: Int) : Service() {
         /** Each slot's alerts are numbered from this times its slot, apart from the others'. */
         private const val ALERT_IDS = 100_000
 
+        /** A request of the shell's that the engine answers: its kind, the shell's token, and who asked. */
+        private class Request(val what: Int, val token: Int, val replyTo: Messenger?)
+
+        private val requests = ConcurrentHashMap<Int, Request>()
+        private val requestIds = AtomicInteger()
+
+        /** The answer to request `id` ([ask]), from `window.rs`, on any thread. */
+        @JvmStatic
+        fun answered(id: Int, answer: Int) {
+            val request = requests.remove(id) ?: return
+            answer(request.what, request.token, request.replyTo, answer)
+        }
+
+        /** Answers a shell's request with `answer`, when it waits for one (its `token`, from arg2). */
+        private fun answer(what: Int, token: Int, replyTo: Messenger?, answer: Int) {
+            if (token == 0) return
+            try {
+                replyTo?.send(Message.obtain(null, what, answer, token))
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't answer the shell: $e")
+            }
+        }
+
         /** Whether the app is on screen, as the shell last said (false without a shell). */
         @Volatile
         private var appOnScreen = false
@@ -731,10 +753,10 @@ abstract class SlotService(private val slot: Int) : Service() {
         private external fun nativeFromShell(json: String)
 
         @JvmStatic
-        private external fun nativeAttach(surface: Surface, density: Float): Int
+        private external fun nativeAttach(surface: Surface, density: Float, id: Int)
 
         @JvmStatic
-        private external fun nativeDetach(): Int
+        private external fun nativeDetach(id: Int)
 
         @JvmStatic
         private external fun nativeResize()

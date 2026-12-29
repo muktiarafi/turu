@@ -32,10 +32,10 @@ import com.muktiarafi.turu.models.TabRequest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 
 /**
  * Process tabs (docs/TAB_PROCESSES_PROPOSAL.md, M3): the activity as the shell over the slots
@@ -54,11 +54,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     /** The slot to show: [current] once the surface has moved there. */
     private var target = 0
 
-    /** The surface and detach-handover latches, kept pure for JVM unit tests ([SlotHandoverLatch]). */
-    private val handover = SlotHandoverLatch()
-    private val handingToken: Int get() = handover.handingToken
-    private val handingSlot: Int get() = handover.handingSlot
-    private var handingStarted = 0L
+    /** Which slot has the surface, and what was asked of it ([SurfaceHandover]). */
+    private val handover = SurfaceHandover()
+
+    /** When the last request about the surface was sent. */
+    private var askedAt = 0L
 
     private val main = Handler(Looper.getMainLooper())
     private val messengers = ConcurrentHashMap<Int, Messenger>()
@@ -68,32 +68,21 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     /** Tracks disconnected-slot recovery and bounded surface-attach retries. */
     private val recovery = SlotRecovery()
     private val recoveryRunnables = mutableMapOf<Int, Runnable>()
-    private var attachRetrySlot = 0
-    private val attachRetryRunnable = Runnable {
-        val slot = attachRetrySlot
-        attachRetrySlot = 0
-        if (stopped || !activityStarted || !handover.canAttach()) return@Runnable
-        if (slot == 0 || slot != current || slot != target || attached != null || handingToken != 0) return@Runnable
-        if (!messengers.containsKey(slot)) return@Runnable
-        Log.i(SlotService.TAG, "Shell: retrying surface attach to slot $slot")
-        attach(slot, timeoutMs = ATTACH_RETRY_TIMEOUT_MS)
+
+    /** The slot that couldn't draw in the surface: not asked again before [attachRetry], or for good without one. */
+    private var attachHeld = 0
+    private val attachRetry = Runnable {
+        attachHeld = 0
+        handOver()
     }
     /** Whether the activity is started (between [TuruActivity.onStart] and [TuruActivity.onStop]). */
     private var activityStarted = false
-    private val surfaceValid: Boolean get() = handover.surfaceValid
-    private val renewingSurface: Boolean get() = handover.renewingSurface
-    /** Sync [detach] requests that timed out waiting (token -> slot); a late reply clears [attached]. */
-    private val timedOutDetaches = mutableMapOf<Int, Int>()
-
-    /** The slot drawing in the surface; the "starting" overlay shows while it's none (or not up yet). */
-    private var attached: Int? = null
-        set(value) {
-            field = value
-            updateOverlay()
-        }
 
     /** The slots whose engine is up (they said hello with their control API). */
     private val ready = mutableSetOf<Int>()
+
+    /** Since when each slot in [ready] is ([deadline]). */
+    private val readyAt = mutableMapOf<Int, Long>()
 
     /** The text fields above the keyboard shown for the slot on screen ([GAME], [UI]). */
     private val fields = mutableSetOf<FieldId>()
@@ -108,10 +97,16 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     internal val overlay = TabOverlay(context, density) { retryTab() }
     private var stopped = false
 
-    // Answers and the slots' messages come on a thread of their own: the main thread waits for answers.
+    // Answers and the slots' messages come on a thread of their own: the main thread waits for one
+    // where the surface must be back before it goes on ([takeBackNow]).
     private val replies = HandlerThread("Turu Shell").apply { start() }
-    private val waiting = ConcurrentHashMap<Int, Pair<CountDownLatch, IntArray>>()
-    private val tokens = AtomicInteger()
+
+    /** The answers about the surface by token, until the main thread took them. */
+    private val answers = HashMap<Int, Int>()
+    private val answersLock = ReentrantLock()
+    private val answerCame = answersLock.newCondition()
+    private var lastToken = 0
+    private val newToken = { ++lastToken }
 
     /**
      * Where slot [slot]'s process sends its messages and answers. Each process gets one of its own:
@@ -133,13 +128,13 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 toMain { run(nativeFromSlot(slot, json)) }
                 return
             }
-            val waited = waiting.remove(msg.arg2)
-            if (waited != null) {
-                waited.second[0] = msg.arg1
-                waited.first.countDown()
-            } else if (msg.what == SlotService.MSG_DETACH) {
-                val (token, answer) = msg.arg2 to msg.arg1
-                main.post { if (!stopped) detached(token, answer) }
+            if (msg.what == SlotService.MSG_ATTACH || msg.what == SlotService.MSG_DETACH) {
+                val (what, token, answer) = Triple(msg.what, msg.arg2, msg.arg1)
+                answersLock.withLock {
+                    answers[token] = answer
+                    answerCame.signalAll()
+                }
+                main.post { answered(what, token) }
             }
         }
     }
@@ -219,15 +214,20 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                if (attached != null && attached == current) send(current, SlotService.MSG_RESIZE) else handOver()
+                // Also to one still asked to draw in it, which may have read the size before.
+                if (handover.holder != 0 && handover.phase != SurfaceHandover.Phase.DETACHING) {
+                    send(handover.holder, SlotService.MSG_RESIZE)
+                }
+                handOver()
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                handover.onSurfaceDestroyed()
                 main.removeCallbacks(hideForRenew)
                 main.removeCallbacks(renewFallback)
                 cancelAttachRetry()
-                detach()
+                takeBackNow()
+                handover.onSurfaceDestroyed()
+                updateOverlay()
             }
         })
         CrashUploads.syncWithSettings()
@@ -237,8 +237,6 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     fun stop() {
         stopped = true
         activityStarted = false
-        clearHanding()
-        timedOutDetaches.clear()
         cancelAllRecoveries()
         cancelAttachRetry()
         main.removeCallbacks(readyCheck)
@@ -366,15 +364,10 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private fun stopSlot(slot: Int) {
         if (slot !in 1..SLOTS) return
         cancelRecovery(slot)
-        if (attachRetrySlot == slot) cancelAttachRetry()
+        if (attachHeld == slot) cancelAttachRetry()
         recovery.onStopSlot(slot)
-        if (attached == slot && !detach()) {
-            // Stopped while it still had the surface: the next slot needs a new one.
-            attached = null
-            if (surfaceValid) renewSurface()
-        }
-        clearHandingFor(slot)
-        timedOutDetaches.values.removeAll { it == slot }
+        // Its process ends: it must have let go by then, or the next slot gets a new surface.
+        if (handover.holder == slot) takeBackNow()
         ready.remove(slot)
         // Unbound first: a bound service isn't destroyed by stopService.
         if (importantBound == slot) unbindImportant()
@@ -384,7 +377,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         forgetProcess(slot)
         ending.remove(slot)
         context.stopService(intent(slot))
-        updateOverlay()
+        // Closed while another tab waited for its surface: nothing else carries that switch on.
+        if (target != slot) handOver() else updateOverlay()
         Log.i(SlotService.TAG, "Shell: slot $slot stopped")
     }
 
@@ -413,13 +407,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         activity.screens.close()
         cancelAttachRetry()
         target = 0
-        val prev = attached
-        if (prev != null && !detach()) {
-            attached = null
-            if (surfaceValid) renewSurface()
-            clearHandingFor(prev)
-        }
-        if (handingToken != 0 && !messengers.containsKey(handingSlot)) clearHanding()
+        handOver()
         unbindImportant()
         current = 0
         activity.screens.noCooling()
@@ -436,16 +424,10 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         val wasConnected = messengers.remove(slot) != null
         forgetProcess(slot)
         ready.remove(slot)
-        timedOutDetaches.values.removeAll { it == slot }
-        if (attachRetrySlot == slot || current == slot) cancelAttachRetry()
+        if (attachHeld == slot || current == slot) cancelAttachRetry()
         Log.w(SlotService.TAG, "Shell: slot $slot $reason")
         if (slot == current) closeFields()
-        if (attached == slot) {
-            attached = null
-            if (surfaceValid) renewSurface()
-        }
-        // A slot asked to let go that died instead: let go all the same.
-        clearHandingFor(slot)
+        handover.onSlotGone(slot)
         if (stopped) return
         if (wasConnected || !bindingDead) {
             run(nativeSlotGone(slot))
@@ -661,13 +643,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         processOf(slot)?.let { ending[slot] = Ending(it, SystemClock.elapsedRealtime()) }
         forgetProcess(slot)
         ready.remove(slot)
-        timedOutDetaches.values.removeAll { it == slot }
-        clearHandingFor(slot)
-        if (attached == slot) {
-            // Its process ends with the surface: the next one needs a new one.
-            attached = null
-            if (surfaceValid) renewSurface()
-        }
+        // Its process may end with the surface: the next one gets a new one.
+        handover.onSlotGone(slot)
         // Unbound first: a bound service isn't destroyed by stopService, which ends its process.
         unbind(slot)
         context.stopService(intent(slot))
@@ -718,26 +695,28 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             recoverSlotNow(slot)
             return
         }
-        if (slot == target && attached != slot && messengers.containsKey(slot)) {
+        if (slot == target && handover.attached != slot) {
             cancelAttachRetry()
             handOver()
         }
     }
 
-    private fun scheduleAttachRetry(slot: Int, answer: Int) {
+    /** `slot` couldn't draw in the surface, or didn't say in time ([late]): asked again a few times. */
+    private fun attachFailed(slot: Int, late: Boolean) {
         cancelAttachRetry()
-        val delayMs = recovery.onAttachFailed(slot, timedOut = answer == -2, foreground = activityStarted) ?: run {
-            Log.w(SlotService.TAG, "Shell: giving up automatic attach retry for slot $slot (last answer=$answer)")
+        if (slot != target) return
+        attachHeld = slot
+        val delayMs = recovery.onAttachFailed(slot, timedOut = late, foreground = activityStarted) ?: run {
+            Log.w(SlotService.TAG, "Shell: slot $slot can't draw in the surface (late: $late); not asked again by itself")
             return
         }
-        attachRetrySlot = slot
-        Log.i(SlotService.TAG, "Shell: scheduling surface attach retry for slot $slot in $delayMs ms (answer=$answer)")
-        main.postDelayed(attachRetryRunnable, delayMs)
+        Log.i(SlotService.TAG, "Shell: slot $slot couldn't draw in the surface (late: $late); again in $delayMs ms")
+        main.postDelayed(attachRetry, delayMs)
     }
 
     private fun cancelAttachRetry() {
-        attachRetrySlot = 0
-        main.removeCallbacks(attachRetryRunnable)
+        attachHeld = 0
+        main.removeCallbacks(attachRetry)
     }
 
     /** The slot waiting for a file picker's answer (0: none), and its request's ID. */
@@ -878,104 +857,181 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     }
 
     /**
-     * Moves the surface toward [target], without waiting on the main thread: the slot that has it is
-     * asked to let go, and its answer ([detached]) carries on. A slot still starting answers once its
-     * engine gets to it; meanwhile it keeps the screen, and a newer choice replaces the target.
+     * Moves the surface toward [target], one step at a time and without waiting: the slot that has it
+     * is asked to let go, and its answer ([answered]) carries on. One that doesn't answer in time
+     * keeps the surface it has, and the window makes a new one for the next ([renewSurface]). A newer
+     * choice replaces the target at any point.
      */
-    private fun clearHanding() {
-        handover.clearHanding()
-        handingStarted = 0L
-    }
-
-    private fun clearHandingFor(slot: Int) {
-        if (handover.clearHandingFor(slot)) handingStarted = 0L
-    }
-
     private fun handOver() {
-        if (handover.clearStaleHanding(messengers.keys)) handingStarted = 0L
-        if (handingToken != 0 || target == 0) return
-        val from = attached
-        if (from != null && timedOutDetaches.containsValue(from)) return
-        if (from != null && from != target && surfaceValid) {
-            val messenger = messengers[from]
-            if (messenger != null) {
-                val token = tokens.incrementAndGet()
-                handover.startHanding(token, from)
-                handingStarted = SystemClock.elapsedRealtime()
-                val message = Message.obtain(null, SlotService.MSG_DETACH, 0, token).apply {
-                    replyTo = replyTo(from)
-                }
-                try {
-                    messenger.send(message)
-                    return
-                } catch (e: Exception) {
-                    Log.w(SlotService.TAG, "Shell: couldn't reach slot $from: $e")
-                    clearHanding()
-                }
-            }
-            // The previous holder died or couldn't be asked to detach: renew the surface before
-            // handing it to another slot so Vulkan doesn't fail with ERROR_NATIVE_WINDOW_IN_USE_KHR.
-            attached = null
-            renewSurface()
-            return
+        if (stopped) return
+        val mayAttach = activityStarted && attachHeld != target && !recovery.isDisconnected(target)
+        val step = handover.next(target, messengers.keys, mayAttach, newToken)
+        if (handover.holder == 0 || handover.holder == target) follow()
+        when (step) {
+            is SurfaceHandover.Step.Attach -> askToDraw(step)
+            is SurfaceHandover.Step.Detach -> askToLetGo(step)
+            is SurfaceHandover.Step.Renew -> renewSurface()
+            null -> {}
         }
+        updateOverlay()
+    }
+
+    /** [target] is the slot on screen from now on: keys and fields go to it. */
+    private fun follow() {
+        if (target == 0) return
         if (current != target) {
             unbindImportant()
             current = target
             Log.i(SlotService.TAG, "Shell: showing slot $current")
         }
-        if (current != 0 && importantBound != current && !recovery.isDisconnected(current) && (messengers.containsKey(current) || current in bound)) {
+        if (importantBound != current && !recovery.isDisconnected(current) && (messengers.containsKey(current) || current in bound)) {
             bindImportant(current)
         }
-        if (activityStarted && handover.canAttach() && !recovery.isDisconnected(current) && attached != current) attach(current)
     }
 
-    /** The answer to the let-go [handOver] asked for, or a late reply to a timed-out sync [detach]. */
-    private fun detached(token: Int, answer: Int) {
-        val timedOutSlot = timedOutDetaches.remove(token)
-        if (timedOutSlot != null) {
-            Log.i(SlotService.TAG, "Shell: slot $timedOutSlot let go late (answer=$answer)")
-            if (attached == timedOutSlot) {
-                attached = null
-                if (answer != 1 && messengers[timedOutSlot] != null && surfaceValid) renewSurface()
-            }
-            clearHandingFor(timedOutSlot)
-            handOver()
+    private fun askToDraw(step: SurfaceHandover.Step.Attach) {
+        val surface = view.holder.surface
+        val data = Bundle().apply {
+            putParcelable("surface", surface)
+            putFloat("density", density)
+        }
+        if (!surface.isValid || !ask(step.slot, SlotService.MSG_ATTACH, step.token, data)) {
+            // Never got there: nobody has the surface.
+            handover.onAttachAnswer(step.token, drawn = false)
+            attachFailed(step.slot, late = false)
             return
         }
-        val from = handover.completeHanding(token) ?: return
-        val waited = SystemClock.elapsedRealtime() - handingStarted
-        handingStarted = 0L
-        if (answer == 1 || messengers[from] == null) {
-            Log.i(SlotService.TAG, "Shell: slot $from let go ($waited ms)")
-            if (attached == from) attached = null
-            handOver()
-        } else {
-            Log.w(SlotService.TAG, "Shell: slot $from didn't let go of the surface ($waited ms); staying on it")
-            target = from
-            run(nativeStillShown(from))
+        main.postDelayed({ deadline(step.token) }, ATTACH_DEADLINE_MS)
+    }
+
+    private fun askToLetGo(step: SurfaceHandover.Step.Detach) {
+        if (!ask(step.slot, SlotService.MSG_DETACH, step.token)) {
+            handover.onSlotGone(step.slot)
+            main.post { handOver() }
+            return
         }
+        main.postDelayed({ deadline(step.token) }, DETACH_DEADLINE_MS)
+    }
+
+    /** Sends slot [slot] a request about the surface; whether it could. The answer comes to [answered]. */
+    private fun ask(slot: Int, what: Int, token: Int, data: Bundle? = null): Boolean {
+        val messenger = messengers[slot] ?: return false
+        val message = Message.obtain(null, what, 0, token).apply {
+            replyTo = replyTo(slot)
+            data?.let { setData(it) }
+        }
+        askedAt = SystemClock.elapsedRealtime()
+        try {
+            messenger.send(message)
+        } catch (e: Exception) {
+            Log.w(SlotService.TAG, "Shell: couldn't reach slot $slot: $e")
+            return false
+        }
+        main.postDelayed({ if (!stopped && handover.onSlow(token)) updateOverlay() }, SLOW_SWITCH_MS)
+        return true
+    }
+
+    /** The answer to request [token], if [takeBackNow] didn't have it already. */
+    private fun answered(what: Int, token: Int) {
+        val answer = answersLock.withLock { answers.remove(token) } ?: return
+        if (stopped) return
+        took(what, token, answer)
+        handOver()
+    }
+
+    /** Request [token]'s answer. One to an older request changes nothing: that surface is given up on. */
+    private fun took(what: Int, token: Int, answer: Int) {
+        val slot = handover.holder
+        val waited = SystemClock.elapsedRealtime() - askedAt
+        if (what == SlotService.MSG_DETACH) {
+            if (handover.onDetachAnswer(token, letGo = answer == 1)) {
+                Log.i(SlotService.TAG, "Shell: slot $slot let go: ${answer == 1} ($waited ms)")
+            } else {
+                Log.i(SlotService.TAG, "Shell: a late answer to a let-go ($answer)")
+            }
+        } else if (handover.onAttachAnswer(token, drawn = answer == 1)) {
+            Log.i(SlotService.TAG, "Shell: surface to slot $slot: ${if (answer == 1) "taken" else "not taken ($answer)"} ($waited ms)")
+            if (answer == 1) {
+                cancelAttachRetry()
+                recovery.onAttachSucceeded(slot)
+                // The tab coming on screen draws at the cooling level at once, not at the next poll.
+                pollThermal()
+            } else {
+                attachFailed(slot, late = false)
+            }
+        }
+    }
+
+    /** The time for request [token] is up, unless it was answered or another followed. */
+    private fun deadline(token: Int) {
+        if (stopped || handover.token != token) return
+        val slot = handover.holder
+        if (slot != 0 && handover.phase == SurfaceHandover.Phase.ATTACHING) {
+            // While its engine starts up it doesn't get to it, as long as that takes: its time counts
+            // from there.
+            val up = if (slot in ready) SystemClock.elapsedRealtime() - (readyAt[slot] ?: 0L) else 0L
+            if (up < ATTACH_DEADLINE_MS) {
+                main.postDelayed({ deadline(token) }, ATTACH_DEADLINE_MS - up)
+                return
+            }
+        }
+        val late = handover.onDeadline(token) ?: return
+        Log.w(SlotService.TAG, "Shell: slot ${late.slot} didn't answer in time (${late.phase}); the surface is renewed")
+        if (late.phase == SurfaceHandover.Phase.ATTACHING) {
+            // It isn't to draw any more, should it get to it after all.
+            send(late.slot, SlotService.MSG_DETACH)
+            attachFailed(late.slot, late = true)
+        }
+        handOver()
     }
 
     /**
-     * The slot drawing in the surface died without letting it go: the window still counts it as
-     * its producer, and a new slot's Vulkan surface on it is refused (`ERROR_NATIVE_WINDOW_IN_USE_KHR`).
-     * Hiding and showing the view makes a new surface, which goes to the slot on screen once it's
-     * back (`surfaceCreated`, or its hello).
+     * Takes the surface back from the slot that has it, waiting (at most [TAKE_BACK_WAIT_MS]): only
+     * where it must be gone before returning (the activity stopping, the surface destroyed, the slot
+     * stopped). The slot starts nothing new in it as soon as it's asked, also while its engine is
+     * busy. Without an answer the surface is given up on.
      */
+    private fun takeBackNow() {
+        val step = handover.takeBack(newToken)
+        val slot = handover.holder
+        if (slot == 0) return
+        if (step != null && !ask(slot, SlotService.MSG_DETACH, step.token)) {
+            handover.onSlotGone(slot)
+            return
+        }
+        // Asked just now, or by [handOver] a moment ago.
+        val token = handover.token
+        val binder = messengers[slot]?.binder
+        val end = SystemClock.elapsedRealtime() + TAKE_BACK_WAIT_MS
+        val answer = answersLock.withLock {
+            while (token !in answers && binder?.isBinderAlive == true) {
+                val left = end - SystemClock.elapsedRealtime()
+                if (left <= 0) break
+                answerCame.await(minOf(left, 100L), TimeUnit.MILLISECONDS)
+            }
+            answers.remove(token)
+        }
+        if (answer != null) {
+            took(SlotService.MSG_DETACH, token, answer)
+        } else {
+            Log.w(SlotService.TAG, "Shell: slot $slot didn't let go of the surface in time")
+            handover.onDeadline(token)
+        }
+    }
+
     /** A slot's hello with its control API: its engine is up, and draws as soon as it has the surface. */
     private fun noteReady(slot: Int, engineUp: Boolean) {
         // A slot that's (back) up learns the window's insets and the display's refresh rate.
         sendInsets(slot)
         sendRefreshRate(slot)
         if (engineUp) {
-            ready.add(slot)
+            if (ready.add(slot)) readyAt[slot] = SystemClock.elapsedRealtime()
             recovery.onEngineReady(slot)
             // Given up on and unbound just as it came up after all: bound again, for its surface.
             if (recovery.isOpen(slot) && slot !in bound && bindConnection(slot)) bound.add(slot)
             cancelRecovery(slot)
             updateOverlay()
-            if (slot == target && attached != slot) {
+            if (slot == target && handover.attached != slot) {
                 cancelAttachRetry()
                 recovery.clearAttachAttempts(slot)
                 handOver()
@@ -989,7 +1045,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         overlay.state = tabOverlayState(
             activityStarted = activityStarted,
             target = target,
-            attached = attached,
+            attached = handover.drawing,
             ready = ready,
             gaveUp = recovery.hasGivenUp(target, now),
             waitedMs = recovery.waitedForEngine(target, now),
@@ -1014,15 +1070,20 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     }
 
     private val hideForRenew = Runnable {
-        if (stopped || !handover.renewingSurface) return@Runnable
+        if (stopped || !handover.renewing) return@Runnable
         Log.i(SlotService.TAG, "Shell: a new surface for the next slot (the last one's died with it)")
         view.visibility = View.INVISIBLE
         // In a later frame: both in one would change nothing.
         main.postDelayed(showRenewedSurface, 100)
     }
 
+    /**
+     * The last slot may still have the surface (it died, or didn't answer): the window still counts it
+     * as its producer, and a new slot's Vulkan surface on it is refused
+     * (`ERROR_NATIVE_WINDOW_IN_USE_KHR`). Hiding and showing the view makes a new one
+     * (`surfaceCreated`), which goes to the slot on screen.
+     */
     private fun renewSurface() {
-        handover.onRenewStarted()
         main.removeCallbacks(hideForRenew)
         main.removeCallbacks(showRenewedSurface)
         main.removeCallbacks(renewFallback)
@@ -1045,89 +1106,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             putFloatArray("xs", indices.map { event.getX(it) }.toFloatArray())
             putFloatArray("ys", indices.map { event.getY(it) }.toFloatArray())
         }
-        send(current, SlotService.MSG_TOUCH, data = data)
-    }
-
-    private fun attach(slot: Int, timeoutMs: Long = REQUEST_TIMEOUT_MS) {
-        if (messengers[slot] == null) return
-        val surface = view.holder.surface
-        if (!surface.isValid) {
-            scheduleAttachRetry(slot, 0)
-            return
-        }
-        val data = Bundle().apply {
-            putParcelable("surface", surface)
-            putFloat("density", density)
-        }
-        val answer = request(slot, SlotService.MSG_ATTACH, data = data, timeoutMs = timeoutMs)
-        if (answer == 1) {
-            attached = slot
-            timedOutDetaches.values.removeAll { it == slot }
-            cancelAttachRetry()
-            recovery.onAttachSucceeded(slot)
-        } else {
-            scheduleAttachRetry(slot, answer)
-        }
-        Log.i(SlotService.TAG, "Shell: surface to slot $slot: ${if (answer == 1) "taken" else "not taken ($answer)"}")
-        // The tab coming on screen draws at the cooling level at once, not at the next poll.
-        if (answer == 1) pollThermal()
-    }
-
-    /**
-     * Takes the surface back from the slot that has it, waiting (at most 3 s): only where it must be
-     * gone before returning (the activity stopping, the surface destroyed, the slot stopped). True
-     * once it let go (or none had it). If the wait times out while the slot's detach is still in
-     * flight, the token is recorded so its late reply still clears [attached] and re-triggers
-     * [handOver] (avoiding a stuck blank surface and avoiding a second 3 s wait in `surfaceDestroyed`).
-     */
-    private fun detach(): Boolean {
-        val slot = attached ?: return true
-        if (timedOutDetaches.containsValue(slot) || (handingToken != 0 && handingSlot == slot)) {
-            Log.i(SlotService.TAG, "Shell: slot $slot already detaching; not waiting again")
-            return false
-        }
-        val started = SystemClock.elapsedRealtime()
-        val token = tokens.incrementAndGet()
-        val answer = request(slot, SlotService.MSG_DETACH, token = token)
-        Log.i(SlotService.TAG, "Shell: slot $slot let go: ${answer == 1} (${SystemClock.elapsedRealtime() - started} ms)")
-        if (answer == 1 || messengers[slot] == null) {
-            attached = null
-            clearHandingFor(slot)
-        } else if (answer == -2) {
-            timedOutDetaches[token] = slot
-        }
-        return attached == null
-    }
-
-    /** Sends and waits for the answer (at most [timeoutMs]); -2 on timeout, -3 when unreachable. */
-    private fun request(
-        slot: Int,
-        what: Int,
-        data: Bundle? = null,
-        token: Int = tokens.incrementAndGet(),
-        timeoutMs: Long = REQUEST_TIMEOUT_MS,
-    ): Int {
-        val messenger = messengers[slot] ?: return -3
-        val latch = CountDownLatch(1)
-        val answer = intArrayOf(-2)
-        waiting[token] = latch to answer
-        val message = Message.obtain(null, what, 0, token).apply {
-            this.replyTo = replyTo(slot)
-            data?.let { setData(it) }
-        }
-        try {
-            messenger.send(message)
-        } catch (e: Exception) {
-            waiting.remove(token)
-            Log.w(SlotService.TAG, "Shell: couldn't reach slot $slot: $e")
-            return -3
-        }
-        val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        if (!completed && waiting.remove(token) == null) {
-            // `replyTo` already claimed the entry and is about to write `answer[0]` and countDown().
-            latch.await()
-        }
-        return answer[0]
+        // Only to the slot that draws what's touched.
+        handover.attached?.let { send(it, SlotService.MSG_TOUCH, data = data) }
     }
 
     /** Sends without waiting; the slot learns who the shell is from `replyTo`. */
@@ -1160,7 +1140,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             cancelAllRecoveries()
             cancelAttachRetry()
             main.removeCallbacks(readyCheck)
-            detach()
+            takeBackNow()
         }
     }
 
@@ -1204,10 +1184,10 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
      */
     private fun pollThermal() {
         if (stopped) return
-        val slot = attached ?: run {
+        val slot = handover.attached ?: run {
             // No tab draws and none is about to (the last stopped, or the one to show died): nothing
             // is lighter. Not in a tab switch's gap, which would drop a notice still to be read.
-            if (handingToken == 0 && !messengers.containsKey(target)) activity.screens.noCooling()
+            if (handover.holder == 0 && !messengers.containsKey(target)) activity.screens.noCooling()
             return
         }
         val thresholds = Thermal.thresholds()
@@ -1276,13 +1256,19 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         /** How long a killed one is waited for. */
         private const val ENDING_KILLED_MS = 3_000L
 
-        /** Default synchronous wait for `MSG_ATTACH` / `MSG_DETACH`. */
-        private const val REQUEST_TIMEOUT_MS = 3_000L
+        /** The most the main thread waits for the surface ([takeBackNow]), well below an ANR. */
+        private const val TAKE_BACK_WAIT_MS = 3_000L
 
-        /** Shorter synchronous wait for automatic `MSG_ATTACH` retries to stay well below ANR thresholds. */
-        private const val ATTACH_RETRY_TIMEOUT_MS = 1_500L
+        /** How long a slot has to let the surface go, before the next gets a new one. */
+        private const val DETACH_DEADLINE_MS = 5_000L
 
-        /** Fallback wait after restoring SurfaceView visibility before clearing a stuck `renewingSurface` latch. */
+        /** How long a slot whose engine is up has to draw in the surface. */
+        private const val ATTACH_DEADLINE_MS = 10_000L
+
+        /** A switch longer than this shows the overlay instead of the last tab's still picture. */
+        private const val SLOW_SWITCH_MS = 400L
+
+        /** Fallback wait after restoring SurfaceView visibility for a new surface that never comes. */
         private const val RENEW_FALLBACK_MS = 1_000L
 
         /** The text fields above the keyboard. */
@@ -1330,9 +1316,6 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         private external fun nativeSlotGone(slot: Int): String
 
         @JvmStatic
-        private external fun nativeStillShown(slot: Int): String
-
-        @JvmStatic
         private external fun nativeAskUsage(): String
 
         @JvmStatic
@@ -1348,75 +1331,5 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             moderate: Float,
             severe: Float,
         ): String
-    }
-}
-
-/**
- * Pure state machine for [SlotShell]'s surface-renewal and detach-handover latches, kept free of
- * Android framework types so JVM unit tests can exercise every transition.
- */
-internal class SlotHandoverLatch {
-    var surfaceValid = false
-        private set
-    var renewingSurface = false
-        private set
-    var handingToken = 0
-        private set
-    var handingSlot = 0
-        private set
-
-    fun canAttach(): Boolean = surfaceValid && !renewingSurface
-
-    fun onRenewStarted() {
-        renewingSurface = true
-    }
-
-    fun onSurfaceCreated() {
-        surfaceValid = true
-        renewingSurface = false
-    }
-
-    fun onSurfaceDestroyed() {
-        surfaceValid = false
-        // Once the old poisoned surface is destroyed, any subsequent surfaceCreated is fresh.
-        renewingSurface = false
-    }
-
-    /** Clears [renewingSurface] if renewal never triggered `surfaceDestroyed`/`surfaceCreated`. */
-    fun onRenewTimeout(): Boolean {
-        if (!renewingSurface) return false
-        renewingSurface = false
-        return true
-    }
-
-    fun startHanding(token: Int, slot: Int) {
-        handingToken = token
-        handingSlot = slot
-    }
-
-    /** Clears the handover latch when [token] matches, returning the slot that was handing off. */
-    fun completeHanding(token: Int): Int? {
-        if (handingToken == 0 || token != handingToken) return null
-        val slot = handingSlot
-        clearHanding()
-        return slot
-    }
-
-    fun clearHanding() {
-        handingToken = 0
-        handingSlot = 0
-    }
-
-    fun clearHandingFor(slot: Int): Boolean {
-        if (handingToken == 0 || handingSlot != slot) return false
-        clearHanding()
-        return true
-    }
-
-    /** Clears a stuck handover latch if the handing slot is no longer connected. */
-    fun clearStaleHanding(connectedSlots: Set<Int>): Boolean {
-        if (handingToken == 0 || handingSlot in connectedSlots) return false
-        clearHanding()
-        return true
     }
 }

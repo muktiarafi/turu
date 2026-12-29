@@ -30,7 +30,7 @@ use crate::java::{SlotService, TuruService};
 static SLOT: OnceLock<u32> = OnceLock::new();
 /// The slot process's JVM, for calls into `SlotService`.
 static VM: OnceLock<JavaVM> = OnceLock::new();
-/// The activity's density, which a slot process has no activity to ask (`attach_surface`).
+/// The activity's density, which a slot process has no activity to ask (`draw_in`).
 static DENSITY: Mutex<f32> = Mutex::new(1.0);
 /// Whether [`start_link`] has finished engine initialization and published the control API.
 static ENGINE_READY: AtomicBool = AtomicBool::new(false);
@@ -626,72 +626,44 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeFromShell<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// `SlotService.nativeAttach(surface, density)`: draws in the activity's surface from now on.
-/// 1 when the slot took it.
+/// The answer to the window request `id` (`window.rs`), for `SlotService` to pass on.
+pub(crate) fn answered(id: i32, done: bool) {
+    with_service(|env| SlotService::answered(env, id, jint::from(done)));
+}
+
+/// `SlotService.nativeAttach(surface, density, id)`: draws in the activity's surface from now on.
+/// `SlotService.answered(id, 1)` once the slot does, 0 when it can't or something came in between.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeAttach<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
     surface: JObject<'local>,
     density: f32,
-) -> jint {
+    id: jint,
+) {
     unowned_env
-        .with_env(|env| -> jni::errors::Result<jint> {
+        .with_env(|env| -> jni::errors::Result<()> {
             *DENSITY.lock().unwrap_or_else(|e| e.into_inner()) = density;
-            if turu_frontend::turu::is_protocol_tab() {
-                turu_frontend::turu::set_tab_shown(true);
-                return Ok(1);
-            }
             // SAFETY: a live `android.view.Surface` from the caller, on this thread's env.
             let window = unsafe {
                 NativeWindow::from_surface(env.get_raw().cast(), surface.as_raw().cast())
             };
-            let Some(window) = window else {
-                tracing::warn!("Slot {:?}: no window from the surface", slot());
-                return Ok(0);
-            };
-            tracing::info!(
-                "Slot {:?}: surface attached ({}x{})",
-                slot(),
-                window.width(),
-                window.height()
-            );
-            {
-                let mut slot_window = crate::lock_window();
-                if turu_frontend::turu::is_protocol_tab() {
-                    drop(slot_window);
-                    drop(window);
-                    turu_frontend::turu::set_tab_shown(true);
-                    return Ok(1);
-                }
-                *slot_window = Some(window);
-            }
-            crate::run_on_engine(crate::attach_surface);
-            Ok(1)
+            crate::window::attach(id, window);
+            Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// How long a slot's engine has to let go of the surface: a slot still starting (building its
-/// player, loading turu.swf) gets to it only after that step. The caller waits off the main thread.
-const DETACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// `SlotService.nativeDetach()`: stops drawing in the surface and lets it go. 1 once the engine
-/// has dropped it (the surface can then go to another slot), 0 when it didn't in [`DETACH_LIMIT`].
-/// Blocks until then: called on a thread of its own.
+/// `SlotService.nativeDetach(id)`: stops drawing in the surface and lets it go. Returns at once:
+/// `SlotService.answered(id, 1)` when it has (the surface can then go to another slot), which waits
+/// for the engine if that had it; 0 when a picture is still stuck in it.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeDetach<'local>(
     _unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
-) -> jint {
-    let started = std::time::Instant::now();
-    let answered = crate::detach_surface(DETACH_LIMIT);
-    tracing::info!(
-        "Slot {:?}: surface detached (answered: {answered}, after {} ms)",
-        slot(),
-        started.elapsed().as_millis()
-    );
-    jint::from(answered)
+    id: jint,
+) {
+    crate::window::detach(id);
 }
 
 /// `SlotService.nativeResize()`: the activity's surface changed size.
@@ -700,7 +672,7 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeResize<'local>(
     _unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) {
-    crate::run_on_engine(crate::resize);
+    crate::run_on_engine(crate::window::resize);
 }
 
 /// `SlotService.nativeTouch(kind, id, x, y)`: a finger in window pixels, forwarded by the shell
@@ -721,5 +693,12 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeTouch<'local>(
         2 => Touch::Up(id, x, y),
         _ => Touch::Cancel,
     };
-    crate::run_on_engine(move |player| crate::with_screen(|screen| screen.touch(player, touch)));
+    crate::run_on_engine(move |player| {
+        crate::with_screen(|screen| {
+            // One that was on its way as the window went to another tab.
+            if screen.has_surface() {
+                screen.touch(player, touch);
+            }
+        })
+    });
 }

@@ -3,7 +3,6 @@ package com.muktiarafi.turu
 import android.app.ApplicationExitInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,88 +20,6 @@ class SlotLifecycleTest {
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_RESIZE))
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_TOUCH))
         assertEquals(-1, preStartSlotMessageReply(999))
-    }
-
-    @Test
-    fun renewingSurfaceClearsOnSurfaceCreatedDestroyedOrTimeout() {
-        val latch = SlotHandoverLatch()
-        assertFalse(latch.canAttach())
-
-        latch.onSurfaceCreated()
-        assertTrue(latch.canAttach())
-
-        // Renewal blocks attaches while the old poisoned surface is still valid.
-        latch.onRenewStarted()
-        assertTrue(latch.renewingSurface)
-        assertFalse(latch.canAttach())
-
-        // Destroying the old surface clears the latch; the next surfaceCreated is guaranteed fresh.
-        latch.onSurfaceDestroyed()
-        assertFalse(latch.surfaceValid)
-        assertFalse(latch.renewingSurface)
-        assertFalse(latch.canAttach())
-
-        latch.onSurfaceCreated()
-        assertTrue(latch.canAttach())
-
-        // If an OEM keeps the surface alive across INVISIBLE -> VISIBLE without callbacks, timeout clears it.
-        latch.onRenewStarted()
-        assertFalse(latch.canAttach())
-        assertTrue(latch.onRenewTimeout())
-        assertFalse(latch.onRenewTimeout())
-        assertTrue(latch.canAttach())
-
-        // Timeout is a no-op once surfaceCreated or surfaceDestroyed already cleared the latch.
-        latch.onRenewStarted()
-        latch.onSurfaceCreated()
-        assertFalse(latch.onRenewTimeout())
-        latch.onRenewStarted()
-        latch.onSurfaceDestroyed()
-        assertFalse(latch.onRenewTimeout())
-    }
-
-    @Test
-    fun handingLatchNeverLeaksAcrossMismatchClearOrStaleSlot() {
-        val latch = SlotHandoverLatch()
-        latch.startHanding(token = 42, slot = 3)
-        assertEquals(42, latch.handingToken)
-        assertEquals(3, latch.handingSlot)
-
-        // Mismatched token does not clear the in-flight handover.
-        assertNull(latch.completeHanding(token = 41))
-        assertEquals(42, latch.handingToken)
-
-        // Unrelated slot clear does not disturb slot 3's handover.
-        assertFalse(latch.clearHandingFor(2))
-        assertEquals(42, latch.handingToken)
-
-        // Connected set still containing slot 3 keeps the handover alive.
-        assertFalse(latch.clearStaleHanding(setOf(1, 3)))
-        assertEquals(42, latch.handingToken)
-
-        // Disconnected slot clears the stale handover so handOver() cannot wedge.
-        assertTrue(latch.clearStaleHanding(setOf(1, 2)))
-        assertEquals(0, latch.handingToken)
-        assertEquals(0, latch.handingSlot)
-
-        // Matching token completes and clears both fields.
-        latch.startHanding(token = 77, slot = 5)
-        assertEquals(5, latch.completeHanding(token = 77))
-        assertEquals(0, latch.handingToken)
-        assertEquals(0, latch.handingSlot)
-        assertNull(latch.completeHanding(token = 77))
-
-        // Explicit slot clear (stopSlot / handleSlotDisconnected / hide) clears both fields.
-        latch.startHanding(token = 88, slot = 4)
-        assertTrue(latch.clearHandingFor(4))
-        assertEquals(0, latch.handingToken)
-        assertEquals(0, latch.handingSlot)
-
-        // Unconditional clearHanding resets both fields regardless of slot.
-        latch.startHanding(token = 99, slot = 6)
-        latch.clearHanding()
-        assertEquals(0, latch.handingToken)
-        assertEquals(0, latch.handingSlot)
     }
 
     @Test

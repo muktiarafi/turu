@@ -399,16 +399,6 @@ impl SlotShell {
         actions
     }
 
-    /// The activity couldn't hand the surface over (the slot on screen didn't let go of it):
-    /// `slot` is still the one on screen, and the tab lists say so.
-    pub fn still_shown(&mut self, slot: u32) -> Vec<Action> {
-        if !self.records.contains_key(&slot) || self.shown == Some(slot) {
-            return Vec::new();
-        }
-        self.shown = Some(slot);
-        self.tab_lists()
-    }
-
     /// Closes slot `slot`'s tab (including the last one): its service stops and its record goes.
     /// Closing the last tab emits [`Action::Hide`] and leaves `shown()` as `None`.
     pub fn close(&mut self, slot: u32) -> Vec<Action> {
@@ -825,19 +815,6 @@ mod tests {
         assert!(actions.contains(&Action::Start(1)));
         assert!(actions.contains(&Action::Show(1)));
         assert_eq!(empty.shown(), Some(1));
-    }
-
-    #[test]
-    fn a_refused_hand_over_keeps_the_slot_on_screen() {
-        let (mut shell, _) = SlotShell::new(BTreeMap::new(), Vec::new(), Vec::new());
-        shell.connected(1, &hello());
-        shell.open(Vec::new(), None);
-        shell.connected(2, &hello());
-        shell.select(1);
-        // Slot 2 didn't let go: still on screen, and selecting slot 1 again tries again.
-        assert_eq!(sent_to(&shell.still_shown(2)), [1, 2]);
-        assert_eq!(shell.shown(), Some(2));
-        assert_eq!(shell.select(1)[0], Action::Show(1));
     }
 
     #[test]

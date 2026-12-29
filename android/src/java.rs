@@ -113,6 +113,7 @@ jni::bind_java_type! {
         ),
         static fn copy_text(text: JString),
         static fn clip_text() -> JString,
+        static fn answered(id: jint, answer: jint),
     },
     native_methods {
         static raw fn native_may_start {
@@ -143,11 +144,11 @@ jni::bind_java_type! {
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeFromShell,
         },
         static raw fn native_attach {
-            sig = (surface: android.view.Surface, density: jfloat) -> jint,
+            sig = (surface: android.view.Surface, density: jfloat, id: jint) -> void,
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeAttach,
         },
         static raw fn native_detach {
-            sig = () -> jint,
+            sig = (id: jint) -> void,
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeDetach,
         },
         static raw fn native_resize {
@@ -194,10 +195,6 @@ jni::bind_java_type! {
         static raw fn native_slot_gone {
             sig = (slot: jint) -> JString,
             fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeSlotGone,
-        },
-        static raw fn native_still_shown {
-            sig = (slot: jint) -> JString,
-            fn = crate::slot_shell::Java_com_muktiarafi_turu_SlotShell_nativeStillShown,
         },
         static raw fn native_ask_usage {
             sig = () -> JString,

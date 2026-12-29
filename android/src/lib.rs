@@ -38,6 +38,7 @@ mod storage;
 mod thermal;
 mod ui;
 mod ui_field;
+mod window;
 
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
 use jni::JavaVM;
@@ -60,7 +61,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{Sender, channel, sync_channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
@@ -141,8 +142,6 @@ pub(crate) fn wait_shell_ready() {
 }
 /// Work for the engine thread's loop.
 static ENGINE_TX: OnceLock<Sender<EngineEvent>> = OnceLock::new();
-/// The window to draw in, while the activity has one.
-static WINDOW: Mutex<Option<NativeWindow>> = Mutex::new(None);
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
@@ -244,52 +243,10 @@ fn shell_input(app: &AndroidApp) {
     slot_shell::to_shown(app, messages);
 }
 
-pub(crate) fn lock_window() -> std::sync::MutexGuard<'static, Option<NativeWindow>> {
-    WINDOW.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub(crate) fn run_on_engine(work: impl FnOnce(&mut Player) + Send + 'static) {
     if let Some(sender) = ENGINE_TX.get() {
         let _ = sender.send(EngineEvent::Run(Box::new(work)));
     }
-}
-
-/// Stops drawing before Android takes the window away: the engine acknowledges between ticks
-/// (or not at all while it has no player yet, which draws nothing anyway). Whether it answered:
-/// a slot passes the surface on only then (`slots.rs`).
-/// Stops drawing in the window and lets it go; whether the engine did within `limit` (it's busy
-/// while a frame or its startup runs).
-pub(crate) fn detach_surface(limit: Duration) -> bool {
-    if turu::is_protocol_tab() {
-        *lock_window() = None;
-        turu::set_tab_shown(false);
-        return true;
-    }
-    let (done, wait) = sync_channel(1);
-    run_on_engine(move |player| {
-        with_screen(Screen::detach);
-        // Not drawn: nothing to draw more lightly, until the shell says so again on screen.
-        thermal::off_screen();
-        perf_hint::off_screen();
-        // The game slows down like a hidden tab's (`api::options`).
-        turu::bot().state.lock().hidden_tab = true;
-        // Turu: no longer the tab on screen (a window it hands the shell's pages waits here).
-        turu::set_tab_shown(false);
-        set_heard(player, false);
-        set_touchable(player, false);
-        let _ = done.send(());
-        // Nothing is drawn until a window comes back. After the answer, which needn't wait for it.
-        memory::trim(player, "the window went away");
-    });
-    let answered = wait.recv_timeout(limit).is_ok();
-    *lock_window() = None;
-    if !answered && turu::is_protocol_tab() {
-        // `detach_surface` raced ahead of `take_startup_args` and `run_protocol_slot` dropped the
-        // queued closure without running it: clear `tab_shown` here.
-        turu::set_tab_shown(false);
-        return true;
-    }
-    answered
 }
 
 pub(crate) fn with_screen(work: impl FnOnce(&mut Screen)) {
@@ -355,23 +312,15 @@ fn set_touchable(player: &mut Player, on: bool) {
     }
 }
 
-/// Draws in the current window from now on: the first one gets the screen. Without a window (the
-/// service started the engine alone), the game stays muted.
-pub(crate) fn attach_surface(player: &mut Player) {
-    let Some(window) = lock_window().clone() else {
-        turu::bot().state.lock().hidden_tab = true;
-        turu::set_tab_shown(false);
-        set_heard(player, false);
-        set_touchable(player, false);
-        return;
-    };
+/// Draws in `window` from now on: the first one gets the screen. Whether it does.
+pub(crate) fn draw_in(player: &mut Player, window: &NativeWindow) -> bool {
     set_heard(player, true);
     set_touchable(player, true);
     let made = ENGINE_TLS.with(|tls| {
         let mut screen = tls.screen.borrow_mut();
         match screen.as_mut() {
             Some(screen) => {
-                screen.attach(&window);
+                screen.attach(window);
                 true
             }
             None => {
@@ -381,7 +330,7 @@ pub(crate) fn attach_surface(player: &mut Player) {
                     .map_or_else(|| f64::from(slots::density()), density)
                     as f32;
                 *screen = gpu.and_then(|(descriptors, blit)| {
-                    Screen::new(descriptors, blit, &window, density)
+                    Screen::new(descriptors, blit, window, density)
                 });
                 screen.is_some()
             }
@@ -391,14 +340,7 @@ pub(crate) fn attach_surface(player: &mut Player) {
         turu::bot().state.lock().hidden_tab = false;
         turu::set_tab_shown(true);
     }
-}
-
-pub(crate) fn resize(player: &mut Player) {
-    // A copy: the lock isn't held while drawing.
-    let Some(window) = lock_window().clone() else {
-        return;
-    };
-    with_screen(|screen| screen.resize(&window, player));
+    made
 }
 
 fn density(app: &AndroidApp) -> f64 {
@@ -949,7 +891,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     slots::start_link(root);
     // A window that came while the engine started up.
     if let Some(mut player) = players.get() {
-        attach_surface(&mut player);
+        window::at_start(&mut player);
     }
     bot.set_host(Some(Arc::new(engine::flash_host(sender.clone(), tab))));
     tracing::info!("Engine running");
@@ -1065,9 +1007,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
 fn run_protocol_slot(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // Drop any NativeWindow that `nativeAttach` may have stored before `take_startup_args` ran,
     // preserving the fact that this slot is already the tab on screen.
-    if lock_window().take().is_some() {
-        turu::set_tab_shown(true);
-    }
+    window::give_back();
     let bot = turu::bot();
     let host = match turu_protocol::bridge::ProtocolHost::live(bot.clone()) {
         Ok(host) => host,
@@ -1085,9 +1025,7 @@ fn run_protocol_slot(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent
     loop {
         // Drain any NativeWindow stored by a `nativeAttach` that raced ahead of
         // `take_startup_args`, keeping `tab_shown` accurate without holding the window.
-        if lock_window().take().is_some() {
-            turu::set_tab_shown(true);
-        }
+        window::give_back();
         script_options.poll(&bot);
         match events.recv_timeout(Duration::from_millis(250)) {
             Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}

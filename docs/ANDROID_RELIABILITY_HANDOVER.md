@@ -3,14 +3,14 @@
 Reviewed on 2026-12-29 at Turu `f849008e9` and ruffle-aqw `1044cfdb8`. Links and timings refer
 to that checkout. Fixes land one finding at a time: the table's State column and each finding's
 **Fixed** paragraph say what changed. The [host checks](#host-checks)
-reproduce parts of the failure paths without accounts or a GPU. Live background disconnects
-and graphics crashes still need device verification.
+run without accounts or a GPU. Live background disconnects and graphics crashes still need device
+verification.
 
 ## What to work on first
 
 | Order | Symptom | Evidence at review | State |
 | --- | --- | --- | --- |
-| 1 | [Tab switch leaves the old tab blank or blocks the next tab](#1-late-or-missing-detach) | Rust queue and Kotlin latch reproduced separately | Open |
+| 1 | [Tab switch leaves the old tab blank or blocks the next tab](#1-late-or-missing-detach) | Rust queue and Kotlin latch reproduced separately | Fixed. Switching on a device still to check |
 | 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Open |
 | 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Fixed. A stuck driver on a device still to check |
 | 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
@@ -70,6 +70,25 @@ that outstanding access ends before [surface destruction returns](https://develo
 **Done when** A → B → C, Home during A → B, a missing reply, and a late reply after A is
 reattached all leave the latest visible tab drawing and receiving input. Verify both an alive
 but delayed service and a dead service. Never hand the same window to two renderers.
+
+**Fixed.** Nothing waits for the engine any more except where the surface must be gone before
+Android goes on. In the slot (`android/src/window.rs`) each attach and detach is a request with an
+ID, taken in order on the service's main thread and answered once the engine has carried it out
+(`SlotService.answered`). A detach stops new paints at once, also while the engine is busy; an
+attach that a later request replaced is skipped (`turu_frontend::window_requests`). In the shell one
+state machine (`SurfaceHandover`) says who may draw: a slot has the surface from the moment it's
+asked to draw until it says it let go, and only the answer to the last request counts. A slot that
+dies, or doesn't answer (5 s to let go, 10 s to draw once its engine is up), leaves its surface in
+doubt: that one isn't given to another slot, the window makes a new one. (A phone that makes none
+within a second gets the old one back: Android refuses a second process in it, and the attach is
+tried again.) A new choice of tab replaces the old one at any point. Home, a destroyed surface and
+closing the tab still wait, at most 3 s, for the slot to let go. If the engine is stuck for longer
+than that, the window can go while a frame is being drawn: nothing new is started in it, and the
+slot keeps its own reference to the window until the frame is over (finding 3).
+`SurfaceHandoverTest` goes through A → B → C, Home during a switch, missing, late and stale answers,
+and a slot that died; the Rust tests through the order of requests. **Not checked on a device:** the
+same switches with a busy engine and with a killed slot, on both backends, and that the startup
+check accepts the changed JNI bindings.
 
 ## 2. Attach reports success too early
 
@@ -319,42 +338,12 @@ effective setting from a running slot.
 ## Host checks
 
 Run from the repository root with the [Android build prerequisites](ANDROID.md#build).
-These probes assert the **observed baseline**. After a fix, replace the affected observations
-with regression tests for the desired behavior. Do not preserve a failure to satisfy the probes.
-
-### Kotlin recovery and handover
-
-[LifecycleAudit.java](android-reliability/LifecycleAudit.java) runs against the app's compiled
-Kotlin classes. It supplies simulated timestamps and calls the pure state machines. It does
-not create an activity or use Binder. Adjust the class path if Gradle or Kotlin changes.
+The probes that reproduced findings 1, 3, 6 and 7 are gone with what they showed. Regression tests
+cover the fixed behavior:
 
 ```bash
+cargo test -p turu_frontend --lib -- restart:: window_target:: window_requests:: init_failures::
 (cd android && ./gradlew :app:testDebugUnitTest)
-classes=android/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes
-cache=${GRADLE_USER_HOME:-"$HOME/.gradle"}/caches/modules-2/files-2.1
-version=$(awk -F'"' '/^kotlin = / { print $2 }' android/gradle/libs.versions.toml)
-stdlib=$(find "$cache/org.jetbrains.kotlin/kotlin-stdlib/$version" \
-    -name "kotlin-stdlib-$version.jar" -print | head -n 1)
-java -cp "$classes:$stdlib" docs/android-reliability/LifecycleAudit.java
-```
-
-### Rust detach
-
-[slot_probe.rs](android-reliability/slot_probe.rs) supplies stand-ins for the engine queue,
-window and player. These commands append the checkout's functions and compile
-a temporary host executable. Inspect the selected functions first if their signatures or
-layout changed. The detach wait uses 10 ms instead of 30 seconds. No driver or Android API is
-involved. (It also showed finding 7's restart selection and finding 3's paint wait, now
-`cargo test -p turu_frontend --lib -- restart:: window_target::`.)
-
-```bash
-set -eu
-out=$(mktemp -d)
-cat docs/android-reliability/slot_probe.rs > "$out/probe.rs"
-sed -n '/^pub(crate) fn run_on_engine(/,/^}/p; /^pub(crate) fn detach_surface(/,/^}/p' \
-    android/src/lib.rs >> "$out/probe.rs"
-rustc --edition=2024 -D warnings "$out/probe.rs" -o "$out/probe"
-"$out/probe"
 ```
 
 ### Baseline tests

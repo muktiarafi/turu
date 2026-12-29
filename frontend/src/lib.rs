@@ -49,6 +49,7 @@ pub mod slots;
 pub mod tabs_log;
 pub mod touch;
 pub mod turu;
+pub mod window_requests;
 pub mod window_target;
 
 #[cfg(test)]

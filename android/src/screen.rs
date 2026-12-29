@@ -83,7 +83,7 @@ impl Graphics {
 pub struct Screen {
     descriptors: Arc<Descriptors>,
     /// The window's surface, while there is a window, with a reference to the window of its own:
-    /// the engine may still draw after `detach_surface` gave up waiting and let its reference go.
+    /// the engine may still draw after the shell gave up waiting for it.
     /// Shared with the paint of a frame, which may run on ruffle-aqw's render thread (see
     /// [`Paint`]).
     target: Option<Arc<Target>>,
@@ -384,6 +384,7 @@ impl Screen {
         };
         let mut screen = screen;
         screen.configure();
+        screen.say_target();
         Some(screen)
     }
 
@@ -447,14 +448,24 @@ impl Screen {
 
     /// Lets the window go: the paints still to come draw nothing in it any more. One that still has
     /// the surface after [`DETACH_WAIT`] takes it along, and lets it go ([`WindowSurface`]).
-    fn drop_surface(&mut self) {
+    /// Whether it's let go.
+    fn drop_surface(&mut self) -> bool {
         let Some(target) = self.target.take() else {
-            return;
+            return true;
         };
         target.retire();
         self.configured = false;
-        if !target.drained(DETACH_WAIT) {
+        let drained = target.drained(DETACH_WAIT);
+        if !drained {
             tracing::warn!("A picture is still drawn in the window that went away");
+        }
+        drained
+    }
+
+    /// The target can be retired before the engine gets to the detach (`window::detach`).
+    fn say_target(&self) {
+        if let Some(target) = &self.target {
+            crate::window::draws_in(target.retirer());
         }
     }
 
@@ -463,7 +474,7 @@ impl Screen {
         if self
             .target
             .as_ref()
-            .is_some_and(|target| target.window().ptr() == window.ptr())
+            .is_some_and(|target| !target.retired() && target.window().ptr() == window.ptr())
         {
             return;
         }
@@ -481,6 +492,7 @@ impl Screen {
             Ok(surface) => {
                 let surface = WindowSurface::new(surface, &self.descriptors);
                 self.target = Some(WindowTarget::new(surface, window.clone()));
+                self.say_target();
                 // A new window (the activity came back): its display mode is asked for again.
                 self.asked_refresh = None;
                 self.asked_surface_fps = None;
@@ -493,6 +505,12 @@ impl Screen {
         }
     }
 
+    /// The window was asked back, and the engine gets to that next ([`Screen::detach`]): it isn't
+    /// configured or drawn in any more.
+    fn going_away(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target.retired())
+    }
+
     /// Whether the slot is on screen (it has the shell's surface to draw in).
     pub fn has_surface(&self) -> bool {
         self.target.is_some()
@@ -503,25 +521,29 @@ impl Screen {
         self.ui_due = Some(Instant::now());
     }
 
-    /// The window is going away: no more drawing in it.
-    pub fn detach(&mut self) {
+    /// The window is going away: no more drawing in it. Whether it's let go.
+    pub fn detach(&mut self) -> bool {
         if let Some(target) = &self.target {
             crate::perf_hint::set_window_frame_rate(target.window(), 0.0);
         }
-        self.drop_surface();
+        let gone = self.drop_surface();
         self.asked_surface_fps = None;
         self.perf_hint_draw = None;
         self.last_draw_skipped = false;
         self.surface_dirty = false;
         self.keyboard_shown = false;
+        gone
     }
 
     /// Android said the window may have changed (resized, content rect or configuration changed).
     /// Only a new size reconfigures the surface: that drops its pictures, and some drivers then
     /// show black until the next draw (up to a SWF frame, ~40 ms, later), so the game flickered
     /// on every inset change (the keyboard, the system bars). A new size is drawn right away.
-    pub fn resize(&mut self, window: &NativeWindow, player: &mut Player) {
-        let size = crate::window_size(window);
+    pub fn resize(&mut self, player: &mut Player) {
+        let Some(target) = self.target.as_ref().filter(|target| !target.retired()) else {
+            return;
+        };
+        let size = crate::window_size(target.window());
         if size == self.size {
             return;
         }
@@ -858,8 +880,8 @@ impl Screen {
     /// When to draw the UI alone next, if it wants drawing: when egui asked, or now after input,
     /// but at most every [`UI_FRAME`].
     fn next_ui_draw(&mut self) -> Option<Instant> {
-        // Nothing is drawn without a GPU device (`draw`).
-        if ruffle_render_wgpu::device_lost().is_some() {
+        // Nothing is drawn without a GPU device, nor in a window going away (`draw`).
+        if self.going_away() || ruffle_render_wgpu::device_lost().is_some() {
             return None;
         }
         if self.surface_dirty {
@@ -979,7 +1001,8 @@ impl Screen {
         self.draw_started = started;
         // A lost GPU device draws nothing (`memory::gpu_lost`): configuring the window again
         // every second would only make warnings.
-        if self.target.is_none() || ruffle_render_wgpu::device_lost().is_some() {
+        if self.target.is_none() || self.going_away() || ruffle_render_wgpu::device_lost().is_some()
+        {
             return;
         }
         // A surface the last paint found lost or out of date: reconfigure before queuing a new

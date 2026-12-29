@@ -19,7 +19,7 @@ pub struct WindowTarget<S, W> {
     // Before `window`: dropped first.
     surface: S,
     window: W,
-    retired: AtomicBool,
+    retired: Retirer,
     lost: AtomicBool,
     paints: Arc<Paints>,
 }
@@ -43,7 +43,7 @@ impl<S, W> WindowTarget<S, W> {
         Arc::new(Self {
             surface,
             window,
-            retired: AtomicBool::new(false),
+            retired: Retirer::default(),
             lost: AtomicBool::new(false),
             paints: Arc::default(),
         })
@@ -68,7 +68,17 @@ impl<S, W> WindowTarget<S, W> {
 
     /// The window goes away: no paint draws in it from now on.
     pub fn retire(&self) {
-        self.retired.store(true, Ordering::Release);
+        self.retired.retire();
+    }
+
+    /// Whether the window is going away, or gone.
+    pub fn retired(&self) -> bool {
+        self.retired.0.load(Ordering::Acquire)
+    }
+
+    /// To retire it from another thread, which has nothing of the surface to let go of.
+    pub fn retirer(&self) -> Retirer {
+        self.retired.clone()
     }
 
     /// Waits up to `limit` for the paints handed out; whether none is left.
@@ -88,6 +98,16 @@ impl<S, W> WindowTarget<S, W> {
     }
 }
 
+/// Says that a [`WindowTarget`]'s window goes away ([`WindowTarget::retire`]).
+#[derive(Clone, Debug, Default)]
+pub struct Retirer(Arc<AtomicBool>);
+
+impl Retirer {
+    pub fn retire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// One paint of a [`WindowTarget`], until it's done or dropped without running.
 #[derive(Debug)]
 pub struct PaintTicket<S, W> {
@@ -101,7 +121,7 @@ impl<S, W> PaintTicket<S, W> {
     /// a window can go while its picture is drawn.
     pub fn surface(&self) -> Option<&S> {
         let target = self.target.as_ref()?;
-        (!target.retired.load(Ordering::Acquire)).then_some(&target.surface)
+        (!target.retired()).then_some(&target.surface)
     }
 
     /// The surface has to be configured again.
