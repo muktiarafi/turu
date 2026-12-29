@@ -2280,7 +2280,6 @@ fn a_skill_locked_aura_bars_the_skill_it_names_until_it_is_taken_off() {
     // Yours, set off by another skill.
     w.on_packet(&lock(42, "Doom Spikes", "Soul Fracture"), 11_000);
     assert_eq!(usable(&w, 11_000), [true, false]);
-    assert!(w.use_skill(2, 11_000).is_none());
     assert_eq!(
         path::resolve_path(&w, "world.actions.active.2.skillLock"),
         Some(json!(true))
@@ -2311,4 +2310,79 @@ fn a_skill_locked_aura_bars_the_skill_it_names_until_it_is_taken_off() {
     assert_eq!(usable(&w, 61_000), [false, true]);
     w.on_packet(&json_packet(json!({ "cmd": "clearAuras" })), 62_000);
     assert_eq!(usable(&w, 62_000), [true, true]);
+}
+
+/// The guild's helpers stood at Binky after a wipe: no `aura-` had unlocked the skill they were to
+/// cast on him, and `use_skill` refused it for good.
+#[test]
+fn a_skill_lock_ends_with_its_aura_and_never_stops_a_cast() {
+    let mut w = WorldState::new();
+    w.connected = true;
+    w.uid = 42;
+    w.username = "Questwalker".into();
+    w.uo_tree.insert(
+        "questwalker".into(),
+        json!({ "entID": 42, "strUsername": "Questwalker", "intHP": 3000, "intState": 1 }),
+    );
+    w.mon_tree
+        .insert(9, json!({ "intHP": 1000, "intState": 2 }));
+    w.target_mon_map_id = Some(9);
+    let class = json!({ "active": [
+        { "ref": "aa", "nam": "Auto Attack", "auto": true, "tgt": "h", "cd": 2000 },
+        { "ref": "a1", "nam": "Doom Spikes", "tgt": "h", "cd": 1500 },
+    ] });
+    let sact = json_packet(json!({ "cmd": "sAct", "actions": class }));
+    w.on_packet(&sact, 1_000);
+    let lock = json_packet(json!({ "cmd": "ct", "a": [{
+        "cmd": "aura+", "tInf": "p:42", "cInf": "m:9",
+        "auras": [{ "nam": "Skill Locked", "dur": 45, "t": "s", "val": "Doom Spikes" }]
+    }] }));
+    let locked = |w: &WorldState| {
+        path::resolve_path(w, "world.actions.active.1.skillLock") == Some(json!(true))
+    };
+
+    // As in the game, only the server refuses the cast.
+    w.on_packet(&lock, 10_000);
+    assert!(locked(&w));
+    assert!(!w.can_use_skill(1, 10_000));
+    assert!(w.use_skill(1, 10_000).is_some());
+    w.auto_attacking = false;
+
+    // A later hit renews it: 45 s from then, and 2 s for the server to end it itself.
+    w.on_packet(&lock, 30_000);
+    w.tick_auto_attack(77_000);
+    assert!(locked(&w));
+    assert!(!w.can_use_skill(1, 77_000));
+    assert!(w.can_use_skill(1, 77_001));
+    w.tick_auto_attack(77_001);
+    assert!(!locked(&w));
+
+    // Any message ends it as well, and one that locks it again counts from then.
+    w.on_packet(&lock, 100_000);
+    w.on_packet(&json_packet(json!({ "cmd": "ct" })), 147_001);
+    assert!(!locked(&w));
+    w.on_packet(&lock, 150_000);
+    w.on_packet(&lock, 197_001);
+    w.tick_auto_attack(244_001);
+    assert!(locked(&w));
+    w.tick_auto_attack(244_002);
+    assert!(!locked(&w));
+
+    // The same class' skills again don't unlock it, and it still ends.
+    w.on_packet(&lock, 300_000);
+    w.on_packet(&sact, 310_000);
+    assert!(locked(&w));
+    assert!(!w.can_use_skill(1, 310_000));
+    w.tick_auto_attack(347_001);
+    assert!(!locked(&w));
+
+    // An aura that doesn't say how long it lasts ends as well.
+    let no_dur = json_packet(json!({ "cmd": "ct", "a": [{
+        "cmd": "aura+", "tInf": "p:42", "cInf": "m:9",
+        "auras": [{ "nam": "Skill Locked", "val": "Doom Spikes" }]
+    }] }));
+    w.on_packet(&no_dur, 400_000);
+    assert!(locked(&w));
+    w.tick_auto_attack(447_001);
+    assert!(!locked(&w));
 }

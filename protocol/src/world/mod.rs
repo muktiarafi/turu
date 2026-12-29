@@ -568,6 +568,7 @@ impl WorldState {
 
     /// Applies an inbound SmartFoxServer [`Packet`] to `WorldState` and returns wake events.
     pub fn on_packet(&mut self, packet: &Packet, now_ms: i64) -> Vec<WorldEvent> {
+        self.expire_skill_locks(now_ms);
         match packet {
             Packet::Sys { action, room, .. } => self.on_sys(action.as_deref(), *room),
             Packet::Xt { cmd, args, .. } => self.on_xt(cmd, args, now_ms),

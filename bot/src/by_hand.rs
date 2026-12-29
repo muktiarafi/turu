@@ -82,7 +82,7 @@ pub fn skill_bar(bot: &Bot) -> Result<SkillBar, ReadError> {
 ///
 /// The host's `useSkill` answers true for any skill off its cooldown and leaves the rest to the
 /// game, which refuses without a word back. So the rest is looked at here first, in one read; on
-/// the Flashless host `useSkill` checks it all again.
+/// the Flashless host `useSkill` checks it again, but for `skillLock`.
 pub fn use_skill(bot: &Bot, slot: i64) -> Result<SkillUse, ReadError> {
     let now = player::snapshot(bot, false)?;
     if !now.logged_in {

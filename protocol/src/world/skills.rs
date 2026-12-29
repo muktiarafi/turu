@@ -13,6 +13,9 @@ const POTION_LOCK_MS: i64 = 5_000;
 /// Skill range applied by `infiniteRange` / `modEnable("InfiniteRange")` (matches `Combat.as`).
 pub const INFINITE_RANGE: i64 = 20_000;
 
+/// On a skill beside the game's `skillLock`: when it is over, should the server not say so.
+const SKILL_LOCK_END: &str = "skillLockEnd";
+
 /// Skills' own ranges by slot; `None`: the skill had none.
 pub(super) type SavedRanges = BTreeMap<usize, Option<Value>>;
 
@@ -155,6 +158,14 @@ impl WorldState {
                 if let Some(obj) = next.as_object_mut() {
                     obj.insert("ts".into(), json!(prev_ts));
                     obj.entry("isOK".to_owned()).or_insert_with(|| json!(true));
+                    // The game keeps its own skills, locks and all, unless the class changed.
+                    if same_skill {
+                        for key in ["skillLock", SKILL_LOCK_END] {
+                            if let Some(lock) = prev.get(key) {
+                                obj.insert(key.into(), lock.clone());
+                            }
+                        }
+                    }
                 }
                 self.active_skills[slot] = next;
                 self.active_ranges.remove(&slot);
@@ -210,9 +221,9 @@ impl WorldState {
         self.active_ranges.remove(&5);
     }
 
-    /// Sets `skillLock` on your skill called `name`, if you have one: a weapon special can be the
-    /// locked skill as well.
-    pub(super) fn set_skill_lock(&mut self, name: &str, locked: bool) {
+    /// Locks your skill called `name` (`skillLock`) until `until` at the latest, or unlocks it with
+    /// `None`. You may have none of that name: a weapon special can be the locked skill as well.
+    pub(super) fn set_skill_lock(&mut self, name: &str, until: Option<i64>) {
         if name.is_empty() {
             return;
         }
@@ -220,18 +231,26 @@ impl WorldState {
             if val_str(skill.get("nam")) == name
                 && let Some(obj) = skill.as_object_mut()
             {
-                obj.insert("skillLock".into(), json!(locked));
+                obj.insert("skillLock".into(), json!(until.is_some()));
+                obj.insert(SKILL_LOCK_END.into(), json!(until));
+            }
+        }
+    }
+
+    /// Unlocks the skills whose lock is over.
+    // Turu: the game waits for the server's `aura-`, but there `skillLock` only dims the icon. Here
+    // rotations skip a locked skill, and one whose `aura-` never came was skipped for good.
+    pub(super) fn expire_skill_locks(&mut self, now_ms: i64) {
+        for skill in &mut self.active_skills {
+            if has_skill_lock(skill) && !is_skill_locked(skill, now_ms) {
+                unlock_skill(skill);
             }
         }
     }
 
     /// Unlocks every skill.
     pub(super) fn unlock_skills(&mut self) {
-        for skill in &mut self.active_skills {
-            if let Some(obj) = skill.as_object_mut() {
-                obj.remove("skillLock");
-            }
-        }
+        self.active_skills.iter_mut().for_each(unlock_skill);
     }
 
     pub(super) fn clear_skills(&mut self) {
@@ -299,12 +318,15 @@ impl WorldState {
     /// unlocked, enough mana, and off the haste-scaled GCD & per-skill cooldown (matching
     /// `Combat.as` `canUseSkill`, which doesn't look at a potion's lock).
     pub fn can_use_skill(&self, slot: usize, now_ms: i64) -> bool {
-        if !self.has_live_target() {
-            return false;
-        }
-        self.skill_usable(slot, now_ms)
+        self.has_live_target()
+            && self
+                .active_skills
+                .get(slot)
+                .is_some_and(|skill| !is_skill_locked(skill, now_ms))
+            && self.skill_usable(slot, now_ms)
     }
 
+    /// What [`Self::can_use_skill`] and [`Self::use_skill`] both ask for.
     pub(super) fn skill_usable(&self, slot: usize, now_ms: i64) -> bool {
         let Some(skill) = self.active_skills.get(slot).filter(|v| !v.is_null()) else {
             return false;
@@ -319,7 +341,6 @@ impl WorldState {
         }
         if skill.get("isOK").and_then(Value::as_bool) == Some(false)
             || skill.get("lock").and_then(Value::as_bool) == Some(true)
-            || skill.get("skillLock").and_then(Value::as_bool) == Some(true)
         {
             return false;
         }
@@ -466,6 +487,7 @@ impl WorldState {
     ///
     /// Unlike [`Self::can_use_skill`], self (`tgt == "s"`) and friendly (`tgt == "f"`) skills may
     /// be cast directly without a live target (matching `Combat.as` `useSkill` / `attackWithoutTarget`).
+    /// Nor does it look at `skillLock`: the game sends a locked skill too, and the server refuses it.
     pub fn use_skill(&mut self, slot: usize, now_ms: i64) -> Option<String> {
         if slot == 5 && !self.is_potion_locked(now_ms) {
             self.potion_locked_at = None;
@@ -640,6 +662,7 @@ impl WorldState {
     /// Periodic client auto-attack tick (`aa`, slot 0) while `auto_attacking` and targeting a
     /// live enemy, matching AQW's client-side auto-attack timer.
     pub fn tick_auto_attack(&mut self, now_ms: i64) -> Option<String> {
+        self.expire_skill_locks(now_ms);
         if !self.connected || !self.auto_attacking {
             return None;
         }
@@ -652,6 +675,22 @@ impl WorldState {
             return None;
         }
         self.use_skill(0, now_ms)
+    }
+}
+
+fn has_skill_lock(skill: &Value) -> bool {
+    skill.get("skillLock").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether a `Skill Locked` aura still bars the skill.
+fn is_skill_locked(skill: &Value, now_ms: i64) -> bool {
+    has_skill_lock(skill) && opt_i64(skill.get(SKILL_LOCK_END)).is_none_or(|end| end >= now_ms)
+}
+
+fn unlock_skill(skill: &mut Value) {
+    if let Some(obj) = skill.as_object_mut() {
+        obj.remove("skillLock");
+        obj.remove(SKILL_LOCK_END);
     }
 }
 

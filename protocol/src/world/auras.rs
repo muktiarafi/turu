@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 /// Bars one of a player's skills, the one its `val` names, for 45 s (Binky, Mechabinky & Raxborg
 /// 2.0). Its message names the skill just cast instead.
 const SKILL_LOCKED: &str = "Skill Locked";
+/// How long it lasts, should the aura not say.
+const SKILL_LOCK_SECS: f64 = 45.0;
 
 /// An AQW 5.0 HUD aura entry (`leaf.hudAuras[name]`), used by `GetAuraSnapshots` / `getAuraStacks`.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,7 +95,7 @@ impl WorldState {
                             self.update_aura_stacks(target, &name, stk, aura.get("dur"), now_ms);
                         } else {
                             self.remove_aura(target, &name);
-                            self.sync_skill_lock(target, aura, false);
+                            self.sync_skill_lock(target, aura, None);
                         }
                     }
                     "aura=" => {
@@ -116,7 +118,10 @@ impl WorldState {
                             continue;
                         }
                         self.upsert_aura(target, aura, now_ms);
-                        self.sync_skill_lock(target, aura, true);
+                        let dur = val_f64(aura.get("dur"))
+                            .filter(|&dur| dur > 0.0)
+                            .unwrap_or(SKILL_LOCK_SECS);
+                        self.sync_skill_lock(target, aura, Some(aura_end_ms(now_ms, dur)));
                     }
                     _ => {}
                 }
@@ -140,14 +145,15 @@ impl WorldState {
     }
 
     /// A `Skill Locked` aura locks a skill of yours until the server takes it off: 45 s after the
-    /// last hit that renewed it, or when you die. It lasts across maps.
+    /// last hit that renewed it, or when you die. It lasts across maps. Should the server's `aura-`
+    /// not come, it ends with the aura ([`Self::expire_skill_locks`]).
     // Turu: the game (`World/showAuraChange`) doesn't look whose aura it is, so another player's
     // locks your skill of the same name too.
-    fn sync_skill_lock(&mut self, target: &AuraTarget, aura: &Value, locked: bool) {
+    fn sync_skill_lock(&mut self, target: &AuraTarget, aura: &Value, until: Option<i64>) {
         if val_str(aura.get("nam")) == SKILL_LOCKED
             && matches!(target, AuraTarget::Player(name) if *name == self.me_key())
         {
-            self.set_skill_lock(val_str(aura.get("val")), locked);
+            self.set_skill_lock(val_str(aura.get("val")), until);
         }
     }
 
@@ -444,9 +450,14 @@ pub(super) fn is_aura_live(aura: &Value, now_ms: i64) -> bool {
     if dur <= 0.0 || ts <= 0 {
         return true;
     }
+    aura_end_ms(ts, dur) >= now_ms
+}
+
+/// When an aura put on at `ts` for `dur` seconds is over at the latest: the server's `aura-` has
+/// 2 s to come first.
+fn aura_end_ms(ts: i64, dur: f64) -> i64 {
     ts.saturating_add((dur * 1000.0) as i64)
         .saturating_add(2000)
-        >= now_ms
 }
 
 fn filter_live_auras(list: &[Value], now_ms: i64) -> Vec<Value> {

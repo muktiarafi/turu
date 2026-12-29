@@ -1531,7 +1531,11 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   on to the next skill when `skillLock` is set or `isOK` is false, and still waits for a cooldown.
   Not yet run in game. The Flashless client sets `skillLock` from the aura too (2026-12-28,
   `protocol/src/world/auras.rs` `sync_skill_lock`), but only from your own: the game doesn't look
-  whose aura it is, so another player's locks your skill of the same name as well.
+  whose aura it is, so another player's locks your skill of the same name as well. There the lock
+  also ends 2 s after the aura's 45 s should the server not end it (2026-12-29,
+  `expire_skill_locks`): the game waits for the server, but its `skillLock` only dims the icon.
+  After a wipe two guild bots still had their skill locked 9 minutes later. `useSkill` sends a
+  locked skill, as in the game (`World/testAction`) and in the desktop app; `canUseSkill` is false.
 - **The Flashless client while its connection is being resumed** (2026-12-22,
   `protocol/src/resume.rs`; `docs/HEADLESS.md`): the game keeps a session over a dropped
   connection, and so does Turu, with these differences. It casts no skills and pulls no monsters
