@@ -97,11 +97,9 @@ pub fn view() -> CrashesView {
     }
 }
 
-/// `name` if it is a report's name: a plain `.txt` file name, not hidden.
+/// `name` if it is a report's name (`crash_reports::is_report`), and no path.
 fn checked(name: &str) -> Result<&str, String> {
-    let plain = !name.is_empty()
-        && !name.starts_with('.')
-        && name.ends_with(".txt")
+    let plain = crash_reports::is_report(name)
         && !name.contains(['/', '\\'])
         && Path::new(name).file_name().is_some_and(|n| n == name);
     if plain {
@@ -229,6 +227,7 @@ mod tests {
             "a/b.txt",
             "a\\b.txt",
             "memory-1.log",
+            "killed-by-shell.txt",
             ".deleted",
         ] {
             assert!(checked(bad).is_err(), "{bad}");

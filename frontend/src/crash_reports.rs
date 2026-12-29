@@ -11,6 +11,9 @@ use std::time::SystemTime;
 
 /// The names of the reports a notice was shown for, one per line.
 const SEEN_FILE: &str = ".seen";
+/// The hung tab processes that Android's shell ended itself (Try again, `CrashReports.kt`): a note
+/// for the reports, not one of them.
+const KILLED_BY_SHELL: &str = "killed-by-shell.txt";
 /// The newest reports kept; older ones are deleted.
 const KEEP: usize = 30;
 
@@ -28,6 +31,12 @@ pub fn dir() -> PathBuf {
     turu_bot::paths::Paths::new().crash_dir()
 }
 
+/// Whether the crash folder's file `name` is a report: every `.txt` that isn't hidden, but for
+/// Turu's own note. Name a new file there that isn't a report `.log`.
+pub fn is_report(name: &str) -> bool {
+    name.ends_with(".txt") && !name.starts_with('.') && name != KILLED_BY_SHELL
+}
+
 /// The reports in `dir`, newest first.
 pub fn list_in(dir: &Path) -> Vec<Report> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -38,7 +47,7 @@ pub fn list_in(dir: &Path) -> Vec<Report> {
         .filter_map(|entry| {
             let path = entry.path();
             let name = path.file_name()?.to_str()?.to_owned();
-            if !name.ends_with(".txt") || name.starts_with('.') {
+            if !is_report(&name) {
                 return None;
             }
             let modified = entry
@@ -156,6 +165,23 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].name, "panic-2.txt");
         assert_eq!(list_in(&dir).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_note_of_a_tab_ended_by_try_again_is_no_report() {
+        let dir = folder("killed-by-shell");
+        let note = dir.join("killed-by-shell.txt");
+        std::fs::write(&note, "4242 1700000000000\n").unwrap();
+        assert!(take_unseen_in(&dir).is_empty());
+        // Nor is it deleted as an old report: the next start still needs it.
+        for n in 0..=KEEP {
+            std::fs::write(dir.join(format!("exit-{n}.txt")), "Low memory").unwrap();
+        }
+        assert_eq!(take_unseen_in(&dir).len(), KEEP);
+        assert!(note.is_file());
+        // A tab that couldn't start is one: on Android 8 to 10 nothing else tells of it.
+        assert!(is_report("init-error-4242.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

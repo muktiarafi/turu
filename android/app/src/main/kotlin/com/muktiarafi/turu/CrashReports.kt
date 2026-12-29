@@ -359,7 +359,10 @@ object CrashReports {
         .filterNot { it.reason == ApplicationExitInfo.REASON_EXIT_SELF && it.status == EXIT_NOT_STARTED }
         .maxByOrNull { it.timestamp }
 
-    /** The slot processes the shell killed ([noteKilledByShell]), a line each: PID and time (ms). */
+    /**
+     * The slot processes the shell killed ([noteKilledByShell]), a line each: PID and time (ms).
+     * `crash_reports.rs` has the name too, so as not to show it as a report.
+     */
     private const val KILLED_BY_SHELL = "killed-by-shell.txt"
     private const val SIGKILL = 9
 

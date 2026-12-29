@@ -427,7 +427,8 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   while that was nothing ("Tabs killed while idle" below). `no-engine-c<N>.log`: slot N's processes
   that ran no engine.
 * `killed-by-shell.txt`: the hung tab processes that **Try again** killed (PID and time). Android
-  records them as its own kills; the reports and the memory hold leave them out.
+  records them as its own kills; the reports and the memory hold leave them out. The only `.txt`
+  here that isn't a report (`crash_reports::is_report`).
 * `panic-<time>.txt`: a Rust panic's message and backtrace, written by the panic hook before the
   abort (the abort then shows up as an `exit-...-crash_native` report too).
 * `memory-<pid>.log`: the running process's memory and CPU share, a reading a minute (GPU memory,
