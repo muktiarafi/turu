@@ -66,6 +66,7 @@ mod settings_merge;
 mod skill_sets;
 mod spammer_interceptor;
 mod stats_rates;
+mod swag_tokens;
 mod tape;
 mod tape_scrub;
 mod target_auras;
