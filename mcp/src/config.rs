@@ -17,10 +17,10 @@
 //! { "bots": [ ... ],
 //!   "allow": { "acBuy": false, "sell": false, "discard": false, "relogin": false,
 //!              "sendPacket": false, "flashCall": false, "snippet": false, "runGoal": false,
-//!              "army": false } }
+//!              "army": false, "chat": false, "sendChat": false } }
 //! ```
 //!
-//! A tool turned on here is listed, and each call asks the user to confirm it; Turu still refuses
+//! A tool turned on here is listed, and each call asks the user to confirm it (but `chat`, a read); Turu still refuses
 //! it unless its own `agent.json` turns it on too.
 
 use serde::Deserialize;
@@ -65,6 +65,9 @@ pub struct Allow {
     /// `chat`: the game's chat, text anyone can write. Listed only when on, and not confirmed
     /// each call (a read): turning it on is the confirmation.
     pub chat: bool,
+    /// `send_chat`: say something in the game as this character. Apart from `chat`, which only
+    /// reads.
+    pub send_chat: bool,
 }
 
 impl Allow {
@@ -80,6 +83,7 @@ impl Allow {
             "run_goal" => self.run_goal,
             "army" => self.army,
             "chat" => self.chat,
+            "send_chat" => self.send_chat,
             _ => false,
         }
     }
@@ -297,6 +301,13 @@ mod tests {
         .unwrap();
         assert!(config.allow.tool("sell") && config.allow.tool("run_goal"));
         assert!(!config.allow.tool("snippet") && !config.allow.ac_buy);
+        // Reading the chat doesn't let the agent speak in it.
+        let config = Config::parse(
+            r#"{ "bots": [ { "name": "main", "api": "http://127.0.0.1:9091" } ],
+                 "allow": { "chat": true } }"#,
+        )
+        .unwrap();
+        assert!(config.allow.tool("chat") && !config.allow.tool("send_chat"));
         // A misspelt switch is an error, not a tool left off quietly.
         assert!(
             Config::parse(

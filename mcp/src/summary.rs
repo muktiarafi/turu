@@ -3,8 +3,9 @@
 
 use serde_json::Value;
 use turu_api_types::{
-    Cbo, Character, Container, Inventory, LogLine, MapInfo, QuestIndex, Quests, RunInfo, RunResult,
-    RunStarted, ScriptDetails, ScriptSearch, Shop, Skills, Status, WikiPage, WikiSearch,
+    Attack, Cbo, Character, Container, DropReport, EquipFailure, Inventory, ItemPlace, Loadouts,
+    LogLine, MapInfo, QuestIndex, Quests, RunInfo, RunResult, RunStarted, ScriptDetails,
+    ScriptSearch, Shop, SkillBar, SkillUse, Skills, Status, WikiPage, WikiSearch,
 };
 
 /// `1234567` -> `1,234,567`.
@@ -108,10 +109,21 @@ fn container(name: &str, c: &Container, q: bool) -> String {
     if c.loaded == Some(false) {
         return format!("{name} not loaded this session");
     }
-    if q {
-        format!("{name} {space}, {} matching", c.matched)
+    let shown = if c.matched > c.items.len() {
+        let shown = c.items.len();
+        let higher = if shown < crate::trim::ITEMS_MAX {
+            " or a higher limit"
+        } else {
+            ""
+        };
+        format!(", only the first {shown} listed: use `inventory` with q{higher}")
     } else {
-        format!("{name} {space}")
+        String::new()
+    };
+    if q {
+        format!("{name} {space}, {} matching{shown}", c.matched)
+    } else {
+        format!("{name} {space}{shown}")
     }
 }
 
@@ -225,6 +237,17 @@ pub fn quests(game: Option<&Quests>, data: Option<&QuestIndex>) -> String {
     format!("{}.", parts.join("; "))
 }
 
+/// `quest`'s IDs the quest data doesn't have.
+pub fn unknown_quests(ids: &[i64]) -> String {
+    let listed: Vec<String> = ids.iter().map(i64::to_string).collect();
+    format!(
+        "Not in the game's quest data: {}. The game wasn't asked: its server disconnects a client \
+         that asks for a quest that doesn't exist (a quest newer than the data needs the user to \
+         update it in Turu).",
+        listed.join(", ")
+    )
+}
+
 pub fn search(search: &ScriptSearch) -> String {
     if search.commit.is_empty() && search.matched == 0 {
         return "The scripts' index hasn't been fetched yet and no script matched.".into();
@@ -321,6 +344,104 @@ pub fn drops(waiting: usize, whitelist: &[String], ids: usize, running: bool) ->
         (false, false) => format!("the drop grabber is stopped (its list: {listed})"),
     };
     format!("{} waiting; {list}.", plural(waiting, "drop", "drops"))
+}
+
+fn whys(left: &[EquipFailure]) -> String {
+    let each: Vec<String> = left
+        .iter()
+        .map(|f| format!("{}: {}", f.item, f.reason))
+        .collect();
+    each.join("; ")
+}
+
+/// What became of the drops `drops` picked up or rejected; `none` when there were none.
+pub fn drop_report(report: &DropReport, none: &str) -> String {
+    let mut said = Vec::new();
+    if !report.picked.is_empty() {
+        said.push(format!("Picked up {}", report.picked.join(", ")));
+    }
+    if !report.rejected.is_empty() {
+        said.push(format!("Rejected {}", report.rejected.join(", ")));
+    }
+    if !report.left.is_empty() {
+        said.push(format!("Left {}", whys(&report.left)));
+    }
+    if said.is_empty() {
+        return none.into();
+    }
+    said.join(". ") + "."
+}
+
+pub fn skill_bar(bar: &SkillBar) -> String {
+    let slots: Vec<String> = bar
+        .slots
+        .iter()
+        .filter(|s| !s.empty)
+        .map(|s| {
+            let usable = if s.usable { "" } else { ", unusable now" };
+            format!("{} {} ({} mana{usable})", s.slot, s.name, s.mana)
+        })
+        .collect();
+    if slots.is_empty() {
+        return "The action bar is empty (still loading?).".into();
+    }
+    format!("{}.", slots.join("; "))
+}
+
+pub fn attack(attack: &Attack) -> String {
+    match &attack.target {
+        Some(m) if attack.attacked => format!(
+            "Attacking {} (mapId {}), {}/{} HP.",
+            m.name, m.map_id, m.hp, m.max_hp
+        ),
+        _ => format!(
+            "Nothing was attacked: {}.",
+            attack.message.as_deref().unwrap_or("no reason given")
+        ),
+    }
+}
+
+pub fn skill_use(skill: &SkillUse) -> String {
+    if skill.used {
+        return format!("Used {} (slot {}).", skill.name, skill.slot);
+    }
+    format!(
+        "Slot {} wasn't used: {}.",
+        skill.slot,
+        skill.message.as_deref().unwrap_or("no reason given")
+    )
+}
+
+pub fn loadouts(sets: &Loadouts) -> String {
+    let each: Vec<String> = sets
+        .loadouts
+        .iter()
+        .map(|set| {
+            let missing = set
+                .items
+                .iter()
+                .filter(|i| i.place == ItemPlace::Missing)
+                .count();
+            match (set.worn, missing) {
+                (true, _) => format!("{} (worn)", set.id),
+                (false, 0) => set.id.clone(),
+                (false, n) => format!("{} ({} missing)", set.id, plural(n, "item", "items")),
+            }
+        })
+        .collect();
+    let mut said = if each.is_empty() {
+        "No loadout is saved for this character".to_owned()
+    } else {
+        format!(
+            "{}: {}",
+            plural(each.len(), "loadout", "loadouts"),
+            each.join(", ")
+        )
+    };
+    if !sets.problems.is_empty() {
+        said += &format!("; {}", sets.problems.join("; "));
+    }
+    said + "."
 }
 
 /// What `/equip` did with `item`.

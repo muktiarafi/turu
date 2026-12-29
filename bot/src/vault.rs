@@ -72,17 +72,35 @@ fn on_the_ground(bot: &Bot, id: i64) -> bool {
 
 /// `POST /drops/pickup?id=`: picks up one drop of the stack.
 pub fn pickup(bot: &Bot, id: i64) -> Result<DropReport, ReadError> {
+    pickup_ids(bot, &[id])
+}
+
+/// `POST /drops/pickup?ids=`: picks up those drops of the stack.
+pub fn pickup_ids(bot: &Bot, ids: &[i64]) -> Result<DropReport, ReadError> {
     if !player::logged_in(bot)? {
         return Err(ReadError::NotLoggedIn);
     }
-    let Some(drop) = bot.state.lock().drops.get(&id).cloned() else {
-        return Ok(DropReport {
-            left: vec![failure(&id.to_string(), "isn't on the ground any more")],
-            ..DropReport::default()
-        });
-    };
-    drops::pickup(bot, &[NameOrId::Id(id)])?;
-    Ok(picked(bot, vec![drop])?)
+    let (mut asked, mut gone) = (Vec::new(), Vec::new());
+    {
+        let state = bot.state.lock();
+        for (i, id) in ids.iter().enumerate() {
+            if ids[..i].contains(id) {
+                continue;
+            }
+            match state.drops.get(id) {
+                Some(drop) => asked.push(drop.clone()),
+                None => gone.push(failure(&id.to_string(), "isn't on the ground any more")),
+            }
+        }
+    }
+    let mut report = DropReport::default();
+    if !asked.is_empty() {
+        let which: Vec<NameOrId> = asked.iter().map(|d| NameOrId::Id(d.id)).collect();
+        drops::pickup(bot, &which)?;
+        report = picked(bot, asked)?;
+    }
+    report.left.extend(gone);
+    Ok(report)
 }
 
 /// `POST /drops/pickup-all`: picks up every drop of the stack that fits.

@@ -342,6 +342,116 @@ fn items_move_between_the_bag_and_the_bank() {
     assert_eq!(banked, json!({ "banked": ["Dusk Shard"], "left": 0 }));
 }
 
+/// The agent token reaches the vault's checked routes (`turu-mcp`'s tools use them) under its
+/// rules: each is refused while the user's script runs, a quest that isn't in the quest data is
+/// never asked of the server, and giving up the last quest it registered ends its turn-ins.
+#[test]
+fn the_agent_uses_the_vault_under_its_rules() {
+    use turu_bot::agent::Scope;
+    let (bot, game) = playing();
+    std::fs::write(
+        bot.paths.agent_config_file(),
+        json!({ "actionsPerMinute": 1000 }).to_string(),
+    )
+    .unwrap();
+    let agent =
+        |post: bool, route: &str| control_api::local_as(&bot, Scope::Agent, post, route, b"");
+    let done = |post: bool, route: &str| {
+        let (status, reply) = agent(post, route);
+        assert_eq!(status, 200, "{route}: {reply}");
+        reply
+    };
+    let mut farm = Loadout::default().renamed("Farm");
+    farm.weapon = "Dusk Blade".into();
+    loadouts::save(
+        &loadouts::path_for(&bot.paths.loadouts_dir(), "Questwalker"),
+        &[farm],
+    )
+    .unwrap();
+
+    drop_items(
+        &bot,
+        &[(300, "Slime Drop"), (301, "Old Boot"), (302, "Late Find")],
+    );
+    assert_eq!(done(false, "/drops")["items"].as_array().unwrap().len(), 3);
+    // Several at once, one of them twice and one that isn't there.
+    let reply = done(true, "/drops/pickup?ids=300,301,300,9");
+    assert_eq!(names(&reply["picked"]), ["Slime Drop", "Old Boot"]);
+    assert_eq!(reply["left"][0]["item"], "9");
+    assert_eq!(
+        names(&done(true, "/drops/reject-all?ids=302")["rejected"]),
+        ["Late Find"]
+    );
+
+    assert_eq!(
+        done(true, "/inventory/to-bank?item=1")["reason"],
+        "equipped"
+    );
+    assert_eq!(done(true, "/inventory/to-bank?item=100")["moved"], true);
+    assert_eq!(done(true, "/bank/to-inventory?item=100")["moved"], true);
+    assert_eq!(
+        done(false, "/loadouts")["loadouts"][0]["id"],
+        "account:Farm"
+    );
+    assert_eq!(
+        names(&done(true, "/loadout/equip?name=Farm")["equipped"]),
+        ["Dusk Blade"]
+    );
+    // It can't write over the user's sets.
+    assert_eq!(agent(true, "/loadout/save?name=Farm&replace=1").0, 403);
+
+    game.world.lock().calls.clear();
+    let reply = done(true, "/quests/accept?id=999999");
+    assert_eq!(reply["reason"], "no_quest", "{reply}");
+    let calls = std::mem::take(&mut game.world.lock().calls);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("showQuests") || c.contains("acceptQuest")),
+        "{calls:?}"
+    );
+    assert_eq!(done(true, "/quests/complete?id=10")["reason"], "not_ready");
+
+    // Its registered quest and the turn-ins are its helpers: given up, they aren't any more, so a
+    // quest the user registers afterwards outlives its `/stop`.
+    done(true, "/quest/register?id=10&known=1");
+    assert_eq!(done(true, "/quests/abandon?id=10")["done"], true);
+    assert!(bot.quests.registered().is_empty());
+    post(&bot, "/quest/register?id=11&known=1");
+    done(true, "/stop");
+    assert_eq!(bot.quests.registered(), [11]);
+    post(&bot, "/quest/unregister?id=11");
+
+    let root = bot.paths.root.clone();
+    run_a_script(&bot, &root);
+    let packets = game.world.lock().packets.len();
+    for route in [
+        "/drops/pickup?ids=300",
+        "/drops/pickup-all",
+        "/drops/reject-all",
+        "/quests/accept?id=12",
+        "/quests/complete?id=11",
+        "/quests/abandon?id=11",
+        "/inventory/to-bank?item=100",
+        "/bank/to-inventory?item=4",
+        "/loadout/equip?name=Farm",
+        "/skills/use?index=1",
+        "/combat/attack",
+        "/combat/cancel-target",
+    ] {
+        let (status, reply) = agent(true, route);
+        assert_eq!((status, &reply["code"]), (409, &json!("busy")), "{route}");
+        let sep = if route.contains('?') { '&' } else { '?' };
+        let (status, _) = agent(true, &format!("{route}{sep}stop=1"));
+        assert_eq!(status, 403, "{route}");
+    }
+    assert!(bot.scripts.is_running());
+    assert_eq!(game.world.lock().packets.len(), packets);
+    for route in ["/drops", "/loadouts"] {
+        done(false, route);
+    }
+}
+
 /// What moves gear waits for a script to be stopped; drops and quests go on beside it.
 #[test]
 fn gear_waits_for_a_script_and_drops_do_not() {
@@ -409,6 +519,16 @@ fn drops_are_picked_up_or_rejected() {
     let reply = post(&bot, "/drops/pickup?id=300");
     assert_eq!(reply["left"][0]["reason"], "isn't on the ground any more");
     assert_eq!(game.world.lock().packets.len(), sent);
+
+    assert_eq!(
+        refused(&bot, 400, "/drops/pickup?id=1&ids=2"),
+        "invalid_parameter"
+    );
+    assert_eq!(
+        refused(&bot, 400, "/drops/pickup?ids=1,x"),
+        "invalid_parameter"
+    );
+    assert_eq!(refused(&bot, 400, "/drops/pickup"), "missing_parameter");
 
     // What fell since the person looked stays.
     let reply = post(&bot, "/drops/reject-all?ids=300,301");

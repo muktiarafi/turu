@@ -73,7 +73,7 @@ names = {tool["name"] for tool in tools}
 if "status" not in names:
     fail("no status tool")
 gated = names & {"sell", "discard", "relogin", "send_packet", "flash_call", "snippet",
-                 "run_goal", "army"}
+                 "run_goal", "army", "chat", "send_chat"}
 if gated:
     fail(f"gated tools listed with nothing allowed: {sorted(gated)}")
 result = answers.get(3, {}).get("result")

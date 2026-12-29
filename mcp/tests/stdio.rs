@@ -16,8 +16,108 @@ struct FakeApi {
     asked: Arc<Mutex<Vec<String>>>,
 }
 
-/// What `POST /call` answers for a method (the fake's game: quest 1 can't be turned in, the
-/// paid item is refused as the engine refuses it).
+/// The checked routes (`turu_bot::vault`, `turu_bot::by_hand`), by path and query; `None` for
+/// another. The fake's game: quest 1 isn't ready, 2567 is in progress already, 3 can be turned in
+/// once, Rusty Nail doesn't fit the bag, the Chrono class can't be banked, slot 2 has no mana.
+fn checked(target: &str) -> Option<(u16, Value)> {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let given = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.replace('+', " "))
+            .unwrap_or_default()
+    };
+    let quest = |done: bool, reason: &str, message: &str| {
+        let id: i64 = given("id").parse().unwrap();
+        let mut act = json!({ "id": id, "name": "Scales for the Smith", "done": done });
+        if !done {
+            act["reason"] = json!(reason);
+            act["message"] = json!(message);
+        }
+        act
+    };
+    let body = match path {
+        "/quests/complete" if given("id") == "9999" => {
+            return Some((
+                409,
+                json!({ "error": "Farm.ts runs (the user's script)", "code": "busy" }),
+            ));
+        }
+        "/quests/complete" if given("id") == "1" => quest(
+            false,
+            "not_ready",
+            "Scales for the Smith isn't ready to turn in: 3 of 5 Dragon Scale",
+        ),
+        "/quests/accept" if given("id") == "2567" => {
+            quest(false, "in_progress", "More Scales is already in progress")
+        }
+        "/quests/accept" if given("id") == "3" => {
+            quest(false, "done_today", "Daily Scales is done for today")
+        }
+        "/quests/accept" if given("id") == "4" => quest(
+            false,
+            "no_quest",
+            "There's no quest 4 in the game's quest data",
+        ),
+        "/quests/accept" | "/quests/complete" | "/quests/abandon" => quest(true, "", ""),
+        "/drops" => json!({ "items": [
+                { "id": 5, "name": "Dragon Scale", "quantity": 1, "maxStack": 10 },
+                { "id": 6, "name": "Rusty Nail", "quantity": 2, "maxStack": 10 }
+            ], "refused": [6], "running": true, "names": ["Dragon Scale"], "ids": [5] }),
+        "/drops/pickup" if given("ids") == "6" => json!({ "picked": [], "rejected": [],
+            "left": [{ "item": "Rusty Nail", "reason": "the bag has no room for it" }] }),
+        "/drops/pickup" => json!({ "picked": ["Dragon Scale"], "rejected": [], "left": [] }),
+        "/drops/pickup-all" => json!({ "picked": ["Dragon Scale"], "rejected": [],
+            "left": [{ "item": "Rusty Nail", "reason": "the bag has no room for it" }] }),
+        "/drops/reject-all" => json!({ "picked": [], "rejected": ["Rusty Nail"], "left": [] }),
+        "/inventory/to-bank" if given("item") == "Chrono" => json!({ "moved": false,
+            "item": "Chrono", "reason": "not_bankable",
+            "message": "Chrono can't be banked: the game keeps classes apart" }),
+        "/inventory/to-bank" | "/bank/to-inventory" => {
+            json!({ "moved": true, "item": "Old Note" })
+        }
+        "/loadouts" => json!({ "loadouts": [
+                { "id": "account:Farm", "name": "Farm", "source": "account", "worn": true,
+                  "items": [{ "slot": "Weapon", "name": "Bronze Sword", "place": "worn" }] },
+                { "id": "cbo:Solo", "name": "Solo", "source": "cbo", "worn": false,
+                  "items": [{ "slot": "Weapon", "name": "Lost Axe", "place": "missing" }] }
+            ], "problems": [] }),
+        "/loadout/equip" if given("name") == "Nothing" => {
+            return Some((
+                404,
+                json!({ "error": "there's no loadout Nothing", "code": "no_loadout" }),
+            ));
+        }
+        "/loadout/equip" if given("name").contains("Solo") => {
+            json!({ "name": "Solo", "source": "cbo", "missing": ["Lost Axe"] })
+        }
+        "/loadout/equip" => {
+            json!({ "name": "Farm", "source": "account", "equipped": ["Bronze Sword"] })
+        }
+        "/skills/bar" => json!({ "slots": [
+                { "slot": 1, "empty": false, "name": "Bash", "mana": 10, "cooldown": 2000,
+                  "usable": true, "target": "hostile" },
+                { "slot": 2, "empty": false, "name": "Rally", "mana": 90, "cooldown": 9000,
+                  "usable": true, "target": "self" },
+                { "slot": 5, "empty": true }
+            ] }),
+        "/skills/use" if given("index") == "2" => json!({ "slot": 2, "name": "Rally",
+            "used": false, "reason": "no_mana", "message": "Not enough mana" }),
+        "/skills/use" => json!({ "slot": 1, "name": "Bash", "used": true }),
+        "/combat/attack" if given("monster") == "Nobody" => json!({ "attacked": false,
+            "reason": "no_monster", "message": "There's no Nobody in this cell" }),
+        "/combat/attack" => json!({ "attacked": true, "target": { "id": 7, "mapId": 1,
+            "name": "Frogzard", "level": 5, "hp": 400, "maxHp": 500, "alive": true } }),
+        "/combat/cancel-target" => json!({ "target": null }),
+        _ => return None,
+    };
+    Some((200, body))
+}
+
+/// What `POST /call` answers for a method (the fake's game: the paid item is refused as the
+/// engine refuses it).
 fn call_reply(body: &Value) -> (u16, Value) {
     let method = body["method"].as_str().unwrap_or_default();
     let args = &body["args"];
@@ -27,21 +127,8 @@ fn call_reply(body: &Value) -> (u16, Value) {
             json!({ "error": "Paid Thing costs 500 AC: the agent doesn't buy with Adventure Coins", "code": "not_allowed" }),
         );
     }
-    if method == "quests.complete" && args[0] == 9999 {
-        return (
-            409,
-            json!({ "error": "Farm.ts runs (the user's script)", "code": "busy" }),
-        );
-    }
     let value = match method {
-        "quests.complete" if args[0] == 1 => json!(false),
         "player.cell" => json!("r2"),
-        "drops.toPickupIds" => json!([5]),
-        "drops.current" => {
-            json!([{ "id": 5, "name": "Dragon Scale", "quantity": 1, "description": "x" }])
-        }
-        "drops.toPickup" => json!(["Dragon Scale"]),
-        "drops.running" => json!(true),
         "boosts.getBoostId" => json!(77),
         "bank.depositACMisc" => json!(["Old Note", "Spare Gem"]),
         "map.getMapItem"
@@ -52,10 +139,10 @@ fn call_reply(body: &Value) -> (u16, Value) {
         | "player.rest"
         | "boosts.useBoost"
         | "quests.unregisterQuests"
-        | "drops.rejectAll"
-        | "drops.pickupAll"
         | "drops.start"
-        | "drops.stop" => Value::Null,
+        | "drops.stop"
+        | "send.chat"
+        | "send.whisper" => Value::Null,
         _ => json!(true),
     };
     let failed = value == json!(false);
@@ -118,7 +205,7 @@ fn reply(path: &str) -> (u16, Value) {
                     "done": true }),
         ),
         // `/status` after the login, as Turu answers it.
-        "/relogin" => {
+        "/login" | "/relogin" => {
             let (_, mut status) = reply("/status");
             status["server"] = json!("Yorumi");
             (200, status)
@@ -313,12 +400,50 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
             409,
             json!({ "error": "Farm.ts runs (the user's script)", "code": "busy" }),
         )
+    } else if tab == "/tabs/5" && path == "/status" {
+        // Tab 5 is logged out.
+        let (_, mut status) = reply("/status");
+        let fields = status.as_object_mut().unwrap();
+        for field in [
+            "playing", "username", "server", "map", "cell", "pad", "health",
+        ] {
+            fields.remove(field);
+        }
+        fields.insert("loggedIn".into(), json!(false));
+        (200, status)
+    } else if path == "/login" && target.contains("server=Galanoth") {
+        // A login that didn't get in: `/status` logged out, with `playing` added.
+        let (_, mut status) = reply("/status");
+        let fields = status.as_object_mut().unwrap();
+        for field in [
+            "username",
+            "server",
+            "map",
+            "cell",
+            "pad",
+            "health",
+            "maxHealth",
+            "level",
+        ] {
+            fields.remove(field);
+        }
+        fields.insert("loggedIn".into(), json!(false));
+        fields.insert("playing".into(), json!(false));
+        (200, status)
+    } else if path == "/combat/cancel-target" && tab == "/tabs/5" {
+        (
+            200,
+            json!({ "target": { "id": 7, "mapId": 1, "name": "Frogzard", "level": 5,
+                                "hp": 400, "maxHp": 500, "alive": true } }),
+        )
     } else if path == "/tabs" {
         (
             200,
             json!({ "tabs": [{ "id": "1", "label": "Questwalker", "default": true },
                              { "id": "2", "label": "Pathfinder", "default": false }] }),
         )
+    } else if let Some(checked) = checked(&target) {
+        checked
     } else if target.contains("id=9999") {
         (
             409,
@@ -338,6 +463,19 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<String>>, reads: &Read
                 { "id": 83001, "name": "Questwalker Token", "quantity": 1, "maxStack": 10,
                   "category": "Item", "equipped": false, "member": false, "ac": true,
                   "temp": false, "enhancementLevel": 0 } ] } }),
+        )
+    } else if path == "/inventory" && target.contains("container=house") {
+        // A long container: 250 rows as Turu writes them.
+        let items: Vec<Value> = (0..250)
+            .map(|i| {
+                json!({ "id": 1000 + i, "name": format!("Chair {i}"), "quantity": 1, "maxStack": 1,
+                        "category": "Floor Item", "equipped": false, "member": false, "ac": i == 0,
+                        "temp": false, "enhancementLevel": 0 })
+            })
+            .collect();
+        (
+            200,
+            json!({ "house": { "slots": 300, "used": 250, "matched": 250, "items": items } }),
         )
     } else if target.contains("item=Ghost") {
         (200, json!({ "missing": ["Ghost Blade"] }))
@@ -813,6 +951,7 @@ fn every_tool_and_resource_answers_summary_first() {
         [
             "bank",
             "boosts",
+            "combat",
             "drops",
             "enhance",
             "equip",
@@ -824,6 +963,8 @@ fn every_tool_and_resource_answers_summary_first() {
             "hunt",
             "inventory",
             "job_status",
+            "loadouts",
+            "login",
             "logs",
             "map_info",
             "move_to",
@@ -843,6 +984,40 @@ fn every_tool_and_resource_answers_summary_first() {
             "wiki_search"
         ]
     );
+    // A client may run these without asking, and side by side: none of them changes anything.
+    let hinted = |hint: &str, value: bool| {
+        let mut names: Vec<&str> = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["annotations"][hint] == value)
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(
+        hinted("readOnlyHint", true),
+        [
+            "find_scripts",
+            "inventory",
+            "job_status",
+            "logs",
+            "map_info",
+            "quest",
+            "status",
+            "tabs",
+            "wait_job",
+            "wiki_page",
+            "wiki_search"
+        ]
+    );
+    // What can spend, reject or give up isn't called harmless.
+    for tool in [
+        "boosts", "combat", "drops", "enhance", "quests", "settings", "shop",
+    ] {
+        assert!(!hinted("destructiveHint", false).contains(&tool), "{tool}");
+    }
 
     let (tabs, error) = client.tool("tabs", json!({}));
     assert!(!error);
@@ -882,6 +1057,44 @@ fn every_tool_and_resource_answers_summary_first() {
     let (quest, _) = client.tool("quest", json!({ "ids": [2566] }));
     assert_eq!(quest["game"]["quests"][0]["requirements"][0]["have"], 3);
     assert_eq!(quest["data"]["total"], 3);
+    // An ID that's in no quest data is said, and the game (which would disconnect the
+    // character) is asked for the others only; for none of them when there are no others.
+    let (quest, error) = client.tool("quest", json!({ "ids": [2566, 777_777] }));
+    assert!(!error && quest["unknownIds"] == json!([777_777]), "{quest}");
+    let (quest, error) = client.tool("quest", json!({ "ids": [888_888] }));
+    assert!(!error && quest.get("game").is_none(), "{quest}");
+    assert!(
+        quest["summary"].as_str().unwrap().contains("888888"),
+        "{quest}"
+    );
+    let sent = api.asked.lock().unwrap().clone();
+    assert!(
+        !sent
+            .iter()
+            .any(|a| a.starts_with("/quests?") && (a.contains("777777") || a.contains("888888"))),
+        "{sent:?}"
+    );
+
+    // A long container is cut, said to be, and its rows leave out what says nothing.
+    let (house, _) = client.tool("inventory", json!({ "container": "house" }));
+    let rows = house["house"]["items"].as_array().unwrap();
+    assert_eq!((rows.len(), &house["house"]["matched"]), (100, &json!(250)));
+    assert!(
+        house["summary"]
+            .as_str()
+            .unwrap()
+            .contains("only the first 100 listed: use `inventory` with q or a higher limit"),
+        "{house}"
+    );
+    assert_eq!(rows[0]["ac"], true);
+    assert_eq!(
+        rows[1],
+        json!({ "id": 1001, "name": "Chair 1", "quantity": 1, "maxStack": 1,
+                "category": "Floor Item" })
+    );
+    let (house, _) = client.tool("inventory", json!({ "container": "house", "limit": 300 }));
+    assert_eq!(house["house"]["items"].as_array().unwrap().len(), 250);
+
     let (quest, _) = client.tool("quest", json!({ "q": "smith" }));
     assert!(quest.get("game").is_none() && quest["data"]["matched"] == 3);
     let (found, _) = client.tool("find_scripts", json!({ "tag": "gold", "map": "battleon" }));
@@ -1169,6 +1382,32 @@ fn the_act_tools_send_their_routes_and_calls() {
         ),
         "Turned in quest 2566 twice."
     );
+    // The game may have accepted it again by itself: the second round goes on.
+    assert_eq!(
+        ok(
+            &mut client,
+            "quests",
+            json!({ "action": "complete", "id": 2567, "count": 2 })
+        ),
+        "Turned in quest 2567 twice."
+    );
+    assert_eq!(
+        ok(
+            &mut client,
+            "quests",
+            json!({ "action": "accept", "id": 2567 })
+        ),
+        "More Scales is already in progress."
+    );
+    // Stopped after the first: said, with why.
+    assert_eq!(
+        ok(
+            &mut client,
+            "quests",
+            json!({ "action": "complete", "id": 3, "count": 4 })
+        ),
+        "Turned in quest 3 once of 4, then stopped: Daily Scales is done for today."
+    );
     ok(
         &mut client,
         "quests",
@@ -1187,8 +1426,37 @@ fn the_act_tools_send_their_routes_and_calls() {
     ok(&mut client, "quests", json!({ "action": "active" }));
     let (drops, _) = client.tool("drops", json!({ "action": "list" }));
     assert_eq!(drops["waiting"][0]["name"], "Dragon Scale");
-    assert!(drops["waiting"][0].get("description").is_none(), "{drops}");
-    ok(&mut client, "drops", json!({ "action": "pickup" }));
+    assert_eq!(drops["refused"], json!([6]));
+    assert_eq!(
+        ok(&mut client, "drops", json!({ "action": "pickup" })),
+        "Picked up Dragon Scale. Left Rusty Nail: the bag has no room for it."
+    );
+    // By name (any case) and by ID; one that isn't waiting is said.
+    assert_eq!(
+        ok(
+            &mut client,
+            "drops",
+            json!({ "action": "pickup", "items": ["dragon scale", "Gold Tooth"] })
+        ),
+        "Picked up Dragon Scale. Left Gold Tooth: isn't among the drops waiting."
+    );
+    let (left, error) = client.tool("drops", json!({ "action": "pickup", "items": [6] }));
+    assert!(error && left["code"] == "failed", "{left}");
+    assert_eq!(left["left"][0]["item"], "Rusty Nail");
+    let rejects = asked(&api, "/drops/reject-all");
+    assert_eq!(
+        ok(
+            &mut client,
+            "drops",
+            json!({ "action": "reject", "keep": ["Dragon Scale", 6] })
+        ),
+        "Nothing to reject: no drop waits but those to keep."
+    );
+    assert_eq!(asked(&api, "/drops/reject-all"), rejects);
+    let sends = asked(&api, "/drops/pickup?");
+    let (left, error) = client.tool("drops", json!({ "action": "pickup", "items": ["Nothing"] }));
+    assert!(error && left["code"] == "failed", "{left}");
+    assert_eq!(asked(&api, "/drops/pickup?"), sends, "nothing to send");
     ok(
         &mut client,
         "drops",
@@ -1220,6 +1488,94 @@ fn the_act_tools_send_their_routes_and_calls() {
         "bank",
         json!({ "action": "withdraw", "item": 42 }),
     );
+    let (kept, error) = client.tool("bank", json!({ "action": "deposit", "item": "Chrono" }));
+    assert!(error && kept["reason"] == "not_bankable", "{kept}");
+    assert_eq!(
+        kept["summary"],
+        "Chrono wasn't moved: Chrono can't be banked: the game keeps classes apart."
+    );
+
+    assert_eq!(
+        ok(&mut client, "combat", json!({ "action": "bar" })),
+        "1 Bash (10 mana); 2 Rally (90 mana)."
+    );
+    assert_eq!(
+        ok(
+            &mut client,
+            "combat",
+            json!({ "action": "attack", "monster": 1 })
+        ),
+        "Attacking Frogzard (mapId 1), 400/500 HP."
+    );
+    ok(&mut client, "combat", json!({ "action": "attack" }));
+    let (none, error) = client.tool("combat", json!({ "action": "attack", "monster": "Nobody" }));
+    assert!(error && none["reason"] == "no_monster", "{none}");
+    ok(
+        &mut client,
+        "combat",
+        json!({ "action": "use_skill", "slot": 1 }),
+    );
+    let (none, error) = client.tool("combat", json!({ "action": "use_skill", "slot": 2 }));
+    assert!(error && none["reason"] == "no_mana", "{none}");
+    for bad in [
+        json!({ "action": "use_skill" }),
+        json!({ "action": "use_skill", "slot": 6 }),
+    ] {
+        let (none, error) = client.tool("combat", bad);
+        assert!(error && none["code"] == "invalid_parameter", "{none}");
+    }
+    assert_eq!(
+        ok(&mut client, "combat", json!({ "action": "cancel_target" })),
+        "Stopped attacking; no target."
+    );
+    let out = ok(
+        &mut client,
+        "combat",
+        json!({ "tab": "5", "action": "cancel_target" }),
+    );
+    assert!(out.contains("Frogzard is targeted again"), "{out}");
+
+    assert_eq!(
+        ok(&mut client, "loadouts", json!({ "action": "list" })),
+        "2 loadouts: account:Farm (worn), cbo:Solo (1 item missing)."
+    );
+    assert_eq!(
+        ok(
+            &mut client,
+            "loadouts",
+            json!({ "action": "equip", "name": "account:Farm" })
+        ),
+        "Farm (account): Equipped Bronze Sword."
+    );
+    let (none, error) = client.tool("loadouts", json!({ "action": "equip", "name": "cbo:Solo" }));
+    assert!(error && none["missing"][0] == "Lost Axe", "{none}");
+    let (none, error) = client.tool("loadouts", json!({ "action": "equip", "name": "Nothing" }));
+    assert!(error && none["code"] == "no_loadout", "{none}");
+    let (none, error) = client.tool("loadouts", json!({ "action": "equip" }));
+    assert!(error && none["code"] == "invalid_parameter", "{none}");
+
+    // On the Relogin Server unless one is named.
+    let out = ok(&mut client, "login", json!({ "tab": "5" }));
+    assert!(out.starts_with("Logged in: Questwalker"), "{out}");
+    ok(
+        &mut client,
+        "login",
+        json!({ "tab": "5", "server": "Safiria" }),
+    );
+    let (out, error) = client.tool("login", json!({ "tab": "5", "server": "Galanoth" }));
+    assert!(error && out["code"] == "failed", "{out}");
+    assert_eq!(
+        out["summary"],
+        "The login didn't reach the game: `logs` may say why."
+    );
+    // Playing already: nothing is sent, so it can't move servers past `relogin`'s confirmation.
+    let logins = asked(&api, "/login");
+    let playing = ok(&mut client, "login", json!({ "server": "Safiria" }));
+    assert!(
+        playing.starts_with("Already playing: Questwalker"),
+        "{playing}"
+    );
+    assert_eq!(asked(&api, "/login"), logins);
     assert_eq!(
         ok(&mut client, "bank", json!({ "action": "deposit_ac_misc" })),
         "Banked 2 AC items."
@@ -1306,6 +1662,12 @@ fn the_act_tools_send_their_routes_and_calls() {
         json!({ "action": "complete", "id": 1, "count": 3 }),
     );
     assert!(error && refused["code"] == "failed", "{refused}");
+    assert_eq!(
+        refused["summary"],
+        "Scales for the Smith isn't ready to turn in: 3 of 5 Dragon Scale."
+    );
+    let (refused, error) = client.tool("quests", json!({ "action": "accept", "id": 4 }));
+    assert!(error && refused["reason"] == "no_quest", "{refused}");
     // Turu refuses an item that costs AC.
     let (refused, error) = client.tool("shop", json!({ "action": "buy", "item": "Paid Thing" }));
     assert!(error && refused["code"] == "not_allowed", "{refused}");
@@ -1320,21 +1682,31 @@ fn the_act_tools_send_their_routes_and_calls() {
         "/map/house",
         "/player/goto?name=Lorekeeper",
         "/player/goto?name=Nobody",
-        "/call quests.accept [2566]",
-        "/call quests.complete [2566,-1]",
-        "/call quests.abandon [2566]",
-        "/quest/register?id=2566&reward=-1",
+        "/quests/accept?id=2566",
+        "/quests/complete?id=2566",
+        "/quests/abandon?id=2566",
+        "/quest/register?id=2566&reward=-1&known=1",
         "/call quests.unregisterQuests [[2566]]",
         "/quests",
-        "/call drops.rejectExcept [[\"Dragon Scale\"]]",
+        "/drops",
+        "/drops/pickup-all",
+        "/drops/pickup?ids=5",
+        "/drops/reject-all?ids=6",
+        "/combat/attack?monster=1",
+        "/combat/attack?monster=*",
+        "/skills/use?index=1",
+        "/combat/cancel-target",
+        "/loadout/equip?name=account%3AFarm",
+        "/tabs/5/login?server=Yorumi",
+        "/tabs/5/login?server=Safiria",
         "/call drops.add [[\"Dragon Scale\",5]]",
         "/call drops.start []",
         "/call map.getMapItem [4]",
         "/equip?item=Warrior",
         "/bank/load",
         "/inventory?container=bank",
-        "/call inventory.toBank [\"Old Note\"]",
-        "/call bank.toInventory [42]",
+        "/inventory/to-bank?item=Old+Note",
+        "/bank/to-inventory?item=42",
         "/call bank.depositACMisc [0]",
         "/shop",
         "/call shops.load [1]",
@@ -1356,7 +1728,7 @@ fn the_act_tools_send_their_routes_and_calls() {
     }
     let rounds = asked
         .iter()
-        .filter(|a| a.starts_with("/call quests.complete [1,"))
+        .filter(|a| *a == "/quests/complete?id=1")
         .count();
     assert_eq!(rounds, 1, "{asked:#?}");
     let maps = asked
@@ -1638,7 +2010,7 @@ fn the_wiki_tools_and_the_quest_check() {
         .iter()
         .map(|q| (q["id"].as_i64().unwrap(), q["disagrees"].clone()))
         .collect();
-    // The live quest states come first (the fake's /quests has 2566), the quest data adds the
+    // The live quest states win (the fake's /quests has 2566), the quest data adds the
     // others; a quest the page hasn't is unknown, not agreeing.
     assert_eq!(
         checks,
@@ -1681,6 +2053,7 @@ const GATED: &[&str] = &[
     "snippet",
     "run_goal",
     "army",
+    "send_chat",
 ];
 
 /// A client over a config allowing `allow` (`turu-mcp`'s `allow`), against `api`.
@@ -1703,7 +2076,7 @@ fn allowing(api: &FakeApi, allow: Value, tag: &str) -> Client {
 
 fn all_allowed() -> Value {
     json!({ "acBuy": true, "sell": true, "discard": true, "relogin": true, "sendPacket": true,
-            "flashCall": true, "snippet": true, "runGoal": true, "army": true })
+            "flashCall": true, "snippet": true, "runGoal": true, "army": true, "sendChat": true })
 }
 
 /// A 2026-07-28 request's `_meta`, the client declaring form elicitation or not.
@@ -2043,6 +2416,30 @@ fn each_gated_tool_shows_the_user_what_it_sends_and_sends_it() {
             "bot.log(\"```\")",
             "/script/run-source",
         ),
+        (
+            "send_chat",
+            json!({ "channel": "zone", "text": " anyone for the 100% run? " }),
+            "SAY this to everyone in the room (zone chat), as your character, on bot main?\n\n```\nanyone for the 100% run?\n```",
+            "/call send.chat [\"zone\",\"anyone for the 100% run?\"]",
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "party", "text": "ready" }),
+            "SAY this to your party",
+            "/call send.chat [\"party\",\"ready\"]",
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "guild", "text": "hi all" }),
+            "SAY this to your guild",
+            "/call send.chat [\"guild\",\"hi all\"]",
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "whisper", "to": "Lorekeeper", "text": "on my way" }),
+            "WHISPER this to the player \"Lorekeeper\"",
+            "/call send.whisper [\"Lorekeeper\",\"on my way\"]",
+        ),
     ];
     for (tool, args, shown, sent) in cases {
         let asked = client.call_inline(tool, args.clone(), &asking, None, None);
@@ -2071,6 +2468,21 @@ fn each_gated_tool_shows_the_user_what_it_sends_and_sends_it() {
             _ => {}
         }
     }
+    // Another message than the one confirmed, or a no, says nothing.
+    let chat = |text: &str| json!({ "channel": "zone", "text": text });
+    let asked = client.call_inline("send_chat", chat("hello"), &asking, None, None);
+    let state = asked["requestState"].as_str().unwrap().to_owned();
+    let before = api.asked.lock().unwrap().len();
+    for (text, answer) in [
+        ("goodbye", yes()),
+        ("hello", json!({ "action": "decline" })),
+        ("hello", json!({ "action": "cancel" })),
+    ] {
+        let result =
+            client.call_inline("send_chat", chat(text), &asking, Some(&state), Some(answer));
+        assert_eq!(text_of(&result)["code"], "not_confirmed", "{result}");
+    }
+    assert_eq!(api.asked.lock().unwrap().len(), before);
     // Arguments that can't run aren't put to the user.
     for (tool, args) in [
         ("run_goal", json!({ "name": "../Escape", "source": source })),
@@ -2086,6 +2498,39 @@ fn each_gated_tool_shows_the_user_what_it_sends_and_sends_it() {
             json!({ "name": "Goal", "source": "// \u{202e}evil" }),
         ),
         ("send_packet", json!({ "packet": "%xt%\u{2066}%" })),
+        ("send_chat", json!({ "channel": "zone", "text": "  " })),
+        ("send_chat", json!({ "channel": "zone", "text": "a\nb" })),
+        // Turu would send these without the separator: not what was confirmed.
+        (
+            "send_chat",
+            json!({ "channel": "zone", "text": "a\u{2028}b" }),
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "zone", "text": "a\u{2029}b" }),
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "whisper", "to": "Lore\u{2028}keeper", "text": "hi" }),
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "zone", "text": "a".repeat(301) }),
+        ),
+        (
+            "send_chat",
+            json!({ "channel": "zone", "text": "%".repeat(61) }),
+        ),
+        ("send_chat", json!({ "channel": "whisper", "text": "hi" })),
+        (
+            "send_chat",
+            json!({ "channel": "whisper", "to": "Lore%keeper", "text": "hi" }),
+        ),
+        // Meant for one player: it doesn't go to the whole room.
+        (
+            "send_chat",
+            json!({ "channel": "zone", "to": "Lorekeeper", "text": "hi" }),
+        ),
     ] {
         let result = client.call_inline(tool, args, &asking, None, None);
         assert_eq!(result["isError"], true, "{tool}: {result}");

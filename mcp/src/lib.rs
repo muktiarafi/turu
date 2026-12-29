@@ -17,20 +17,24 @@
 //! `discard`, `relogin`, `send_packet`, `flash_call`, `snippet`, `run_goal`, and `shop`'s AC
 //! purchases, each listed only when the config's `allow` turns it on. Several bots (M7, `army`): `tab` names
 //! a configured bot or a desktop's tab (`<name>/<n>`), `tabs` lists them, and the gated `army`
-//! sends one action to several. Every tool answers JSON
-//! whose first field is a one-line `summary`.
+//! sends one action to several. By hand (M9): `combat`, `loadouts`, `login`, and the gated
+//! `send_chat`. Every tool answers
+//! JSON whose first field is a one-line `summary`; long lists of rows are trimmed (`trim`).
 
 mod act;
 pub mod api;
 mod army;
 mod chat;
+mod combat;
 pub mod config;
 mod confirm;
 mod gated;
 pub mod jobs;
+mod loadouts;
 pub mod prompts;
 pub mod server;
 pub mod summary;
+mod trim;
 pub mod wiki;
 
 pub use config::Config;

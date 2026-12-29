@@ -20,9 +20,9 @@
 //! * **Gated tools.** Selling, discarding, relogging, packets, Flash calls, snippets, the
 //!   agent's own scripts, reading the game's chat and saying something in it ([`GATED_CALLS`], [`GATED_ROUTES`]) are
 //!   refused unless their [`Switch`] is on in `agent.json` (all off by default); `turu-mcp` also
-//!   asks the user to confirm each call of those it has a tool for, but the chat's (a read). It
-//!   has none for `send.chat` and `send.whisper`: only `POST /call` reaches them. Once on, a Flash call, a snippet or a script of the agent's reaches
-//!   anything the game holds, the login included.
+//!   asks the user to confirm each call of its tools, but reading the chat's. Once on, a Flash
+//!   call, a snippet or a script of the agent's reaches anything the game holds, the login
+//!   included.
 //! * **Its helpers.** The skill timer, the drop grabber and the quest turn-ins the agent starts
 //!   aren't runs, so its `/stop` stops them, as the user's Stop does ([`Workers`]).
 //!
@@ -97,6 +97,24 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/cbo", Access::Act),
     ("GET", "/shop", Access::Read),
     ("GET", "/skills", Access::Read),
+    ("GET", "/skills/bar", Access::Read),
+    ("POST", "/skills/use", Access::Act),
+    ("POST", "/combat/attack", Access::Act),
+    ("POST", "/combat/cancel-target", Access::Act),
+    // As `CALLS` has them, but what didn't happen is answered with why, and a quest the game
+    // doesn't have is refused before the server is asked for it.
+    ("GET", "/drops", Access::Read),
+    ("POST", "/drops/pickup", Access::Act),
+    ("POST", "/drops/pickup-all", Access::Act),
+    ("POST", "/drops/reject-all", Access::Act),
+    ("POST", "/quests/accept", Access::Act),
+    ("POST", "/quests/complete", Access::Act),
+    ("POST", "/quests/abandon", Access::Act),
+    ("POST", "/inventory/to-bank", Access::Act),
+    ("POST", "/bank/to-inventory", Access::Act),
+    // Not `/loadout/save`: it writes over the user's sets.
+    ("GET", "/loadouts", Access::Read),
+    ("POST", "/loadout/equip", Access::Act),
     // Its access is the method's (`CALLS`), read from the body.
     ("POST", "/call", Access::Read),
     ("POST", "/script/start", Access::Start),
@@ -396,7 +414,7 @@ fn change_of(method: &str) -> [Option<bool>; 3] {
         "drops.stop" => [None, Some(false), None],
         // `/quest/register`: the quest runner, and the drop grabber it starts.
         "quests.register" => [None, Some(true), Some(true)],
-        // The agent's quests end once none is left registered.
+        // The agent's quests end once none is left registered (`/quests/abandon` too).
         "quests.unregisterQuests" | "quests.abandon" => [None, None, Some(false)],
         _ => [None; 3],
     }

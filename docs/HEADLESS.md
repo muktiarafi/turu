@@ -362,7 +362,7 @@ curl -N -H "$T" "localhost:9091/events?logs=script,debug"       # follow it, ins
 | `POST /loadout/equip` | `name`, `stop` | Put one on: the account's, else the army's; `account:`, `army:` or `cbo:` before the name picks one. 404 `no_loadout`. |
 | `POST /loadout/save` | `name`, `to` (`account`, `army`), `replace` | Save what's worn. One that exists is replaced only with `replace=1`. |
 | `GET /drops` | | What lies on the ground, and what picks it up or rejects it. |
-| `POST /drops/pickup`, `/drops/pickup-all`, `/drops/reject-all` | `id`; `ids` to reject only those | Pick up one drop or all, or reject them: `picked`, `rejected`, `left` with each reason. |
+| `POST /drops/pickup`, `/drops/pickup-all`, `/drops/reject-all` | `id` or `ids` to pick up; `ids` to reject only those | Pick up one drop, several or all, or reject them: `picked`, `rejected`, `left` with each reason. |
 | `POST /call` | body: `{"method": "module.method", "args": [...]}` | One script API method (`bot/js/turu.ts`'s names) from a fixed list (`CALLS` in `bot/src/agent.rs`), for either token: reads of the client's own state, and changes that end within seconds (a jump, a map item, accept, turn in, abandon, drops, load a shop and buy, bank, start the skills, a boost, rest, leave combat). Nothing that loops until something happens, sells, sends packets or sets options. The gated methods (`GATED_CALLS`: `shops.sellItem`, `send.packet`, `send.clientPacket`, `flash.get`, `flash.getMany`, `flash.set`, `flash.call`, `flash.callGameFunction`, `send.chat`, `send.whisper`) run as changes, for the agent token only once `agent.json` turns them on. `send.chat` (`["zone"\|"party"\|"guild", text]`) and `send.whisper` (`[name, text]`) say something in the game as this character: `%`, `<`, `>` and `&` escaped as the game client does, control characters dropped, a long line split into packets of 150 characters 1 s apart (at most 4; longer text, or a name that can't be a player's, is refused). Answers `method`, `value`, and `failed` when a change answered `false`. |
 | `GET /shop` | | The shop the client has loaded: its items with price, AC, member, requirements, and whether you own each. |
 | `GET /skills` | `class` | The skill sets file's classes (name contains `class`) and their modes; whether the skill timer runs. |
@@ -403,12 +403,16 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   `/scripts/info`, `/scripts/core-docs`, `/wiki/page`, `/wiki/search`, `GET /cbo`), `GET` and `POST` `/game/options` and `/script/options`,
   `POST /cbo`, `/script/load`, `/script/start`, `/login`, `/map/join`, `/player/goto`,
   `/map/house`, `/quest/register`, `/equip`, `/bank/load`, `/auto/attack`, `/auto/hunt`, `/hunt`,
-  `/follow`, `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills` and
+  `/follow`, `/enhance`, `GET /runs/result`, `/stop`, `/tabs`, `GET /shop`, `GET /skills`,
+  `GET /skills/bar`, `/skills/use`, `/combat/attack`, `/combat/cancel-target`, `GET /drops`,
+  `/drops/pickup`, `/drops/pickup-all`, `/drops/reject-all`, `/quests/accept`,
+  `/quests/complete`, `/quests/abandon`, `/inventory/to-bank`, `/bank/to-inventory`,
+  `GET /loadouts`, `/loadout/equip` (not `/loadout/save`: it writes over your sets) and
   `POST /call`, and the gated `/relogin`, `/inventory/discard`, `/snippet`, `/script/run-source`
   and `GET /chat` (with `/events?chat=1`) (below). The reads answer any time, a paused
   script's included; `POST /cbo` and `/scripts/info?download=1` (it writes scripts) are changes.
   A `/call` is a read or a change by its method (the list marks which). Anything else answers 403 `not_allowed`, and
-  so do `stop=1` on `/equip`, `/bank/load`, `/script/load` and `/script/start`. Its scripts come from the scripts folder only
+  so does `stop=1` on any of them. Its scripts come from the scripts folder only
   (`path` in the query or in `/script/start`'s JSON body, checked again after a download, or
   the loaded script `/script/start` would run), and `configure=1` is ignored: no Script Options
   window.
@@ -452,8 +456,8 @@ holds it to rules the full token doesn't have (`bot/src/agent.rs`):
   is off again. The agent's plain `/events` never carries chat. Once on, each of the others is
   a change under the rules above (snippets and its scripts are runs, with the back-off and the
   quiet-relogin rule), and `turu-mcp` asks you to confirm every call of its tools (docs/MCP.md).
-  It has no tool for `send.chat` or `send.whisper`: an agent reaches them only through
-  `POST /call`, with `allowSendChat` on, and unconfirmed. A Flash
+  Its tool for `send.chat` and `send.whisper` is `send_chat`; an agent that calls `POST /call`
+  itself, with `allowSendChat` on, isn't asked. A Flash
   call, a snippet or a script of the agent's can do anything a script can, reading your login
   included: turn those on only for an agent you'd trust with it. The agent can't load or start
   a file of `scripts/.agent/` by its path.

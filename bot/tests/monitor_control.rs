@@ -560,6 +560,34 @@ fn lists_the_skill_bar() {
     }
 }
 
+/// The agent fights by hand through the same routes, each press one of its changes.
+#[test]
+fn the_agent_fights_by_hand_on_its_budget() {
+    use turu_bot::agent::Scope;
+    let (bot, game) = playing();
+    std::fs::write(
+        bot.paths.agent_config_file(),
+        json!({ "actionsPerMinute": 3 }).to_string(),
+    )
+    .unwrap();
+    let agent = |post: bool, route: &str| {
+        turu_bot::control_api::local_as(&bot, Scope::Agent, post, route, b"")
+    };
+    assert_eq!(
+        agent(true, "/combat/attack?monster=frog").1["attacked"],
+        true
+    );
+    assert_eq!(game.0.lock().target, Some(1));
+    assert_eq!(agent(true, "/skills/use?index=1").1["used"], true);
+    assert_eq!(agent(true, "/combat/cancel-target").0, 200);
+    assert_eq!(game.0.lock().target, None);
+    let (status, reply) = agent(true, "/skills/use?index=1");
+    assert_eq!((status, &reply["code"]), (429, &json!("rate_limited")));
+    // Looking at the bar isn't a change.
+    let (status, bar) = agent(false, "/skills/bar");
+    assert_eq!((status, bar["slots"].as_array().unwrap().len()), (200, 5));
+}
+
 #[test]
 fn uses_a_skill_or_says_why_not() {
     let api = Api::start();

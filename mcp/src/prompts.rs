@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 const PLAY_LOOP: &str = "\
 Play AdventureQuest Worlds through Turu's tools, in this loop:
 1. `status`: where the character is, its level, class, gold, and whether anything runs (if the \
-user's own script runs, report it and wait: never stop it).
+user's own script runs, report it and wait: never stop it). `login` if it's logged out.
 2. For a quest or an item, `wiki_page` for where it comes from (the AQW Wiki: an item's \
 Location, Price and Requirements, an NPC's quest page), then `quest` (the game's own data) for \
 exact IDs and requirements; give `quest` the wiki's quest page as `wiki` to see where they differ: \

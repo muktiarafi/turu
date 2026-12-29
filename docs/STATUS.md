@@ -423,7 +423,11 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   and not confirmed each call, over the engine's `GET /chat` and `/events?chat=1`, which hear
   zone, party and guild lines and whispers from the server's packets only, the last 300 in
   memory; and `follow`, a run the engine writes that jumps to a player's cell and goes to them
-  when they leave the room). `turu-mcp`
+  when they leave the room), and the gaps of a review (M9: `login`, `combat` for single attacks
+  and skills, `loadouts`, and the gated `send_chat` to the zone, party, guild or a player, each
+  message confirmed; quests, drops and the bank through the web monitor's checked routes, so
+  a quest ID that isn't in the quest data is never sent to the game and a refusal says why; the
+  item lists cut at 100 a container and their empty fields left out). `turu-mcp`
   ships in the release packages and the Docker image, and Turu's updates replace it with Turu.
   Not yet checked live through an MCP client on a game account, and the confirmation not yet
   seen in an interactive client. The routes act on

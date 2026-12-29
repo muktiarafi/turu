@@ -72,7 +72,7 @@
 //! | `POST /loadout/equip?name=[&stop=1]` | Put a loadout on: the `EquipReport` with its `name` and `source`. A name is looked up in the account's, then the army's; `account:`, `army:` or `cbo:` before it picks one (`cbo:Solo`). |
 //! | `POST /loadout/save?name=[&to=account\|army][&replace=1]` | Save what's worn, for this account or every one: `saved`, or a `reason` (`exists`: not replaced without `replace=1`; `nothing_worn`) and a `message`. |
 //! | `GET /drops` | What lies on the ground (`items`, and the IDs of those the server `refused`) and what picks it up: the loop (`running`, `names`, `ids`, `rejectElse`) and the options it follows (`acceptAll`, `acceptAc`, `rejectAll`). |
-//! | `POST /drops/pickup?id=`, `/drops/pickup-all`, `/drops/reject-all[?ids=1,2]` | Pick up one drop or all, or reject them (with `ids`, only those: what fell since stays). Answers `picked`, `rejected` and `left` (`item`, `reason`). |
+//! | `POST /drops/pickup?id=` (or `?ids=1,2`), `/drops/pickup-all`, `/drops/reject-all[?ids=1,2]` | Pick up one drop, those `ids` names or all, or reject them (with `ids`, only those: what fell since stays). Answers `picked`, `rejected` and `left` (`item`, `reason`). |
 //! | `POST /auto/attack[?class=][&mode=][&maps=]`, `/auto/hunt` (same) | Start Auto Attack or Auto Hunt (`crate::auto`): `class`'s skills in `mode` (Base), else the equipped class; `maps`: monster map IDs "1,2" in priority order. Answers `auto`, `cursor` (as `/status`'s, read before the start) and `run`. |
 //! | `POST /auto/stop` | Stop Auto Attack or Auto Hunt. |
 //! | `GET /chat[?since=][&limit=]` | What the game's chat says to this client (`crate::chat`): zone, party and guild lines and whispers, from the server's socket only, the last 300 kept in memory. `lines` (`seq`, `at` in ms, `region`, `sender`, `to` for a whisper you sent, `text`, `mine`, `map`) from number `since` (from the oldest kept), at most `limit` (50, up to 300); `cursor` (the number to ask from next); `available` (false on a host without the player's packets, which hears nothing); `gap` (`from`, `resumeAt`) when lines asked for were dropped or `since` is past the end. The agent needs `allowChat` in `agent.json`. |
@@ -1625,25 +1625,19 @@ static ROUTES: &[Route] = &[
         }
     }),
     Route::get("/drops", |r| read(vault::drops(r.bot))),
-    Route::post("/drops/pickup", |r| match r.number::<i64>("id") {
-        Ok(Some(id)) => read(vault::pickup(r.bot, id)),
-        Ok(None) => error(Code::MissingParameter, "id is missing"),
-        Err(e) => e,
+    Route::post("/drops/pickup", |r| {
+        match (r.number::<i64>("id"), drop_ids(r)) {
+            (Ok(Some(id)), Ok(None)) => read(vault::pickup(r.bot, id)),
+            (Ok(None), Ok(Some(ids))) => read(vault::pickup_ids(r.bot, &ids)),
+            (Ok(None), Ok(None)) => error(Code::MissingParameter, "id or ids is missing"),
+            (Ok(Some(_)), Ok(Some(_))) => error(Code::InvalidParameter, "give id or ids, not both"),
+            (Err(e), _) | (_, Err(e)) => e,
+        }
     }),
     Route::post("/drops/pickup-all", |r| read(vault::pickup_all(r.bot))),
-    Route::post("/drops/reject-all", |r| {
-        let ids = r.query("ids").map(|text| {
-            text.split(',')
-                .map(|id| id.trim().parse().ok())
-                .collect::<Option<Vec<i64>>>()
-        });
-        match ids {
-            Some(None) => error(
-                Code::InvalidParameter,
-                "ids is item IDs separated by commas",
-            ),
-            ids => read(vault::reject_all(r.bot, ids.flatten().as_deref())),
-        }
+    Route::post("/drops/reject-all", |r| match drop_ids(r) {
+        Ok(ids) => read(vault::reject_all(r.bot, ids.as_deref())),
+        Err(e) => e,
     }),
     Route::post("/quests/accept", |r| {
         quest_act(r, |id| vault::accept_quest(r.bot, id))
@@ -1656,7 +1650,14 @@ static ROUTES: &[Route] = &[
         quest_act(r, |id| vault::complete_quest(r.bot, id, reward))
     }),
     Route::post("/quests/abandon", |r| {
-        quest_act(r, |id| vault::abandon_quest(r.bot, id))
+        quest_act(r, |id| {
+            let abandon = || vault::abandon_quest(r.bot, id);
+            match r.scope {
+                Scope::User => abandon(),
+                // The agent's quests end once none is left registered.
+                Scope::Agent => r.bot.agent_workers.around(r.bot, "quests.abandon", abandon),
+            }
+        })
     }),
     Route::post("/quest/unregister", |r| match r.number::<i64>("id") {
         Ok(Some(id)) => {
@@ -2109,12 +2110,8 @@ fn agent_route(bot: &Arc<Bot>, method: &str, path_and_query: &str, body: &[u8]) 
     {
         return refused;
     }
-    // `stop=1` stops the user's script first: never for the agent.
-    if matches!(
-        path.as_str(),
-        "/equip" | "/bank/load" | "/script/load" | "/script/start"
-    ) && matches!(given("stop").as_deref(), Some("1" | "true"))
-    {
+    // `stop=1` stops the user's script first: never for the agent, whatever the route.
+    if matches!(given("stop").as_deref(), Some("1" | "true")) {
         return error(
             Code::NotAllowed,
             "the agent token can't stop a script (stop=1)",
@@ -2694,6 +2691,23 @@ fn changes_gear<T: serde::Serialize>(
         }
         Err(e) => gear_error(e),
     }
+}
+
+/// `ids=1,2`: the drops' item IDs; `None` when missing.
+fn drop_ids(r: &Req) -> Result<Option<Vec<i64>>, Reply> {
+    let Some(text) = r.query("ids") else {
+        return Ok(None);
+    };
+    text.split(',')
+        .map(|id| id.trim().parse().ok())
+        .collect::<Option<Vec<i64>>>()
+        .map(Some)
+        .ok_or_else(|| {
+            error(
+                Code::InvalidParameter,
+                "ids is item IDs separated by commas",
+            )
+        })
 }
 
 fn move_item(r: &Req, to: MoveTo) -> Reply {

@@ -1,6 +1,6 @@
 # An MCP server for Turu: letting an AI agent play AQW
 
-Status (updated 2026-12-21): **M0 through M8 and `goto` are all built and merged on `main`**
+Status (updated 2026-12-21): **M0 through M8 and `goto` are all built and merged on `main`**, M9 (2026-12-29) built after
 (originally drafted 2026-11-30, revision 3, after two design reviews by Gemini 4 Neon (High);
 see "Review log"). User-facing documentation: `docs/MCP.md`; historical build/milestone record:
 `docs/archive/AQW_MCP_HANDOVER.md`. Live interactive checks against a real account remain noted
@@ -1287,6 +1287,39 @@ of two changes made after (a lost follow doesn't back the agent off; the agent's
 gotos by `joinEverySeconds`): clean. Left as it is: a follow's own gotos don't count against the
 agent's join spacing, so a `stop` and a new move just after one can make two gotos close together;
 each start is still spaced.
+
+### M9: gaps and smaller answers (S): built 2026-12-29; live check to do
+
+A review of the tools against the control API. No new route: the agent token now reaches routes
+the web monitor already used.
+
+* **Checked actions.** `quests`, `drops` and `bank` called the script API through `/call`, which
+  answers little more than true or false. They now use `/quests/accept`, `/quests/complete`,
+  `/quests/abandon`, `/drops`, `/drops/*`, `/inventory/to-bank` and `/bank/to-inventory`, which
+  check first and say why something didn't happen. `deposit_ac_misc` stays
+  on `/call`: `/bank/deposit-ac-misc` takes no limit and isn't among the agent's routes.
+* **Quest IDs that don't exist.** AQW's server disconnects a client that asks for one, and a model
+  makes IDs up. `/quests/accept` checks the quest data, `register` passes `known=1`, and `quest`
+  reads the quest data first and asks the game only for the IDs in it (`unknownIds` has the
+  others). A quest newer than `QuestData.json` is refused until it's updated. Turu's own script
+  API is unchanged: it has no such guard, by the owner's choice.
+* **New tools.** `login` (designed under "Act", never built), `combat` (the action bar, one
+  attack, one skill, dropping the target; each press counts against the 20 a minute) and
+  `loadouts` (list and equip). `/loadout/save` stays the user's: it writes over their sets.
+* **`send_chat`** (asked for by the owner after the review): the zone, party, guild or a whisper,
+  over `/call`'s `send.chat` and `send.whisper`. Gated by `allow.sendChat` and `allowSendChat`,
+  apart from `chat`'s switches, and confirmed each time with the whole message and who reads it.
+  Until now there was deliberately no such tool. `to` without `whisper` is refused, so a message
+  meant for one player can't go to the room.
+* **Smaller answers.** The rows of items, shops, quest data and the bank leave out false, empty
+  and null fields; `inventory` lists 100 items a container unless `limit` asks for more
+  (`matched` keeps the count). Only `turu-mcp` trims: the control API's answers are the same.
+* **Annotations.** Tools that only read carry `readOnlyHint`.
+* **`stop=1`** is refused for the agent on every route, not on four named ones: the routes above
+  take it too.
+
+Left out: `/auto/*` (`hunt` does it, with a deadline), guild actions, the scheduler,
+the butler, logging out, and updating Turu.
 
 ### Order and dependencies
 

@@ -6,7 +6,9 @@
 use crate::api::Failure;
 use crate::config::BotEntry;
 use crate::confirm::Gate;
-use crate::server::{TuruMcp, answer, bad_request, bounded, failed, refusal, within};
+use crate::server::{
+    TuruMcp, answer, answer_rows, bad_request, bounded, didnt, failed, refusal, within,
+};
 use crate::summary;
 use rmcp::handler::server::tool::{InputResponses, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
@@ -18,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use turu_api_types::{
-    CallReply, Cbo, EquipReport, Inventory, MapInfo, Quests, RunResult, RunStarted, Shop, ShopRow,
-    Skills,
+    CallReply, Cbo, DropReport, Drops, EquipFailure, EquipReport, Inventory, ItemMove, ItemRow,
+    MapInfo, QuestAct, Quests, RunResult, RunStarted, Shop, ShopRow, Skills, Status,
 };
 
 /// The most repeats one tool call makes (map items): each counts against Turu's budget (20
@@ -68,6 +70,15 @@ pub struct MoveArgs {
     pub pad: Option<String>,
     /// Go to your house instead.
     pub house: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LoginArgs {
+    /// Which bot: its name in turu-mcp's config, or `<name>/<n>` for a desktop's tab (`tabs`
+    /// lists them); the first when left out.
+    pub tab: Option<String>,
+    /// The server (never Twilly, Artix or Alteon); Turu's Relogin Server when left out.
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -209,7 +220,8 @@ pub struct BankArgs {
     pub action: BankAction,
     /// `deposit`, `withdraw`: the item, by name or ID.
     pub item: Option<NameOrId>,
-    /// `deposit_ac_misc`: at most this many (default and most: 20).
+    /// `deposit_ac_misc`: at most this many (default and most: 20). `load`: the most items to
+    /// list (default 100, at most 300; `inventory` with `q` finds one).
     pub limit: Option<u32>,
 }
 
@@ -431,6 +443,9 @@ struct DropsBody {
     whitelist: Vec<String>,
     whitelist_ids: Vec<i64>,
     grabber_running: bool,
+    /// The IDs of `waiting` the server refused last time (the bag was full).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<i64>,
 }
 
 /// A drop, without its description (anyone's text).
@@ -442,20 +457,25 @@ struct DropRow {
     quantity: i64,
 }
 
-fn drop_rows(value: &Value) -> Vec<DropRow> {
-    value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| DropRow {
-                    id: item["id"].as_i64().unwrap_or_default(),
-                    name: item["name"].as_str().unwrap_or_default().trim().to_owned(),
-                    quantity: item["quantity"].as_i64().unwrap_or_default(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// `item` names `row`: its ID, or its name as the game spells it (any case).
+fn is_row(row: &ItemRow, item: &NameOrId) -> bool {
+    match item {
+        NameOrId::Id(id) => row.id == *id,
+        NameOrId::Name(name) => row
+            .name
+            .trim()
+            .eq_ignore_ascii_case(&game_name(name.trim())),
+    }
+}
+
+/// `drops` with nothing to pick up or reject.
+const NO_DROPS: &str = "No drop is waiting.";
+/// `drops` `reject` when `keep` names every drop waiting, or none waits.
+const KEPT_ALL: &str = "Nothing to reject: no drop waits but those to keep.";
+
+/// `ids` as the API takes several.
+fn joined(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }
 
 /// The entry `buyItem` would take: by `shop_item_id` when given, else the first by ID or name
@@ -499,6 +519,17 @@ fn listed(items: &[NameOrId]) -> String {
 
 fn need<T>(value: Option<T>, what: &str, action: &str) -> Result<T, String> {
     value.ok_or_else(|| format!("{action} needs {what}"))
+}
+
+/// Why a quest wasn't accepted, turned in or given up, in Turu's words.
+fn said(not: &QuestAct) -> String {
+    let why = not.message.as_deref().unwrap_or("the game refused it");
+    format!("{}.", why.trim_end_matches('.'))
+}
+
+/// An accept that found the quest in progress: what was asked for is so.
+fn is_accepted(act: &str, done: &QuestAct) -> bool {
+    act == "accept" && done.reason.as_deref() == Some("in_progress")
 }
 
 /// How long before the tool call's deadline a run's wait gives up, so the answer still arrives.
@@ -598,6 +629,150 @@ impl TuruMcp {
         match self.call(bot, method, args).await {
             Ok(reply) if reply.failed => refusal(not, Some("failed")),
             Ok(reply) => answer(ok, reply),
+            Err(e) => failed(&e),
+        }
+    }
+
+    /// `POST /quests/<act>` for one quest (`accept`, `complete`, `abandon`).
+    async fn quest_act(
+        &self,
+        bot: &BotEntry,
+        act: &str,
+        id: i64,
+        reward: Option<i64>,
+    ) -> Result<QuestAct, Failure> {
+        let query = [
+            ("id", id.to_string()),
+            // -1 is the script API's "no choice".
+            (
+                "reward",
+                reward
+                    .filter(|r| *r > 0)
+                    .map(|r| r.to_string())
+                    .unwrap_or_default(),
+            ),
+        ];
+        self.api
+            .post(bot, &format!("/quests/{act}"), &query, None)
+            .await
+    }
+
+    /// Turns quest `id` in `times` times, accepting it again between, until one doesn't happen.
+    async fn turn_in(
+        &self,
+        bot: &BotEntry,
+        id: i64,
+        reward: Option<i64>,
+        times: u32,
+    ) -> CallToolResult {
+        let mut all = Repeated {
+            asked: times,
+            done: 0,
+            stopped: None,
+            code: None,
+            refused: None,
+        };
+        'rounds: for round in 0..times {
+            let acts: &[&str] = if round == 0 {
+                &["complete"]
+            } else {
+                &["accept", "complete"]
+            };
+            for act in acts {
+                let reward = reward.filter(|_| *act == "complete");
+                match self.quest_act(bot, act, id, reward).await {
+                    Ok(done) if done.done || is_accepted(act, &done) => {}
+                    // Nothing happened at all: the quest's own answer says why.
+                    Ok(not) if all.done == 0 => return didnt(said(&not), not),
+                    Ok(not) => {
+                        all.stopped = Some(said(&not));
+                        break 'rounds;
+                    }
+                    Err(e) => {
+                        all.stopped = Some(e.message());
+                        all.code = e.code().map(str::to_owned);
+                        all.refused = Some(e);
+                        break 'rounds;
+                    }
+                }
+            }
+            all.done += 1;
+        }
+        all.answer(&format!("Turned in quest {id}"))
+    }
+
+    /// `POST /drops/...`'s report as the tool's answer: a failure when drops were asked for and
+    /// none went. `missing` are those asked for that weren't waiting; `none` is the summary when
+    /// there was nothing to do.
+    async fn drop_answer(
+        &self,
+        bot: &BotEntry,
+        path: &str,
+        ids: Option<&[i64]>,
+        missing: Vec<EquipFailure>,
+        none: &str,
+    ) -> CallToolResult {
+        let mut report = DropReport::default();
+        // Asked for by name or ID and none of them there: nothing to send.
+        if ids.is_none_or(|ids| !ids.is_empty()) {
+            let query = [("ids", ids.map(joined).unwrap_or_default())];
+            report = match self.api.post(bot, path, &query, None).await {
+                Ok(report) => report,
+                Err(e) => return failed(&e),
+            };
+        }
+        report.left.extend(missing);
+        let summary = summary::drop_report(&report, none);
+        if report.picked.is_empty() && report.rejected.is_empty() && !report.left.is_empty() {
+            didnt(summary, report)
+        } else {
+            answer(summary, report)
+        }
+    }
+
+    async fn login_now(&self, args: LoginArgs) -> CallToolResult {
+        let bot = match self.bot_for(args.tab.as_deref()) {
+            Ok(bot) => bot,
+            Err(e) => return bad_request(e),
+        };
+        let bot = &bot;
+        // `/login` takes the server as the one to log back in to, even while playing: moving to
+        // another is `relogin`'s, which the user confirms.
+        match self.api.get::<Status>(bot, "/status", &[]).await {
+            Ok(status) if status.place.as_ref().is_some_and(|p| p.playing) => {
+                let summary = format!("Already playing: {}", summary::status(&status, None));
+                return answer(summary, status);
+            }
+            Ok(_) => {}
+            Err(e) => return failed(&e),
+        }
+        let mut server = args.server.unwrap_or_default().trim().to_owned();
+        if server.is_empty() {
+            // Named, so a server that's full or down isn't swapped for another, maybe a crowded one.
+            let options = match self.api.get::<Value>(bot, "/game/options", &[]).await {
+                Ok(options) => options,
+                Err(e) => return failed(&e),
+            };
+            server = options["reloginServer"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+        }
+        match self
+            .api
+            .post::<Status>(bot, "/login", &[("server", server)], None)
+            .await
+        {
+            // `/login` answers `/status`, `playing` saying whether it got into the game.
+            Ok(status) if status.place.as_ref().is_some_and(|p| p.playing) => {
+                let summary = format!("Logged in: {}", summary::status(&status, None));
+                answer(summary, status)
+            }
+            Ok(status) => didnt(
+                "The login didn't reach the game: `logs` may say why.".into(),
+                status,
+            ),
             Err(e) => failed(&e),
         }
     }
@@ -858,45 +1033,30 @@ impl TuruMcp {
             Ok(id) => id,
             Err(e) => return bad_request(e),
         };
-        let reward = args.reward.unwrap_or(-1);
         match args.action {
             QuestAction::Active => unreachable!("answered above"),
-            QuestAction::Accept => {
-                self.call_answer(
-                    bot,
-                    "quests.accept",
-                    vec![json!(id)],
-                    format!("Accepted quest {id}."),
-                    format!("Quest {id} wasn't accepted (locked, a requirement, or the bag)."),
-                )
-                .await
-            }
+            QuestAction::Accept => match self.quest_act(bot, "accept", id, None).await {
+                Ok(done) if done.done => answer(format!("Accepted {} ({id}).", done.name), done),
+                Ok(done) if is_accepted("accept", &done) => answer(said(&done), done),
+                Ok(not) => didnt(said(&not), not),
+                Err(e) => failed(&e),
+            },
             QuestAction::Complete => {
                 let times = args.count.unwrap_or(1).clamp(1, MAX_TURN_INS);
-                let done = self
-                    .repeat(bot, times, |i| {
-                        let complete = ("quests.complete", vec![json!(id), json!(reward)]);
-                        if i == 0 {
-                            vec![complete]
-                        } else {
-                            vec![("quests.accept", vec![json!(id)]), complete]
-                        }
-                    })
-                    .await;
-                done.answer(&format!("Turned in quest {id}"))
+                self.turn_in(bot, id, args.reward, times).await
             }
-            QuestAction::Abandon => {
-                self.call_answer(
-                    bot,
-                    "quests.abandon",
-                    vec![json!(id)],
-                    format!("Abandoned quest {id}."),
-                    format!("Quest {id} wasn't in progress."),
-                )
-                .await
-            }
+            QuestAction::Abandon => match self.quest_act(bot, "abandon", id, None).await {
+                Ok(done) if done.done => answer(format!("Abandoned {} ({id}).", done.name), done),
+                Ok(not) => didnt(said(&not), not),
+                Err(e) => failed(&e),
+            },
             QuestAction::Register => {
-                let query = [("id", id.to_string()), ("reward", reward.to_string())];
+                // `known`: an ID the quest data doesn't have would disconnect the character.
+                let query = [
+                    ("id", id.to_string()),
+                    ("reward", args.reward.unwrap_or(-1).to_string()),
+                    ("known", "1".to_owned()),
+                ];
                 match self
                     .api
                     .post::<Value>(bot, "/quest/register", &query, None)
@@ -931,23 +1091,25 @@ impl TuruMcp {
         let items = args.items.unwrap_or_default();
         match args.action {
             DropAction::List => {
-                let mut read = Vec::new();
-                for method in [
-                    "drops.current",
-                    "drops.toPickup",
-                    "drops.toPickupIds",
-                    "drops.running",
-                ] {
-                    match self.call(bot, method, vec![]).await {
-                        Ok(reply) => read.push(reply.value),
-                        Err(e) => return failed(&e),
-                    }
-                }
+                let drops = match self.api.get::<Drops>(bot, "/drops", &[]).await {
+                    Ok(drops) => drops,
+                    Err(e) => return failed(&e),
+                };
+                let waiting: Vec<DropRow> = drops
+                    .items
+                    .into_iter()
+                    .map(|d| DropRow {
+                        id: d.id,
+                        name: d.name.trim().to_owned(),
+                        quantity: d.quantity,
+                    })
+                    .collect();
                 let body = DropsBody {
-                    waiting: drop_rows(&read[0]),
-                    whitelist: serde_json::from_value(read[1].clone()).unwrap_or_default(),
-                    whitelist_ids: serde_json::from_value(read[2].clone()).unwrap_or_default(),
-                    grabber_running: read[3] == Value::Bool(true),
+                    waiting,
+                    whitelist: drops.names,
+                    whitelist_ids: drops.ids,
+                    grabber_running: drops.running,
+                    refused: drops.refused,
                 };
                 let summary = summary::drops(
                     body.waiting.len(),
@@ -958,38 +1120,48 @@ impl TuruMcp {
                 answer(summary, body)
             }
             DropAction::Pickup if items.is_empty() => {
-                self.call_answer(
-                    bot,
-                    "drops.pickupAll",
-                    vec![],
-                    "Picked up every drop waiting.".into(),
-                    String::new(),
-                )
-                .await
+                self.drop_answer(bot, "/drops/pickup-all", None, vec![], NO_DROPS)
+                    .await
             }
             DropAction::Pickup => {
-                self.call_answer(
-                    bot,
-                    "drops.pickup",
-                    vec![names(&items)],
-                    format!("Picked up {}.", listed(&items)),
-                    String::new(),
-                )
-                .await
+                let waiting = match self.api.get::<Drops>(bot, "/drops", &[]).await {
+                    Ok(drops) => drops.items,
+                    Err(e) => return failed(&e),
+                };
+                let ids: Vec<i64> = waiting
+                    .iter()
+                    .filter(|row| items.iter().any(|item| is_row(row, item)))
+                    .map(|row| row.id)
+                    .collect();
+                let missing = items
+                    .iter()
+                    .filter(|item| !waiting.iter().any(|row| is_row(row, item)))
+                    .map(|item| EquipFailure {
+                        item: item.text(),
+                        reason: "isn't among the drops waiting".into(),
+                    })
+                    .collect();
+                self.drop_answer(bot, "/drops/pickup", Some(&ids), missing, NO_DROPS)
+                    .await
             }
             DropAction::Reject => {
                 let keep = args.keep.unwrap_or_default();
-                let (method, call_args) = if keep.is_empty() {
-                    ("drops.rejectAll", vec![])
-                } else {
-                    ("drops.rejectExcept", vec![names(&keep)])
+                if keep.is_empty() {
+                    return self
+                        .drop_answer(bot, "/drops/reject-all", None, vec![], NO_DROPS)
+                        .await;
+                }
+                let waiting = match self.api.get::<Drops>(bot, "/drops", &[]).await {
+                    Ok(drops) => drops.items,
+                    Err(e) => return failed(&e),
                 };
-                let ok = if keep.is_empty() {
-                    "Rejected every drop waiting.".into()
-                } else {
-                    format!("Rejected the drops but {}.", listed(&keep))
-                };
-                self.call_answer(bot, method, call_args, ok, String::new())
+                // By ID, so what falls meanwhile is left too.
+                let ids: Vec<i64> = waiting
+                    .iter()
+                    .filter(|row| !keep.iter().any(|item| is_row(row, item)))
+                    .map(|row| row.id)
+                    .collect();
+                self.drop_answer(bot, "/drops/reject-all", Some(&ids), vec![], KEPT_ALL)
                     .await
             }
             DropAction::Whitelist => {
@@ -1051,10 +1223,14 @@ impl TuruMcp {
                 }
                 let query = [("container", "bank".to_owned())];
                 match self.api.get::<Inventory>(bot, "/inventory", &query).await {
-                    Ok(inv) => answer(
-                        format!("Bank loaded: {}", summary::inventory(&inv, false)),
-                        inv,
-                    ),
+                    Ok(mut inv) => {
+                        crate::trim::cut(&mut inv, args.limit);
+                        answer_rows(
+                            format!("Bank loaded: {}", summary::inventory(&inv, false)),
+                            &inv,
+                            &crate::trim::INVENTORY,
+                        )
+                    }
                     Err(e) => failed(&e),
                 }
             }
@@ -1063,29 +1239,22 @@ impl TuruMcp {
                     Ok(item) => item,
                     Err(e) => return bad_request(e),
                 };
-                let deposit = matches!(args.action, BankAction::Deposit);
-                let (method, ok, not) = if deposit {
-                    (
-                        "inventory.toBank",
-                        format!("{} is in the bank.", item.text()),
-                        format!(
-                            "{} wasn't banked (not in the inventory, or a class where classes \
-                             can't be banked).",
-                            item.text()
-                        ),
-                    )
+                let (path, place) = if matches!(args.action, BankAction::Deposit) {
+                    ("/inventory/to-bank", "bank")
                 } else {
-                    (
-                        "bank.toInventory",
-                        format!("{} is in the inventory.", item.text()),
-                        format!(
-                            "{} wasn't moved (not in the bank, or no room in the bag).",
-                            item.text()
-                        ),
-                    )
+                    ("/bank/to-inventory", "inventory")
                 };
-                self.call_answer(bot, method, vec![item.value()], ok, not)
-                    .await
+                let query = [("item", item.text())];
+                match self.api.post::<ItemMove>(bot, path, &query, None).await {
+                    Ok(done) if done.moved => {
+                        answer(format!("{} is in the {place}.", done.item), done)
+                    }
+                    Ok(not) => {
+                        let why = not.message.as_deref().unwrap_or("the game refused it");
+                        didnt(format!("{} wasn't moved: {why}.", not.item), not)
+                    }
+                    Err(e) => failed(&e),
+                }
             }
             BankAction::DepositAcMisc => {
                 let limit = args.limit.unwrap_or(0);
@@ -1208,7 +1377,7 @@ impl TuruMcp {
             }
         }
         match self.api.get::<Shop>(bot, "/shop", &[]).await {
-            Ok(shop) => answer(summary::shop(&shop), shop),
+            Ok(shop) => answer_rows(summary::shop(&shop), &shop, &["/items"]),
             Err(e) => failed(&e),
         }
     }
@@ -1367,7 +1536,7 @@ impl TuruMcp {
 impl TuruMcp {
     /// Go somewhere: join `map` (at `cell` and `pad`), jump to `cell` in the map you're in, or
     /// go to your `house`. Joins are spaced a few seconds apart by Turu.
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn move_to(
         &self,
         Parameters(args): Parameters<MoveArgs>,
@@ -1376,9 +1545,21 @@ impl TuruMcp {
         bounded(&ctx, self.move_now(args)).await
     }
 
+    /// Log the character in when it's logged out, with the login Turu has (it never shows the
+    /// password), on `server` or Turu's Relogin Server. Does nothing when it's playing already;
+    /// `status` says whether it is.
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
+    async fn login(
+        &self,
+        Parameters(args): Parameters<LoginArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        bounded(&ctx, self.login_now(args)).await
+    }
+
     /// Go to another player on this server (the game's `/goto`), into their map and cell, then
     /// wait until the map has loaded and they're in your cell. Spaced as a join by Turu.
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn goto(
         &self,
         Parameters(args): Parameters<GotoArgs>,
@@ -1392,7 +1573,7 @@ impl TuruMcp {
     /// cell. Ends at `timeout`, at `stop`, or when the player is lost (4 gotos that didn't find
     /// them). It's a run: while it follows, other changes (`equip`, ...) answer `busy`; `stop`
     /// first, then follow again.
-    #[tool(name = "follow")]
+    #[tool(name = "follow", annotations(destructive_hint = false))]
     async fn follow_player(
         &self,
         Parameters(args): Parameters<FollowArgs>,
@@ -1427,7 +1608,7 @@ impl TuruMcp {
     }
 
     /// Pick up a map item (`map_info` with `items` lists the map's): what some quests need.
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn get_map_item(
         &self,
         Parameters(args): Parameters<MapItemArgs>,
@@ -1438,7 +1619,7 @@ impl TuruMcp {
 
     /// Put on an item or a class, by name or ID, from the bank if it's there; leaves combat
     /// first.
-    #[tool]
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
     async fn equip(
         &self,
         Parameters(args): Parameters<EquipArgs>,
@@ -1457,7 +1638,7 @@ impl TuruMcp {
 
     /// The bank: `load` it, `deposit` or `withdraw` an `item`, or `deposit_ac_misc` (bank the
     /// unused AC notes, items, resources and quest items to free bag space).
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn bank(
         &self,
         Parameters(args): Parameters<BankArgs>,
@@ -1466,7 +1647,9 @@ impl TuruMcp {
         bounded(&ctx, self.bank_now(args)).await
     }
 
-    /// Shops: `view` the loaded shop, `load` shop `id` (in its map), `buy` an `item` from it.
+    /// Shops: `view` the loaded shop, `load` shop `id` (in its map), `buy` an `item` from it. A
+    /// field an item doesn't show (`ac`, `member`, `owned`, ...) is false or empty. Never guess a
+    /// shop's `id`: the server disconnects a character that asks for one that doesn't exist.
     /// Items that cost Adventure Coins are refused, unless AC purchases are turned on: then the
     /// user is asked to confirm each.
     #[tool]
@@ -1554,7 +1737,7 @@ impl TuruMcp {
 
     /// Skills: `list` the classes with skill sets and their modes, `start` a class's skills in a
     /// mode (they keep going until `stop`), `stop`.
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn skills(
         &self,
         Parameters(args): Parameters<SkillsArgs>,
@@ -1586,7 +1769,7 @@ impl TuruMcp {
     }
 
     /// Rest to regain HP and MP (out of combat).
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn rest(
         &self,
         Parameters(args): Parameters<RestArgs>,
@@ -1614,7 +1797,7 @@ impl TuruMcp {
     /// jumps to `cell` first when given, starts the class's skill set, picks the item up, and
     /// cleans up after (skills and drops stopped). Turu stops it at `timeout` and reports what it
     /// got; it waits here for the end. Refused while anything else runs.
-    #[tool]
+    #[tool(annotations(destructive_hint = false))]
     async fn hunt(
         &self,
         Parameters(args): Parameters<HuntArgs>,
@@ -1677,7 +1860,7 @@ impl TuruMcp {
     }
 
     /// Leave combat (stops attacking and steps out).
-    #[tool]
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
     async fn exit_combat(
         &self,
         Parameters(args): Parameters<TabArgs>,
@@ -1703,7 +1886,7 @@ impl TuruMcp {
 
     /// Stop what you (the agent) started: your script, snippet or Auto, the skills, the drop
     /// grabber and registered quests. Never the user's own run: Turu refuses that (`not_yours`).
-    #[tool]
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
     async fn stop(
         &self,
         Parameters(args): Parameters<TabArgs>,

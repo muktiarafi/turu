@@ -183,7 +183,7 @@ impl TuruMcp {
     /// ...), sections, links (page names `wiki_page` takes), a quest page's quests and what each
     /// needs. Pages are found by their exact title; a "usually refers to" page lists its pages by
     /// kind: call again with `kind`. Kept 7 days; fetched at one request a second.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     async fn wiki_page(
         &self,
         Parameters(args): Parameters<WikiPageArgs>,
@@ -195,7 +195,7 @@ impl TuruMcp {
     /// Wiki pages for a name: the page by that name, or the pages its "usually refers to" page
     /// lists, with their kind. The wiki's own search is switched off, so only exact names are
     /// found: a name the wiki titles differently finds nothing.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     async fn wiki_search(
         &self,
         Parameters(args): Parameters<WikiSearchArgs>,

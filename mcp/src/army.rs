@@ -391,7 +391,7 @@ impl TuruMcp {
 impl TuruMcp {
     /// The configured Turus and their tabs: what each tool's `tab` can name (`<name>/<n>` for a
     /// desktop's tab).
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     async fn tabs(
         &self,
         Parameters(_args): Parameters<TabsArgs>,

@@ -626,7 +626,7 @@ impl TuruMcp {
     /// ends, something in `until` happens (a death, a level, an item count, a log line), or
     /// `timeout`. Answers why it returned, the new script log lines and the next `cursor`; call
     /// again with that cursor while it runs.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     async fn wait_job(
         &self,
         Parameters(args): Parameters<WaitJobArgs>,
@@ -637,7 +637,7 @@ impl TuruMcp {
 
     /// How a job stands now, without waiting: running, done (with how it ended), or unknown to
     /// Turu (it keeps the last 16 of the agent's runs, until it restarts).
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     async fn job_status(
         &self,
         Parameters(args): Parameters<JobArgs>,

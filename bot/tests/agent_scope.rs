@@ -392,6 +392,9 @@ fn the_agent_never_stops_or_configures_the_users_script() {
         "/bank/load?stop=true",
         "/script/load?path=inside&stop=1",
         "/script/start?stop=1",
+        "/inventory/to-bank?item=Sword&stop=1",
+        "/bank/to-inventory?item=Sword&stop=1",
+        "/loadout/equip?name=Farm&stop=1",
     ] {
         let (code, body) = agent("POST", &base, route);
         assert_eq!(
