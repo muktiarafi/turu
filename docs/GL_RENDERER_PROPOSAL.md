@@ -715,9 +715,11 @@ detailed vector art). Batching them on the CPU would transform ~1 million vertic
 The engine thread was ~85-90% busy, ~75% of it `Player::render`, and the game's ticks waited
 for it. ruffle-aqw's render thread (`RUFFLE_RENDER_THREAD`, Mugetsu's, a `render-thread` file on
 a computer) records each picture on a thread of its own; on GL the replay runs there too. On
-Android it's **on by default** now (`android/src/lib.rs`), as on a computer never without the
-shape uploads it counts on (so not under Safe Drawing); `--env RUFFLE_RENDER_THREAD=0` turns it
-off (`0` is off in `render_thread::enabled` now).
+Android it was on by default when this was measured, and is **off by default** since `ca20ee5f9`:
+Options > Application > Render Thread turns it on (`android/src/lib.rs`), as on a computer never
+without the shape uploads it counts on (so not under Safe Drawing). `--env RUFFLE_RENDER_THREAD=0`
+overrides the saved switch (`0` is off in `render_thread::enabled`). docs/ANDROID.md, "Setup:
+`turu-args.txt`", says how to tell whether it's on.
 
 Android's screen needed the desktop's care (`android/src/screen.rs`): the end of each frame
 (egui's textures and buffers, the window's next texture, the game's picture blitted with the UI

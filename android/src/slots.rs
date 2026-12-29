@@ -79,10 +79,13 @@ pub(crate) fn args(root: &Path, slot: u32, login: bool) -> Vec<OsString> {
     });
     // The app's own flags (graphics, logs) from turu-args.txt, then the tab's.
     let (_, _, app) = turu_frontend::slots::split_args(&crate::args_lines(root));
+    // An older version's record can hold some of the app's: turu-args.txt's count, also once
+    // they're taken out of it.
+    let (tab, _, _) = turu_frontend::slots::split_args(&record.args);
     let tab = if login {
-        record.args.clone()
+        tab
     } else {
-        turu_frontend::memory_kills::held_args(&record.args)
+        turu_frontend::memory_kills::held_args(&tab)
     };
     let mut args: Vec<OsString> = app.iter().chain(&tab).map(OsString::from).collect();
     if let Some(username) = record.username().filter(|_| login) {

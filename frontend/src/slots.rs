@@ -269,17 +269,24 @@ pub fn playlist_args(playlist: Option<String>, run_playlist: bool, options_stora
     args
 }
 
-/// Android's own flags in `turu-args.txt` (graphics, logs, test switches), with a value or without:
-/// the app's, not a tab's, so every slot reads them there and no record keeps them.
-const APP_FLAGS_WITH_VALUE: [&str; 5] = [
+/// The app's own flags in `turu-args.txt` (graphics, logs, the web monitor, the proxy, test
+/// switches), with a value or without: not a tab's, so every slot reads them there and no record
+/// keeps them.
+const APP_FLAGS_WITH_VALUE: [&str; 7] = [
     "--graphics",
     "--background-audio",
     "--perf-log",
     "--releases-url",
     "--env",
+    "--report-to",
+    "--proxy",
 ];
-const APP_FLAGS: [&str; 5] = [
+/// (`--monitor`'s address is only ever inline.)
+const APP_FLAGS: [&str; 8] = [
+    "--monitor",
     "--safe-drawing",
+    "--render-thread",
+    "--no-perf-hint",
     "--test-gpu-loss",
     "--test-memory-kills",
     "--test-low-prompt",
@@ -458,7 +465,14 @@ mod tests {
             "Yorumi",
             "--test-gpu-loss",
             "--safe-drawing",
+            "--render-thread",
+            "--no-perf-hint",
             "--perf-log=60",
+            "--report-to",
+            "http://192.0.2.1:9021",
+            "--proxy",
+            "socks5://192.0.2.2:1080",
+            "--monitor=0.0.0.0:9021",
         ]
         .map(String::from)
         .to_vec();
@@ -474,8 +488,21 @@ mod tests {
                 "on",
                 "--test-gpu-loss",
                 "--safe-drawing",
-                "--perf-log=60"
+                "--render-thread",
+                "--no-perf-hint",
+                "--perf-log=60",
+                "--report-to",
+                "http://192.0.2.1:9021",
+                "--proxy",
+                "socks5://192.0.2.2:1080",
+                "--monitor=0.0.0.0:9021"
             ]
+        );
+        // Its address is only inline: what follows is another flag.
+        let (tab, _, app) = split_args(&["--monitor", "--user", "Hero"].map(String::from));
+        assert_eq!(
+            (tab, app),
+            (vec!["--user".into(), "Hero".into()], vec!["--monitor".into()])
         );
         let (_, password, _) = split_args(&["--password".into(), "other".into()]);
         assert_eq!(password.as_deref(), Some("other"));

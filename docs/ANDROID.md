@@ -3,6 +3,10 @@
 How to build, run and check the Android app. The design and the plan are in
 `docs/ANDROID_PROPOSAL.md`.
 
+For stuck tabs, blank screens, background disconnects and recovery after a process kill, see the
+[Android reliability handover](ANDROID_RELIABILITY_HANDOVER.md). It includes host checks and
+the cases that still need a phone.
+
 > **Status:** Android runs each tab as an isolated foreground service (`Slot1Service`–`Slot20Service`,
 > `:c1`–`:c20`) under `TuruActivity` as a Compose shell (rail, tabs, Accounts, and daily bot windows
 > in Jetpack Compose; remaining tools in egui over the game), with OpenGL ES by default (Vulkan
@@ -289,10 +293,24 @@ Application > Safe Drawing: "Misdrawing" below) and `--perf-log <seconds>`
 ("Watch it" below), and `--env NAME=value`, repeatable, for an environment variable the app can't be
 started with (Ruffle's switches, such as `RUFFLE_GL_STATS`, `RUFFLE_GL_LEVERS` and
 `RUFFLE_GL_AB`, which flips a lever every few seconds for an A/B run in one session:
-docs/GL_RENDERER_PROPOSAL.md, G5; `RUFFLE_RENDER_THREAD=0` turns off the render thread, on by
-default: "Step 4" there; `--env NAME` alone unsets one, such as a Mugetsu speed-up:
-`RUFFLE_LEAN_RENDER`). Without the file the game starts at its login
-screen:
+docs/GL_RENDERER_PROPOSAL.md, G5). `--env NAME` alone unsets a variable such as `RUFFLE_LEAN_RENDER`.
+
+**Render Thread is off by default.** The switch in Options > Application applies at each slot's
+next start (`render-thread.txt`), and `--render-thread` in `turu-args.txt` turns it on for every
+slot. Either way it requires shape uploads, which Safe Drawing disables. To override the saved
+switch for a comparison, put `--env` and `RUFFLE_RENDER_THREAD=0` on separate lines. To tell what a
+running slot does, not what is saved: the debug log says `Render Thread: pictures are drawn on a
+render thread` when it's on, and a diagnostic report's "Drawing:" line has `renderThread=`, with the
+saved switch beside it when they differ. `--no-perf-hint` turns off the performance hints
+(docs/PERF_HINT_PROPOSAL.md).
+See [the graphics test matrix](ANDROID_RELIABILITY_HANDOVER.md#device-checks).
+
+A tab's own flags in the file (login, server, script, playlist, `--headless`...) open the first tab
+and are kept with it. The app's (the ones above, `--monitor`, `--report-to`, `--proxy`) are read by
+every slot at each start, so changing the file is enough.
+
+Without `turu-args.txt` or saved tabs, the game starts at its login screen. A sample
+`turu-args.txt` follows.
 
 ```
 --user
@@ -507,8 +525,8 @@ plus a `Graphics: ... failed` line for each API that couldn't start.
 MSAA isn't the cause there: Android always draws with Flash-style edge smoothing (no MSAA, at
 any of AQW's Quality settings). On PowerVR GPUs using OpenGL ES (such as OPPO A1k and Infinix Hot
 30i, PowerVR Rogue GE8320), `base_vertex` draws and `RUFFLE_GL_LEVERS` automatically default off
-while keeping `RenderThread`, `BufferArena` (per-slice sub-buffers), and Mugetsu's drawing
-speed-ups active; both can still be overridden for testing (`--env RUFFLE_BASE_VERTEX=1`,
+while `BufferArena` (per-slice sub-buffers) and Mugetsu's drawing speed-ups stay on and Render
+Thread can still be turned on; both can still be overridden for testing (`--env RUFFLE_BASE_VERTEX=1`,
 `--env RUFFLE_GL_LEVERS=...`). Safe Drawing (Options > Application, or `--safe-drawing` in
 `turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off, and ruffle-aqw's
 skipped OpenGL calls (`RUFFLE_GL_LEVERS`) and merged Vulkan command buffers (`RUFFLE_VK_NO_MERGE`),

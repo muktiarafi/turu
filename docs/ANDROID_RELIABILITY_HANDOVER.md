@@ -1,0 +1,330 @@
+# Android reliability handover
+
+Reviewed on 2026-12-29 at Turu `f849008e9` and ruffle-aqw `1044cfdb8`. Links and timings refer
+to that checkout. Fixes land one finding at a time: the table's State column and each finding's
+**Fixed** paragraph say what changed. The [host checks](#host-checks)
+reproduce parts of the failure paths without accounts or a GPU. Live background disconnects
+and graphics crashes still need device verification.
+
+## What to work on first
+
+| Order | Symptom | Evidence at review | State |
+| --- | --- | --- | --- |
+| 1 | [Tab switch leaves the old tab blank or blocks the next tab](#1-late-or-missing-detach) | Rust queue and Kotlin latch reproduced separately | Open |
+| 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Open |
+| 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Open |
+| 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Open |
+| 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Open |
+| 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
+| 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Open |
+| 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Measure |
+| 9 | [How to tell if Render Thread is on](#9-render-thread-default) | Checked startup and preference code | Fixed: docs, and the app-wide `turu-args.txt` flags that slots with a saved record ignored |
+
+Work on **1–3 together**. They share the meaning of an attachment and the point at which a
+window is safe to reuse. **4** can be measured independently. **5 and 6** need one definition of
+successful startup. **7** needs a decision about launch overrides. If the symptom is a disconnect,
+first establish which process survived using [device checks](#device-checks).
+
+Read [AGENTS.md](../AGENTS.md) and [android/AGENTS.md](../android/AGENTS.md) before editing.
+When a fix lands, update the table with its revision, regression test and any device checks still
+open. Preserve the old observations as a baseline.
+
+## How the pieces fit
+
+- [TuruActivity](../android/app/src/main/kotlin/com/muktiarafi/turu/TuruActivity.kt#L374)
+  owns the window. [SlotShell](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotShell.kt#L805)
+  hands one surface between foreground services in separate processes. `target` is the requested
+  tab, `current` receives input, `attached` is the shell's idea of the surface owner and `ready`
+  records engine hellos with an API address. These can differ during a transition.
+- Each [SlotService](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotService.kt#L459)
+  receives Binder messages on its main looper. Ruffle runs on the slot's engine thread.
+  [No Flash](../android/src/lib.rs#L1048) uses the protocol host without a GPU. Normal and
+  Hidden Game use Ruffle. The [engine thread](ARCHITECTURE.md#threads-in-a-client) also drives
+  Ruffle's socket futures.
+- Keep [JNI bindings](../android/src/java.rs) and the Kotlin declarations in sync. After changing
+  bindings, launch the rebuilt app with a test tab so [startup validation](ANDROID_NATIVE_UI.md#platform-calls)
+  runs in both processes. Keep shell messages typed. Avoid waiting on the engine from the UI thread.
+
+## 1. Late or missing detach
+
+**Observed.** Start a switch from A to B while A's engine is busy. The slot queues a detach,
+then [waits up to 30 seconds](../android/src/slots.rs#L595). On timeout,
+[`detach_surface`](../android/src/lib.rs#L262) clears the slot's stored window and returns
+failure. The queued closure remains. [The shell](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotShell.kt#L845)
+reverts to A and keeps `attached == A`. When the closure finally runs it detaches A with no
+second reply. Reselecting A can skip attachment.
+
+A missing reply has a different outcome. [`handOver`](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotShell.kt#L805)
+returns while `handingToken` is set or the owner is in `timedOutDetaches`. Neither has a
+shell-side deadline while the old service stays connected. The Kotlin probe recreated the
+surface and the handover token remained set. Disconnecting A cleared it.
+
+**Change.** Identify the window generation in requests, completions and queued engine work.
+The existing Binder token correlates a reply but cannot cancel queued work. Treat a timeout
+as unknown ownership. Retire the old surface, prevent stale callbacks from clearing a newer
+window and bound both reply paths. A fresh tab selection should supersede an older target.
+Preserve asynchronous switching. The [three-second lifecycle wait](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotShell.kt#L986)
+can end while the engine is still using the surface. Start stopping rendering early and ensure
+that outstanding access ends before [surface destruction returns](https://developer.android.com/reference/android/view/SurfaceHolder.Callback#surfaceDestroyed(android.view.SurfaceHolder)).
+
+**Done when** A → B → C, Home during A → B, a missing reply, and a late reply after A is
+reattached all leave the latest visible tab drawing and receiving input. Verify both an alive
+but delayed service and a dead service. Never hand the same window to two renderers.
+
+## 2. Attach reports success too early
+
+**Observed in code.** [`nativeAttach`](../android/src/slots.rs#L547) stores a native window,
+queues work and returns 1. [Kotlin](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotShell.kt#L954)
+sets `attached` and cancels retries. [`attach_surface`](../android/src/lib.rs#L360) enables
+sound and input before [first creation](../android/src/screen.rs#L295) can return `None`.
+The [reattach path](../android/src/screen.rs#L462) can log an error and leave no surface,
+yet its caller still reports success. [`Screen::step`](../android/src/screen.rs#L740) then
+returns before the one-second configuration retry can run.
+
+**Change.** Return an asynchronous result for the current generation after actual creation.
+Keep a failed slot hidden, muted and non-interactive. Route a failed creation into
+[`SlotRecovery`'s bounded attach retries](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotRecovery.kt#L234).
+Preserve the existing configure retry when a surface exists. Keep No Flash independent of GPU
+completion. A late successful attach must release its stale window safely.
+
+**Done when** a forced first-create failure and a forced reattach failure each recover on
+the next successful attempt. Exercise a delayed success after switching away and permanent
+failure after the retry budget. Show a recoverable error if the budget expires.
+
+## 3. Paints can outlive the window
+
+**Observed.** With Render Thread enabled, [`Paint`](../android/src/screen.rs#L1263) holds
+an `Arc` to the wgpu surface. [`Screen`](../android/src/screen.rs#L75) holds the native
+window separately. [`wait_for_paints`](../android/src/screen.rs#L1371) returned after about
+two seconds with one pending paint in the probe. [Configure](../android/src/screen.rs#L396)
+and [teardown](../android/src/screen.rs#L445) both continue after the wait. A slow paint
+could retain the surface past the window's last reference or keep an acquired frame live
+during resize. The probe exercised the counter and timeout only.
+
+**Change.** Give the screen and each paint a shared owner that drops the surface before the
+native window. Stop queuing work for a retired generation. Return a drain result and defer
+reconfiguration while frames remain outstanding. Protecting the handle's lifetime must go
+together with ending rendering on destruction. See the wgpu 30.0.2 contracts for
+[raw handles](https://docs.rs/wgpu/30.0.2/wgpu/enum.SurfaceTargetUnsafe.html#variant.RawHandle)
+and [surface configuration](https://docs.rs/wgpu/30.0.2/wgpu/struct.Surface.html#method.configure).
+
+**Done when** a test pauses a paint after texture acquisition, requests resize and backgrounds
+the activity. No reconfiguration occurs until the frame is released. No retired job presents
+to a destroyed window. Repeat without Render Thread as a control. For missing tiles or flicker,
+also see the separate [renderer clipping handover](ANDROID_RENDERER_HANDOVER.md).
+
+## 4. GPU cleanup can stall game traffic
+
+**Observed in code.** [After acknowledging detach](../android/src/lib.rs#L280), the engine calls
+[`trim_with`](../android/src/memory.rs#L467) → [`aqw_trim_memory`](../ruffle/render/wgpu/src/backend.rs#L549)
+→ [`release_gpu_memory`](../ruffle/render/wgpu/src/lib.rs#L949). The last call requests
+`PollType::wait_indefinitely()` even when the arenas have no pending uploads. The 500 ms poll
+in surface teardown does not bound this later wait. A delayed GPU can block the same thread
+that [drives sockets](../frontend/src/engine.rs#L174), timers and Flash calls. A live
+notification alone cannot establish that this thread is making progress.
+
+**Change.** Measure detach, trimming, time between engine ticks and packet handling first.
+For ordinary window loss, drop idle caches and defer resource retirement to completed
+submissions using the [periodic GPU poll](../android/src/memory.rs#L330). Keep urgent memory
+pressure handling separate. Never release storage still in use by the GPU. Put changes to
+player internals in the Ruffle submodule and Android policy in Turu.
+
+**Done when** a delayed GPU fence under local socket traffic no longer stalls the game loop
+during routine cleanup. Record the maximum tick gap, packet delay and memory after cleanup
+before and after the change. Check both backends and use No Flash as a control. A real
+disconnect still needs evidence of a corresponding stall.
+
+## 5. Sticky recovery after an init failure
+
+**Observed in code.** On Android 11+ with [exit history](../android/app/src/main/kotlin/com/muktiarafi/turu/CrashReports.kt#L341),
+[`completeStartup`](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotService.kt#L111)
+sets `fatalInitLastTime` if the previous process exited with 88 in the last 60 seconds.
+[`onStartCommand`](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotService.kt#L143)
+then returns [`START_NOT_STICKY`](https://developer.android.com/reference/android/app/Service#START_NOT_STICKY)
+for that instance even after a successful startup. The 60 seconds apply at creation. A later
+system kill can leave a healthy slot down when the shell is gone and no binding or pending
+intent remains.
+
+**Change.** Preserve the crash-loop cap. Decide whether to allow a restart from consecutive
+startup failures and reset the count on successful readiness, including service-only starts.
+Keep allowed attempts sticky. Clearing a Kotlin flag after the command returns cannot change
+the value already returned to Android.
+
+**Done when** exit 88 → healthy startup → shell gone → system kill permits recovery.
+Repeated failures before readiness still stop automatically. Cover denied foreground promotion,
+explicit Retry, Quit and the [memory hold](ANDROID.md#tabs-closed-for-memory) separately.
+
+## 6. Bound service with no ready message
+
+**Reproduced in Kotlin.** [Binding](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotShell.kt#L174)
+cancels the six-second watchdog. [`onConnected`](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotRecovery.kt#L87)
+records `awaitingEngineReady` for crash counting, with no deadline. With no ready hello after
+90 simulated seconds, the overlay remained visible, reselecting the tab did not schedule a
+rebind and returning to the foreground produced an empty recovery plan. The unbound control
+scheduled recovery.
+
+**Two failure paths to test.** [Slot startup](../android/src/slots.rs#L105) probes a free
+port, drops the listener and publishes the address before the [actual bind](../bot/src/control_api.rs#L431).
+A port or token error leaves no API address. A subsequent bind failure can leave a published
+but unusable address. [API startup](../frontend/src/turu.rs#L1528) logs errors and the
+[shell](../android/src/slot_shell.rs#L306) treats address presence as readiness. Neither
+failure was induced on a device.
+
+**Change.** Bind the actual API once on loopback port zero and publish the returned address
+only on success. Propagate required startup failures through [`fatal_slot_init`](../android/src/lib.rs#L650)
+with the cap in finding 5. Track engine progress separately from Binder connection. Ask for
+a fresh hello before recovering a stalled instance. Account for the legitimate
+[120-second script update lock wait](../frontend/src/turu.rs#L1381) plus downloads.
+The probe uses 90 seconds only to observe the state.
+
+**Done when** token failure, listener failure, missing hello and a slow script update each end
+in a working tab or an actionable error. Verify that healthy slow starts avoid restart loops.
+Extend [SlotRecoveryTest](../android/app/src/test/kotlin/com/muktiarafi/turu/SlotRecoveryTest.kt)
+and [SlotLifecycleTest](../android/app/src/test/kotlin/com/muktiarafi/turu/SlotLifecycleTest.kt).
+
+## 7. Restoring the wrong script
+
+**Reproduced with fake records.** In each case the remembered script was `Current.ts` with
+options storage `CurrentSettings`. The probe called [`open_args`](../frontend/src/slots.rs#L217)
+and [`prepare`](../android/src/restart.rs#L108). It never ran either script.
+
+| Original tab request | Effective restart request | Restored options storage |
+| --- | --- | --- |
+| No script | Run `Current.ts` | `CurrentSettings` |
+| Load `First.ts` | Load `First.ts` | None |
+| Run `First.ts` | Run `First.ts` | None |
+
+[Argument assembly](../android/src/slots.rs#L75) includes persisted tab defaults.
+`prepare` treats any load or run flag as an explicit override and returns early. Separately,
+[the restart watcher](../android/src/restart.rs#L181) samples a boolean every two seconds
+and can miss a rapid script change.
+
+**Change.** Decide and test precedence for explicit startup overrides, saved tab defaults
+and interrupted runs. The recommendation is to keep explicit overrides and restore the latest
+eligible run ahead of stale tab defaults. Track run identity and write the script and options
+atomically at transitions. Preserve intentional stops, [Quit Turu](../android/src/restart.rs#L272),
+memory holds and auto-relogin. Never attach stale credentials to a different account.
+
+**Done when** a rapid script switch and a change of options both survive a simulated kill.
+Test Stop, Quit, a held slot, a reused slot and an explicit playlist override separately.
+An intentionally stopped script must stay stopped.
+
+## 8. Freeze detection and idle work
+
+[The status loop](../android/src/slots.rs#L250) treats a successful JNI call as a held wake
+lock. [Kotlin posts the actual update](../android/app/src/main/kotlin/com/muktiarafi/turu/SlotService.kt#L651)
+to the main looper. A scheduling delay of at least 15 seconds beyond the two-second poll
+can persist a freeze marker even in the foreground. That marker influences Automatic silent
+audio across slots. The loop also reads the audio setting and checks the marker before
+[the policy](../frontend/src/background_audio.rs#L117) rejects idle or visible slots.
+Twenty slots at two lookups per two seconds give roughly 20 lookups per second without
+overrides. Battery cost is unmeasured.
+
+**Change and verify.** Check work and visibility before doing file I/O. Always stop an
+already active stream on return. Record [actual lock state](https://developer.android.com/reference/android/os/PowerManager.WakeLock#isHeld())
+and require a continuous background interval before marking a freeze. Compare idle, busy,
+paused and relogging tabs. A foreground delay or pending lock acquisition must leave the
+marker unchanged. Preserve the [idle-tab policy](../frontend/src/turu.rs#L2459).
+[Android Doze](https://developer.android.com/training/monitoring-device-state/doze-standby)
+can restrict network access. Correlate timing before attributing a disconnect to a freeze.
+
+## 9. Render Thread default
+
+The [Android guide](ANDROID.md) and [status page](STATUS.md#gl-renderer) now reflect the
+[startup code](../android/src/lib.rs#L772). Render Thread is opt-in via Options > Application,
+saved as [`render-thread.txt`](../android/src/lib.rs#L1135). The saved preference requires
+shape uploads. Safe Drawing disables them. Check the effective setting after restarting the
+slot. Automatic tries OpenGL ES first and the [crash-count fallback](../android/src/gl_guard.rs#L32)
+is disabled. Keep backend comparisons independent of lifecycle fixes.
+
+**Fixed.** `--render-thread` and `--no-perf-hint` in `turu-args.txt` were taken for a tab's flags,
+so only the first tab of a new install read them, and its record kept them after they were taken
+out of the file. So were `--monitor`, `--report-to` and `--proxy`. All are the app's now: every
+slot reads them from the file at its start, and a copy in an older record is dropped
+(`turu_frontend::slots::APP_FLAGS`, test
+`turu_args_split_into_a_tab_its_password_and_the_apps_flags`). The guide says how to read the
+effective setting from a running slot.
+
+## Host checks
+
+Run from the repository root with the [Android build prerequisites](ANDROID.md#build).
+These probes assert the **observed baseline**. After a fix, replace the affected observations
+with regression tests for the desired behavior. Do not preserve a failure to satisfy the probes.
+
+### Kotlin recovery and handover
+
+[LifecycleAudit.java](android-reliability/LifecycleAudit.java) runs against the app's compiled
+Kotlin classes. It supplies simulated timestamps and calls the pure state machines. It does
+not create an activity or use Binder. Adjust the class path if Gradle or Kotlin changes.
+
+```bash
+(cd android && ./gradlew :app:testDebugUnitTest)
+classes=android/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes
+cache=${GRADLE_USER_HOME:-"$HOME/.gradle"}/caches/modules-2/files-2.1
+version=$(awk -F'"' '/^kotlin = / { print $2 }' android/gradle/libs.versions.toml)
+stdlib=$(find "$cache/org.jetbrains.kotlin/kotlin-stdlib/$version" \
+    -name "kotlin-stdlib-$version.jar" -print | head -n 1)
+java -cp "$classes:$stdlib" docs/android-reliability/LifecycleAudit.java
+```
+
+### Rust detach, paint and restart selection
+
+[slot_probe.rs](android-reliability/slot_probe.rs) supplies stand-ins for the engine queue,
+window, player and saved record. These commands append the checkout's functions and compile
+a temporary host executable. Inspect the selected functions first if their signatures or
+layout changed. The detach wait uses 10 ms instead of 30 seconds. The paint wait uses the
+real two-second limit. No driver, Android API or saved account is involved.
+
+```bash
+set -eu
+out=$(mktemp -d)
+cat docs/android-reliability/slot_probe.rs > "$out/probe.rs"
+sed -n '/^pub(crate) fn run_on_engine(/,/^}/p; /^pub(crate) fn detach_surface(/,/^}/p' \
+    android/src/lib.rs >> "$out/probe.rs"
+sed -n '/^struct PendingPaint(/p; /^impl PendingPaint {/,/^}/p
+    /^impl Drop for PendingPaint {/,/^}/p; /^fn wait_for_paints(/,/^}/p' \
+    android/src/screen.rs >> "$out/probe.rs"
+sed -n '/^pub fn open_args(/,/^}/p' frontend/src/slots.rs >> "$out/probe.rs"
+sed -n '/^static STORAGE:/,/^}/p; /^pub(crate) fn prepare(/,/^}/p' \
+    android/src/restart.rs >> "$out/probe.rs"
+rustc --edition=2024 -D warnings "$out/probe.rs" -o "$out/probe"
+"$out/probe"
+```
+
+### Baseline tests
+
+At review time 83 JVM tests and 355 Rust host tests passed. The desktop fake-client test
+timed out once and passed on rerun. The host Android crate is mostly empty. Check native
+code with the Android target as well. The following commands passed on macOS. The optional
+pedantic lint pass separately reported style and conversion warnings.
+
+```bash
+cargo test -p turu_android -p turu_shell -p turu_frontend --lib --tests
+cargo fmt -p turu_android --check
+export ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/27.3.13750724"
+export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/sysroot"
+cargo ndk -t arm64-v8a clippy -p turu_android --all-targets --all-features -- -D warnings -A clippy::redundant_clone
+```
+
+## Device checks
+
+Use an isolated test profile and local fake traffic. The owner's emulator has real accounts.
+Follow [android/AGENTS.md](../android/AGENTS.md) for host GPU rendering, account safety and
+cleanup. Restore every changed setting. Keep credentials, account names and tokens out of logs
+shared for review.
+
+1. Record the revision, Android build, phone, backend, GPU/driver, effective Render Thread
+   setting, slot mode, PID, battery restrictions and thermal state. See [Watch it](ANDROID.md#watch-it).
+2. For **1–3**, use two blank Ruffle tabs. Test OpenGL ES and Vulkan with Render Thread off
+   and on where supported. Switch rapidly, resize, press Home during a switch, lock and resume.
+   Record the surface generation, target, owner and last frame presented. Repeat with a No Flash
+   tab as the destination.
+3. For **4–6 and 8**, align slot and shell PIDs, exit reason, last engine tick, last socket
+   read, detach and trim duration, wake-lock transitions and first frame after resume on one
+   elapsed clock. A shell-only exit can leave all games running. A new slot PID means process
+   recovery. A gap in ticks with the same PID points to a stall. Continuing ticks with a stale
+   frame point to presentation. Check network conditions separately.
+4. For **5 and 7**, distinguish a system kill from Quit or force stop. Preserve the existing
+   [three GPU restarts per ten minutes](ANDROID.md#a-lost-gpu-device) and the
+   [fourth memory kill hold](ANDROID.md#tabs-closed-for-memory). After the GPU limit, a frozen
+   image with the script still running is intentional. Record which limit was reached.

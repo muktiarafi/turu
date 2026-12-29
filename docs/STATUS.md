@@ -1139,8 +1139,8 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
   submit time, context locks by thread and how long they waited for the lock).
 - `RUFFLE_GL_LEVERS=none` (or a list of `fbo`, `state`, `current`, `recycle`, `share_cb`): the
   levers on; unset, `fbo`, `state`, and `share_cb` (or all off on PowerVR OpenGL ES GPUs such as
-  OPPO A1k / Infinix Hot 30i, PowerVR Rogue GE8320, while keeping `RenderThread`, `BufferArena`,
-  and Mugetsu's drawing speed-ups active; pass an explicit list to override for testing). `none`
+  OPPO A1k / Infinix Hot 30i, PowerVR Rogue GE8320, while `BufferArena` and
+  Mugetsu's drawing speed-ups stay on and Render Thread can still be turned on; pass an explicit list to override for testing). `none`
   for A/B runs and when GL misdraws. `current` (G5b: the GL context kept current through a frame)
   and `recycle` (G5c: command buffers reused) are off unless named: no gain measured on a phone
   (ANGLE over Vulkan). G6's `upload` (staging copies replayed as uploads) gained nothing either and
@@ -1150,11 +1150,12 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 - `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).
 - `RUFFLE_TEST_GL_ERROR=1`: one invalid GL call at the start, to test that GL errors reach the
   debug log (each kind's first: "Graphics: OpenGL error ...").
-- `RUFFLE_RENDER_THREAD=0`: Android's render thread off. It's on by default there (not under Safe
-  Drawing): the pictures are recorded, and with OpenGL ES replayed, on a thread of their own, the
-  game's frame follows them there. On a phone in a 10-player Battleon: the game at 30 fps
-  instead of 19, twice the pictures drawn, nearly no hitches (docs/GL_RENDERER_PROPOSAL.md,
-  "Step 4").
+- Android's Render Thread is off by default. Enable it in Options > Application for the next
+  slot start. It needs shape uploads, which Safe Drawing disables. `RUFFLE_RENDER_THREAD=0`
+  overrides the saved switch. When enabled, a separate thread records pictures (with
+  OpenGL ES it also replays them) and presents the game's frame. On a phone in a 10-player Battleon, enabling
+  Render Thread raised the game from 19 to 30 fps, doubled the pictures drawn and nearly
+  eliminated hitches (docs/GL_RENDERER_PROPOSAL.md, "Step 4").
 
 Android's Automatic stays on OpenGL ES however often Turu crashed (since 2026-12-28), and takes
 Vulkan only where OpenGL ES can't start. Until then it tried Vulkan first after 2 crashes in 24
@@ -1166,7 +1167,7 @@ there, or with `--graphics vulkan` in `turu-args.txt`. The rules are kept, switc
 (`VULKAN_AFTER_CRASHES` in `android/src/gl_guard.rs`): docs/GL_RENDERER_PROPOSAL.md, "Step 1".
 - `RUFFLE_NO_BASE_VERTEX=1`: shapes drawn without `base_vertex` (as on GLES 3.0 and 3.1). On
   PowerVR OpenGL ES GPUs (such as PowerVR Rogue GE8320), `base_vertex` defaults off automatically
-  while keeping `BufferArena`, `RenderThread`, and Mugetsu's drawing speed-ups active; set
+  while `BufferArena` and Mugetsu's drawing speed-ups stay on and Render Thread can still be turned on; set
   `RUFFLE_BASE_VERTEX=1` to force it back on for testing.
 
 G5 (2026-11-28, branch `gl-g5`) ran on a real phone, a Galaxy S24 FE whose OpenGL ES is ANGLE
@@ -1242,6 +1243,9 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   until relogins waited for the login screen (see "Differences from VibeSkua"). The auto-relogin
   after a disconnect, the server-full and modal paths, and a window's client are still checked
   only against a fake login screen.
+- **Android reliability.** The [handover](ANDROID_RELIABILITY_HANDOVER.md) covers surface
+  handover, startup and restart failures, and possible causes of disconnects in the background.
+  It separates host reproductions from checks that still need a device.
 - **Android (phases 4 and 5, `docs/ANDROID.md`):** the game on screen (Vulkan) with Turu's nav
   bar and bot windows (the desktop's, by touch), keys, the soft keyboard and sound (muted in the
   background, as a hidden desktop tab; Notify Drop's beep still sounds); a foreground service
