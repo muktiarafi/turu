@@ -1,4 +1,5 @@
-//! The tab strip above the nav bar (VibeSkua's `TabbedHostWindow`), once there are two tabs:
+//! The tab strip above the nav bar (VibeSkua's `TabbedHostWindow`), once there are two tabs (on
+//! macOS from the first: it is the window's title bar, beside the close, minimize and zoom buttons):
 //! one tab per game client, named after its character, with a status dot (green while its script
 //! or Auto runs, amber while paused, red on script error, an amber "!" badge while its script or
 //! Butler waits for you, red "!" when its process closed), "×" to close it (shown on hover for
@@ -24,6 +25,9 @@ const TAB_WIDTH: f32 = 168.0;
 const SCROLL_BTN_WIDTH: f32 = 20.0;
 /// Gap between the tab scroll area and the trailing controls ("‹", "›", "+").
 const CONTROLS_GAP: f32 = 4.0;
+/// Room left at the strip's end while it is the window's title bar, however many tabs there are: the
+/// window is dragged by it.
+const DRAG_ROOM: f32 = 48.0;
 
 #[derive(Default)]
 pub struct TabStrip {
@@ -33,9 +37,14 @@ pub struct TabStrip {
     /// Active tab last ensured visible in the scroll viewport (`None` on first render or after
     /// returning to a previously hidden client process).
     last_active: Option<Target>,
+    /// The tabs' scroll viewport's width, for noticing that the window was resized.
+    viewport_w: f32,
     /// Last observed `turu::tab_shown_generation()`, used to detect returning to this process.
     last_shown_gen: u64,
     confirm_close: Option<CloseAsk>,
+    /// The part of the strip that takes clicks, as last told to the shell, while the strip is the
+    /// window's title bar.
+    title_bar: Option<(f32, f32)>,
 }
 
 /// A tab (or all tabs other than `keep`) waiting for confirmation before closing because
@@ -308,10 +317,28 @@ impl TabStrip {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let entries = collect_entries();
-        self.show_entries(ui, &entries);
+        let controls = crate::gui::window_controls();
+        let taken = self.show_entries(ui, &entries, controls);
+        // The shell drags the window by the rest. An open menu may reach over the strip: all of it
+        // takes clicks then.
+        let taken = controls.map(|_| {
+            if ui.ctx().any_popup_open() {
+                (0.0, ui.ctx().content_rect().right())
+            } else {
+                taken
+            }
+        });
+        if self.title_bar != taken {
+            self.title_bar = taken;
+            if let Some((left, right)) = taken {
+                turu::shell_tab_action(ShellTabAction::TitleBar { left, right });
+            }
+        }
     }
 
-    fn show_entries(&mut self, ui: &mut Ui, entries: &[TabEntry]) {
+    /// Draws the strip, right of the window's `controls` where they are over it, and returns where
+    /// its tabs and buttons start and end.
+    fn show_entries(&mut self, ui: &mut Ui, entries: &[TabEntry], controls: Option<f32>) -> (f32, f32) {
         let height = tab_strip_height() as f32 - 3.0;
         let plus_size = widgets::target(24.0, height);
         let touch = widgets::touch();
@@ -321,19 +348,21 @@ impl TabStrip {
         let (cutout_left, cutout_right) = crate::gui::cutout();
         let side = |cutout: f32| (8.0 + cutout.ceil()).min(i8::MAX as f32) as i8;
         let frame = Frame::new().fill(TRACK).inner_margin(Margin {
-            left: side(cutout_left),
-            right: side(cutout_right),
+            left: side(controls.unwrap_or(cutout_left)),
+            right: side(controls.map_or(cutout_right, |_| DRAG_ROOM - 8.0)),
             top: 3,
             bottom: 0,
         });
 
+        // The only tab isn't closed (the window is), so it has no "×".
+        let closable = entries.len() > 1;
         let mut events = Vec::new();
-        Panel::top("turu_tabs")
+        let taken = Panel::top("turu_tabs")
             .exact_size(tab_strip_height() as f32)
             .frame(frame)
             .show_separator_line(false)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let strip = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     // Measure overflow against the width available *without* scroll chevrons so
                     // closing a tab or widening the window cleanly exits overflow mode.
@@ -360,7 +389,8 @@ impl TabStrip {
                                 for (i, entry) in entries.iter().enumerate() {
                                     let is_last = i + 1 == entries.len();
                                     let next_active = entries.get(i + 1).is_some_and(|next| next.active);
-                                    let rect = tab_button(ui, entry, is_last, next_active, height, &mut events);
+                                    let rect =
+                                        tab_button(ui, entry, closable, is_last, next_active, height, &mut events);
                                     if entry.active {
                                         active_range = Some((rect.left() - origin_x, rect.right() - origin_x));
                                     }
@@ -388,6 +418,13 @@ impl TabStrip {
                         self.last_active = None;
                     }
 
+                    // A narrower window (or the chevrons coming in) may leave the active tab outside.
+                    let viewport_w = output.inner_rect.width();
+                    if (viewport_w - self.viewport_w).abs() > 0.5 {
+                        self.viewport_w = viewport_w;
+                        self.last_active = None;
+                    }
+
                     // Ensure the active tab is scrolled into view on first render and whenever the
                     // active tab changes. Wait until `overflowing` has settled so `viewport_w`
                     // reflects the final chevron state instead of clipping by 44 px on Frame 2.
@@ -395,7 +432,6 @@ impl TabStrip {
                     if self.overflowing == was_overflowing && active_target != self.last_active {
                         self.last_active = active_target;
                         if let Some((start, end)) = active_range {
-                            let viewport_w = output.inner_rect.width();
                             let desired = if start < self.scroll_x {
                                 start
                             } else if end > self.scroll_x + viewport_w {
@@ -468,11 +504,14 @@ impl TabStrip {
                         events.push(StripEvent::NewTab);
                     }
                 });
-            });
+                (strip.response.rect.left(), strip.response.rect.right())
+            })
+            .inner;
 
         for event in events {
             self.dispatch_event(event, entries);
         }
+        taken
     }
 
     /// Shows the confirmation modal when closing a tab (or other tabs) with running/waiting work.
@@ -734,6 +773,7 @@ fn strip_icon_button(
 fn tab_button(
     ui: &mut Ui,
     entry: &TabEntry,
+    closable: bool,
     is_last: bool,
     next_active: bool,
     height: f32,
@@ -747,14 +787,19 @@ fn tab_button(
     // Reserve close-button room on desktop tabs (and the active touch tab) so hovering an
     // inactive tab to reveal "×" never shifts tab widths. Add 1 px slack so float rounding on
     // touch active tabs does not spuriously ellipsize short labels.
-    let reserve_close = entry.active || !touch;
+    let reserve_close = closable && (entry.active || !touch);
     let close_size = widgets::target(16.0, 28.0);
-    let trailing = if reserve_close { close_size + 9.0 } else { 8.0 };
-    let width = (measured.size().x + 22.0 + trailing.max(30.0) + 1.0).min(TAB_WIDTH);
+    let trailing = match (closable, reserve_close) {
+        (true, true) => (close_size + 9.0).max(30.0),
+        (true, false) => 30.0,
+        // Never an "×": as much room as left of the dot.
+        (false, _) => 12.0,
+    };
+    let width = (measured.size().x + 22.0 + trailing + 1.0).min(TAB_WIDTH);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
 
     let tab_hovered = !touch && ui.rect_contains_pointer(rect);
-    let show_close = entry.active || tab_hovered;
+    let show_close = closable && (entry.active || tab_hovered);
     let close_rect = Rect::from_center_size(
         pos2(rect.right() - 5.0 - close_size / 2.0, rect.center().y),
         vec2(close_size, close_size),
@@ -876,7 +921,7 @@ fn tab_button(
 
     let close_middle = close.as_ref().is_some_and(|c| c.middle_clicked());
     let close_clicked = close.is_some_and(|c| c.on_hover_text("Close this tab").clicked());
-    if close_clicked || response.middle_clicked() || close_middle {
+    if closable && (close_clicked || response.middle_clicked() || close_middle) {
         events.push(StripEvent::CloseOne { target: entry.target });
     } else {
         let tooltip = entry.state.tooltip(&entry.base_label);
@@ -893,6 +938,9 @@ fn tab_button(
             if ui.button("New tab").clicked() {
                 events.push(StripEvent::NewTab);
                 ui.close();
+            }
+            if !closable {
+                return;
             }
             ui.separator();
             if ui.button("Close tab").clicked() {
@@ -1108,10 +1156,14 @@ mod tests {
         // 10 tabs (~1698 px) with tab 10 active: Frame 1 flips `overflowing` on; Frame 2 runs with
         // the chevron-shrunk 472 px viewport and auto-scrolls tab 10 fully into view (no 44 px clip).
         let ten_tabs = make_entries(10, 10);
-        let mut out = ctx.run_ui(raw.clone(), |ui| strip.show_entries(ui, &ten_tabs));
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            strip.show_entries(ui, &ten_tabs, None);
+        });
         out.textures_delta.clear();
         assert!(strip.overflowing, "10 tabs at 560px wide should overflow");
-        let mut out = ctx.run_ui(raw.clone(), |ui| strip.show_entries(ui, &ten_tabs));
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            strip.show_entries(ui, &ten_tabs, None);
+        });
         out.textures_delta.clear();
         assert!(
             strip.scroll_x + 472.0 >= 1697.0,
@@ -1119,9 +1171,28 @@ mod tests {
             strip.scroll_x
         );
 
+        // A narrower window keeps the active tab in view (400 px -> 312 px beside the chevrons).
+        let narrow = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 420.0))),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(narrow.clone(), |ui| {
+                strip.show_entries(ui, &ten_tabs, None);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            strip.scroll_x + 312.0 >= 1697.0,
+            "tab 10 stays in view, at {}",
+            strip.scroll_x
+        );
+
         // Shrink back to 3 tabs (508 px, inside (472, 516]): must cleanly exit overflow.
         let three_tabs = make_entries(3, 1);
-        let mut out = ctx.run_ui(raw.clone(), |ui| strip.show_entries(ui, &three_tabs));
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            strip.show_entries(ui, &three_tabs, None);
+        });
         out.textures_delta.clear();
         assert!(
             !strip.overflowing,
@@ -1136,6 +1207,40 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| strip.show_modal_with_entries(ui.ctx(), &three_tabs));
         out.textures_delta.clear();
         assert_eq!(strip.confirm_close, None);
+    }
+
+    #[test]
+    fn title_bar_strip_keeps_clear_of_the_controls_and_leaves_room_to_drag() {
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(560.0, 420.0))),
+            ..Default::default()
+        };
+        let show = |count: u32, controls: Option<f32>| {
+            let entries: Vec<_> = (1..=count)
+                .map(|id| TabEntry::from_shell(&shell_tab(id, &format!("QuestwalkerLongName{id}")), 1))
+                .collect();
+            let mut strip = TabStrip::default();
+            let mut taken = (0.0, 0.0);
+            // Two frames: overflowing settles in the first.
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(raw.clone(), |ui| taken = strip.show_entries(ui, &entries, controls));
+                out.textures_delta.clear();
+            }
+            taken
+        };
+
+        // Beside macOS's controls: 8 points right of them, and one tab leaves the rest empty.
+        let (left, right) = show(1, Some(70.0));
+        assert_eq!(left, 78.0);
+        assert!(right < 300.0, "one tab ends at {right}");
+        // Tabs that don't fit scroll before the room the window is dragged by.
+        let (left, right) = show(10, Some(70.0));
+        assert_eq!(left, 78.0);
+        assert!(right <= 560.0 - DRAG_ROOM + 0.5, "ten tabs end at {right}");
+        // Without them, the strip starts at the nav bar's margin.
+        assert_eq!(show(2, None).0, 8.0);
     }
 
     #[test]

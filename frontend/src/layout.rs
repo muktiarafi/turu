@@ -21,7 +21,8 @@ pub fn nav_bar_height() -> u32 {
         NAV_BAR_HEIGHT
     }
 }
-/// The tab strip above the nav bar, shown once there are two tabs.
+/// The tab strip above the nav bar, shown once there are two tabs, or from the first where it is
+/// the window's title bar ([`window_controls`]).
 pub const TAB_STRIP_HEIGHT: u32 = 30;
 /// The tab strip on a touch screen.
 pub const TOUCH_TAB_STRIP_HEIGHT: u32 = 40;
@@ -33,6 +34,25 @@ pub fn tab_strip_height() -> u32 {
         TOUCH_TAB_STRIP_HEIGHT
     } else {
         TAB_STRIP_HEIGHT
+    }
+}
+
+/// Where the window's close, minimize and zoom buttons end, in points from its left edge (as an
+/// `f32`'s bits; `u32::MAX`: they aren't over Turu's UI).
+static WINDOW_CONTROLS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The window's controls are over the tab strip, which is its title bar (macOS), and end at `end`;
+/// `None`: the window has a title bar of its own, or none (full screen).
+pub fn set_window_controls(end: Option<f32>) {
+    let bits = end.map_or(u32::MAX, |end| end.max(0.0).to_bits());
+    WINDOW_CONTROLS.store(bits, Ordering::Relaxed);
+}
+
+/// Where the window's controls end over the tab strip, in points; `None` where they aren't over it.
+pub fn window_controls() -> Option<f32> {
+    match WINDOW_CONTROLS.load(Ordering::Relaxed) {
+        u32::MAX => None,
+        bits => Some(f32::from_bits(bits)),
     }
 }
 

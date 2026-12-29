@@ -89,7 +89,7 @@ jobs:
       - name: Check the app's own files' formatting
         run: |
           for file in beep client crash_uploads desktop_host headless linux memory shared_gpu \
-            shared_surface shell shell_sockets thread_perf; do
+            shared_surface shell shell_sockets thread_perf title_bar; do
             rustfmt --edition 2024 --config max_width=120 --check "app/src/$file.rs"
           done
 

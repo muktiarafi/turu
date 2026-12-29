@@ -54,7 +54,7 @@ before merging:
 # Format: Turu's crates with cargo fmt (each crate's rustfmt.toml sets its width; never cargo fmt -p turu)
 cargo fmt -p turu_bot -p turu_api_types -p turu_mcp -p turu_shell -p turu_frontend -p turu_egui -p turu_android -p turu_protocol -p turu_host
 # The app's own files, by name (Ruffle's desktop files in app/ keep their layout; ci.yml lists them)
-rustfmt --edition 2024 --config max_width=120 app/src/{beep,client,crash_uploads,desktop_host,headless,linux,memory,shared_gpu,shared_surface,shell,shell_sockets,thread_perf}.rs
+rustfmt --edition 2024 --config max_width=120 app/src/{beep,client,crash_uploads,desktop_host,headless,linux,memory,shared_gpu,shared_surface,shell,shell_sockets,thread_perf,title_bar}.rs
 
 # Clippy
 cargo clippy -p turu_bot -p turu_frontend -p turu_egui -p turu_shell -p turu -p turu_api_types -p turu_mcp -p turu_protocol --all-targets --no-default-features --features turu/software_video,turu/external_video,turu/lzma,turu/jpegxr,turu/fontconfig-dlopen -- -D warnings -A clippy::redundant_clone

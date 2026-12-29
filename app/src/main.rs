@@ -32,6 +32,8 @@ mod shell;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod shell_sockets; // Turu: the shell's Linux sockets for shared surfaces (M5)
 mod thread_perf;
+#[cfg(target_os = "macos")]
+mod title_bar; // Turu: the shell's tab strip beside the window's controls
 #[cfg(feature = "tracy")]
 mod tracy;
 mod util;

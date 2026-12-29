@@ -288,6 +288,9 @@ struct Tab {
     /// The input method its client last asked for (`ToShell::Ime`: allowed, a password's, the
     /// text's area), applied to the window while it's the tab on screen.
     ime: (bool, bool, Option<[f32; 4]>),
+    /// The part of its tab strip that takes clicks, in points, while the strip is the window's title
+    /// bar (`ToShell::TitleBar`); `None` until its client says.
+    title_bar: Option<(f32, f32)>,
     /// The last picture size too large for the shell's GPU, said once.
     too_large: Option<(u32, u32)>,
 }
@@ -324,6 +327,7 @@ impl Tab {
             adapter: None,
             pixels_only: false,
             ime: (false, false, None),
+            title_bar: None,
             too_large: None,
         }
     }
@@ -497,6 +501,9 @@ pub struct Shell<S: SharedSurface> {
     headless_mode: Option<bool>,
     /// The window is full screen, as the tabs were last told (`ToClient::FullScreen`).
     full_screen: bool,
+    /// Where the window's controls end over the tab strip, as the tabs were last told
+    /// (`ToClient::TitleBar`).
+    window_controls: Option<f32>,
     /// The clients' surfaces, by process id: the newest [`SHARED_POOL`] of each.
     surfaces: HashMap<u32, Vec<Kept<S>>>,
     /// Surfaces the shell is done with once its GPU has done what's submitted (tab, pid, id).
@@ -562,6 +569,7 @@ impl<S: SharedSurface> Shell<S> {
             grid: None,
             headless_mode: None,
             full_screen: false,
+            window_controls: None,
             surfaces: HashMap::new(),
             retiring: Vec::new(),
             releases_pending: 0,
@@ -1136,6 +1144,14 @@ impl<S: SharedSurface> Shell<S> {
         if self.full_screen {
             send(tab, &ToClient::FullScreen { on: true });
         }
+        if let Some(controls) = self.window_controls {
+            send(
+                tab,
+                &ToClient::TitleBar {
+                    controls: Some(controls),
+                },
+            );
+        }
         let clients = army_clients();
         if !clients.is_empty() {
             send(tab, &ToClient::ArmyClients { clients });
@@ -1183,6 +1199,7 @@ impl<S: SharedSurface> Shell<S> {
         tab.waiting = None;
         tab.pace = Pace::Frames;
         tab.ime = (false, false, None);
+        tab.title_bar = None;
         stop(&mut tab);
         self.schedule_restart(&mut tab, Instant::now());
         self.tabs.insert(index, tab);
@@ -1267,6 +1284,11 @@ impl<S: SharedSurface> Shell<S> {
             },
             ToShell::CheckUpdates => turu::check_client_updates_now(),
             ToShell::FullScreen { on } => self.actions.push(Action::FullScreen(on)),
+            ToShell::TitleBar { left, right } => {
+                if let Some(tab) = self.tab(id) {
+                    tab.title_bar = Some((left, right));
+                }
+            }
             // The cursor of the tab on screen (another's would be stale by the time it shows).
             ToShell::Ime {
                 allowed,
@@ -1481,6 +1503,35 @@ impl<S: SharedSurface> Shell<S> {
     /// Whether the window is full screen, as the tabs were last told.
     pub fn full_screen(&self) -> bool {
         self.full_screen
+    }
+
+    /// Where the window's controls end over the tab strip, which is its title bar (macOS), in
+    /// points; `None` in full screen. The tabs lay their strip out by it.
+    pub fn window_controls(&mut self, controls: Option<f32>) {
+        if controls == self.window_controls {
+            return;
+        }
+        self.window_controls = controls;
+        for tab in &mut self.tabs {
+            send(tab, &ToClient::TitleBar { controls });
+        }
+    }
+
+    /// Whether (x, y), in the window's pixels, is an empty part of the tab strip while the strip is
+    /// the window's title bar: the window is dragged by it. All of the strip is, until the tab on
+    /// screen has drawn its own.
+    pub fn on_title_bar(&self, x: f32, y: f32) -> bool {
+        let Some((_, _, scale)) = self.size.filter(|_| self.window_controls.is_some()) else {
+            return false;
+        };
+        let (x, y) = (x / scale as f32, y / scale as f32);
+        let taken = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == self.shown)
+            .and_then(|tab| tab.title_bar)
+            .is_some_and(|(left, right)| (left..right).contains(&x));
+        y < turu_frontend::layout::TAB_STRIP_HEIGHT as f32 && !taken
     }
 
     /// The window's size (in pixels, 0 by 0 while minimized), its scale, and whether it is full

@@ -128,6 +128,7 @@ pub fn run(preferences: GlobalPreferences, client_args: Vec<String>) -> Result<(
         window: None,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::new(0.0, 0.0),
+        on_title_bar: false,
         refresh_checked: None,
         preferences,
         #[cfg(any(windows, target_os = "linux"))]
@@ -237,6 +238,8 @@ struct ShellApp {
     window: Option<Arc<Window>>,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
+    /// The left button went down on the title bar's empty part, which the window took (macOS).
+    on_title_bar: bool,
     /// When the display's refresh rate was last looked up.
     refresh_checked: Option<Instant>,
     /// The backends and power preference the clients' GPUs are chosen by: the window's is chosen
@@ -430,6 +433,9 @@ impl ShellApp {
         };
         let size = window.inner_size();
         let full_screen = window.fullscreen().is_some();
+        // Before the size, so the tabs' first picture of it is laid out right.
+        #[cfg(target_os = "macos")]
+        self.shell.window_controls(crate::title_bar::controls(window));
         self.shell
             .resized(size.width, size.height, window.scale_factor(), full_screen);
     }
@@ -554,6 +560,25 @@ impl ShellApp {
         }
     }
 
+    /// The left button on the title bar's empty part (`Shell::on_title_bar`, macOS): drags the
+    /// window, whose release the drag may take. The tab gets a whole click at once instead, so its
+    /// open menu closes and its text box lets go of the keyboard.
+    fn title_bar_pressed(&mut self, kind: PointerKind, at: PhysicalPosition<f64>) -> bool {
+        if kind == PointerKind::Up {
+            return std::mem::take(&mut self.on_title_bar);
+        }
+        self.on_title_bar = self.shell.on_title_bar(at.x as f32, at.y as f32);
+        if self.on_title_bar {
+            self.pointer(PointerKind::Down, Button::Left, at);
+            self.pointer(PointerKind::Up, Button::Left, at);
+            #[cfg(target_os = "macos")]
+            if let Some(window) = &self.window {
+                crate::title_bar::pressed(window);
+            }
+        }
+        self.on_title_bar
+    }
+
     fn pointer(&mut self, kind: PointerKind, button: Button, at: PhysicalPosition<f64>) {
         self.shell.pointer(kind, button, at.x as f32, at.y as f32);
     }
@@ -568,8 +593,9 @@ impl ApplicationHandler<ShellEvent> for ShellApp {
         // smallest size; shown once sized.
         let attributes = crate::app::window_attributes(event_loop)
             .with_title(self.shell.title_for(None))
-            .with_visible(false)
-            .with_min_inner_size(winit::dpi::LogicalSize::<u32>::from(crate::app::MIN_WINDOW_SIZE));
+            .with_visible(false);
+        #[cfg(target_os = "macos")]
+        let attributes = crate::title_bar::under_title_bar(attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => {
@@ -578,6 +604,13 @@ impl ApplicationHandler<ShellEvent> for ShellApp {
                 return;
             }
         };
+        // macOS: the tab strip is the title bar, so it shows from the first tab, and the window's
+        // sizes count it.
+        #[cfg(target_os = "macos")]
+        {
+            crate::title_bar::take_clicks(&window);
+            turu_frontend::layout::set_window_controls(crate::title_bar::controls(&window));
+        }
         // As the window's: turu.swf's stage under the bar, or `--width` / `--height` (Mugetsu's
         // 958x584 off macOS), no bigger than the screens; then shown, and `--fullscreen`.
         let cli = &self.preferences.cli;
@@ -590,7 +623,10 @@ impl ApplicationHandler<ShellEvent> for ShellApp {
             f64::from(crate::gui::top_height()),
             scale,
         );
-        let min = winit::dpi::LogicalSize::<u32>::from(crate::app::MIN_WINDOW_SIZE);
+        let (min_width, min_height) = crate::app::MIN_WINDOW_SIZE;
+        let title_bar = crate::gui::top_height() - crate::gui::MENU_HEIGHT;
+        let min = winit::dpi::LogicalSize::new(min_width, min_height + title_bar);
+        window.set_min_inner_size(Some(min));
         let _ = window.request_inner_size(winit::dpi::Size::clamp(size, min.into(), max.into(), scale));
         window.set_visible(true);
         // Once shown: macOS doesn't take a hidden window full screen.
@@ -716,7 +752,9 @@ impl ApplicationHandler<ShellEvent> for ShellApp {
                     PointerKind::Up
                 };
                 let at = self.cursor;
-                self.pointer(kind, button, at);
+                if button != Button::Left || !self.title_bar_pressed(kind, at) {
+                    self.pointer(kind, button, at);
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let per_line = f64::from(shell::WHEEL_PIXELS_PER_LINE);

@@ -582,7 +582,8 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   seven tabs, and a tab shown again after the cursor left the window ignored clicks. Flash calls name their tab, and `turu::bot()` is the
   active tab's bot, so the UI and `spawn_action` act on the tab you look at; each tab keeps its
   own tool windows, Auto Attack/Hunt and nav bar state (Accounts and Army Control are shared). The
-  tab strip shows above the nav bar once there are two tabs: the name (character, else login),
+  tab strip shows above the nav bar once there are two tabs (on macOS from the first, in the title
+  bar beside the window's buttons: docs/UI.md, "Nav bar"): the name (character, else login),
   a dot while its script or Auto Attack/Hunt runs (a yellow "!" while its script waits for its
   Script Options window or a message box, which show when you open that tab; Army Control
   says so too), × to close (stops its script), + for a new tab at the login screen (also

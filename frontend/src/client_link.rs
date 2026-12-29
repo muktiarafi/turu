@@ -95,6 +95,7 @@ pub fn install(send: Sender, open: impl Fn() -> bool + Send + 'static) {
             turu::ShellTabAction::Select(id) => ToShell::SelectTab { id },
             turu::ShellTabAction::Close(id) => ToShell::CloseTab { id },
             turu::ShellTabAction::Open(screen) => ToShell::OpenScreen { screen },
+            turu::ShellTabAction::TitleBar { left, right } => ToShell::TitleBar { left, right },
         });
     }));
     report_status(send, open);

@@ -187,6 +187,11 @@ pub enum ToClient {
     /// Desktop: the shell's window went full screen or left it (Esc, the system's own button, a
     /// tab's Options): to every tab, and to a tab when it connects.
     FullScreen { on: bool },
+    /// Desktop (macOS): the window's picture runs under its title bar, whose close, minimize and
+    /// zoom buttons end `controls` points from the left: the client draws its tab strip beside them,
+    /// with one tab too. `None`: in full screen, which has no title bar. To every tab when it
+    /// changes, and to a tab when it connects.
+    TitleBar { controls: Option<f32> },
     /// The shell can't use this client's shared surfaces (it couldn't open one, or its GPU isn't
     /// the client's): send pixels from now on ([`ToShell::Frame`]).
     NoSurfaces { reason: String },
@@ -349,6 +354,10 @@ pub enum ToShell {
     /// Desktop: Options > Application's Full Screen in a client: the shell's window full screen
     /// or not (answered with [`ToClient::FullScreen`]).
     FullScreen { on: bool },
+    /// Desktop (macOS): the part of the tab strip that takes clicks, from `left` to `right` in
+    /// points, while the strip is the window's title bar ([`ToClient::TitleBar`]): the window is
+    /// dragged by the rest. Sent when it changes.
+    TitleBar { left: f32, right: f32 },
     /// Desktop: the mouse cursor over the tab on screen changed (the game's, or Turu's UI's).
     Cursor { cursor: Cursor },
     /// Desktop: how the tab's pictures want presenting (frame interpolation), from now on.
@@ -1609,6 +1618,10 @@ mod tests {
                 graphics: "dx12".into(),
             },
             ToShell::FullScreen { on: true },
+            ToShell::TitleBar {
+                left: 78.0,
+                right: 240.5,
+            },
             ToShell::SharedHandle {
                 id: 4,
                 route: "vulkan-win32".into(),
@@ -1895,6 +1908,8 @@ mod tests {
                     headroom_milli: None,
                 },
                 ToClient::FullScreen { on: true },
+                ToClient::TitleBar { controls: Some(70.0) },
+                ToClient::TitleBar { controls: None },
                 ToClient::ArmyClients {
                     clients: vec![ArmyClientInfo {
                         username: "Hero".into(),

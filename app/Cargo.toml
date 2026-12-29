@@ -84,11 +84,12 @@ ashpd = { version = "0.14.0", features = ["settings", "game_mode"] }
 ash = "0.38"
 libc = "0.2"
 
-# Turu: the Dock icon for unbundled runs (`cargo run`), see `set_dock_icon`.
+# Turu: the Dock icon for unbundled runs (`cargo run`), see `set_dock_icon`; the tabs in the title
+# bar (`title_bar.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSImage", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSGeometry", "NSString", "NSUserDefaults"] }
 # Turu: the shell's pictures as IOSurfaces handed over by Mach (`shared_surface.rs`, M5).
 objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
 objc2-io-surface = "0.3.2"

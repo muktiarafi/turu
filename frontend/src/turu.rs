@@ -307,6 +307,11 @@ pub enum ShellTabAction {
     Close(u32),
     /// Open one of the shell's native screens.
     Open(crate::shell::NativeScreen),
+    /// The strip is the window's title bar, and takes clicks from `left` to `right`, in points.
+    TitleBar {
+        left: f32,
+        right: f32,
+    },
 }
 
 /// The shell's tabs and the one shown, while this process is a client.
@@ -518,9 +523,10 @@ pub fn shell_native_rail() -> bool {
     SHELL_NATIVE_RAIL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether this process draws a tab strip: two tabs or more, and no shell drawing them natively.
+/// Whether this process draws a tab strip: two tabs or more, or the strip is the window's title bar
+/// (macOS), and no shell drawing them natively.
 pub fn tab_strip_shown() -> bool {
-    tab_strip_count() > 1 && shell_rail_top().is_none()
+    (tab_strip_count() > 1 || crate::layout::window_controls().is_some()) && shell_rail_top().is_none()
 }
 
 /// Asks the shell to show its native `screen` in place of the egui window, where it has one

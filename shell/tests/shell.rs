@@ -64,8 +64,26 @@ fn two_tabs_grid_view_and_a_client_killed_and_back() {
     });
     assert_eq!(harness.shell.shown(), 2, "a new tab is shown");
 
-    // Grid View, from a client's bar: a tile each under the bar.
+    // macOS: the tab strip is the title bar. The window is dragged by it, except where the tab on
+    // screen has its tabs and buttons (in points; the mouse is in pixels, two to a point here).
     harness.shell.resized(1600, 1000, 2.0, false);
+    assert!(!harness.shell.on_title_bar(20.0, 20.0), "a title bar of its own");
+    harness.shell.window_controls(Some(70.0));
+    assert!(harness.shell.on_title_bar(200.0, 20.0), "all of it until the tab says");
+    harness.shell.handle(Event::Message(
+        2,
+        ToShell::TitleBar {
+            left: 78.0,
+            right: 300.0,
+        },
+    ));
+    assert!(!harness.shell.on_title_bar(200.0, 20.0), "a tab");
+    assert!(harness.shell.on_title_bar(700.0, 20.0), "right of the tabs");
+    assert!(!harness.shell.on_title_bar(700.0, 61.0), "the nav bar");
+    harness.shell.window_controls(None);
+    assert!(!harness.shell.on_title_bar(700.0, 20.0), "full screen");
+
+    // Grid View, from a client's bar: a tile each under the bar.
     harness.shell.handle(Event::Message(
         2,
         ToShell::Grid {

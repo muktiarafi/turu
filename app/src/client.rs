@@ -467,6 +467,10 @@ pub fn run_protocol(preferences: GlobalPreferences, address: &str) -> Result<(),
                 }
                 ToClient::HeadlessMode { on } => turu_frontend::client_link::set_headless_mode(on),
                 ToClient::FullScreen { on } => FULL_SCREEN.store(on, Ordering::Relaxed),
+                ToClient::TitleBar { controls } => {
+                    turu_frontend::layout::set_window_controls(controls);
+                    let _ = self.tx.send(ProtocolEvent::Repaint);
+                }
                 ToClient::Updates { updates } => {
                     (*updates).apply();
                     let _ = self.tx.send(ProtocolEvent::Repaint);
@@ -828,6 +832,16 @@ impl ClientEnd for Forward {
             }
             ToClient::HeadlessMode { on } => turu_frontend::client_link::set_headless_mode(on),
             ToClient::FullScreen { on } => FULL_SCREEN.store(on, Ordering::Relaxed),
+            ToClient::TitleBar { controls } => {
+                turu_frontend::layout::set_window_controls(controls);
+                let _ = self.sender.send(EngineEvent::Run(Box::new(|_| {
+                    SCREEN.with_borrow_mut(|screen| {
+                        if let Some(screen) = screen {
+                            screen.request_repaint();
+                        }
+                    })
+                })));
+            }
             ToClient::Updates { updates } => (*updates).apply(),
             ToClient::Monitor { monitor } => {
                 (*monitor).apply();

@@ -109,6 +109,18 @@ With two tabs or more, a 30 px tab strip (`tab_strip.rs`; 40 points on a touch s
 waits for you), the name and ×, the active one in the panel colour with an accent line on
 top, and + at the end.
 
+On macOS the strip **is the window's title bar**: it starts 8 points right of the close, minimize
+and zoom buttons, and shows from the first tab (which has no ×: the window is closed instead), so
+the "+" has one place and a second tab moves nothing. The window's title isn't drawn, but the
+window keeps it for the Window menu, Mission Control and VoiceOver. The empty part of the strip
+drags the window, and a double-click there zooms or minimizes it, as System Settings says; 48
+points at the end stay empty for that however many tabs there are, and a tab, "+" or a chevron
+never does either. In full screen there are no window buttons: the tabs start at the left edge, from
+two tabs on. The shell measures the buttons (`app/src/title_bar.rs`) and tells the tabs
+(`ToClient::TitleBar`, `gui::window_controls`); the tab on screen says which part of its strip takes
+clicks (`ToShell::TitleBar`; all of it while a menu is open, which may reach over it), and the shell
+drags the window by the rest (`Shell::on_title_bar`). Windows and Linux keep the system's title bar.
+
 | Item | State |
 |---|---|
 | Script Loader, Scheduler, Game, Application, CoreBots, Loader, Grabber, Current Drops, Skills, Stats, Runtime, Notify Drop, Logs, Console, Spammer, Packet Logger (VibeSkua's "Logger" entry), Interceptor | implemented; Edit Script Options, when disabled, gives the Script Loader's reasons (Load a script first, This script declares no options, The script's options couldn't be read) |

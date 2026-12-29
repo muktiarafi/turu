@@ -914,6 +914,7 @@ impl ClientScreen {
             | ToClient::Monitor { .. }
             | ToClient::ArmyClients { .. }
             | ToClient::FullScreen { .. }
+            | ToClient::TitleBar { .. }
             | ToClient::OpenWindow { .. }
             | ToClient::RailHidden { .. }
             | ToClient::StartAgain
