@@ -516,8 +516,15 @@ object CrashReports {
         return tabs.processes.any { it.startedBeforeExit == true } || tabs.logs.isNotEmpty()
     }
 
-    /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
-    internal fun isUnexpectedExit(reason: Int, status: Int): Boolean = when (reason) {
+    /**
+     * How Android describes ending the app because its "Install unknown apps" switch was changed
+     * (`REASON_OTHER`), which Turu asks for to update itself.
+     */
+    private const val INSTALL_SWITCH_CHANGED = "REQUEST_INSTALL_PACKAGES changed"
+
+    /** Not a stop someone asked for (Force stop, an update, a permission switched, the app's own clean exit). */
+    internal fun isUnexpectedExit(reason: Int, status: Int, description: String? = null): Boolean = when (reason) {
+        ApplicationExitInfo.REASON_OTHER -> description?.startsWith(INSTALL_SWITCH_CHANGED) != true
         ApplicationExitInfo.REASON_USER_REQUESTED,
         ApplicationExitInfo.REASON_USER_STOPPED,
         ApplicationExitInfo.REASON_PACKAGE_UPDATED,
@@ -730,7 +737,7 @@ object CrashReports {
 
         /** Not a stop someone asked for (Force stop, an update, the app's own clean exit). */
         private fun unexpected(exit: ApplicationExitInfo): Boolean =
-            isUnexpectedExit(exit.reason, exit.status)
+            isUnexpectedExit(exit.reason, exit.status, exit.description)
 
         private fun write(context: Context, activities: ActivityManager, dir: File, exit: ApplicationExitInfo) {
             ensureDir(dir)

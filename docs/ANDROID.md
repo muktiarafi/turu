@@ -410,8 +410,9 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   later) and writes one for each exit nobody asked for: low memory, a native crash, a hang
   (ANR, with its trace), a kill by the system or a battery saver (`SIGNALED`, `OTHER`), with the
   memory at the end (PSS only when the phone's memory could hold it: an OPPO reported 20 million
-  MB), the phone and whether battery optimisation is off. Force stop, an update and
-  a clean exit are left out. A closed tab's slot process ends itself with status 0 for that
+  MB), the phone and whether battery optimisation is off. Force stop, an update, the "Install
+  unknown apps" switch (Android ends the app when it's changed: `OTHER`, "REQUEST_INSTALL_PACKAGES
+  changed.") and a clean exit are left out. A closed tab's slot process ends itself with status 0 for that
   (`SlotService.onDestroy`): it used to kill itself, which Android records as `SIGNALED`, signal 9,
   and every closed tab reached Sentry as "The system killed Turu (signal 9)" (TURU-ANDROID-C,
   0.4.0 betas). A native crash (Android 12 and later) comes with its tombstone,

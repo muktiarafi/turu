@@ -87,6 +87,16 @@ class SlotLifecycleTest {
     }
 
     @Test
+    fun switchingInstallUnknownAppsIsNotAFailure() {
+        val other = ApplicationExitInfo.REASON_OTHER
+        assertFalse(CrashReports.isUnexpectedExit(other, 0, "REQUEST_INSTALL_PACKAGES changed."))
+        // The phone's cleaners end Turu with the same reason.
+        assertTrue(CrashReports.isUnexpectedExit(other, 0, "OneKeyClean"))
+        assertTrue(CrashReports.isUnexpectedExit(other, 0, null))
+        assertTrue(CrashReports.isUnexpectedExit(ApplicationExitInfo.REASON_SIGNALED, 9, "REQUEST_INSTALL_PACKAGES changed."))
+    }
+
+    @Test
     fun aSlotWithoutAnEngineStartsOneOnlyWhenAskedTo() {
         // Android's own restart, after too many failures.
         assertEquals(PreStartCommand.NONE, preStartCommand(hasIntent = false, action = null))
