@@ -141,6 +141,8 @@ struct Queue {
     current: usize,
     /// When the current entry's run started.
     run_started: Option<Instant>,
+    /// The number of the run (`runs::Run`) of the last script it started, or stopped.
+    script_run: Option<u64>,
     /// Bumped by every start, so a stopped run's thread can't continue a new one.
     generation: u64,
 }
@@ -183,6 +185,23 @@ impl Scheduler {
 
     pub fn is_running(&self) -> bool {
         self.queue.lock().running
+    }
+
+    /// The number of the playlist's run going on, counting up from 1 in this bot.
+    pub fn run_id(&self) -> Option<u64> {
+        let queue = self.queue.lock();
+        queue.running.then_some(queue.generation)
+    }
+
+    /// Whether a playlist has run in this bot, ended or not.
+    pub fn has_run(&self) -> bool {
+        self.queue.lock().generation > 0
+    }
+
+    /// Whether script run `run` is the last a playlist started, or that Stop queue stopped: it
+    /// goes on until it has stopped, or an auto-relogin holds it, with no playlist any more.
+    pub fn started(&self, run: u64) -> bool {
+        self.queue.lock().script_run == Some(run)
     }
 
     /// The entry running now (or waiting to), while the playlist runs.
@@ -361,6 +380,7 @@ impl Scheduler {
             }
             queue.generation
         };
+        bot.runs.touch();
         bot.webhooks.set_quiet(true);
         let weak = Arc::downgrade(bot);
         let spawned = std::thread::Builder::new()
@@ -368,6 +388,7 @@ impl Scheduler {
             .spawn(move || run(weak, generation));
         if let Err(e) = spawned {
             self.queue.lock().running = false;
+            bot.runs.touch();
             bot.webhooks.set_quiet(false);
             return Err(e.to_string());
         }
@@ -377,12 +398,22 @@ impl Scheduler {
     /// Stop queue (VibeSkua `StopQueue`): the current entry is "Stopped" and the running script
     /// is stopped.
     pub fn stop(&self, bot: &Bot) {
-        {
+        let script = {
             let mut queue = self.queue.lock();
             if !queue.running {
                 return;
             }
             queue.running = false;
+            // The one it stops, whoever started it (it takes over a script that runs already, and
+            // an auto-relogin may have started another run). Read with the queue locked: the
+            // playlist can't start a newer one in between.
+            let script = bot
+                .runs
+                .all()
+                .into_iter()
+                .find(|run| run.kind == crate::journal::RunKind::Script)
+                .map(|run| run.id);
+            queue.script_run = script.or(queue.script_run);
             queue.started_at.clear();
             let elapsed = queue.run_started.map(|s| s.elapsed());
             let current = queue.current;
@@ -391,8 +422,15 @@ impl Scheduler {
                 entry.duration = elapsed.or(Some(Duration::ZERO));
             }
             self.wake.notify_all();
-        }
+            script
+        };
+        bot.runs.touch();
         bot.webhooks.set_quiet(false);
+        // Turu: an auto-relogin that stopped the script doesn't start it again either (VibeSkua's
+        // did, with the playlist stopped).
+        if let Some(run) = script {
+            crate::runs::stop_for_good(bot, run);
+        }
         script::stop(bot);
         embed(
             bot,
@@ -471,6 +509,7 @@ fn next(bot: &Arc<Bot>, generation: u64) -> bool {
             queue.running = false;
             queue.started_at.clear();
             drop(queue);
+            bot.runs.touch();
             bot.webhooks.set_quiet(false);
             embed(
                 bot,
@@ -556,8 +595,32 @@ fn next(bot: &Arc<Bot>, generation: u64) -> bool {
         );
         bot.scripts
             .load_with_storage(&entry.path, Some(&entry.storage()));
-        if let Err(e) = script::start_silent(bot) {
-            return failed(bot, generation, index, &entry, &place, &e, delays);
+        // Stop queue can come while it loads.
+        if !Scheduler::alive(&scheduler.queue.lock(), generation) {
+            return false;
+        }
+        match script::start_as(bot, true, crate::runs::Holder::User) {
+            Ok(run) => {
+                let stopped = {
+                    let mut queue = scheduler.queue.lock();
+                    // (A newer playlist may have started its own.)
+                    queue.script_run = queue.script_run.max(Some(run.id));
+                    !Scheduler::alive(&queue, generation)
+                };
+                // Whoever looked at the runs since it started didn't know it's the playlist's.
+                bot.runs.touch();
+                if stopped {
+                    // Stop queue came as it started, and found nothing to stop. (An auto-relogin
+                    // may have it already.)
+                    crate::runs::stop_for_good(bot, run.id);
+                    let runs = bot.runs.of(crate::journal::RunKind::Script);
+                    if runs.is_some_and(|r| r.id == run.id) {
+                        script::stop(bot);
+                    }
+                    return false;
+                }
+            }
+            Err(e) => return failed(bot, generation, index, &entry, &place, &e, delays),
         }
     }
 

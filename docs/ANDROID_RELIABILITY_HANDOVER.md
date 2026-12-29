@@ -16,7 +16,7 @@ and graphics crashes still need device verification.
 | 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
 | 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Open |
 | 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
-| 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Open |
+| 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Fixed. Kill on a device still to check |
 | 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Fixed. Battery cost not measured |
 | 9 | [How to tell if Render Thread is on](#9-render-thread-default) | Checked startup and preference code | Fixed: docs, and the app-wide `turu-args.txt` flags that slots with a saved record ignored |
 
@@ -197,7 +197,7 @@ and [SlotLifecycleTest](../android/app/src/test/kotlin/com/muktiarafi/turu/SlotL
 
 **Reproduced with fake records.** In each case the remembered script was `Current.ts` with
 options storage `CurrentSettings`. The probe called [`open_args`](../frontend/src/slots.rs#L217)
-and [`prepare`](../android/src/restart.rs#L108). It never ran either script.
+and `prepare` in `restart.rs`. It never ran either script.
 
 | Original tab request | Effective restart request | Restored options storage |
 | --- | --- | --- |
@@ -205,20 +205,32 @@ and [`prepare`](../android/src/restart.rs#L108). It never ran either script.
 | Load `First.ts` | Load `First.ts` | None |
 | Run `First.ts` | Run `First.ts` | None |
 
-[Argument assembly](../android/src/slots.rs#L75) includes persisted tab defaults.
+Argument assembly (`slots::args`) includes persisted tab defaults.
 `prepare` treats any load or run flag as an explicit override and returns early. Separately,
-[the restart watcher](../android/src/restart.rs#L181) samples a boolean every two seconds
+the restart watcher samples a boolean every two seconds
 and can miss a rapid script change.
 
 **Change.** Decide and test precedence for explicit startup overrides, saved tab defaults
 and interrupted runs. The recommendation is to keep explicit overrides and restore the latest
 eligible run ahead of stale tab defaults. Track run identity and write the script and options
-atomically at transitions. Preserve intentional stops, [Quit Turu](../android/src/restart.rs#L272),
+atomically at transitions. Preserve intentional stops, Quit Turu,
 memory holds and auto-relogin. Never attach stale credentials to a different account.
 
 **Done when** a rapid script switch and a change of options both survive a simulated kill.
 Test Stop, Quit, a held slot, a reused slot and an explicit playlist override separately.
 An intentionally stopped script must stay stopped.
+
+**Fixed.** The table above is the baseline. The rules moved to `turu_frontend::restart`, with host
+tests: a run Android interrupted, script or playlist, comes back over the tab's own; what ended is
+only loaded; and a run never goes to another account's login. `restart.rs` follows the runs'
+numbers (`Runs::wait_changed`), so a script switched between two looks counts, and replaces the
+file in one step. A new tab's flags still win: the files go when the tab closes, and again when a
+tab opens in a free slot, and a process that still runs for a closed tab can't write them any
+more. The password kept is now only ever the run's own account's (`servers::password_of`); before,
+it could be the one the login screen remembered of another. [The
+guide](ANDROID.md#the-script-after-a-restart) has the resulting table. **Not checked on a device:**
+a kill during a script switch, during a playlist, during an auto-relogin and after Stop, and Quit
+while another slot's script changes.
 
 ## 8. Freeze detection and idle work
 
@@ -287,13 +299,14 @@ stdlib=$(find "$cache/org.jetbrains.kotlin/kotlin-stdlib/$version" \
 java -cp "$classes:$stdlib" docs/android-reliability/LifecycleAudit.java
 ```
 
-### Rust detach, paint and restart selection
+### Rust detach and paint
 
 [slot_probe.rs](android-reliability/slot_probe.rs) supplies stand-ins for the engine queue,
-window, player and saved record. These commands append the checkout's functions and compile
+window and player. These commands append the checkout's functions and compile
 a temporary host executable. Inspect the selected functions first if their signatures or
 layout changed. The detach wait uses 10 ms instead of 30 seconds. The paint wait uses the
-real two-second limit. No driver, Android API or saved account is involved.
+real two-second limit. No driver or Android API is involved. (It also showed finding 7's restart
+selection, now `cargo test -p turu_frontend --lib restart::`.)
 
 ```bash
 set -eu
@@ -304,9 +317,6 @@ sed -n '/^pub(crate) fn run_on_engine(/,/^}/p; /^pub(crate) fn detach_surface(/,
 sed -n '/^struct PendingPaint(/p; /^impl PendingPaint {/,/^}/p
     /^impl Drop for PendingPaint {/,/^}/p; /^fn wait_for_paints(/,/^}/p' \
     android/src/screen.rs >> "$out/probe.rs"
-sed -n '/^pub fn open_args(/,/^}/p' frontend/src/slots.rs >> "$out/probe.rs"
-sed -n '/^static STORAGE:/,/^}/p; /^pub(crate) fn prepare(/,/^}/p' \
-    android/src/restart.rs >> "$out/probe.rs"
 rustc --edition=2024 -D warnings "$out/probe.rs" -o "$out/probe"
 "$out/probe"
 ```

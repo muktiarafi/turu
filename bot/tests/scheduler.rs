@@ -115,7 +115,9 @@ fn runs_the_playlist_in_order() {
         bot.scheduler.add(&path).unwrap();
     }
     assert_eq!(bot.scheduler.summary(), "3 scripts");
+    assert!(bot.scheduler.run_id().is_none() && !bot.scheduler.has_run());
     bot.scheduler.start(&bot).unwrap();
+    assert_eq!(bot.scheduler.run_id(), Some(1));
     assert!(
         bot.scheduler.summary().contains("running 1 of 3"),
         "{}",
@@ -126,6 +128,7 @@ fn runs_the_playlist_in_order() {
         "added while running"
     );
     wait_for("the playlist", || !bot.scheduler.is_running());
+    assert!(bot.scheduler.run_id().is_none() && bot.scheduler.has_run());
 
     assert_eq!(lines(&bot, "ran "), ["ran a", "ran b", "ran c"]);
     assert_eq!(statuses(&bot), [EntryStatus::Completed; 3]);
@@ -181,8 +184,12 @@ fn stop_script_moves_on_and_stop_queue_stops() {
     assert_eq!(statuses(&bot)[0], EntryStatus::Completed);
     assert_eq!(statuses(&bot)[1], EntryStatus::Running);
 
-    // Stop queue stops the script and the playlist.
+    // Stop queue stops the script and the playlist. The script may still be stopping then: it's
+    // the playlist's all the same (a restart mustn't run it by itself).
+    let run = bot.runs.all()[0].id;
+    wait_for("the run's number", || bot.scheduler.started(run));
     bot.scheduler.stop(&bot);
+    assert!(bot.scheduler.started(run) && bot.scheduler.run_id().is_none());
     wait_for("the script to stop", || !bot.scripts.is_running());
     std::thread::sleep(Duration::from_millis(200));
     assert!(!bot.scheduler.is_running());
@@ -259,6 +266,69 @@ fn a_disconnection_waits_for_the_login_and_resumes_the_script() {
         [EntryStatus::Completed, EntryStatus::Completed]
     );
     assert_eq!(lines(&bot, "ran next"), ["ran next"]);
+}
+
+/// A restart mustn't run a script again that Stop queue is stopping, whoever started it.
+#[test]
+fn stop_queue_stops_a_script_it_took_over() {
+    let dir = scripts_dir("taken-over");
+    let (bot, _) = new_bot();
+    let forever = "bot.log(\"looping\"); while (true) bot.sleep(20);";
+    let path = script(&dir, "farm.ts", forever);
+    bot.scripts.load_with_storage(&path, None);
+    script::start_silent(&bot).unwrap();
+    wait_for("the script", || lines(&bot, "looping").len() == 1);
+    let run = bot.runs.all()[0].id;
+    bot.scheduler.add(&path).unwrap();
+    bot.scheduler.start(&bot).unwrap();
+    wait_for("the playlist to take it over", || {
+        statuses(&bot)[0] == EntryStatus::Running
+    });
+    assert!(!bot.scheduler.started(run), "not a playlist's before");
+    bot.scheduler.stop(&bot);
+    assert!(bot.scheduler.started(run));
+    wait_for("the script to stop", || !bot.scripts.is_running());
+    assert_eq!(lines(&bot, "looping").len(), 1);
+}
+
+/// Stop queue while an auto-relogin holds the playlist's script: the relogin doesn't start it
+/// again. The relogin's flag (`servers.stopping_for_relogin`) stands in for it.
+#[test]
+fn stop_queue_during_a_relogin_ends_the_script_for_good() {
+    let dir = scripts_dir("relogin-stop");
+    let (bot, logged_in) = new_bot();
+    let forever = "bot.log(\"looping\"); while (true) bot.sleep(20);";
+    let path = script(&dir, "farm.ts", forever);
+    bot.scheduler.add(&path).unwrap();
+    let stopping = &bot.servers.stopping_for_relogin;
+    for (round, already_stopped) in [(1, true), (2, false)] {
+        logged_in.store(true, Ordering::SeqCst);
+        bot.scheduler.start(&bot).unwrap();
+        wait_for("the script", || lines(&bot, "looping").len() == round);
+        let run = bot.runs.all()[0].id;
+        logged_in.store(false, Ordering::SeqCst);
+        stopping.store(true, Ordering::SeqCst);
+        if already_stopped {
+            script::stop(&bot);
+            wait_for("the script to stop", || !bot.scripts.is_running());
+            assert_eq!(bot.runs.suspended().map(|r| r.id), Some(run));
+            bot.scheduler.stop(&bot);
+            assert!(bot.runs.all().is_empty(), "the run ended");
+        } else {
+            bot.scheduler.stop(&bot);
+            wait_for("the script to stop", || !bot.scripts.is_running());
+        }
+        stopping.store(false, Ordering::SeqCst);
+        assert!(bot.scheduler.started(run));
+        assert!(script::restart_after_relogin(&bot, Some(run)).is_err());
+        assert!(
+            bot.runs.take_abandoned(),
+            "the relogin's restart is skipped"
+        );
+        turu_bot::runs::relogin_gave_up(&bot, Some(run));
+        assert!(!bot.scripts.is_running());
+        assert_eq!(lines(&bot, "looping").len(), round);
+    }
 }
 
 #[test]

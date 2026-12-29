@@ -285,6 +285,24 @@ pub fn cached_username(bot: &Bot) -> BotResult<Option<String>> {
     Ok((!username.trim().is_empty() && username != "loginInfo.strUsername").then_some(username))
 }
 
+/// The password `username` logged in with: the `setLoginInfo` one, else the game's login screen's.
+/// `None` when both are another account's (the login screen remembers the last one typed there,
+/// whoever plays now).
+pub fn password_of(bot: &Bot, username: &str) -> BotResult<Option<String>> {
+    let same = |name: &str| name.trim().eq_ignore_ascii_case(username.trim());
+    if let Some((name, password)) = &*bot.servers.login_info.lock()
+        && same(name)
+        && !password.is_empty()
+    {
+        return Ok(Some(password.clone()));
+    }
+    let shown = bot.flash.get_static::<String>("loginInfo.strUsername")?;
+    if !shown.is_some_and(|name| same(&name)) {
+        return Ok(None);
+    }
+    Ok(Some(password(bot)?).filter(|p| !p.is_empty() && p != "loginInfo.strPassword"))
+}
+
 /// The `setLoginInfo` username, without asking the game (callable from any thread).
 pub fn login_name(bot: &Bot) -> Option<String> {
     bot.servers
@@ -1612,8 +1630,12 @@ fn restart_script(bot: &Arc<Bot>, stopped: Option<&crate::runs::Run>) {
     let resume = stopped
         .map(|r| r.id)
         .filter(|&id| bot.runs.can_resume(id, loaded.as_deref()));
-    if resume.is_none() && stopped.is_some_and(|r| r.holder == crate::runs::Holder::Agent) {
-        bot.log("Skipping script restart: the agent's script was stopped during the re-login.");
+    // (Or whoever's run Stop queue ended since the look above: it isn't there to resume either.)
+    if resume.is_none()
+        && (bot.runs.take_abandoned()
+            || stopped.is_some_and(|r| r.holder == crate::runs::Holder::Agent))
+    {
+        bot.log("Skipping script restart: the script was stopped during the re-login.");
         crate::runs::relogin_gave_up(bot, stopped.map(|r| r.id));
         return;
     }

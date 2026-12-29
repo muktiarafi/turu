@@ -97,8 +97,7 @@ the cases that still need a phone.
 > handles and text toolbar); the windows are the desktop's, at the phone's
 > density: a window too big for the screen opens as a full-screen sheet, and the side bar hides
 > (its logo, or Menu > Hide Side Bar; the `›` tab at the left edge brings it back; it stays
-> hidden when Turu opens again: `sideBarHidden` in `settings.json`); after a restart a Scheduler playlist started by hand doesn't come back
-> (a script does); phone makers' own battery managers (Xiaomi, Samsung, Huawei) can still kill
+> hidden when Turu opens again: `sideBarHidden` in `settings.json`); after a restart a Scheduler playlist starts again from the top; phone makers' own battery managers (Xiaomi, Samsung, Huawei) can still kill
 > the service: see their settings.
 >
 > **Quick controls (2026-11-08, checked on MuMu at the login screen):** the notification has
@@ -154,7 +153,8 @@ the cases that still need a phone.
 > tabs bring back the Army menu). A Turu
 > text box is typed in through a native field above the keyboard, as the game's are (`ui_field.rs`,
 > `docs/ANDROID_NATIVE_UI.md`). After a kill the
-> script started by hand comes back too, with its options and the account (`restart.rs`).
+> script that was running comes back, with its options and the account ("The script after a
+> restart" below).
 
 ## What's where
 
@@ -162,7 +162,7 @@ the cases that still need a phone.
 |---|---|
 | `android/Cargo.toml`, `android/src/lib.rs` | crate `turu_android`: `android_main`, the engine thread, logcat, `turu-args.txt`. `screen.rs` (the GPU, the game's texture, Turu's egui UI over it, who gets a touch or a key), `input.rs` (touch, keys), `audio.rs` (AAudio, from ruffle-android), `ui.rs` (the game's soft keyboard), `platform.rs` (the bot windows' `Host`: the browser, file dialogs through `saf.rs`). Empty on other systems. |
 | `android/src/storage.rs`, `android/app/.../Storage.kt` | account passwords (Accounts' `SecretStore`): AES-GCM with a key in the Android Keystore, in the app's internal storage (`noBackupFilesDir/passwords`, not the shared data folder); copying and writing the picker's documents. |
-| `android/src/restart.rs` | the script started by hand, kept in the data folder's `android-restart.txt` while it runs (its options storage, the account and server; the password, when Accounts hasn't it, with the Keystore's key), run again when the service comes back without an activity after a kill (`turu-args.txt`'s own script wins). |
+| `android/src/restart.rs` | the script that was running, kept in the data folder's `android-restart-c<N>.txt` (its options storage, the account and server; the password, when Accounts hasn't it, with the Keystore's key) and run again when Android brings the slot back. The rules: `turu_frontend::restart`, "The script after a restart" below. |
 | `android/src/notify.rs` | `TuruService`'s native methods (start the engine, the notification's Start, Pause and Stop) and the status it shows (a line per tab with several), sent every 2 s when it changed; alerts (a watched drop, a stopped script) as notifications of their own (`alert`, docs/ANDROID_NATIVE_UI.md, "Alerts"). |
 | `frontend/src/saved_tabs.rs` | `android-tabs.json`: the tabs after the first, written when they change and reopened when the engine starts. |
 | `android/app/` | the Gradle app module: manifest (landscape), `TuruActivity` (a GameActivity, AndroidX's: full screen, Back to the background, asks once for notifications and battery optimisation, starts the service), `TuruService` (JNI statics), `SlotService` / `SlotShell` (process tabs), `CrashReports` / `Tombstone` / `CrashUploads` / `CrashQuestion`, `NativeField` (text field above the keyboard), `PackageUpdate`, `Alerts`, `Foreground`, and the `cargoNdk` task that builds the crate into `app/src/main/jniLibs/`. |
@@ -779,6 +779,34 @@ device 5.5 minutes in on beta.8, in the foreground (Sentry TURU-ANDROID-B, "Unkn
 lost"), and Turu went on with a frozen screen, as meant; it was that phone's third loss. Getting
 the picture back without a restart was proposed in `docs/archive/GPU_RECOVERY_PROPOSAL.md` (superseded by process tabs).
 
+## The script after a restart
+
+Android starts a killed slot's service again by itself, and Turu ends a slot's process to start it
+again (a lost GPU device, Start again). What runs then (`turu_frontend::restart`; `restart.rs`
+watches the runs, on each start and end and every 2 s for changed options or another login, and
+replaces `android-restart-c<N>.txt` in one step, with a running playlist beside it in
+`android-restart-c<N>-playlist.json`):
+
+| When the process ended | The tab comes back |
+|---|---|
+| A script was running, or an auto-relogin was about to start it again | logged in, with that script running on the options it had, whatever script or playlist the tab was opened with |
+| The script or playlist had ended (stopped, finished or failed) | logged in, with the tab's own script or playlist loaded, waiting for Start |
+| A Scheduler playlist was running | logged in, with that playlist running from the top |
+| Nothing had run yet | as the tab was opened |
+| Held after kills for memory | at the login screen, with what would have run loaded |
+
+The run goes back to the account it was on, with the password that account last logged in with and
+its server, also when the tab was opened with an older password or another server. When that isn't
+the tab's own account and its password isn't saved, nothing logs in: never the tab's account
+instead. A script starts without the Script Options window or message boxes, as nobody may be there
+to answer. One the engine writes for one run (an agent's `/enhance`) isn't run again, and changes
+nothing in the file.
+
+Closing the tab and Quit Turu forget the files. The slot's process may still be running then, and a
+new tab can open in the slot at once, so a process first writes that the files are its own
+(`android-restart-c<N>.owner`). Forgetting them ends that, under a lock (`jobs/`), and a process
+whose files they aren't writes nothing.
+
 ## Tabs closed for memory
 
 When Android ends a tab's slot process for memory, the slot comes straight back (`START_STICKY`:
@@ -799,8 +827,8 @@ turn: the restart storm docs/TAB_PROCESSES_PROPOSAL.md warned of. So (`memory_ki
 * The 4th kill in 30 minutes holds it, and the file keeps that (`held 4`), however long ago the
   kills were, until it's started again by hand, its tab closes (the shell clears the file then), or
   it gets in game or runs a script anyway (logged in by hand on the game's screen). A
-  held slot comes back at the game's login screen with no password given and its script or
-  playlist loaded, not run (`restart.rs`'s record is kept). Its notification starts with "Android
+  held slot comes back at the game's login screen with no password given and the script or
+  playlist that would have run loaded, not run (`restart.rs`'s file is kept, so Start again runs it). Its notification starts with "Android
   closed this tab 4 times for memory. Lower Tab Limit or close other apps, then start it again."
   and offers Start again instead of Start; the Tabs panel's row says "Closed for memory" in red,
   with its dot red, the reason under it and Start again (no Log in), and while another tab is on

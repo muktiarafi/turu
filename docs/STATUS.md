@@ -1598,6 +1598,9 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   the relogin waited on the game just before one, the Logout was forgotten and the watchdog logged
   you back in. In Turu an auto-relogin never clears it; other logins clear it when they start, not
   again at each retry.
+- **Stop queue also ends a script that an auto-relogin holds** (2026-12-29, `Scheduler::stop`):
+  VibeSkua's `StopQueue` stops the playlist and a running script, but a relogin that had already
+  stopped the script started it again. In Turu the relogin still logs in, without restarting it.
 - **A startup script waits for the player to load** (2026-11-27, `startup::auto_login`):
   VibeSkua starts `--run-script` (and Turu's `--run-playlist`) a second after the player is alive,
   while its inventory and avatar may still be loading, and `map.join` does nothing until they

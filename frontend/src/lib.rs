@@ -41,6 +41,7 @@ pub mod pacing;
 #[cfg(feature = "ruffle")]
 pub mod players;
 pub mod process_memory;
+pub mod restart;
 pub mod saved_tabs;
 pub mod shell;
 pub mod slots;

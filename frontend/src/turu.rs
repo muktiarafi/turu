@@ -2258,6 +2258,12 @@ struct Flags {
     record_tape: Option<String>,
 }
 
+/// What the engine starts with, from `args` (`crate::restart`'s tests).
+#[cfg(test)]
+pub(crate) fn startup_of(args: &mut Vec<OsString>) -> turu_bot::startup::Startup {
+    parse_startup_args(args).startup
+}
+
 /// Removes Turu's flags from `args` and returns them.
 fn parse_startup_args(args: &mut Vec<OsString>) -> Flags {
     let mut flags = Flags::default();

@@ -29,6 +29,10 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
     for action in actions {
         match action {
             Action::Record(slot, Some(record)) => {
+                // A new tab: nothing of the last one's, also if its process still runs.
+                if SlotRecord::read(&dir, slot).is_none() {
+                    crate::restart::forget(root, slot);
+                }
                 if let Err(e) = record.write(&dir, slot) {
                     tracing::error!("Shell: couldn't write slot {slot}'s record: {e}");
                 } else {
@@ -42,7 +46,7 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
                 turu_frontend::slots::SlotAddress::remove(&dir, slot);
                 // A script it ran isn't brought back in the next tab there, nor its kills for
                 // memory held against it (`memory_kills`).
-                let _ = std::fs::remove_file(root.join(crate::restart::slot_record_file(slot)));
+                crate::restart::forget(root, slot);
                 turu_frontend::memory_kills::clear(
                     &turu_bot::paths::Paths {
                         root: root.to_owned(),

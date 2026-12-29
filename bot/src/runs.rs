@@ -70,6 +70,10 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(600);
 #[derive(Default)]
 struct State {
     next_id: u64,
+    /// Counts the changes of `active` and `suspended` ([`Runs::wait_changed`]).
+    changes: u64,
+    /// A script began, not counting the engine's own ([`Runs::ran_script`]).
+    ran_script: bool,
     active: Vec<Run>,
     /// The script an auto-relogin stopped, to resume.
     suspended: Option<Run>,
@@ -110,6 +114,7 @@ fn keep(
 #[derive(Default)]
 pub struct Runs {
     state: Mutex<State>,
+    changed: parking_lot::Condvar,
     /// Held while an agent request that changes the game is handled: one at a time per bot.
     gate: Mutex<()>,
     /// How runs ended, the last [`KEPT_RESULTS`] of each holder: those started with typed fields
@@ -139,6 +144,7 @@ impl Runs {
             run.resumed = true;
             state.active.retain(|r| r.kind != start.kind);
             state.active.push(run.clone());
+            self.note_change(&mut state);
             return Some((run, None));
         }
         state.active.retain(|r| r.kind != start.kind);
@@ -162,7 +168,35 @@ impl Runs {
             self.expect_result(&run);
         }
         state.active.push(run.clone());
+        // (Of scripts, only the engine's own keep a result.)
+        state.ran_script |= start.kind == RunKind::Script && !start.keeps_result;
+        self.note_change(&mut state);
         Some((run, replaced))
+    }
+
+    /// Whether a script has begun in this bot, ended or not. The engine's own
+    /// (`script::start_generated`) don't count.
+    pub fn ran_script(&self) -> bool {
+        self.state.lock().ran_script
+    }
+
+    /// Something else that a [`Runs::wait_changed`] watcher follows has changed (the Scheduler).
+    pub(crate) fn touch(&self) {
+        self.note_change(&mut self.state.lock());
+    }
+
+    fn note_change(&self, state: &mut State) {
+        state.changes += 1;
+        self.changed.notify_all();
+    }
+
+    /// Waits until a run or a playlist started or ended, or a run was suspended, since the change numbered `seen` (0 at
+    /// first), at most `limit`; answers the latest change's number.
+    pub fn wait_changed(&self, seen: u64, limit: Duration) -> u64 {
+        let mut state = self.state.lock();
+        self.changed
+            .wait_while_for(&mut state, |state| state.changes == seen, limit);
+        state.changes
     }
 
     /// Whether the relogin's restart could resume run `id` now (the same check
@@ -205,6 +239,7 @@ impl Runs {
     /// while the state's lock is held, so a reader never finds it in neither.
     fn end_suspended(&self, state: &mut State) -> Option<Run> {
         let run = state.suspended.take()?;
+        self.note_change(state);
         self.note_end(&run, &RunEnd::Stopped);
         Some(run)
     }
@@ -219,6 +254,20 @@ impl Runs {
         self.end_suspended(&mut state)
     }
 
+    /// Script run `id` is stopped for good, also while an auto-relogin has it: held already, it's
+    /// taken; still being stopped by the relogin (`stopping`), only its restart is skipped.
+    fn stop_for_good(&self, id: u64, stopping: bool) -> Option<Run> {
+        let mut state = self.state.lock();
+        if state.suspended.as_ref().is_some_and(|s| s.id == id) {
+            state.abandoned = true;
+            return self.end_suspended(&mut state);
+        }
+        if stopping && state.active.iter().any(|r| r.id == id) {
+            state.abandoned = true;
+        }
+        None
+    }
+
     /// The run of `kind` ends; answers it (`None` if none was running). A [`RunEnd::Relogin`]
     /// suspends it instead, in the same step, so it's never in neither list. An agent run that
     /// failed within [`QUICK_FAILURE`] backs further agent starts off.
@@ -226,6 +275,7 @@ impl Runs {
         let mut state = self.state.lock();
         let at = state.active.iter().position(|r| r.kind == kind)?;
         let run = state.active.remove(at);
+        self.note_change(&mut state);
         if *end == RunEnd::Relogin {
             state.suspended = Some(run.clone());
             return Some(run);
@@ -545,6 +595,19 @@ pub fn abandon_agents_suspended(bot: &Bot) {
     }
 }
 
+/// Stop queue's part for script run `id` while an auto-relogin has it, or is about to: the
+/// relogin goes on, but won't start it again. Whoever's run it is.
+pub(crate) fn stop_for_good(bot: &Bot, id: u64) {
+    let stopping = bot.servers.is_auto_relogging()
+        || bot
+            .servers
+            .stopping_for_relogin
+            .load(std::sync::atomic::Ordering::Acquire);
+    if let Some(run) = bot.runs.stop_for_good(id, stopping) {
+        journal_end(bot, &run, &RunEnd::Stopped);
+    }
+}
+
 /// `/stop` of the suspended run `id`: it ends, and the relogin won't start it again.
 pub fn stop_suspended(bot: &Bot, id: u64) {
     if let Some(run) = bot.runs.stop_suspended(id) {
@@ -626,6 +689,61 @@ mod tests {
             "the user's oldest went"
         );
         assert_eq!(runs.results.lock().len(), KEPT_RESULTS + 1);
+    }
+
+    #[test]
+    fn a_watcher_hears_of_each_start_end_and_suspension() {
+        let runs = Runs::default();
+        let soon = Duration::ZERO;
+        assert_eq!(runs.wait_changed(0, soon), 0);
+        let (run, _) = runs
+            .begin(script("Farm.ts", Holder::User, None), at(0))
+            .unwrap();
+        let started = runs.wait_changed(0, soon);
+        assert_ne!(started, 0);
+        assert_eq!(runs.wait_changed(started, soon), started);
+        runs.end(RunKind::Script, &RunEnd::Relogin, at(1));
+        let suspended = runs.wait_changed(started, soon);
+        assert_ne!(suspended, started);
+        runs.begin(script("Farm.ts", Holder::User, Some(run.id)), at(2))
+            .unwrap();
+        let resumed = runs.wait_changed(suspended, soon);
+        assert_ne!(resumed, suspended);
+        runs.end(RunKind::Script, &RunEnd::Relogin, at(3));
+        let seen = runs.wait_changed(resumed, soon);
+        runs.abandon_suspended(None).unwrap();
+        // One waiting is woken.
+        std::thread::scope(|s| {
+            let runs = &runs;
+            let seen = runs.wait_changed(seen, soon);
+            let limit = Duration::from_secs(30);
+            let since = std::time::Instant::now();
+            let waiting = s.spawn(move || runs.wait_changed(seen, limit));
+            std::thread::sleep(Duration::from_millis(100));
+            begin(runs, RunKind::Auto, Holder::User, at(4));
+            assert_ne!(waiting.join().unwrap(), seen);
+            assert!(since.elapsed() < limit, "it wasn't woken");
+        });
+        let seen = runs.wait_changed(0, soon);
+        runs.touch();
+        assert_ne!(runs.wait_changed(seen, soon), seen);
+    }
+
+    #[test]
+    fn the_engines_own_scripts_are_not_ones_that_ran() {
+        let runs = Runs::default();
+        begin(&runs, RunKind::Snippet, Holder::User, at(0));
+        let own = Start {
+            keeps_result: true,
+            ..script("scripts/.agent/Enhance.ts", Holder::Agent, None)
+        };
+        runs.begin(own, at(1)).unwrap();
+        runs.end(RunKind::Script, &RunEnd::Finished, at(2));
+        assert!(!runs.ran_script());
+        runs.begin(script("Farm.ts", Holder::User, None), at(3))
+            .unwrap();
+        runs.end(RunKind::Script, &RunEnd::Finished, at(4));
+        assert!(runs.ran_script());
     }
 
     #[test]

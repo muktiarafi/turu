@@ -679,6 +679,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     let Some(slot) = slots::slot() else {
         fatal_slot_init("An engine outside a slot: not started");
     };
+    restart::own(root, slot);
     // Turu: after kills for memory, a slot may come back held (no login, no script), or wait a
     // little for memory before it logs in (`memory_kills`): VibeSkua has no processes Android
     // starts again.
@@ -728,9 +729,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // `RUFFLE_NO_BASE_VERTEX`, ...).
     let env = take_values(&mut args, "--env");
     let releases_url = take_value(&mut args, "--releases-url");
-    if !held {
-        restart::prepare(&mut args);
-    }
+    restart::prepare(&mut args, slot, held);
     turu::take_startup_args(&mut args);
     if !args.is_empty() {
         tracing::warn!(

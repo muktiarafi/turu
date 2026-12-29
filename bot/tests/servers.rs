@@ -464,6 +464,20 @@ fn auto_relogin_uses_the_account_the_bot_logged_in() {
     );
 }
 
+/// The password of whoever is asked for, never the one the login screen remembers of another.
+#[test]
+fn a_password_is_only_its_own_accounts() {
+    let game = FakeGame::new();
+    let bot = new_bot(&game);
+    let of = |name: &str| servers::password_of(&bot, name).unwrap();
+    assert_eq!(of(" hero"), Some("secret".into()));
+    assert_eq!(of("Alt"), None);
+    servers::set_login_info(&bot, "Alt", "alt-pass");
+    assert_eq!(of("alt"), Some("alt-pass".into()));
+    assert_eq!(of("Hero"), Some("secret".into()));
+    assert_eq!(of("Questwalker"), None);
+}
+
 #[test]
 fn intentional_logout_doesnt_relogin() {
     let game = FakeGame::new();
