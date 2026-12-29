@@ -460,13 +460,14 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         if (delay != null) {
             Log.w(SlotService.TAG, "Shell: slot $slot bound before starting; scheduling promotion in $delay ms")
             scheduleRecovery(slot, delay)
-        } else if (recovery.isExhausted(slot)) {
-            Log.w(SlotService.TAG, "Shell: slot $slot bound before starting; retries exhausted, unbinding")
+        } else {
+            // Unbound, or BIND_AUTO_CREATE would make the process again each time the phone kills
+            // it, though no engine starts in it. [rebindAndStart] binds anew.
+            val why = if (recovery.isExhausted(slot)) "retries exhausted" else "in background; will promote on foreground"
+            Log.w(SlotService.TAG, "Shell: slot $slot bound before starting; unbinding: $why")
             messengers.remove(slot)
             ready.remove(slot)
             unbind(slot)
-        } else {
-            Log.i(SlotService.TAG, "Shell: slot $slot bound before starting in background; will promote on foreground")
         }
         updateOverlay()
     }

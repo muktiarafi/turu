@@ -423,6 +423,9 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   written here, with why in `init-error-<pid>.txt`). After two in a row within 10 minutes Android's own restarts leave the slot
   down. A start someone asks for still tries, and an engine that starts deletes the file
   (`turu_frontend::init_failures`).
+* `doing-c<N>.log` and `idle-kills-c<N>.log`: what slot N is doing, and when the phone killed it
+  while that was nothing ("Tabs killed while idle" below). `no-engine-c<N>.log`: slot N's processes
+  that ran no engine.
 * `killed-by-shell.txt`: the hung tab processes that **Try again** killed (PID and time). Android
   records them as its own kills; the reports and the memory hold leave them out.
 * `panic-<time>.txt`: a Rust panic's message and backtrace, written by the panic hook before the
@@ -801,6 +804,7 @@ replaces `android-restart-c<N>.txt` in one step, with a running playlist beside 
 | A Scheduler playlist was running | logged in, with that playlist running from the top |
 | Nothing had run yet | as the tab was opened |
 | Held after kills for memory | at the login screen, with what would have run loaded |
+| Killed a 4th time in an hour at the login screen, with nothing running | not by itself: when Turu is opened ("Tabs killed while idle") |
 
 The run goes back to the account it was on, with the password that account last logged in with and
 its server, also when the tab was opened with an older password or another server. When that isn't
@@ -889,6 +893,37 @@ hidden), after 20 s at Home. The log says `kept on the small cores` (tag `turu-s
 tab off the small cores about half a second after coming back, same processes, services still in the
 foreground, the engine's thread on cores 4-6. Not checked: the frame rate in a crowded room, and
 that the notifications stay up (the test build wasn't allowed any).
+
+## Tabs killed while idle
+
+A phone's battery saver can kill a slot that Android then starts again, over and over: an Infinix
+X6882 (XOS, Android 14) did it about every 10 minutes and 15 seconds for a night to a tab at the
+login screen, with 2 GB free and battery optimisation off, and each kill sent a report
+(TURU-ANDROID-C, 0.5.0-beta.2). What killed it isn't known. The hold for memory above leaves such
+kills out, and wouldn't end the loop, as a held slot starts again too. So
+(`turu_frontend::idle_kills`):
+
+* A slot keeps what it's doing in `crash/doing-c<N>.log`: `to run` from a start with a login and a
+  script or playlist to run, `logging in <ms>` from one with only a login, `busy` in game or while anything runs or relogs (`turu::keep_awake`), `nothing` at
+  the login screen. A `logging in` that hasn't got in game after 5 minutes counts as nothing; a
+  `to run` never does, as the game may be out of reach for hours.
+* As its service is created (`nativeMayStart`), a kill of an idle slot goes into
+  `crash/idle-kills-c<N>.log`: `SIGKILL`, `EXCESSIVE_RESOURCE_USAGE`, `OTHER` or `FREEZER`, but not
+  one for memory. After the 4th in an hour the slot is down (a `down` line there): Android's own
+  restart starts no engine and the service stops itself. Its notification goes, and Turu starts the
+  tab when it's opened again, with its 3 restarts back. A shell in the background unbinds the
+  slot, or its binding would make the process again. One that Android has frozen can't: the process
+  then stays, without an engine (its PID in `no-engine-c<N>.log`), and its kills are neither
+  reported nor counted.
+* A slot that was busy, logging in or started to run something, or whose file can't be read, always
+  comes back.
+
+Without exit records (Android 8 to 10) nothing is counted.
+
+Checked on the emulator (2026-12-30, a blank tab killed with `kill -9`, no network): it came back
+after 3 kills and not after the 4th, Turu opened again started it with its count gone, and a tab
+marked `busy` with 3 kills counted came back. **Not checked on a phone that does this**, nor with a
+script running.
 
 ## Things that bit us (pitfalls)
 

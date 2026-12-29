@@ -117,7 +117,13 @@ jni::bind_java_type! {
     },
     native_methods {
         static raw fn native_may_start {
-            sig = (files_dir: JString, slot: jint) -> jboolean,
+            sig = (
+                files_dir: JString,
+                slot: jint,
+                exit_time: jlong,
+                exit_reason: jint,
+                exit_status: jint,
+            ) -> jboolean,
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeMayStart,
         },
         static raw fn native_start_slot {

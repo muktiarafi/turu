@@ -316,7 +316,7 @@ object CrashReports {
 
     /**
      * The exit status of a Turu slot that started no engine (`SlotService.onDestroy`): Android didn't
-     * let it start in the background, or its engine had failed too often ([restartMayStartEngine]).
+     * let it start in the background, or it had failed or been killed too often ([restartMayStartEngine]).
      */
     internal const val EXIT_NOT_STARTED = 89
 
@@ -389,6 +389,61 @@ object CrashReports {
             // Another process can get its PID later.
             noted == pid.toLong() && timestamp - at in -1_000L..30_000L
         }
+
+    /**
+     * Whether this process, slot [slot]'s, runs without an engine ([SlotService.startedEngine]). A
+     * frozen shell can keep it bound, and Android makes it again after each kill: those are neither
+     * reported nor taken for how the tab ended ([lastExit]). In the slot's `no-engine-c<N>.log`,
+     * which only its own process writes: PID and time (ms), a line each.
+     */
+    fun noteEngine(context: Context, slot: Int, started: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            val dir = crashDir(context)
+            ensureDir(dir)
+            noteEngine(noEngineFile(dir, slot), android.os.Process.myPid(), started, System.currentTimeMillis())
+        } catch (e: IOException) {
+            Log.w(TAG, "Couldn't note whether the slot has an engine", e)
+        }
+    }
+
+    internal fun noteEngine(file: File, pid: Int, started: Boolean, now: Long) {
+        val before = if (file.isFile) file.readLines() else emptyList()
+        // An earlier process may have had this PID.
+        val others = before.filterNot { it.startsWith("$pid ") }
+        val lines = if (started) others else others + "$pid $now"
+        if (lines == before) return
+        // Replaced whole: another process may be reading it.
+        val new = File(file.path + ".tmp")
+        new.writeText(lines.takeLast(20).joinToString("") { "$it\n" })
+        if (!new.renameTo(file)) throw IOException("Couldn't replace ${file.name}")
+    }
+
+    private fun noEngineFile(dir: File, slot: Int) = File(dir, "no-engine-c$slot.log")
+
+    /**
+     * Whether [processName]'s process [pid], gone at [timestamp] (ms), was killed (not a crash)
+     * while it ran no engine ([noteEngine]): nothing was lost.
+     */
+    internal fun killedWithoutEngine(
+        dir: File,
+        processName: String,
+        pid: Int,
+        reason: Int,
+        status: Int,
+        timestamp: Long,
+    ): Boolean {
+        val killed = (reason in IDLE_REASONS || reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) &&
+            !(reason == ApplicationExitInfo.REASON_SIGNALED && isNativeCrashSignal(status))
+        // The window's process has no slot.
+        val slot = processName.substringAfterLast(":c", "").toIntOrNull()
+        if (!killed || slot == null) return false
+        val notes = runCatching { noEngineFile(dir, slot).readLines() }.getOrDefault(emptyList())
+        return notes.any { line ->
+            val (noted, at) = line.split(' ').mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 } ?: return@any false
+            noted == pid.toLong() && timestamp >= at - 1_000L
+        }
+    }
 
     private fun killNotes(context: Context): List<String> =
         runCatching { File(crashDir(context), KILLED_BY_SHELL).readLines() }.getOrDefault(emptyList())
@@ -695,7 +750,10 @@ object CrashReports {
                     continue
                 }
                 newest = maxOf(newest, exit.timestamp)
-                if (!unexpected(exit) || killedByShell(killNotes, exit.pid, exit.reason, exit.status, exit.timestamp)) {
+                if (!unexpected(exit) ||
+                    killedByShell(killNotes, exit.pid, exit.reason, exit.status, exit.timestamp) ||
+                    killedWithoutEngine(dir, exit.processName, exit.pid, exit.reason, exit.status, exit.timestamp)
+                ) {
                     continue
                 }
                 try {
@@ -712,10 +770,12 @@ object CrashReports {
         @DoNotInline
         fun lastExit(context: Context, processName: String): ProcessExit? = try {
             val killNotes = killNotes(context)
+            val dir = crashDir(context)
             context.getSystemService(ActivityManager::class.java)
                 .getHistoricalProcessExitReasons(context.packageName, 0, 0)
                 .filter { it.processName == processName }
                 .filterNot { killedByShell(killNotes, it.pid, it.reason, it.status, it.timestamp) }
+                .filterNot { killedWithoutEngine(dir, processName, it.pid, it.reason, it.status, it.timestamp) }
                 .map { ProcessExit(it.timestamp, it.reason, it.status) }
                 .let(::lastRealExit)
         } catch (e: Throwable) {

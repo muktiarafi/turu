@@ -687,6 +687,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     let env = take_values(&mut args, "--env");
     let releases_url = take_value(&mut args, "--releases-url");
     restart::prepare(&mut args, slot, held);
+    slots::note_start(root, slot, &args);
     turu::take_startup_args(&mut args);
     if !args.is_empty() {
         tracing::warn!(

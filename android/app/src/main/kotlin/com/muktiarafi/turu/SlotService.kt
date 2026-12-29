@@ -42,9 +42,10 @@ abstract class SlotService(private val slot: Int) : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     /**
      * Whether [completeStartup] ran. An instance waits without an engine when Android refused
-     * `startForeground` (a restart in the background), or when the engine failed to start too often
-     * for Android's own restart to try again (`turu_frontend::init_failures`): a start someone asks
-     * for completes it, any other stops it.
+     * `startForeground` (a restart in the background), or when Android's own restart isn't to try
+     * again: the engine failed to start too often (`turu_frontend::init_failures`), or the phone
+     * keeps killing it at the login screen (`idle_kills`). A start someone asks for completes it,
+     * any other stops it.
      */
     @Volatile
     private var startedEngine = false
@@ -79,12 +80,21 @@ abstract class SlotService(private val slot: Int) : Service() {
         // Quit Turu needs it too, in a slot without an engine: it forgets the restarts' passwords.
         Storage.init(applicationContext)
         val lastExit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
-        if (!restartMayStartEngine(nativeMayStart(dataFolder().absolutePath, slot), lastExit)) {
+        val mayStart = nativeMayStart(
+            dataFolder().absolutePath,
+            slot,
+            lastExit?.timestamp ?: 0L,
+            lastExit?.reason ?: 0,
+            lastExit?.status ?: 0,
+        )
+        if (!restartMayStartEngine(mayStart, lastExit)) {
             // Who asked isn't known here: [onStartCommand] says.
-            Log.w(TAG, "Slot $slot: the engine failed to start too often; not started again by itself")
+            Log.w(TAG, "Slot $slot: failed to start, or was killed while idle, too often; not started again by itself")
+            CrashReports.noteEngine(applicationContext, slot, started = false)
             return
         }
         if (!startForegroundSafe(NOTIFICATION + slot, build())) {
+            CrashReports.noteEngine(applicationContext, slot, started = false)
             stopSelf()
             return
         }
@@ -95,6 +105,7 @@ abstract class SlotService(private val slot: Int) : Service() {
     private fun completeStartup() {
         if (startedEngine) return
         startedEngine = true
+        CrashReports.noteEngine(applicationContext, slot, started = true)
         // A slot starting is Turu opened again after a Quit Turu.
         quitting().delete()
         instance = this
@@ -786,7 +797,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         private external fun nativeAction(action: String)
 
         @JvmStatic
-        private external fun nativeMayStart(filesDir: String, slot: Int): Boolean
+        private external fun nativeMayStart(filesDir: String, slot: Int, exitTime: Long, exitReason: Int, exitStatus: Int): Boolean
 
         @JvmStatic
         private external fun nativeStartSlot(context: Context, filesDir: String, slot: Int, exitTime: Long, exitReason: Int, exitStatus: Int)
@@ -880,8 +891,8 @@ internal fun preStartCommand(hasIntent: Boolean, action: String?): PreStartComma
 
 /**
  * Whether a slot's engine may start as its service is created, before it's known who asked.
- * [counted]: `nativeMayStart`'s answer, from the failures in the data folder. One that couldn't be
- * written there is in Android's record of [lastExit] (Android 11 and later).
+ * [counted]: `nativeMayStart`'s answer, from the failures and kills in the data folder. A failure
+ * that couldn't be written there is in Android's record of [lastExit] (Android 11 and later).
  */
 internal fun restartMayStartEngine(counted: Boolean, lastExit: CrashReports.ProcessExit?): Boolean =
     counted && !(lastExit?.reason == ApplicationExitInfo.REASON_EXIT_SELF && lastExit.status == CrashReports.EXIT_INIT_UNCOUNTED)

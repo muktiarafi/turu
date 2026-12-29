@@ -23,6 +23,7 @@ pub mod gpu_waiter;
 pub mod graphics_tips;
 pub mod grid;
 pub mod held_buttons;
+pub mod idle_kills;
 pub mod init_failures;
 pub mod layout;
 pub mod map_items;

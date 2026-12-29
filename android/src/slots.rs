@@ -19,6 +19,7 @@ use std::time::Duration;
 use turu_bot::accounts::SecretStore;
 use turu_egui::gui::turu::native_field::Contents;
 use turu_frontend::background_audio::BackgroundHold;
+use turu_frontend::idle_kills::Doing;
 use turu_frontend::shell::{FieldId, ToClient, ToShell};
 use turu_frontend::slots::SlotRecord;
 use turu_frontend::turu;
@@ -282,6 +283,7 @@ fn start_status(root: std::path::PathBuf) {
                 turu_frontend::tabs_log::record(&crash_dir);
                 let now = crate::notify::status();
                 let awake = now.awake;
+                note_doing(&root, awake);
                 if shown.as_ref() != Some(&now) {
                     let delivered = with_service(|env| {
                         let title = env.new_string(&now.title)?;
@@ -367,26 +369,77 @@ fn crash_dir(root: &Path) -> std::path::PathBuf {
     .crash_dir()
 }
 
-/// `SlotService.nativeMayStart(filesDir, slot)`: whether a start nobody asked for may run the
-/// engine (`turu_frontend::init_failures`). Before anything of the engine's is set up, but for the
-/// data folder: Quit Turu in a slot without an engine needs it (`restart::quit`).
+/// Whether slot `slot`, whose process last ended as `(time_ms, reason, status)`, may come back by
+/// itself: not when the phone keeps killing it while it does nothing (`turu_frontend::idle_kills`).
+fn idle_may_restart(root: &Path, slot: u32, (time, reason, status): (i64, i32, i32)) -> bool {
+    let any_kill = crate::args_lines(root)
+        .iter()
+        .any(|line| line.trim() == "--test-memory-kills");
+    let for_memory = turu_frontend::memory_kills::memory_kill(
+        reason,
+        status,
+        crate::memory::phone_low(),
+        any_kill,
+    );
+    let kill = u64::try_from(time).ok().filter(|time| {
+        *time > 0 && !for_memory && turu_frontend::idle_kills::killed_by_phone(reason, status)
+    });
+    turu_frontend::idle_kills::may_restart(&crash_dir(root), slot, kill, now_ms())
+}
+
+/// What the slot is doing, kept for its next start (`turu_frontend::idle_kills`).
+static DOING: Mutex<Option<Doing>> = Mutex::new(None);
+
+/// The engine starts with `args`: a login among them is under way.
+pub(crate) fn note_start(root: &Path, slot: u32, args: &[OsString]) {
+    let doing = if turu_frontend::restart::logs_in_and_runs(args) {
+        Doing::ToRun
+    } else if turu_frontend::restart::logs_in(args) {
+        Doing::LoggingIn { since: now_ms() }
+    } else {
+        Doing::Nothing
+    };
+    turu_frontend::idle_kills::note_doing(&crash_dir(root), slot, doing);
+    *DOING.lock().unwrap_or_else(|e| e.into_inner()) = Some(doing);
+}
+
+/// Notes what the slot does now, when that changed. `awake`: something runs or relogs.
+fn note_doing(root: &Path, awake: bool) {
+    let mut doing = DOING.lock().unwrap_or_else(|e| e.into_inner());
+    let (Some(slot), Some(before)) = (slot(), *doing) else {
+        return;
+    };
+    let now = before.next(awake || turu::bot().state.lock().in_game);
+    if now != before {
+        turu_frontend::idle_kills::note_doing(&crash_dir(root), slot, now);
+        *doing = Some(now);
+    }
+}
+
+/// `SlotService.nativeMayStart(filesDir, slot, exitTime, exitReason, exitStatus)`: whether a start
+/// nobody asked for may run the engine (`turu_frontend::init_failures`, `idle_kills`), given how the
+/// slot's process last ended (as `nativeStartSlot` has it). Before anything of the engine's is set
+/// up, but for the data folder: Quit Turu in a slot without an engine needs it (`restart::quit`).
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeMayStart<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
     files_dir: JString<'local>,
     slot: jint,
+    exit_time: jni::sys::jlong,
+    exit_reason: jint,
+    exit_status: jint,
 ) -> jni::sys::jboolean {
     unowned_env
         .with_env(|env| -> jni::errors::Result<jni::sys::jboolean> {
             let root = std::path::PathBuf::from(files_dir.try_to_string(env)?);
             turu_bot::paths::set_default_root(root.clone());
             let slot = u32::try_from(slot).unwrap_or(0);
-            Ok(turu_frontend::init_failures::may_restart(
-                &crash_dir(&root),
-                slot,
-                now_ms(),
-            ))
+            // Both are asked: the second counts the kill.
+            let failures =
+                turu_frontend::init_failures::may_restart(&crash_dir(&root), slot, now_ms());
+            let kills = idle_may_restart(&root, slot, (exit_time, exit_reason, exit_status));
+            Ok(failures && kills)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -418,7 +471,13 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeStartSlot<'local>(
             if let Err(e) = rustls_platform_verifier::android::init_with_env(env, context) {
                 log::error!("Couldn't set up certificate checks; HTTPS will fail: {e}");
             }
-            crate::start_engine(std::path::PathBuf::from(files_dir.try_to_string(env)?));
+            let root = std::path::PathBuf::from(files_dir.try_to_string(env)?);
+            if turu_frontend::idle_kills::started(&crash_dir(&root), slot as u32) {
+                tracing::info!(
+                    "Slot {slot}: asked to start; it was left down, as the phone kept killing it at the login screen"
+                );
+            }
+            crate::start_engine(root);
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>()

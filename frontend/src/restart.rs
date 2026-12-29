@@ -313,11 +313,21 @@ pub fn restore(args: &mut Vec<OsString>, saved: Saved, password: impl FnOnce(&st
     remove(args, &RUN_FLAGS);
     log_in(args, &account, password);
     args.extend(run);
-    if value(args, "--password").is_some_and(|password| !password.is_empty()) {
+    if logs_in(args) {
         Restored::Runs
     } else {
         Restored::NoLogin
     }
+}
+
+/// Whether a slot started with `args` logs in by itself.
+pub fn logs_in(args: &[OsString]) -> bool {
+    value(args, "--password").is_some_and(|password| !password.is_empty())
+}
+
+/// Whether a slot started with `args` logs in and runs a script or playlist by itself.
+pub fn logs_in_and_runs(args: &[OsString]) -> bool {
+    logs_in(args) && (value(args, "--run-script").is_some() || value(args, "--run-playlist").is_some())
 }
 
 /// Makes the login in `args` the run's: its account, the password kept for it and its server,
@@ -579,6 +589,17 @@ mod tests {
             ])
         );
         assert_eq!(how, Restored::Ended);
+    }
+
+    #[test]
+    fn knows_a_start_that_logs_in_and_runs_something() {
+        let login = ["--user", "Questwalker", "--password", "secret"];
+        let runs = |more: &[&str]| logs_in_and_runs(&args(&[&login[..], more].concat()));
+        assert!(runs(&["--run-script", "First.ts"]));
+        assert!(runs(&["--run-playlist=daily.json"]));
+        assert!(!runs(&[]));
+        assert!(!runs(&["--load-script", "First.ts"]));
+        assert!(!logs_in_and_runs(&args(&["--run-script", "First.ts"])), "no login");
     }
 
     #[test]

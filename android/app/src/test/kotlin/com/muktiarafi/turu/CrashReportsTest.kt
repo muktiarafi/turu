@@ -486,6 +486,33 @@ class CrashReportsTest {
     }
 
     @Test
+    fun aKillOfASlotWithoutAnEngineIsNotReported() {
+        val dir = Files.createTempDirectory("crash-reports-no-engine").toFile()
+        try {
+            val notes = File(dir, "no-engine-c1.log")
+            CrashReports.noteEngine(notes, 100, started = false, now = 50_000)
+            val signaled = ApplicationExitInfo.REASON_SIGNALED
+            fun skipped(process: String = "turu:c1", pid: Int = 100, reason: Int = signaled, status: Int = 9, at: Long = 60_000) =
+                CrashReports.killedWithoutEngine(dir, process, pid, reason, status, at)
+            assertTrue(skipped())
+            assertTrue(skipped(reason = ApplicationExitInfo.REASON_LOW_MEMORY, status = 0))
+            assertFalse("it had an engine", skipped(pid = 200))
+            assertFalse("another slot's", skipped(process = "turu:c2"))
+            assertFalse("the window's, with the same PID", skipped(process = "turu"))
+            assertFalse("an earlier process with its PID", skipped(at = 10_000))
+            assertFalse("it crashed", skipped(status = 6))
+            assertFalse("it crashed", skipped(reason = ApplicationExitInfo.REASON_CRASH, status = 0))
+            // Someone started the tab in it after all, or a later process has its PID.
+            CrashReports.noteEngine(notes, 300, started = false, now = 55_000)
+            CrashReports.noteEngine(notes, 100, started = true, now = 56_000)
+            assertFalse("its engine started", skipped())
+            assertTrue(skipped(pid = 300))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun deleteStaleProcessFilesCleansLogsAndSlotStartStamps() {
         val dir = Files.createTempDirectory("crash-reports-cleanup").toFile()
         try {
@@ -495,6 +522,7 @@ class CrashReportsTest {
                 File(dir, "slot-100.started"),
                 File(dir, ".tmp-slot-100.started"),
                 File(dir, "init-error-100.txt"),
+                File(dir, "no-engine-c1.log"),
                 File(dir, "collect.lock"),
                 File(dir, ".seen"),
                 File(dir, "exit-2026-12-23_11-17-00-low_memory.txt"),
