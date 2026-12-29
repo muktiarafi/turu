@@ -359,6 +359,40 @@ object CrashReports {
         .filterNot { it.reason == ApplicationExitInfo.REASON_EXIT_SELF && it.status == EXIT_NOT_STARTED }
         .maxByOrNull { it.timestamp }
 
+    /** The slot processes the shell killed ([noteKilledByShell]), a line each: PID and time (ms). */
+    private const val KILLED_BY_SHELL = "killed-by-shell.txt"
+    private const val SIGKILL = 9
+
+    /**
+     * The shell is about to kill process [pid], a tab's that hangs (Try again, [SlotShell]). Android
+     * records that like a kill of its own; it's neither reported nor counted as one for memory.
+     */
+    fun noteKilledByShell(context: Context, pid: Int) {
+        try {
+            val dir = crashDir(context)
+            ensureDir(dir)
+            val file = File(dir, KILLED_BY_SHELL)
+            val lines = (if (file.isFile) file.readLines() else emptyList()) + "$pid ${System.currentTimeMillis()}"
+            // Replaced whole: a slot starting now may be reading it.
+            val new = File(dir, "$KILLED_BY_SHELL.tmp")
+            new.writeText(lines.takeLast(20).joinToString("\n", postfix = "\n"))
+            if (!new.renameTo(file)) Log.w(TAG, "Couldn't note the kill of process $pid")
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't note the kill of process $pid", e)
+        }
+    }
+
+    /** Whether [notes] ([KILLED_BY_SHELL]) say that the shell ended process [pid], gone at [timestamp] (ms). */
+    internal fun killedByShell(notes: List<String>, pid: Int, reason: Int, status: Int, timestamp: Long): Boolean =
+        reason == ApplicationExitInfo.REASON_SIGNALED && status == SIGKILL && notes.any { line ->
+            val (noted, at) = line.split(' ').mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 } ?: return@any false
+            // Another process can get its PID later.
+            noted == pid.toLong() && timestamp - at in -1_000L..30_000L
+        }
+
+    private fun killNotes(context: Context): List<String> =
+        runCatching { File(crashDir(context), KILLED_BY_SHELL).readLines() }.getOrDefault(emptyList())
+
     /** What says whether the window's tabs outlived it: their running processes and their logs. */
     internal data class WindowTabs(val processes: List<TabProcess>, val logs: List<TabLog>) {
         /** A log played on, or a process running now started before the exit or at a time unread. */
@@ -646,6 +680,7 @@ object CrashReports {
             val last = prefs.getLong("lastExit", 0)
             val activities = context.getSystemService(ActivityManager::class.java)
             val exits = activities.getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXITS)
+            val killNotes = killNotes(context)
             var newest = last
             // Newest first; the reports' times sort them anyway.
             for (exit in exits) {
@@ -653,7 +688,7 @@ object CrashReports {
                     continue
                 }
                 newest = maxOf(newest, exit.timestamp)
-                if (!unexpected(exit)) {
+                if (!unexpected(exit) || killedByShell(killNotes, exit.pid, exit.reason, exit.status, exit.timestamp)) {
                     continue
                 }
                 try {
@@ -669,9 +704,11 @@ object CrashReports {
 
         @DoNotInline
         fun lastExit(context: Context, processName: String): ProcessExit? = try {
+            val killNotes = killNotes(context)
             context.getSystemService(ActivityManager::class.java)
                 .getHistoricalProcessExitReasons(context.packageName, 0, 0)
                 .filter { it.processName == processName }
+                .filterNot { killedByShell(killNotes, it.pid, it.reason, it.status, it.timestamp) }
                 .map { ProcessExit(it.timestamp, it.reason, it.status) }
                 .let(::lastRealExit)
         } catch (e: Throwable) {

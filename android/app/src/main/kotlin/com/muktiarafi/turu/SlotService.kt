@@ -503,7 +503,7 @@ abstract class SlotService(private val slot: Int) : Service() {
     private val messenger = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             if (!startedEngine) {
-                if (msg.what == MSG_HELLO) {
+                if (msg.what == MSG_HELLO || msg.what == MSG_ASK_READY) {
                     watchShell(msg.replyTo)
                     // Android delivers the start that comes with this binding just after it, or just
                     // before: only then is it known whether the engine starts.
@@ -528,6 +528,11 @@ abstract class SlotService(private val slot: Int) : Service() {
                 MSG_HELLO -> {
                     watchShell(msg.replyTo)
                     nativeShellBound()
+                    1
+                }
+                MSG_ASK_READY -> {
+                    watchShell(msg.replyTo)
+                    nativeAskReady()
                     1
                 }
                 MSG_TO_CLIENT -> {
@@ -635,6 +640,9 @@ abstract class SlotService(private val slot: Int) : Service() {
         /** Sent to the shell when `MSG_HELLO` arrives before `completeStartup()` ran (arg1 = slot). */
         const val MSG_PRE_START = 10
 
+        /** Has the slot say hello again if its engine is up: nothing otherwise, while it starts. */
+        const val MSG_ASK_READY = 11
+
         /** Each slot's alerts are numbered from this times its slot, apart from the others'. */
         private const val ALERT_IDS = 100_000
 
@@ -715,6 +723,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         @JvmStatic
         private external fun nativeShellBound()
+
+        @JvmStatic
+        private external fun nativeAskReady()
 
         @JvmStatic
         private external fun nativeFromShell(json: String)
@@ -816,6 +827,7 @@ internal fun preStartSlotMessageReply(what: Int): Int = when (what) {
     SlotService.MSG_ATTACH -> 0
     SlotService.MSG_DETACH,
     SlotService.MSG_HELLO,
+    SlotService.MSG_ASK_READY,
     SlotService.MSG_TO_CLIENT,
     SlotService.MSG_RESIZE,
     SlotService.MSG_ON_SCREEN,

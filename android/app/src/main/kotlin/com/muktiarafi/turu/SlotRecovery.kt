@@ -8,6 +8,10 @@ package com.muktiarafi.turu
  * - Computes bounded backoff delays and connect-watchdog timers while the activity is in the
  *   foreground, defers recovery while backgrounded, and plans recovery/watchdogs on foreground
  *   return and tab selection (with debounce so repeated taps don't churn an in-flight bind).
+ * - Tracks how long a bound slot's engine has taken to say it's up ([waitedForEngine]). Connected
+ *   isn't started: the engine may be stuck, or its hello lost. It's asked again ([unready]), never
+ *   restarted by itself: a slow start is normal (a scripts update waits up to 120 s for another
+ *   tab's, and then downloads).
  * - Tracks bounded retries when `MSG_ATTACH` fails or times out (using longer backoff after
  *   timeouts to avoid main-thread ANRs).
  *
@@ -36,8 +40,10 @@ internal class SlotRecovery(
 
     private val openSlots = linkedSetOf<Int>()
     private val neverConnected = linkedMapOf<Int, Long>()
-    /** Bound slots whose engine has not reported `ready` yet; a crash here burns a recovery attempt even if the OS restarted the service before the timer fired. */
-    private val awaitingEngineReady = mutableSetOf<Int>()
+    /** Bound slots whose engine has not reported `ready` yet, since when; a crash here burns a recovery attempt even if the OS restarted the service before the timer fired. */
+    private val awaitingEngineReady = linkedMapOf<Int, Long>()
+    /** Slots with a recovery attempt under way ([lastAttemptAtMs]): not connected, nor known to have failed. */
+    private val attempting = mutableSetOf<Int>()
     private val disconnectedSlots = linkedMapOf<Int, DisconnectKind>()
     private val recoveryAttempts = mutableMapOf<Int, Int>()
     private val lastAttemptAtMs = mutableMapOf<Int, Long>()
@@ -54,11 +60,46 @@ internal class SlotRecovery(
         return (recoveryAttempts[slot] ?: 0) >= limit
     }
 
+    /**
+     * Whether [slot] is down and nothing more is done about it by itself: past its attempts, the last
+     * of which had [connectWatchdogMs] to connect. Only a tap or [onRetry] goes on from here.
+     */
+    fun hasGivenUp(slot: Int, nowMs: Long): Boolean {
+        if (!isExhausted(slot)) return false
+        val last = lastAttemptAtMs[slot]
+        return slot !in attempting || last == null || nowMs - last >= connectWatchdogMs
+    }
+
+    /** The bound slots whose engine hasn't said it's up: to be asked again every [READY_CHECK_MS]. */
+    fun unready(): List<Int> = awaitingEngineReady.keys.toList()
+
+    /** How long bound [slot]'s engine has been starting up (in ms); null when it's up, or not bound. */
+    fun waitedForEngine(slot: Int, nowMs: Long): Long? =
+        awaitingEngineReady[slot]?.let { (nowMs - it).coerceAtLeast(0L) }
+
+    /**
+     * Try again: whatever is left of [slot]'s last start is stopped, and it starts anew with all its
+     * attempts. Returns the delay in ms before the first, which leaves its process time to end; null
+     * when [slot] is closed or the activity is in the background.
+     */
+    fun onRetry(slot: Int, foreground: Boolean): Long? {
+        if (!foreground || slot !in openSlots) return null
+        neverConnected.remove(slot)
+        awaitingEngineReady.remove(slot)
+        attempting.remove(slot)
+        recoveryAttempts.remove(slot)
+        lastAttemptAtMs.remove(slot)
+        attachAttempts.remove(slot)
+        disconnectedSlots[slot] = DisconnectKind.BINDING_DIED
+        return bindingDiedDelaysMs.firstOrNull()
+    }
+
     /** Records a slot opened by the shell (`startSlot`). */
     fun onStartSlot(slot: Int, nowMs: Long) {
         openSlots.add(slot)
         neverConnected[slot] = nowMs
         awaitingEngineReady.remove(slot)
+        attempting.remove(slot)
         disconnectedSlots.remove(slot)
         recoveryAttempts.remove(slot)
         lastAttemptAtMs.remove(slot)
@@ -85,10 +126,11 @@ internal class SlotRecovery(
     }
 
     /** Records `onServiceConnected`: the slot's binder is live again. Keeps [recoveryAttempts] until [onEngineReady]. */
-    fun onConnected(slot: Int) {
+    fun onConnected(slot: Int, nowMs: Long) {
         neverConnected.remove(slot)
         disconnectedSlots.remove(slot)
-        awaitingEngineReady.add(slot)
+        attempting.remove(slot)
+        awaitingEngineReady[slot] = nowMs
     }
 
     /**
@@ -98,6 +140,7 @@ internal class SlotRecovery(
     fun onEngineReady(slot: Int) {
         neverConnected.remove(slot)
         awaitingEngineReady.remove(slot)
+        attempting.remove(slot)
         disconnectedSlots.remove(slot)
         recoveryAttempts.remove(slot)
         lastAttemptAtMs.remove(slot)
@@ -127,7 +170,8 @@ internal class SlotRecovery(
         if (slot !in openSlots) return null
         neverConnected.remove(slot)
         val prevKind = disconnectedSlots[slot]
-        val preReadyCrash = awaitingEngineReady.remove(slot)
+        attempting.remove(slot)
+        val preReadyCrash = awaitingEngineReady.remove(slot) != null
         if (preReadyCrash && prevKind == null) {
             recoveryAttempts[slot] = (recoveryAttempts[slot] ?: 0) + 1
         }
@@ -159,6 +203,7 @@ internal class SlotRecovery(
         if (attempt >= limit) return false
         recoveryAttempts[slot] = attempt + 1
         lastAttemptAtMs[slot] = nowMs
+        attempting.add(slot)
         return true
     }
 
@@ -181,11 +226,14 @@ internal class SlotRecovery(
      * Activity returned to the foreground (`onStart`): resets retry budgets, returns disconnected
      * (or stalled never-connected) slots to recover immediately with [prioritize] first, and arms
      * connect watchdogs for freshly started slots without disturbing their in-flight initial bind.
+     * An engine still starting is timed from now: Android may have stopped its process meanwhile.
      */
     fun onForeground(prioritize: Int = 0, nowMs: Long): ForegroundPlan {
         recoveryAttempts.clear()
         lastAttemptAtMs.clear()
         attachAttempts.clear()
+        attempting.clear()
+        for (slot in unready()) awaitingEngineReady[slot] = nowMs
         val watchdogs = linkedMapOf<Int, Long>()
         for (slot in openSlots) {
             val startedAt = neverConnected[slot] ?: continue
@@ -259,6 +307,7 @@ internal class SlotRecovery(
         openSlots.remove(slot)
         neverConnected.remove(slot)
         awaitingEngineReady.remove(slot)
+        attempting.remove(slot)
         disconnectedSlots.remove(slot)
         recoveryAttempts.remove(slot)
         lastAttemptAtMs.remove(slot)
@@ -270,6 +319,7 @@ internal class SlotRecovery(
         openSlots.clear()
         neverConnected.clear()
         awaitingEngineReady.clear()
+        attempting.clear()
         disconnectedSlots.clear()
         recoveryAttempts.clear()
         lastAttemptAtMs.clear()
@@ -285,6 +335,15 @@ internal class SlotRecovery(
 
         /** Minimum wait before retrying an in-flight async `startForegroundService` + `bindService`. */
         const val CONNECT_WATCHDOG_MS = 6_000L
+
+        /** How often a bound slot whose engine hasn't said it's up is asked again. */
+        const val READY_CHECK_MS = 15_000L
+
+        /**
+         * How long an engine starts up before the overlay says it's slow and offers Try again: past
+         * the 120 s a scripts update waits for another tab's (`turu.rs`), with time to download.
+         */
+        const val SLOW_START_MS = 300_000L
 
         /** Suppresses redundant rebinds from rapid taps while a start or recovery attempt is in flight. */
         const val TAB_NUDGE_DEBOUNCE_MS = 2_000L

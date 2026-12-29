@@ -81,9 +81,9 @@ class TuruActivity : GameActivity() {
         val view = mSurfaceView
         if (view != null) {
             shell = SlotShell(this, view, resources.displayMetrics.density).also { it.start(files.absolutePath) }
-            // The shell's own screens (Compose), above the slots' surface and the "Starting the
-            // tab..." view: they stay up while a tab's slot starts again.
-            (view.parent as? android.view.ViewGroup)?.let { screens.attach(it) }
+            // The shell's own screens (Compose) and the "Starting tab…" view, above the slots'
+            // surface: the screens stay up while a tab's slot starts again.
+            (view.parent as? android.view.ViewGroup)?.let { parent -> shell?.let { screens.attach(parent, it.overlay) } }
             handleSlotIntent(intent)
         }
         // Back goes to the background like Home, instead of closing the activity: the game and a
@@ -216,7 +216,7 @@ class TuruActivity : GameActivity() {
                 // The shell's native screens (the Tabs item, its panel) are the views' too.
                 touchOnField = arrayOf(gameField, uiField).any { field ->
                     field.touchedInside(event.rawX, event.rawY)
-                } || screens.hits(event.x, event.y)
+                } || screens.hits(event.x, event.y) || it.overlay.isShown
             }
             val onField = touchOnField
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {

@@ -15,6 +15,7 @@ class SlotLifecycleTest {
         // MSG_DETACH succeeds immediately because no surface is attached yet.
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_DETACH))
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_HELLO))
+        assertEquals(1, preStartSlotMessageReply(SlotService.MSG_ASK_READY))
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_ON_SCREEN))
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_TO_CLIENT))
         assertEquals(1, preStartSlotMessageReply(SlotService.MSG_RESIZE))
@@ -102,6 +103,18 @@ class SlotLifecycleTest {
         latch.clearHanding()
         assertEquals(0, latch.handingToken)
         assertEquals(0, latch.handingSlot)
+    }
+
+    @Test
+    fun aKillByTheShellIsNotAndroids() {
+        val signaled = ApplicationExitInfo.REASON_SIGNALED
+        val notes = listOf("", "x y", "41 1000", "42 100000")
+        assertTrue(CrashReports.killedByShell(notes, pid = 42, reason = signaled, status = 9, timestamp = 100_200))
+        assertFalse("another process", CrashReports.killedByShell(notes, pid = 43, reason = signaled, status = 9, timestamp = 100_200))
+        assertFalse("the PID used again", CrashReports.killedByShell(notes, pid = 41, reason = signaled, status = 9, timestamp = 100_200))
+        assertFalse("it crashed first", CrashReports.killedByShell(notes, pid = 42, reason = signaled, status = 6, timestamp = 100_200))
+        val memory = ApplicationExitInfo.REASON_LOW_MEMORY
+        assertFalse(CrashReports.killedByShell(notes, pid = 42, reason = memory, status = 9, timestamp = 100_200))
     }
 
     @Test

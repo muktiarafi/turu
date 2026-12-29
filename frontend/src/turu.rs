@@ -1431,7 +1431,10 @@ fn repo_path(scripts: &Path, given: &str) -> Option<String> {
 /// Starts the control API if `--api` was given (once logging is up, so its messages show). The
 /// token is `TURU_API_TOKEN`, else the one in the data folder's `api-token` (made the first time).
 /// A process tabs' shell starts its own instead ([`start_shell_api`]).
-pub fn start_api() {
+///
+/// Answers where it listens, or why it doesn't (logged too); `None` without an address to listen
+/// on. With port 0 (Android's slots) the port is only known from here.
+pub fn start_api() -> Option<Result<std::net::SocketAddr, String>> {
     // The view models a native shell's screens read (`crate::models`).
     crate::models::register();
     // What the reads (`/scripts/*`, `/map?items=1`, `shops=1`, `quests=1`) need from here: Search Scripts' repository and
@@ -1440,11 +1443,11 @@ pub fn start_api() {
     turu_bot::reads::set_map_item_scanner(&crate::map_items::scan);
     turu_bot::reads::set_map_shop_scanner(&crate::map_shops::scan);
     turu_bot::reads::set_map_quest_scanner(&crate::map_quests::scan);
-    if let Some((addr, token)) = api_settings() {
-        let started =
-            token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, with_agent_token(token)));
-        report_api(started);
-    }
+    let (addr, token) = api_settings()?;
+    let started =
+        token.and_then(|token| turu_bot::control_api::start_tabs(tab_sources(), addr, with_agent_token(token)));
+    report_api(&started);
+    Some(started)
 }
 
 /// A process tabs' shell's control API, if `--api` was given: the same routes over its tabs
@@ -1457,7 +1460,7 @@ pub fn start_shell_api(peers: turu_bot::monitor::hub::Peers) {
     if let Some((addr, token)) = api_settings() {
         let started =
             token.and_then(|token| turu_bot::control_api::start_forwarding(peers, addr, with_agent_token(token)));
-        report_api(started);
+        report_api(&started);
     }
 }
 
@@ -1526,7 +1529,7 @@ fn with_agent_token(full: String) -> turu_bot::control_api::Tokens {
 }
 
 /// Logs where the control API listens, or why it doesn't.
-fn report_api(started: Result<std::net::SocketAddr, String>) {
+fn report_api(started: &Result<std::net::SocketAddr, String>) {
     match started {
         Ok(local) => {
             tracing::info!("Control API on http://{local}");
@@ -2552,7 +2555,7 @@ mod tests {
     #[test]
     fn the_monitor_has_the_script_repository_without_the_control_api() {
         assert!(api_settings().is_none());
-        start_api();
+        assert!(start_api().is_none());
         assert!(turu_bot::reads::has_script_repo());
     }
 

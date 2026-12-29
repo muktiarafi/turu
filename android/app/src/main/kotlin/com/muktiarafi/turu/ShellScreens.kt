@@ -237,10 +237,12 @@ class ShellScreens(private val activity: TuruActivity) {
         }
     }
 
-    fun attach(parent: ViewGroup) {
+    /** Adds the shell's views to the window. [starting] covers the cockpit, not the rail: another tab can be chosen. */
+    internal fun attach(parent: ViewGroup, starting: TabOverlay) {
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         val full = ViewGroup.LayoutParams.MATCH_PARENT
         parent.addView(headlessCover, FrameLayout.LayoutParams(full, full))
+        parent.addView(starting, FrameLayout.LayoutParams(full, full))
         parent.addView(emptyShell, FrameLayout.LayoutParams(full, full))
         parent.addView(panel, FrameLayout.LayoutParams(full, full))
         parent.addView(rail, FrameLayout.LayoutParams(wrap, full))
@@ -382,7 +384,30 @@ class ShellScreens(private val activity: TuruActivity) {
         val density = activity.resources.displayMetrics.density
         state.cutoutLeftDp = left / density
         state.cutoutRightDp = right / density
+        placeOverlay()
     }
+
+    /** Keeps the "Starting tab…" view's text clear of the rail and the cutouts. */
+    private fun placeOverlay() {
+        val density = activity.resources.displayMetrics.density
+        val railDp = if (rail.visibility == View.VISIBLE) 64f else 0f
+        activity.shell?.overlay?.keepClear(
+            left = ((state.cutoutLeftDp + railDp) * density).toInt(),
+            right = (state.cutoutRightDp * density).toInt(),
+        )
+    }
+
+    /** The cockpit is [under] the "Starting tab…" view: TalkBack passes over what can't be seen. */
+    fun underOverlay(under: Boolean) {
+        headlessCover.importantForAccessibility = if (under) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+    }
+
+    /** Whether a native screen shows where the game goes, and says itself that its tab is starting. */
+    fun coversGame(): Boolean = headlessCover.visibility == View.VISIBLE
 
     /** The rail hides with the tab on screen's choice (`side_bar_hidden`), its handle showing. */
     private fun updateRail(notifyHeadlessLeave: Boolean = ModelClient.isShown()) {
@@ -400,6 +425,8 @@ class ShellScreens(private val activity: TuruActivity) {
             activity.focusSurface()
         }
         if (hidden && state.open) state.close()
+        placeOverlay()
+        activity.shell?.updateOverlay()
     }
 
     /** Whether a finger down at window (`x`, `y`) lands on a native screen, not the slot's. */

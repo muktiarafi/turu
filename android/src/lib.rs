@@ -830,7 +830,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             root.display()
         );
         turu::configure_startup();
-        turu::start_api();
+        slots::start_api(root, slot);
         restart::start();
         memory_kills::watch_hold();
         run_protocol_slot(root, events);
@@ -876,7 +876,7 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     load_performance(root);
     load_show_fps_and_memory_limit(root);
     turu::configure_startup();
-    turu::start_api();
+    slots::start_api(root, slot);
     restart::start();
     memory_kills::watch_hold();
     turu::start_perf_log(Some({

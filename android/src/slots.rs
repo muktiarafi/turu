@@ -36,6 +36,8 @@ static DENSITY: Mutex<f32> = Mutex::new(1.0);
 static ENGINE_READY: AtomicBool = AtomicBool::new(false);
 /// The slot's control API (its address and token), for its hello to the shell once ready.
 static API: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// The token [`args`] made for it, until [`start_api`].
+static TOKEN: Mutex<Option<String>> = Mutex::new(None);
 /// Whether the app is currently on screen, as reported by `SlotService`.
 static APP_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 /// The slot status thread, unparked when screen visibility or background audio mode changes.
@@ -81,7 +83,7 @@ pub(crate) fn password_key(slot: u32) -> String {
 }
 
 /// The slot's startup flags: the app's own from `turu-args.txt`, its record's, the login's password (Accounts', else the shell's copy
-/// for this slot), and a control API of its own on a free local port. Without `login` (held after
+/// for this slot), and a control API of its own on a free local port ([`start_api`]). Without `login` (held after
 /// kills for memory, `memory_kills`), no password, and its script or playlist loaded, not run.
 pub(crate) fn args(root: &Path, slot: u32, login: bool) -> Vec<OsString> {
     let record = SlotRecord::read(&turu_frontend::slots::dir(root), slot).unwrap_or_else(|| {
@@ -116,27 +118,40 @@ pub(crate) fn args(root: &Path, slot: u32, login: bool) -> Vec<OsString> {
             ),
         }
     }
-    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
-    match (port, turu_bot::control_api::new_token()) {
-        (Ok(address), Ok(token)) => {
-            args.push(format!("--api={address}").into());
-            // SAFETY: read with the startup flags, before the engine starts any thread of Turu's
-            // (`engine`); the process's other threads (Java's) don't read Turu's environment.
-            unsafe { std::env::set_var("TURU_API_TOKEN", &token) };
-            // For the slot that runs the web monitor, when no shell lists the slots.
-            let file = turu_frontend::slots::SlotAddress {
-                api: address.to_string(),
-                token: token.clone(),
-            };
-            if let Err(e) = file.write(&turu_frontend::slots::dir(root), slot) {
-                tracing::warn!("Slot {slot}: couldn't write where its control API is: {e}");
-            }
-            *API.lock().unwrap_or_else(|e| e.into_inner()) = Some((address.to_string(), token));
-        }
-        (Err(e), _) => tracing::warn!("Slot {slot}: no control API: {e}"),
-        (_, Err(e)) => tracing::warn!("Slot {slot}: no control API: {e}"),
-    }
+    // The last process's: nothing listens there any more.
+    turu_frontend::slots::SlotAddress::remove(&turu_frontend::slots::dir(root), slot);
+    let token = match turu_bot::control_api::new_token() {
+        Ok(token) => token,
+        Err(e) => crate::fatal_slot_init(&format!("Couldn't make the control API's token: {e}")),
+    };
+    args.push("--api=127.0.0.1:0".into());
+    // SAFETY: read with the startup flags, before the engine starts any thread of Turu's
+    // (`engine`); the process's other threads (Java's) don't read Turu's environment.
+    unsafe { std::env::set_var("TURU_API_TOKEN", &token) };
+    *TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
     args
+}
+
+/// Starts the slot's control API, and says where it is once it listens there. The shell's pages
+/// are drawn from it, and it takes the slot for up by it (`SlotRecovery`), so a slot without one
+/// ends here, with why, rather than being "Starting tab…" for good.
+pub(crate) fn start_api(root: &Path, slot: u32) {
+    let address = match turu::start_api() {
+        Some(Ok(address)) => address.to_string(),
+        Some(Err(e)) => crate::fatal_slot_init(&format!("Couldn't start the control API: {e}")),
+        None => crate::fatal_slot_init("Couldn't start the control API: no address for it"),
+    };
+    let token = TOKEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let token = token.unwrap_or_default();
+    // For the slot that runs the web monitor, when no shell lists the slots.
+    let file = turu_frontend::slots::SlotAddress {
+        api: address.clone(),
+        token: token.clone(),
+    };
+    if let Err(e) = file.write(&turu_frontend::slots::dir(root), slot) {
+        tracing::warn!("Slot {slot}: couldn't write where its control API is: {e}");
+    }
+    *API.lock().unwrap_or_else(|e| e.into_inner()) = Some((address, token));
 }
 
 /// Once the engine runs in a slot: its tab requests and status go to the shell, and its
@@ -418,6 +433,21 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeShellBound<'local>(
 ) {
     hello();
     turu_frontend::client_link::resend_status();
+}
+
+/// `SlotService.nativeAskReady()`: the shell hasn't heard yet that the engine is up: it says so again
+/// if it is. While it starts there's nothing new to say (a hello would have the shell send everything
+/// again).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeAskReady<'local>(
+    _unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) {
+    if ENGINE_READY.load(Ordering::Acquire) {
+        hello();
+        // What it said meanwhile may have been lost as well.
+        turu_frontend::client_link::resend_status();
+    }
 }
 
 /// `SlotService.nativeFromShell(json)`: a message from the shell (`turu_frontend::shell`).

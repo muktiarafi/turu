@@ -1,11 +1,11 @@
 package com.muktiarafi.turu
 
+import android.app.ActivityManager
 import android.app.ForegroundServiceStartNotAllowedException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,18 +14,13 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
 import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import com.muktiarafi.turu.models.ActivityMessage
@@ -107,55 +102,35 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     private var insets = Triple(0, 0, 0)
 
     /**
-     * What shows where the game goes while no slot draws there: a tab starting, coming back after
-     * Android stopped it, or a new surface on its way (the activity's process has no GPU of its own
-     * to draw anything). A plain view over the surface.
+     * What shows where the game goes while no slot draws there, with Try again for one that doesn't
+     * start. Among the shell's own views ([ShellScreens.attach]): above the headless cockpit.
      */
-    private val overlay = FrameLayout(context).apply {
-        setBackgroundColor(Color.rgb(14, 17, 22))
-        val column = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            addView(ProgressBar(context).apply { isIndeterminate = true })
-            addView(
-                TextView(context).apply {
-                    text = "Starting tab…"
-                    setTextColor(Color.rgb(200, 205, 214))
-                    textSize = 15f
-                    gravity = Gravity.CENTER
-                    setPadding(0, (12 * density).toInt(), 0, 0)
-                },
-            )
-        }
-        addView(
-            column,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER,
-            ),
-        )
-    }
+    internal val overlay = TabOverlay(context, density) { retryTab() }
     private var stopped = false
 
     // Answers and the slots' messages come on a thread of their own: the main thread waits for answers.
     private val replies = HandlerThread("Turu Shell").apply { start() }
     private val waiting = ConcurrentHashMap<Int, Pair<CountDownLatch, IntArray>>()
     private val tokens = AtomicInteger()
-    private val replyTo = Messenger(object : Handler(replies.looper) {
+
+    /**
+     * Where slot [slot]'s process sends its messages and answers. Each process gets one of its own:
+     * what the last one said (a hello still queued as it ended) isn't the next one's.
+     */
+    private inner class Replies(private val slot: Int, private val generation: Int) : Handler(replies.looper) {
+        /** On the main thread, unless the shell gave up on that process meanwhile. */
+        private fun toMain(work: () -> Unit) {
+            main.post { if (!stopped && generation == generations[slot]) work() }
+        }
+
         override fun handleMessage(msg: Message) {
             if (msg.what == SlotService.MSG_PRE_START) {
-                val slot = msg.arg1
-                main.post { if (!stopped) onSlotPreStart(slot) }
+                toMain { onSlotPreStart(slot) }
                 return
             }
             if (msg.what == SlotService.MSG_TO_SHELL) {
-                val slot = msg.arg1
                 val json = msg.data.getString("json") ?: return
-                main.post {
-                    if (stopped) return@post
-                    run(nativeFromSlot(slot, json))
-                }
+                toMain { run(nativeFromSlot(slot, json)) }
                 return
             }
             val waited = waiting.remove(msg.arg2)
@@ -167,7 +142,19 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 main.post { if (!stopped) detached(token, answer) }
             }
         }
-    })
+    }
+
+    /** How many of each slot's processes the shell has given up on ([forgetProcess]). */
+    private val generations = IntArray(SLOTS + 1)
+    private val replyTos = mutableMapOf<Int, Messenger>()
+
+    private fun replyTo(slot: Int): Messenger = replyTos.getOrPut(slot) { Messenger(Replies(slot, generations[slot])) }
+
+    /** [slot]'s process is gone, or told to end: nothing it still says counts. */
+    private fun forgetProcess(slot: Int) {
+        generations[slot]++
+        replyTos.remove(slot)
+    }
 
     private val connections = (1..SLOTS).associateWith { slot ->
         object : ServiceConnection {
@@ -177,7 +164,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                     return
                 }
                 cancelRecovery(slot)
-                recovery.onConnected(slot)
+                recovery.onConnected(slot, SystemClock.elapsedRealtime())
+                scheduleReadyCheck()
                 val messenger = Messenger(binder)
                 messengers[slot] = messenger
                 if (current == slot && importantBound != slot) {
@@ -187,6 +175,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 // It answers with its hello (a message to the shell).
                 send(slot, SlotService.MSG_HELLO)
                 sendOnScreen(slot)
+                updateOverlay()
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
@@ -220,10 +209,6 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     fun start(filesDir: String) {
         Thermal.start(context)
-        (view.parent as? ViewGroup)?.addView(
-            overlay,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
         updateOverlay()
         view.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -256,6 +241,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         timedOutDetaches.clear()
         cancelAllRecoveries()
         cancelAttachRetry()
+        main.removeCallbacks(readyCheck)
         recovery.onStopAll()
         main.removeCallbacks(hideForRenew)
         main.removeCallbacks(showRenewedSurface)
@@ -395,6 +381,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         if (current == slot) current = 0
         if (bound.remove(slot)) runCatching { context.unbindService(connections.getValue(slot)) }
         messengers.remove(slot)
+        forgetProcess(slot)
+        ending.remove(slot)
         context.stopService(intent(slot))
         updateOverlay()
         Log.i(SlotService.TAG, "Shell: slot $slot stopped")
@@ -411,10 +399,11 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             if (target != 0) recovery.clearAttachAttempts(target)
         }
         target = slot
-        updateOverlay()
         if (switched && activityStarted && (!messengers.containsKey(slot) || recovery.isDisconnected(slot))) {
             nudgeTab(slot)
         }
+        // After the nudge, which starts a tab that was given up on again.
+        updateOverlay()
         handOver()
     }
 
@@ -445,6 +434,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             unbindImportant()
         }
         val wasConnected = messengers.remove(slot) != null
+        forgetProcess(slot)
         ready.remove(slot)
         timedOutDetaches.values.removeAll { it == slot }
         if (attachRetrySlot == slot || current == slot) cancelAttachRetry()
@@ -466,10 +456,10 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         } else if (recovery.isExhausted(slot)) {
             // Exhausted automatic retries (foreground or background): unbind so BIND_AUTO_CREATE
             // does not keep restarting a fatally failing slot behind the shell's back.
-            if (bound.remove(slot)) runCatching { context.unbindService(connections.getValue(slot)) }
-            if (importantBound == slot) unbindImportant()
+            unbind(slot)
         }
         handOver()
+        updateOverlay()
     }
 
     private fun onSlotPreStart(slot: Int) {
@@ -482,11 +472,16 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
             Log.w(SlotService.TAG, "Shell: slot $slot bound before starting; retries exhausted, unbinding")
             messengers.remove(slot)
             ready.remove(slot)
-            if (bound.remove(slot)) runCatching { context.unbindService(connections.getValue(slot)) }
-            if (importantBound == slot) unbindImportant()
+            unbind(slot)
         } else {
             Log.i(SlotService.TAG, "Shell: slot $slot bound before starting in background; will promote on foreground")
         }
+        updateOverlay()
+    }
+
+    private fun unbind(slot: Int) {
+        if (bound.remove(slot)) runCatching { context.unbindService(connections.getValue(slot)) }
+        if (importantBound == slot) unbindImportant()
     }
 
     private fun bindConnection(slot: Int): Boolean =
@@ -552,13 +547,9 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         // Android does not invoke onServiceDisconnected after explicit unbindService(); drop the
         // stale messenger and ready state so handOver() never rebinds or attaches to a dying slot.
         messengers.remove(slot)
+        forgetProcess(slot)
         ready.remove(slot)
-        if (bound.remove(slot)) {
-            runCatching { context.unbindService(connections.getValue(slot)) }
-        }
-        if (importantBound == slot) {
-            unbindImportant()
-        }
+        unbind(slot)
         val started = startForegroundServiceSafe(slot)
         val boundOk = if (started) {
             bindConnection(slot).also { ok -> if (ok) bound.add(slot) }
@@ -574,17 +565,115 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     private fun recoverSlotNow(slot: Int) {
         if (stopped || !activityStarted || (messengers.containsKey(slot) && !recovery.isDisconnected(slot))) return
+        if (stillEnding(slot)) {
+            scheduleRecovery(slot, ENDING_CHECK_MS)
+            return
+        }
         val now = SystemClock.elapsedRealtime()
-        if (!recovery.takeRecoveryAttempt(slot, now)) return
-        if (rebindAndStart(slot)) {
-            recovery.watchdogDelayAfterAttempt(slot, foreground = activityStarted)?.let { delay ->
-                scheduleRecovery(slot, delay)
+        if (!recovery.takeRecoveryAttempt(slot, now)) {
+            if (recovery.hasGivenUp(slot, now)) {
+                unbind(slot)
+                updateOverlay()
             }
+            return
+        }
+        if (rebindAndStart(slot)) {
+            // The last attempt has as long to connect as the others: then it's given up on, here again.
+            // (A little longer: this delay and [now] go by different clocks.)
+            val next = recovery.watchdogDelayAfterAttempt(slot, foreground = activityStarted)
+            scheduleRecovery(slot, next ?: (SlotRecovery.CONNECT_WATCHDOG_MS + 100))
         } else {
             recovery.onDisconnected(slot, bindingDead = true, foreground = activityStarted)?.let { delay ->
                 scheduleRecovery(slot, delay)
             }
         }
+        updateOverlay()
+    }
+
+    /** A process [retryTab] stopped, and since when. */
+    private class Ending(val pid: Int, val since: Long) {
+        /** When it was killed (0: it wasn't). */
+        var killedAt = 0L
+    }
+
+    private val ending = mutableMapOf<Int, Ending>()
+
+    /**
+     * Whether the process [retryTab] stopped is still there: a start now would go to it. It ends as
+     * its service is destroyed, on its main thread. One stuck there is killed after a while (Android
+     * lets the app end its own processes), and then waited for no longer than [ENDING_KILLED_MS].
+     */
+    private fun stillEnding(slot: Int): Boolean {
+        val process = ending[slot] ?: return false
+        val now = SystemClock.elapsedRealtime()
+        // Killed before it's given up on, however long nobody looked (the app in the background).
+        val over = process.killedAt != 0L && now - process.killedAt >= ENDING_KILLED_MS
+        if (over || processOf(slot) != process.pid) {
+            ending.remove(slot)
+            return false
+        }
+        if (process.killedAt == 0L && now - process.since >= ENDING_KILL_MS) {
+            Log.w(SlotService.TAG, "Shell: slot $slot's process doesn't end; killing it")
+            process.killedAt = now
+            CrashReports.noteKilledByShell(context, process.pid)
+            Process.killProcess(process.pid)
+        }
+        return true
+    }
+
+    /** The ID of [slot]'s process, if it has one: also one that never said anything. */
+    private fun processOf(slot: Int): Int? {
+        val name = "${context.packageName}:c$slot"
+        val running = context.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
+        return running.firstOrNull { it.processName == name }?.pid
+    }
+
+    /**
+     * Bound isn't started: a slot whose engine hasn't said it's up is asked again, in case its hello
+     * was lost, for as long as it takes. It's never restarted for being slow (a scripts update can
+     * wait for another tab's, then download): past [SlotRecovery.SLOW_START_MS] the overlay offers it.
+     */
+    private val readyCheck = object : Runnable {
+        override fun run() {
+            if (stopped || !activityStarted) return
+            val unready = recovery.unready()
+            if (unready.isEmpty()) return
+            for (slot in unready) send(slot, SlotService.MSG_ASK_READY)
+            updateOverlay()
+            main.postDelayed(this, SlotRecovery.READY_CHECK_MS)
+        }
+    }
+
+    private fun scheduleReadyCheck() {
+        main.removeCallbacks(readyCheck)
+        if (activityStarted && recovery.unready().isNotEmpty()) main.postDelayed(readyCheck, SlotRecovery.READY_CHECK_MS)
+    }
+
+    /** The overlay's Try again: the tab to show starts anew, in a new process. */
+    private fun retryTab() {
+        val slot = target
+        if (stopped || slot == 0) return
+        val delay = recovery.onRetry(slot, foreground = activityStarted) ?: return
+        Log.i(SlotService.TAG, "Shell: trying slot $slot again")
+        cancelRecovery(slot)
+        cancelAttachRetry()
+        val wasConnected = messengers.remove(slot) != null
+        processOf(slot)?.let { ending[slot] = Ending(it, SystemClock.elapsedRealtime()) }
+        forgetProcess(slot)
+        ready.remove(slot)
+        timedOutDetaches.values.removeAll { it == slot }
+        clearHandingFor(slot)
+        if (attached == slot) {
+            // Its process ends with the surface: the next one needs a new one.
+            attached = null
+            if (surfaceValid) renewSurface()
+        }
+        // Unbound first: a bound service isn't destroyed by stopService, which ends its process.
+        unbind(slot)
+        context.stopService(intent(slot))
+        if (wasConnected) run(nativeSlotGone(slot))
+        scheduleRecovery(slot, delay)
+        updateOverlay()
     }
 
     private fun recoverDisconnected(prioritize: Int) {
@@ -814,7 +903,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
                 handover.startHanding(token, from)
                 handingStarted = SystemClock.elapsedRealtime()
                 val message = Message.obtain(null, SlotService.MSG_DETACH, 0, token).apply {
-                    replyTo = this@SlotShell.replyTo
+                    replyTo = replyTo(from)
                 }
                 try {
                     messenger.send(message)
@@ -894,13 +983,19 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         }
     }
 
-    /** The overlay shows only while the activity is started, a tab is targeted, and no ready slot draws. */
-    private fun updateOverlay() {
-        overlay.visibility = if (shouldShowOverlay(activityStarted, target, attached, ready)) {
-            View.VISIBLE
-        } else {
-            View.GONE
-        }
+    fun updateOverlay() {
+        if (stopped) return
+        val now = SystemClock.elapsedRealtime()
+        overlay.state = tabOverlayState(
+            activityStarted = activityStarted,
+            target = target,
+            attached = attached,
+            ready = ready,
+            gaveUp = recovery.hasGivenUp(target, now),
+            waitedMs = recovery.waitedForEngine(target, now),
+            covered = activity.screens.coversGame(),
+        )
+        activity.screens.underOverlay(overlay.state != TabOverlayState.HIDDEN)
     }
 
     /** Bounded fallback in case an OEM keeps the surface alive across INVISIBLE -> VISIBLE without callbacks. */
@@ -1017,7 +1112,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         val answer = intArrayOf(-2)
         waiting[token] = latch to answer
         val message = Message.obtain(null, what, 0, token).apply {
-            this.replyTo = this@SlotShell.replyTo
+            this.replyTo = replyTo(slot)
             data?.let { setData(it) }
         }
         try {
@@ -1038,7 +1133,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     /** Sends without waiting; the slot learns who the shell is from `replyTo`. */
     private fun send(slot: Int, what: Int, data: Bundle? = null) {
         val message = Message.obtain(null, what).apply {
-            replyTo = this@SlotShell.replyTo
+            replyTo = replyTo(slot)
             data?.let { setData(it) }
         }
         runCatching { messengers[slot]?.send(message) }
@@ -1053,15 +1148,18 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
     fun foreground(on: Boolean) {
         if (stopped || activityStarted == on) return
         activityStarted = on
-        // Hide the indeterminate ProgressBar overlay before/after detaching off screen so OEMs
-        // that keep the window alive across onStop() never animate the spinner in background.
-        updateOverlay()
         if (on) {
             recoverDisconnected(prioritize = target)
             handOver()
+            updateOverlay()
+            scheduleReadyCheck()
         } else {
+            // Hide the overlay and its indeterminate spinner before detaching off screen so OEMs
+            // that keep the window alive across onStop() never animate the spinner in background.
+            updateOverlay()
             cancelAllRecoveries()
             cancelAttachRetry()
+            main.removeCallbacks(readyCheck)
             detach()
         }
     }
@@ -1169,6 +1267,15 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         /** How often the shell reads the phone's thermal readings while it's on screen. */
         const val THERMAL_POLL_MS = 5000L
 
+        /** How often a stopped process is looked at before the slot starts again ([stillEnding]). */
+        private const val ENDING_CHECK_MS = 100L
+
+        /** How long it may take to end by itself. */
+        private const val ENDING_KILL_MS = 3_000L
+
+        /** How long a killed one is waited for. */
+        private const val ENDING_KILLED_MS = 3_000L
+
         /** Default synchronous wait for `MSG_ATTACH` / `MSG_DETACH`. */
         private const val REQUEST_TIMEOUT_MS = 3_000L
 
@@ -1243,14 +1350,6 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         ): String
     }
 }
-
-/** Whether the "Starting tab…" overlay (with its indeterminate spinner) should be visible. */
-internal fun shouldShowOverlay(
-    activityStarted: Boolean,
-    target: Int,
-    attached: Int?,
-    ready: Set<Int>,
-): Boolean = activityStarted && target != 0 && (attached == null || attached !in ready)
 
 /**
  * Pure state machine for [SlotShell]'s surface-renewal and detach-handover latches, kept free of

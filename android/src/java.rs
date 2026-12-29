@@ -134,6 +134,10 @@ jni::bind_java_type! {
             sig = () -> void,
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeShellBound,
         },
+        static raw fn native_ask_ready {
+            sig = () -> void,
+            fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeAskReady,
+        },
         static raw fn native_from_shell {
             sig = (json: JString) -> void,
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeFromShell,

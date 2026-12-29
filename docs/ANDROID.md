@@ -422,6 +422,8 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   written here, with why in `init-error-<pid>.txt`). After two in a row within 10 minutes Android's own restarts leave the slot
   down. A start someone asks for still tries, and an engine that starts deletes the file
   (`turu_frontend::init_failures`).
+* `killed-by-shell.txt`: the hung tab processes that **Try again** killed (PID and time). Android
+  records them as its own kills; the reports and the memory hold leave them out.
 * `panic-<time>.txt`: a Rust panic's message and backtrace, written by the panic hook before the
   abort (the abort then shows up as an `exit-...-crash_native` report too).
 * `memory-<pid>.log`: the running process's memory and CPU share, a reading a minute (GPU memory,

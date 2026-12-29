@@ -92,6 +92,23 @@ class ShellBackgroundTest {
     }
 
     @Test
+    fun overlaySaysWhenATabIsSlowOrCouldNotStart() {
+        fun state(attached: Int? = null, ready: Set<Int> = emptySet(), gaveUp: Boolean = false, waitedMs: Long? = null, started: Boolean = true, covered: Boolean = false) =
+            tabOverlayState(started, target = 1, attached = attached, ready = ready, gaveUp = gaveUp, waitedMs = waitedMs, covered = covered)
+
+        assertEquals(TabOverlayState.STARTING, state())
+        assertEquals(TabOverlayState.STARTING, state(attached = 1, waitedMs = 200_000L))
+        assertEquals(TabOverlayState.SLOW, state(attached = 1, waitedMs = 300_000L))
+        assertEquals(TabOverlayState.FAILED, state(gaveUp = true))
+        assertEquals(TabOverlayState.HIDDEN, state(attached = 1, ready = setOf(1)))
+        assertEquals(TabOverlayState.HIDDEN, state(gaveUp = true, started = false))
+        // The headless cockpit says that its tab is starting; not that it's slow, or failed.
+        assertEquals(TabOverlayState.HIDDEN, state(covered = true))
+        assertEquals(TabOverlayState.SLOW, state(covered = true, waitedMs = 300_000L))
+        assertEquals(TabOverlayState.FAILED, state(covered = true, gaveUp = true))
+    }
+
+    @Test
     fun pendingTabsGateAppliesInForegroundAndCoalescesInBackground() {
         val gate = PendingTabsGate<String>()
 

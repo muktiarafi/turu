@@ -15,7 +15,7 @@ and graphics crashes still need device verification.
 | 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Fixed. A stuck driver on a device still to check |
 | 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
 | 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Fixed. A device check is left |
-| 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
+| 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Fixed. Forced failures on a device still to check |
 | 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Fixed. Kill on a device still to check |
 | 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Fixed. Battery cost not measured |
 | 9 | [How to tell if Render Thread is on](#9-render-thread-default) | Checked startup and preference code | Fixed: docs, and the app-wide `turu-args.txt` flags that slots with a saved record ignored |
@@ -215,6 +215,22 @@ The probe uses 90 seconds only to observe the state.
 in a working tab or an actionable error. Verify that healthy slow starts avoid restart loops.
 Extend [SlotRecoveryTest](../android/app/src/test/kotlin/com/muktiarafi/turu/SlotRecoveryTest.kt)
 and [SlotLifecycleTest](../android/app/src/test/kotlin/com/muktiarafi/turu/SlotLifecycleTest.kt).
+
+**Fixed.** The slot binds its control API once, on loopback port zero, and publishes the address
+only once it listens there (`slots::start_api`). A token or listener failure ends the start through
+`fatal_slot_init`, within finding 5's limit, and the last process's address file is removed at
+start. The shell times each bound slot's engine (`SlotRecovery.waitedForEngine`) and asks it to say
+hello again (`MSG_ASK_READY`) every 15 s until it says it's up. It never restarts a slow one by
+itself: after 5 minutes, past the 120 s wait for another tab's scripts update and time to download,
+the overlay (`TabOverlay`) says the tab is slow, keeps spinning and offers **Try again**. A slot
+past its recovery attempts gets "This tab couldn't start" with the same button, where the spinner
+used to go on for good; so do No Flash and Hidden Game tabs, over their cockpit. Try again stops the
+slot's process, waits until it's gone (one stuck on its main thread is killed after 3 s, which the
+crash reports leave out) and starts a new one with all its attempts. What a process given up on
+still says is dropped. `SlotRecoveryTest` and `ShellBackgroundTest` cover the timing, the giving up
+and what the overlay says. **Not checked on a device:** a forced token failure, a forced listener
+failure, a lost hello, a slow scripts update, Try again on a slot with a blocked main thread, and
+the overlay itself at font scales 1.0 and 1.3, in both orientations.
 
 ## 7. Restoring the wrong script
 
