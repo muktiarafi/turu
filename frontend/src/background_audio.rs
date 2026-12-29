@@ -7,11 +7,16 @@
 //! the near-zero-CPU `PowerSaving` silent audio keep-alive stream (`android/src/audio.rs`).
 
 use std::path::Path;
+use std::time::Duration;
 
 /// Data-folder file storing the user's choice (`"on\n"` or `"off\n"`; absent means `Auto`).
 const MODE_FILE: &str = "background-audio.txt";
 /// Marker file written once an OEM background freeze is detected while a wake lock is held.
 const FREEZE_SEEN_FILE: &str = "background-freeze-seen.txt";
+
+/// A pause of at least this long, in the background with the wake lock held, means Android or the
+/// phone maker's battery manager froze the process.
+const FREEZE_WARN: Duration = Duration::from_secs(15);
 
 /// User setting for the Android background silent audio keep-alive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -104,33 +109,99 @@ pub fn note_freeze(root: &Path) {
     }
 }
 
-/// Inputs that determine whether the silent audio keep-alive stream should be active right now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeepAliveInputs {
-    pub mode: BackgroundAudio,
-    pub transsion_oem: bool,
-    pub freeze_seen: bool,
-    pub app_on_screen: bool,
-    pub awake: bool,
-}
-
 /// Whether `BackgroundAudio::Auto` arms the silent keep-alive on this device.
 #[must_use]
 pub fn auto_enabled(transsion_oem: bool, freeze_seen: bool) -> bool {
     transsion_oem || freeze_seen
 }
 
-/// Whether the silent audio keep-alive stream should be playing now.
+/// Whether the silent audio keep-alive stream should be playing now. `mode` and `freeze_seen` read
+/// files, so they're asked only where they count: an idle tab, or one while the app is on screen,
+/// reads none, however often this runs.
 #[must_use]
-pub fn should_play_silent_audio(inputs: KeepAliveInputs) -> bool {
-    if inputs.app_on_screen || !inputs.awake {
+pub fn should_play_silent_audio(
+    app_on_screen: bool,
+    awake: bool,
+    mode: impl FnOnce() -> BackgroundAudio,
+    transsion_oem: impl FnOnce() -> bool,
+    freeze_seen: impl FnOnce() -> bool,
+) -> bool {
+    if app_on_screen || !awake {
         return false;
     }
-    match inputs.mode {
+    match mode() {
         BackgroundAudio::On => true,
         BackgroundAudio::Off => false,
-        BackgroundAudio::Auto => auto_enabled(inputs.transsion_oem, inputs.freeze_seen),
+        BackgroundAudio::Auto => transsion_oem() || freeze_seen(),
     }
+}
+
+/// How long this process has been in the background with its wake lock held, without a break:
+/// Android shouldn't pause it then, so a poll that took far longer than it should was a freeze.
+/// A delay while the app is on screen, or before the lock is really held, isn't one. Times are
+/// milliseconds since boot, sleep included.
+#[derive(Debug, Default)]
+pub struct BackgroundHold {
+    on_screen: bool,
+    lock_held: bool,
+    since: Option<u64>,
+    /// The longest stretch that ended in this poll (ms). The user opening Turu is what ends most
+    /// freezes, and this process may hear of that before it looks at the clock again.
+    ended: u64,
+}
+
+impl BackgroundHold {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            on_screen: false,
+            lock_held: false,
+            since: None,
+            ended: 0,
+        }
+    }
+
+    pub fn set_on_screen(&mut self, on_screen: bool, now: u64) {
+        self.on_screen = on_screen;
+        self.update(now);
+    }
+
+    /// The wake lock was really acquired or released.
+    pub fn set_lock_held(&mut self, held: bool, now: u64) {
+        self.lock_held = held;
+        self.update(now);
+    }
+
+    fn update(&mut self, now: u64) {
+        if self.lock_held && !self.on_screen {
+            self.since.get_or_insert(now);
+        } else if let Some(since) = self.since.take() {
+            self.ended = self.ended.max(now.saturating_sub(since));
+        }
+    }
+
+    /// A poll begins: only what comes from now on counts for it.
+    pub fn begin_poll(&mut self, now: u64) {
+        self.ended = 0;
+        if let Some(since) = &mut self.since {
+            *since = now;
+        }
+    }
+
+    /// The longest stretch since the poll began.
+    #[must_use]
+    pub fn longest(&self, now: u64) -> Duration {
+        let current = self.since.map_or(0, |since| now.saturating_sub(since));
+        Duration::from_millis(self.ended.max(current))
+    }
+}
+
+/// How long a poll of `poll` was paused, when that was a freeze: `stretch` is
+/// [`BackgroundHold::longest`] over it.
+#[must_use]
+pub fn freeze(stretch: Duration, poll: Duration) -> Option<Duration> {
+    let paused = stretch.saturating_sub(poll);
+    (paused >= FREEZE_WARN).then_some(paused)
 }
 
 /// Label for the `Automatic` option chip/row in Options > Application.
@@ -228,32 +299,133 @@ mod tests {
     #[test]
     fn should_play_silent_audio_matrix() {
         for mode in [BackgroundAudio::Auto, BackgroundAudio::On, BackgroundAudio::Off] {
-            for transsion_oem in [false, true] {
-                for freeze_seen in [false, true] {
-                    for app_on_screen in [false, true] {
-                        for awake in [false, true] {
-                            let inputs = KeepAliveInputs {
-                                mode,
-                                transsion_oem,
-                                freeze_seen,
-                                app_on_screen,
-                                awake,
-                            };
-                            let got = should_play_silent_audio(inputs);
-                            let want = if app_on_screen || !awake {
-                                false
-                            } else {
-                                match mode {
-                                    BackgroundAudio::On => true,
-                                    BackgroundAudio::Off => false,
-                                    BackgroundAudio::Auto => transsion_oem || freeze_seen,
-                                }
-                            };
-                            assert_eq!(got, want, "inputs: {inputs:?}");
-                        }
-                    }
-                }
+            for (transsion, freeze) in [(false, false), (false, true), (true, false), (true, true)] {
+                let got = should_play_silent_audio(false, true, || mode, || transsion, || freeze);
+                let want = match mode {
+                    BackgroundAudio::On => true,
+                    BackgroundAudio::Off => false,
+                    BackgroundAudio::Auto => transsion || freeze,
+                };
+                assert_eq!(got, want, "{mode:?}, transsion {transsion}, freeze {freeze}");
             }
         }
+    }
+
+    #[test]
+    fn nothing_is_read_for_an_idle_or_visible_tab() {
+        for (on_screen, awake) in [(true, true), (true, false), (false, false)] {
+            assert!(!should_play_silent_audio(
+                on_screen,
+                awake,
+                || unreachable!("read the mode"),
+                || unreachable!("asked for the phone"),
+                || unreachable!("looked for the marker"),
+            ));
+        }
+        // The phone and the marker only where nothing else decides.
+        for (mode, plays) in [(BackgroundAudio::On, true), (BackgroundAudio::Off, false)] {
+            let got = should_play_silent_audio(
+                false,
+                true,
+                || mode,
+                || unreachable!("asked for the phone"),
+                || unreachable!("looked for the marker"),
+            );
+            assert_eq!(got, plays);
+        }
+        assert!(should_play_silent_audio(
+            false,
+            true,
+            || BackgroundAudio::Auto,
+            || true,
+            || unreachable!("looked for the marker"),
+        ));
+    }
+
+    const POLL: Duration = Duration::from_secs(2);
+
+    /// A poll from `from` to `now` (ms), with what happens in between: the freeze it shows.
+    fn poll(
+        hold: &mut BackgroundHold,
+        from: u64,
+        now: u64,
+        meanwhile: impl FnOnce(&mut BackgroundHold),
+    ) -> Option<u64> {
+        hold.begin_poll(from);
+        meanwhile(hold);
+        freeze(hold.longest(now), POLL).map(|paused| paused.as_secs())
+    }
+
+    fn nothing(_: &mut BackgroundHold) {}
+
+    fn in_background() -> BackgroundHold {
+        let mut hold = BackgroundHold::new();
+        hold.set_on_screen(false, 0);
+        hold.set_lock_held(true, 0);
+        hold
+    }
+
+    #[test]
+    fn a_long_pause_in_the_background_is_a_freeze() {
+        let mut hold = in_background();
+        assert_eq!(poll(&mut hold, 10_000, 12_000, nothing), None);
+        assert_eq!(poll(&mut hold, 12_000, 28_900, nothing), None);
+        assert_eq!(poll(&mut hold, 30_000, 47_000, nothing), Some(15));
+        // Only the poll counts, not how long it was in the background before.
+        assert_eq!(poll(&mut hold, 100_000, 102_000, nothing), None);
+        // Opening Turu ended it, heard of before the poll looked at the clock.
+        let opened = |hold: &mut BackgroundHold| hold.set_on_screen(true, 160_000);
+        assert_eq!(poll(&mut hold, 102_000, 160_001, opened), Some(56));
+        assert_eq!(poll(&mut hold, 160_001, 190_000, nothing), None);
+    }
+
+    #[test]
+    fn a_long_stretch_that_just_ended_does_not_hide_a_freeze() {
+        let mut hold = in_background();
+        // Ten minutes in the background, the lock let go of for a moment, then frozen for a minute
+        // until Turu is opened.
+        let frozen = |hold: &mut BackgroundHold| {
+            hold.set_lock_held(false, 600_100);
+            hold.set_lock_held(true, 600_200);
+            hold.set_on_screen(true, 660_200);
+        };
+        assert_eq!(poll(&mut hold, 600_000, 660_201, frozen), Some(58));
+        // The same just before the poll.
+        let mut hold = in_background();
+        hold.set_lock_held(false, 599_900);
+        hold.set_lock_held(true, 599_950);
+        let opened = |hold: &mut BackgroundHold| hold.set_on_screen(true, 660_000);
+        assert_eq!(poll(&mut hold, 600_000, 660_001, opened), Some(58));
+        assert_eq!(poll(&mut hold, 660_001, 662_001, nothing), None, "counted once");
+    }
+
+    #[test]
+    fn a_delay_on_screen_or_without_the_lock_is_not_a_freeze() {
+        let mut hold = in_background();
+        hold.set_on_screen(true, 1_000);
+        assert_eq!(poll(&mut hold, 1_000, 61_000, nothing), None);
+        // On screen for most of the pause.
+        let left = |hold: &mut BackgroundHold| hold.set_on_screen(false, 100_000);
+        assert_eq!(poll(&mut hold, 61_000, 105_000, left), None);
+        // Asked for, but not acquired until the main thread ran.
+        let mut hold = BackgroundHold::new();
+        assert_eq!(poll(&mut hold, 0, 60_000, nothing), None);
+        let acquired = |hold: &mut BackgroundHold| hold.set_lock_held(true, 118_000);
+        assert_eq!(poll(&mut hold, 60_000, 120_000, acquired), None);
+        // Released.
+        let released = |hold: &mut BackgroundHold| hold.set_lock_held(false, 121_000);
+        assert_eq!(poll(&mut hold, 120_000, 180_000, released), None);
+    }
+
+    #[test]
+    fn short_stretches_do_not_add_up() {
+        let mut hold = in_background();
+        let glances = |hold: &mut BackgroundHold| {
+            for at in [10_000, 20_000] {
+                hold.set_on_screen(true, at);
+                hold.set_on_screen(false, at + 1);
+            }
+        };
+        assert_eq!(poll(&mut hold, 0, 30_000, glances), None);
     }
 }

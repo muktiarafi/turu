@@ -115,6 +115,7 @@ abstract class SlotService(private val slot: Int) : Service() {
         val exitTime = exit?.timestamp ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 0L else -1L
         nativeStartSlot(applicationContext, files.absolutePath, slot, exitTime, exit?.reason ?: 0, exit?.status ?: 0)
         nativeOnScreen(appOnScreen)
+        nativeWakeLock(false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -205,7 +206,10 @@ abstract class SlotService(private val slot: Int) : Service() {
         // older don't record how a process ended.
         runCatching { nativeAction("closed") }
         wakeLock?.let { lock ->
-            if (lock.isHeld) lock.release()
+            if (lock.isHeld) {
+                runCatching { nativeWakeLock(false) }
+                lock.release()
+            }
         }
         wifiLock?.let { lock ->
             runCatching { if (lock.isHeld) lock.release() }
@@ -378,9 +382,13 @@ abstract class SlotService(private val slot: Int) : Service() {
     private fun updateLocks() {
         if (instance !== this) return
         wakeLock?.let { lock ->
+            // What it really is, for the freeze check: `awake` only asks for it. Released, the phone
+            // may sleep at once, so that's said first.
             if (awake && !lock.isHeld) {
                 lock.acquire()
+                nativeWakeLock(true)
             } else if (!awake && lock.isHeld) {
+                nativeWakeLock(false)
                 lock.release()
             }
         }
@@ -411,29 +419,54 @@ abstract class SlotService(private val slot: Int) : Service() {
 
     /** The shell that last bound, watched so that its death lets the surface go. */
     private var shellBinder: IBinder? = null
-    private val shellDied = IBinder.DeathRecipient {
+
+    /** Told of the death of [binder]'s shell, on a Binder thread: carried out on the main one, in order with a new shell's messages. */
+    private inner class ShellDeath(private val binder: IBinder) : IBinder.DeathRecipient {
+        override fun binderDied() {
+            handler.post {
+                // A new shell bound meanwhile: what's on screen and the surface are its own.
+                if (shellBinder == binder) shellGone()
+            }
+        }
+    }
+
+    /** No shell any more: nothing is on screen, and its surface goes. */
+    private fun shellGone() {
         Log.w(TAG, "Slot $slot: the shell died; letting its surface go")
+        shellBinder = null
+        shellDeath = null
         shell = null
         appOnScreen = false
-        if (!startedEngine) return@DeathRecipient
+        if (!startedEngine) return
         nativeOnScreen(false)
-        handler.post { if (instance === this) updateLocks() }
+        updateLocks()
         thread(name = "Turu Detach") { nativeDetach() }
     }
+
+    /** Whether the app is on screen, as `msg`'s shell says: heard only while it's the one bound, not from one that died. */
+    private fun heardOnScreen(msg: Message): Boolean {
+        if (shellBinder == null || msg.replyTo?.binder != shellBinder) return false
+        appOnScreen = msg.data.getBoolean("on")
+        return true
+    }
+
+    private var shellDeath: ShellDeath? = null
 
     /** Keeps `replyTo` as the shell to send to, and watches it. */
     private fun watchShell(replyTo: Messenger?) {
         val binder = replyTo?.binder ?: return
         shell = replyTo
         if (binder == shellBinder) return
-        shellBinder?.unlinkToDeath(shellDied, 0)
+        shellDeath?.let { runCatching { shellBinder?.unlinkToDeath(it, 0) } }
         try {
-            binder.linkToDeath(shellDied, 0)
+            val death = ShellDeath(binder)
+            binder.linkToDeath(death, 0)
             shellBinder = binder
+            shellDeath = death
         } catch (e: android.os.RemoteException) {
-            Log.w(TAG, "Slot $slot: the shell is gone already: $e")
-            shellBinder = null
-            shell = null
+            Log.w(TAG, "Slot $slot: the new shell is gone already: $e")
+            // (Also of the one before it, whose death is no longer watched.)
+            shellGone()
         }
     }
 
@@ -465,7 +498,7 @@ abstract class SlotService(private val slot: Int) : Service() {
                 } else if (msg.what == MSG_ATTACH) {
                     watchShell(msg.replyTo)
                 } else if (msg.what == MSG_ON_SCREEN) {
-                    appOnScreen = msg.data.getBoolean("on")
+                    heardOnScreen(msg)
                 }
                 answer(msg.what, msg.arg2, msg.replyTo, preStartSlotMessageReply(msg.what))
                 return
@@ -503,9 +536,10 @@ abstract class SlotService(private val slot: Int) : Service() {
                     1
                 }
                 MSG_ON_SCREEN -> {
-                    appOnScreen = msg.data.getBoolean("on")
-                    nativeOnScreen(appOnScreen)
-                    updateLocks()
+                    if (heardOnScreen(msg)) {
+                        nativeOnScreen(appOnScreen)
+                        updateLocks()
+                    }
                     1
                 }
                 MSG_TOUCH -> {
@@ -682,6 +716,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         @JvmStatic
         private external fun nativeOnScreen(on: Boolean)
+
+        @JvmStatic
+        private external fun nativeWakeLock(held: Boolean)
     }
 }
 

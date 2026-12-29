@@ -162,6 +162,10 @@ jni::bind_java_type! {
             sig = (on: jboolean) -> void,
             fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeOnScreen,
         },
+        static raw fn native_wake_lock {
+            sig = (held: jboolean) -> void,
+            fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeWakeLock,
+        },
     },
 }
 

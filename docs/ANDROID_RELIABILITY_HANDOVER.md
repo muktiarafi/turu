@@ -17,7 +17,7 @@ and graphics crashes still need device verification.
 | 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Open |
 | 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
 | 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Open |
-| 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Measure |
+| 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Fixed. Battery cost not measured |
 | 9 | [How to tell if Render Thread is on](#9-render-thread-default) | Checked startup and preference code | Fixed: docs, and the app-wide `turu-args.txt` flags that slots with a saved record ignored |
 
 Work on **1–3 together**. They share the meaning of an attachment and the point at which a
@@ -227,6 +227,15 @@ paused and relogging tabs. A foreground delay or pending lock acquisition must l
 marker unchanged. Preserve the [idle-tab policy](../frontend/src/turu.rs#L2459).
 [Android Doze](https://developer.android.com/training/monitoring-device-state/doze-standby)
 can restrict network access. Correlate timing before attributing a disconnect to a freeze.
+
+**Fixed.** The policy is asked first: an idle tab, or any tab while Turu is on screen, reads no
+file, and Automatic looks for the marker only on phones not already known to need the audio. The
+stream is still told every time, so returning to Turu stops it. The main thread reports the lock
+it really holds (`nativeWakeLock`), and a pause counts as a freeze only for the part of a poll spent
+in the background with the lock held, without a break (`background_audio::BackgroundHold`, host
+tests). A freeze that opening Turu ends still counts. **Not checked on a device:** the battery cost
+before and after, a real freeze by a phone maker's battery manager, and idle, busy, paused and
+relogging tabs side by side.
 
 ## 9. Render Thread default
 

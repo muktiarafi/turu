@@ -15,9 +15,10 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use turu_bot::accounts::SecretStore;
 use turu_egui::gui::turu::native_field::Contents;
+use turu_frontend::background_audio::BackgroundHold;
 use turu_frontend::shell::{FieldId, ToClient, ToShell};
 use turu_frontend::slots::SlotRecord;
 use turu_frontend::turu;
@@ -39,6 +40,16 @@ static API: Mutex<Option<(String, String)>> = Mutex::new(None);
 static APP_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 /// The slot status thread, unparked when screen visibility or background audio mode changes.
 static STATUS_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+
+/// How long this process has been in the background with its wake lock held.
+static BACKGROUND_HOLD: Mutex<BackgroundHold> = Mutex::new(BackgroundHold::new());
+
+/// `work` on [`BACKGROUND_HOLD`] with the time since boot, read under its lock so times only go up.
+/// `None` where the phone doesn't say the time.
+fn background_hold<T>(work: impl FnOnce(&mut BackgroundHold, u64) -> T) -> Option<T> {
+    let mut hold = BACKGROUND_HOLD.lock().unwrap_or_else(|e| e.into_inner());
+    crate::memory::boot_ms().map(|now| work(&mut hold, now))
+}
 
 /// Whether the app is currently on screen.
 pub(crate) fn app_on_screen() -> bool {
@@ -230,21 +241,13 @@ fn with_service(work: impl FnOnce(&mut Env) -> jni::errors::Result<()>) -> bool 
 
 /// Expected interval between notification/status polls in [`start_status`].
 const STATUS_POLL: Duration = Duration::from_secs(2);
-/// An extra delay beyond [`STATUS_POLL`] of at least this long while the wake lock is held means
-/// Android/the OEM froze or suspended this slot process in the background.
-const FREEZE_WARN: Duration = Duration::from_secs(15);
-
-/// Measures [`STATUS_POLL`] using `CLOCK_BOOTTIME` so CPU suspend / Doze time is included, falling
-/// back to monotonic `Instant` if `clock_gettime` fails. Uses `park_timeout` so
-/// [`wake_status_thread`] can interrupt the wait immediately without causing a false freeze alert.
-fn sleep_poll() -> Duration {
-    let start_boot = crate::memory::boot_ms();
-    let start_mono = Instant::now();
+/// Waits [`STATUS_POLL`], less when [`wake_status_thread`] interrupts it; answers how long this
+/// process was frozen meanwhile, if it was. On `CLOCK_BOOTTIME`, which counts CPU suspend and Doze.
+fn sleep_poll() -> Option<Duration> {
+    background_hold(BackgroundHold::begin_poll);
     std::thread::park_timeout(STATUS_POLL);
-    match (start_boot, crate::memory::boot_ms()) {
-        (Some(before), Some(after)) => Duration::from_millis(after.saturating_sub(before)),
-        _ => start_mono.elapsed(),
-    }
+    let stretch = background_hold(|hold, now| hold.longest(now))?;
+    turu_frontend::background_audio::freeze(stretch, STATUS_POLL)
 }
 
 /// The slot's notification (with its Pause, Stop or Start) and wake lock, every 2 s when they
@@ -283,18 +286,15 @@ fn start_status(root: std::path::PathBuf) {
                     }
                 }
                 let want_audio = turu_frontend::background_audio::should_play_silent_audio(
-                    turu_frontend::background_audio::KeepAliveInputs {
-                        mode: crate::background_audio_mode(&root),
-                        transsion_oem: crate::is_transsion_oem(),
-                        freeze_seen: turu_frontend::background_audio::freeze_seen(&root),
-                        app_on_screen: app_on_screen(),
-                        awake,
-                    },
+                    app_on_screen(),
+                    awake,
+                    || crate::background_audio_mode(&root),
+                    crate::is_transsion_oem,
+                    || turu_frontend::background_audio::freeze_seen(&root),
                 );
+                // Every time: it also stops the stream when the app is back on screen.
                 keep_alive_audio.sync(want_audio);
-                let wake_lock_held = shown.as_ref().is_some_and(|s| s.awake);
-                let paused_for = sleep_poll().saturating_sub(STATUS_POLL);
-                if wake_lock_held && paused_for >= FREEZE_WARN {
+                if let Some(paused_for) = sleep_poll() {
                     let secs = paused_for.as_secs();
                     let message = format!(
                         "Process was paused/frozen by Android for {secs} s despite wake lock. Set Turu's battery usage to Unrestricted in Android settings.",
@@ -324,7 +324,19 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeOnScreen<'local>(
     on: jni::sys::jboolean,
 ) {
     APP_ON_SCREEN.store(on, Ordering::Release);
+    background_hold(|hold, now| hold.set_on_screen(on, now));
     wake_status_thread();
+}
+
+/// `SlotService.nativeWakeLock(held)`: whether the slot's wake lock is really held, each time that
+/// changed (the status asks for it; the main thread acquires it when it gets to it).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeWakeLock<'local>(
+    _unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    held: jni::sys::jboolean,
+) {
+    background_hold(|hold, now| hold.set_lock_held(held, now));
 }
 
 /// `SlotService.nativeStartSlot(context, filesDir, slot, exitTime, exitReason, exitStatus)`: starts
