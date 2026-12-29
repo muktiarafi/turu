@@ -172,6 +172,7 @@ pub(crate) fn start_link(root: &Path) {
     // Engine initialization has succeeded: from now on hello() includes the control API so the
     // shell's SlotRecovery treats this slot as ready and resets its retry budget.
     ENGINE_READY.store(true, Ordering::Release);
+    turu_frontend::init_failures::clear(&crash_dir(root), me);
     // A shell that bound while the engine started up got a hello without the control API.
     hello();
     start_status(root.to_path_buf());
@@ -337,6 +338,42 @@ pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeWakeLock<'local>(
     held: jni::sys::jboolean,
 ) {
     background_hold(|hold, now| hold.set_lock_held(held, now));
+}
+
+pub(crate) fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn crash_dir(root: &Path) -> std::path::PathBuf {
+    turu_bot::paths::Paths {
+        root: root.to_owned(),
+    }
+    .crash_dir()
+}
+
+/// `SlotService.nativeMayStart(filesDir, slot)`: whether a start nobody asked for may run the
+/// engine (`turu_frontend::init_failures`). Before anything of the engine's is set up, but for the
+/// data folder: Quit Turu in a slot without an engine needs it (`restart::quit`).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_com_muktiarafi_turu_SlotService_nativeMayStart<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    files_dir: JString<'local>,
+    slot: jint,
+) -> jni::sys::jboolean {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jni::sys::jboolean> {
+            let root = std::path::PathBuf::from(files_dir.try_to_string(env)?);
+            turu_bot::paths::set_default_root(root.clone());
+            let slot = u32::try_from(slot).unwrap_or(0);
+            Ok(turu_frontend::init_failures::may_restart(
+                &crash_dir(&root),
+                slot,
+                now_ms(),
+            ))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `SlotService.nativeStartSlot(context, filesDir, slot, exitTime, exitReason, exitStatus)`: starts

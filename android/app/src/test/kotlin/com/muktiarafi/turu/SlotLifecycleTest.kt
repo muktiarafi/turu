@@ -154,4 +154,34 @@ class SlotLifecycleTest {
             ),
         )
     }
+
+    @Test
+    fun aSlotWithoutAnEngineStartsOneOnlyWhenAskedTo() {
+        // Android's own restart, after too many failures.
+        assertEquals(PreStartCommand.NONE, preStartCommand(hasIntent = false, action = null))
+        // The shell's start, and the notification's buttons that start something.
+        assertEquals(PreStartCommand.START, preStartCommand(hasIntent = true, action = null))
+        assertEquals(PreStartCommand.START, preStartCommand(hasIntent = true, action = SlotService.ACTION_START))
+        assertEquals(PreStartCommand.START, preStartCommand(hasIntent = true, action = SlotService.ACTION_START_AGAIN))
+        // Buttons for an engine that's gone.
+        for (action in listOf(SlotService.ACTION_STOP, SlotService.ACTION_PAUSE, SlotService.ACTION_QUIT_CANCEL)) {
+            assertEquals(PreStartCommand.NONE, preStartCommand(hasIntent = true, action = action))
+        }
+        for (action in listOf(SlotService.ACTION_QUIT, SlotService.ACTION_QUIT_NOW)) {
+            assertEquals(PreStartCommand.QUIT, preStartCommand(hasIntent = true, action = action))
+        }
+    }
+
+    @Test
+    fun aFailureThatCouldNotBeCountedStopsAndroidsRestartsToo() {
+        val self = ApplicationExitInfo.REASON_EXIT_SELF
+        fun exit(status: Int, reason: Int = self) = CrashReports.ProcessExit(1_000, reason, status)
+        assertTrue(restartMayStartEngine(counted = true, lastExit = null))
+        assertTrue(restartMayStartEngine(counted = true, lastExit = exit(CrashReports.EXIT_INIT_FAILED)))
+        assertFalse(restartMayStartEngine(counted = false, lastExit = null))
+        assertFalse(restartMayStartEngine(counted = true, lastExit = exit(CrashReports.EXIT_INIT_UNCOUNTED)))
+        // It came up later, and Android killed it.
+        assertTrue(restartMayStartEngine(counted = true, lastExit = exit(CrashReports.EXIT_INIT_UNCOUNTED, ApplicationExitInfo.REASON_SIGNALED)))
+        assertTrue(CrashReports.isUnexpectedExit(self, CrashReports.EXIT_INIT_UNCOUNTED))
+    }
 }

@@ -418,6 +418,10 @@ in the data folder's `crash/` (`/sdcard/Android/data/com.muktiarafi.turu/files/c
   read into text by `Tombstone.kt` (signal, abort message, backtraces, the end of the log), and
   the raw `-tombstone.pb` next to it. Android keeps these records across reboots and updates, but
   not across an uninstall: a tester who saw a crash should install the new build over the old one.
+* `init-failures-c<N>.log`: when slot N's engine failed to start (exit 88, or 90 if it can't be
+  written here, with why in `init-error-<pid>.txt`). After two in a row within 10 minutes Android's own restarts leave the slot
+  down. A start someone asks for still tries, and an engine that starts deletes the file
+  (`turu_frontend::init_failures`).
 * `panic-<time>.txt`: a Rust panic's message and backtrace, written by the panic hook before the
   abort (the abort then shows up as an `exit-...-crash_native` report too).
 * `memory-<pid>.log`: the running process's memory and CPU share, a reading a minute (GPU memory,

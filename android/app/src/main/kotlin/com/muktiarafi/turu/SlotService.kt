@@ -1,5 +1,6 @@
 package com.muktiarafi.turu
 
+import android.app.ApplicationExitInfo
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -38,12 +39,14 @@ import kotlin.concurrent.thread
 abstract class SlotService(private val slot: Int) : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    /** True if Android blocked `startForeground` during a background restart; stops cleanly instead of crash-looping. */
-    private var foregroundDenied = false
+    /**
+     * Whether [completeStartup] ran. An instance waits without an engine when Android refused
+     * `startForeground` (a restart in the background), or when the engine failed to start too often
+     * for Android's own restart to try again (`turu_frontend::init_failures`): a start someone asks
+     * for completes it, any other stops it.
+     */
     @Volatile
     private var startedEngine = false
-    /** True when the previous run of this slot exited with [CrashReports.EXIT_INIT_FAILED]; avoids OS auto-restart loops. */
-    private var fatalInitLastTime = false
     private var title = "Turu"
     private var text = "Starting"
     private var running = false
@@ -72,8 +75,15 @@ abstract class SlotService(private val slot: Int) : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Turu tabs", NotificationManager.IMPORTANCE_LOW),
         )
+        // Quit Turu needs it too, in a slot without an engine: it forgets the restarts' passwords.
+        Storage.init(applicationContext)
+        val lastExit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
+        if (!restartMayStartEngine(nativeMayStart(dataFolder().absolutePath, slot), lastExit)) {
+            // Who asked isn't known here: [onStartCommand] says.
+            Log.w(TAG, "Slot $slot: the engine failed to start too often; not started again by itself")
+            return
+        }
         if (!startForegroundSafe(NOTIFICATION + slot, build())) {
-            foregroundDenied = true
             stopSelf()
             return
         }
@@ -102,31 +112,30 @@ abstract class SlotService(private val slot: Int) : Service() {
                     ?.apply { setReferenceCounted(false) }
             }.getOrNull()
         }
-        Storage.init(applicationContext)
-        val files = getExternalFilesDir(null) ?: filesDir
         // How this slot's process last ended: after kills for memory, it may come back held
         // (`memory_kills.rs`). `gl_guard.rs` reads it too when its fallback to Vulkan after
         // crashes is on (`VULKAN_AFTER_CRASHES`, off now), and has to know where Android keeps no
         // records (-1).
         val exit = CrashReports.lastExit(applicationContext, "$packageName:c$slot")
-        fatalInitLastTime = exit?.reason == android.app.ApplicationExitInfo.REASON_EXIT_SELF &&
-            exit.status == CrashReports.EXIT_INIT_FAILED &&
-            (System.currentTimeMillis() - exit.timestamp) in 0L..60_000L
         val exitTime = exit?.timestamp ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 0L else -1L
-        nativeStartSlot(applicationContext, files.absolutePath, slot, exitTime, exit?.reason ?: 0, exit?.status ?: 0)
+        nativeStartSlot(applicationContext, dataFolder().absolutePath, slot, exitTime, exit?.reason ?: 0, exit?.status ?: 0)
         nativeOnScreen(appOnScreen)
         nativeWakeLock(false)
     }
 
+    /** The data folder, as `turu_bot::paths` has it. */
+    private fun dataFolder() = getExternalFilesDir(null) ?: filesDir
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (foregroundDenied) {
-            // An explicit foreground start arrived (e.g. Turu came back to the foreground before
-            // this denied instance was destroyed): promote to foreground now so we honor the
+        if (!startedEngine) {
+            // An explicit foreground start arrived (the shell's, or Turu came back to the foreground
+            // before an instance Android denied was destroyed): promote to foreground now so we honor the
             // startForegroundService contract instead of triggering ForegroundServiceDidNotStartInTimeException.
-            if (intent != null && startForegroundSafe(NOTIFICATION + slot, build())) {
-                foregroundDenied = false
+            val command = preStartCommand(intent != null, intent?.action)
+            if (command == PreStartCommand.START && startForegroundSafe(NOTIFICATION + slot, build())) {
                 completeStartup()
             } else {
+                if (command == PreStartCommand.QUIT && (intent?.action == ACTION_QUIT_NOW || scriptsRunning() == 0)) quit()
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
@@ -141,7 +150,9 @@ abstract class SlotService(private val slot: Int) : Service() {
             ACTION_QUIT_NOW -> quit()
             ACTION_QUIT_CANCEL -> setConfirming(false)
         }
-        return if (fatalInitLastTime) START_NOT_STICKY else START_STICKY
+        // Also after a failed start: this one may work, and Android must then bring the tab back
+        // after a kill. What it returns can't be changed later, so [nativeMayStart] has the limit.
+        return START_STICKY
     }
 
     /**
@@ -189,7 +200,7 @@ abstract class SlotService(private val slot: Int) : Service() {
     override fun onDestroy() {
         Log.i(TAG, "Slot $slot: service destroyed")
         handler.removeCallbacks(stopConfirming)
-        if (!foregroundDenied) {
+        if (startedEngine) {
             // Its notification goes with the service: the summary loses its line, or goes with the last.
             val manager = getSystemService(NotificationManager::class.java)
             manager.cancel(NOTIFICATION + slot)
@@ -220,13 +231,13 @@ abstract class SlotService(private val slot: Int) : Service() {
         // `Process.killProcess`: Android records a SIGKILL as a kill by the system (`SIGNALED`,
         // status 9), which CrashReports then sent to Sentry for every closed tab (TURU-ANDROID-C);
         // an exit with status 0 is `EXIT_SELF`, which it leaves out. `halt`, as the kill did, runs
-        // no shutdown hooks that could hold the process up. One Android didn't let start (its
-        // notification refused) says so, for `lastExit` to look past it at how the tab ended.
+        // no shutdown hooks that could hold the process up. One that started no engine
+        // ([startedEngine]) says so, for `lastExit` to look past it at how the tab ended.
         Runtime.getRuntime().halt(if (startedEngine) 0 else CrashReports.EXIT_NOT_STARTED)
     }
 
     /**
-     * Always returns [messenger]'s binder, even while [foregroundDenied] is true. Returning `null`
+     * Always returns [messenger]'s binder, even while [startedEngine] is false. Returning `null`
      * causes Android to permanently cache `onNullBinding` for this `Service` instance, so a later
      * foreground `onStartCommand` that promotes the same instance could never be bound by
      * [SlotShell]. Pre-start messages are gated on [startedEngine] in [messenger].
@@ -494,7 +505,10 @@ abstract class SlotService(private val slot: Int) : Service() {
             if (!startedEngine) {
                 if (msg.what == MSG_HELLO) {
                     watchShell(msg.replyTo)
-                    notifyPreStart(msg.replyTo)
+                    // Android delivers the start that comes with this binding just after it, or just
+                    // before: only then is it known whether the engine starts.
+                    val replyTo = msg.replyTo
+                    handler.postDelayed({ if (!startedEngine) notifyPreStart(replyTo) }, PRE_START_GRACE_MS)
                 } else if (msg.what == MSG_ATTACH) {
                     watchShell(msg.replyTo)
                 } else if (msg.what == MSG_ON_SCREEN) {
@@ -583,13 +597,13 @@ abstract class SlotService(private val slot: Int) : Service() {
         const val TAG = "turu-slots"
         private const val CHANNEL = "turu-slots"
         private const val GROUP = "turu-tabs"
-        private const val ACTION_START = "com.muktiarafi.turu.slot.START"
-        private const val ACTION_STOP = "com.muktiarafi.turu.slot.STOP"
-        private const val ACTION_PAUSE = "com.muktiarafi.turu.slot.PAUSE"
-        private const val ACTION_START_AGAIN = "com.muktiarafi.turu.slot.START_AGAIN"
-        private const val ACTION_QUIT = "com.muktiarafi.turu.slot.QUIT"
-        private const val ACTION_QUIT_NOW = "com.muktiarafi.turu.slot.QUIT_NOW"
-        private const val ACTION_QUIT_CANCEL = "com.muktiarafi.turu.slot.QUIT_CANCEL"
+        internal const val ACTION_START = "com.muktiarafi.turu.slot.START"
+        internal const val ACTION_STOP = "com.muktiarafi.turu.slot.STOP"
+        internal const val ACTION_PAUSE = "com.muktiarafi.turu.slot.PAUSE"
+        internal const val ACTION_START_AGAIN = "com.muktiarafi.turu.slot.START_AGAIN"
+        internal const val ACTION_QUIT = "com.muktiarafi.turu.slot.QUIT"
+        internal const val ACTION_QUIT_NOW = "com.muktiarafi.turu.slot.QUIT_NOW"
+        internal const val ACTION_QUIT_CANCEL = "com.muktiarafi.turu.slot.QUIT_CANCEL"
 
         /** Quit Turu, to the window ([TuruActivity] closes), broadcast within the app. */
         const val ACTION_QUIT_APP = "com.muktiarafi.turu.QUIT"
@@ -599,6 +613,9 @@ abstract class SlotService(private val slot: Int) : Service() {
 
         /** How long Quit Turu's question stays in the notification unanswered. */
         private const val CONFIRM_MS = 10_000L
+
+        /** How long a slot bound without an engine waits for its start before it tells the shell there's none. */
+        private const val PRE_START_GRACE_MS = 1_000L
 
         /** The group summary's notification ID; each slot's is this plus its slot. */
         private const val NOTIFICATION = 100
@@ -691,6 +708,9 @@ abstract class SlotService(private val slot: Int) : Service() {
         private external fun nativeAction(action: String)
 
         @JvmStatic
+        private external fun nativeMayStart(filesDir: String, slot: Int): Boolean
+
+        @JvmStatic
         private external fun nativeStartSlot(context: Context, filesDir: String, slot: Int, exitTime: Long, exitReason: Int, exitStatus: Int)
 
         @JvmStatic
@@ -762,9 +782,32 @@ class Slot19Service : SlotService(19)
 
 class Slot20Service : SlotService(20)
 
+/** What a start does in a slot whose engine isn't started ([preStartCommand]). */
+internal enum class PreStartCommand { START, QUIT, NONE }
+
+/**
+ * [SlotService.onStartCommand] in a slot whose engine isn't started. Android's own restart (without
+ * an intent) leaves it so, and so do a notification's buttons for an engine that runs: that one is
+ * gone. The shell's start (no action), Start and Start again start it.
+ */
+internal fun preStartCommand(hasIntent: Boolean, action: String?): PreStartCommand = when {
+    !hasIntent -> PreStartCommand.NONE
+    action == SlotService.ACTION_QUIT || action == SlotService.ACTION_QUIT_NOW -> PreStartCommand.QUIT
+    action == SlotService.ACTION_STOP || action == SlotService.ACTION_PAUSE || action == SlotService.ACTION_QUIT_CANCEL -> PreStartCommand.NONE
+    else -> PreStartCommand.START
+}
+
+/**
+ * Whether a slot's engine may start as its service is created, before it's known who asked.
+ * [counted]: `nativeMayStart`'s answer, from the failures in the data folder. One that couldn't be
+ * written there is in Android's record of [lastExit] (Android 11 and later).
+ */
+internal fun restartMayStartEngine(counted: Boolean, lastExit: CrashReports.ProcessExit?): Boolean =
+    counted && !(lastExit?.reason == ApplicationExitInfo.REASON_EXIT_SELF && lastExit.status == CrashReports.EXIT_INIT_UNCOUNTED)
+
 /**
  * Immediate reply code for a [SlotService] message arriving before `completeStartup()` runs
- * (for example, while a `foregroundDenied` instance awaits foreground promotion in
+ * (for example, while an instance without an engine awaits foreground promotion in
  * `onStartCommand`). Keeps `MSG_ATTACH` unaccepted (`0`) so the shell retries once the engine
  * starts, answers `MSG_DETACH` immediately (`1`) because no surface is attached yet, and never
  * touches native engine entry points before `nativeStartSlot`.

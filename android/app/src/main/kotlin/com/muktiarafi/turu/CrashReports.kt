@@ -314,8 +314,16 @@ object CrashReports {
     /** The exit status of a Turu slot that failed fatally during init (`android/src/lib.rs`). */
     internal const val EXIT_INIT_FAILED = 88
 
-    /** The exit status of a Turu slot Android didn't let start in the background (`SlotService.onDestroy`). */
+    /**
+     * The exit status of a Turu slot that started no engine (`SlotService.onDestroy`): Android didn't
+     * let it start in the background, or its engine had failed too often ([restartMayStartEngine]).
+     */
     internal const val EXIT_NOT_STARTED = 89
+
+    /** [EXIT_INIT_FAILED], where the failure couldn't be counted in the data folder (a full disk, say). */
+    internal const val EXIT_INIT_UNCOUNTED = 90
+
+    private fun initFailed(status: Int) = status == EXIT_INIT_FAILED || status == EXIT_INIT_UNCOUNTED
 
     /** What an unexpected exit ended. */
     enum class ExitKind {
@@ -344,8 +352,8 @@ object CrashReports {
     }
 
     /**
-     * The newest of a process's exits, but for those of a slot Android started again and didn't let
-     * run ([EXIT_NOT_STARTED]): they would hide the crash or the kill it was started again for.
+     * The newest of a process's exits, but for those of a slot Android started again that ran no
+     * engine ([EXIT_NOT_STARTED]): they would hide the crash or the kill it was started again for.
      */
     internal fun lastRealExit(exits: List<ProcessExit>): ProcessExit? = exits
         .filterNot { it.reason == ApplicationExitInfo.REASON_EXIT_SELF && it.status == EXIT_NOT_STARTED }
@@ -526,7 +534,7 @@ object CrashReports {
             ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "Android closed $turu after a process it depends on died"
             ApplicationExitInfo.REASON_FREEZER -> "Android closed $turu while it was frozen in the background"
             ApplicationExitInfo.REASON_EXIT_SELF ->
-                if (status == EXIT_INIT_FAILED) {
+                if (initFailed(status)) {
                     if (!description.isNullOrEmpty()) {
                         "$turu failed to start: $description (exit $status)"
                     } else {
@@ -717,7 +725,7 @@ object CrashReports {
                 idle -> ExitKind.IDLE
                 else -> ExitKind.RUNNING
             }
-            val initErrorFile = if (reason == ApplicationExitInfo.REASON_EXIT_SELF && exit.status == EXIT_INIT_FAILED) {
+            val initErrorFile = if (reason == ApplicationExitInfo.REASON_EXIT_SELF && initFailed(exit.status)) {
                 File(dir, "init-error-${exit.pid}.txt").takeIf { it.isFile }
             } else {
                 null

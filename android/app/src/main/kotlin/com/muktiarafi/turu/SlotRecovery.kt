@@ -104,7 +104,7 @@ internal class SlotRecovery(
     }
 
     /**
-     * Records that a slot bound while still in pre-start (`foregroundDenied` awaiting foreground
+     * Records that a slot bound while still in pre-start (no engine yet, awaiting foreground
      * `startForegroundService` promotion). Schedules recovery with the faster `BINDING_DIED`
      * backoff while foregrounded without resetting [recoveryAttempts], or defers until foreground.
      */

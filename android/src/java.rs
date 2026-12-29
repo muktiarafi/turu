@@ -115,6 +115,10 @@ jni::bind_java_type! {
         static fn clip_text() -> JString,
     },
     native_methods {
+        static raw fn native_may_start {
+            sig = (files_dir: JString, slot: jint) -> jboolean,
+            fn = crate::slots::Java_com_muktiarafi_turu_SlotService_nativeMayStart,
+        },
         static raw fn native_start_slot {
             sig = (
                 context: android.content.Context,

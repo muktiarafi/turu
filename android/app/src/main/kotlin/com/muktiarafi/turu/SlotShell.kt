@@ -542,7 +542,7 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
 
     /**
      * Re-starts [slot]'s foreground service and establishes a fresh [connections] binding.
-     * Unbinds both [connections] and [important] first so any previously `foregroundDenied`
+     * Unbinds both [connections] and [important] first so any previously pre-start
      * (`stopSelf`'d) instance drops to 0 bindings and exits cleanly (a healthy `START_STICKY`
      * started service is unaffected), then only binds if `startForegroundService` succeeded.
      */
@@ -882,6 +882,8 @@ class SlotShell(private val activity: TuruActivity, private val view: SurfaceVie
         if (engineUp) {
             ready.add(slot)
             recovery.onEngineReady(slot)
+            // Given up on and unbound just as it came up after all: bound again, for its surface.
+            if (recovery.isOpen(slot) && slot !in bound && bindConnection(slot)) bound.add(slot)
             cancelRecovery(slot)
             updateOverlay()
             if (slot == target && attached != slot) {

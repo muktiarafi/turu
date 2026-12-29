@@ -14,7 +14,7 @@ and graphics crashes still need device verification.
 | 2 | [Black screen after startup or resume](#2-attach-reports-success-too-early) | Success precedes surface creation in the code | Open |
 | 3 | [Graphics failure on resize or Home](#3-paints-can-outlive-the-window) | Paint wait expired with work pending. Driver impact unverified | Fixed. A stuck driver on a device still to check |
 | 4 | [Background game stalls while the service is alive](#4-gpu-cleanup-can-stall-game-traffic) | Blocking call traced. Packet delay unmeasured | Fixed. Delays on a device not measured |
-| 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Open |
+| 5 | [A healthy slot stays down after a later kill](#5-sticky-recovery-after-an-init-failure) | Service return value traced | Fixed. A device check is left |
 | 6 | [“Starting tab…” with a bound service](#6-bound-service-with-no-ready-message) | Kotlin recovery state reproduced | Open |
 | 7 | [Wrong script after a restart](#7-restoring-the-wrong-script) | Startup argument selection reproduced | Fixed. Kill on a device still to check |
 | 8 | [Freeze warning or unnecessary background work](#8-freeze-detection-and-idle-work) | Code inspection and estimated file lookups | Fixed. Battery cost not measured |
@@ -175,6 +175,18 @@ the value already returned to Android.
 **Done when** exit 88 → healthy startup → shell gone → system kill permits recovery.
 Repeated failures before readiness still stop automatically. Cover denied foreground promotion,
 explicit Retry, Quit and the [memory hold](ANDROID.md#tabs-closed-for-memory) separately.
+
+**Fixed.** A slot whose engine started always returns `START_STICKY`. The limit moved to the next
+start: failures before readiness are counted in `crash/init-failures-c<N>.log`
+(`turu_frontend::init_failures`), and `SlotService.onCreate` asks `nativeMayStart` before it starts
+anything. After two in a row within 10 minutes, a start without an intent (Android's own) runs no
+engine and stops itself. The shell's start, and a notification's Start or Start again, always run
+it. An engine that gets ready forgets the failures, with or without a shell, and so does closing the
+tab. A failure that can't be counted there (a full disk) exits with 90 instead of 88, and Android's
+own exit record then stops the restart (Android 11 and later). The memory hold is separate and
+unchanged. Host tests cover the counting, `SlotLifecycleTest` who may start an engine. **Not checked
+on a device:** a forced exit 88, then a healthy start, the shell gone and a system kill, which must
+bring the slot back, and two forced failures in a row, which must leave it down.
 
 ## 6. Bound service with no ready message
 

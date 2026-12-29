@@ -22,6 +22,13 @@ use turu_shell::slots::{Action, SlotShell};
 /// The tab list, and the data folder, while the activity runs.
 static SHELL: Mutex<Option<(SlotShell, PathBuf)>> = Mutex::new(None);
 
+fn crash_dir(root: &std::path::Path) -> std::path::PathBuf {
+    turu_bot::paths::Paths {
+        root: root.to_owned(),
+    }
+    .crash_dir()
+}
+
 /// Carries out the actions this side does (records, passwords) and returns the activity's.
 fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAction> {
     let dir = turu_frontend::slots::dir(root);
@@ -32,6 +39,7 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
                 // A new tab: nothing of the last one's, also if its process still runs.
                 if SlotRecord::read(&dir, slot).is_none() {
                     crate::restart::forget(root, slot);
+                    turu_frontend::init_failures::clear(&crash_dir(root), slot);
                 }
                 if let Err(e) = record.write(&dir, slot) {
                     tracing::error!("Shell: couldn't write slot {slot}'s record: {e}");
@@ -47,13 +55,9 @@ fn activity_actions(root: &std::path::Path, actions: Vec<Action>) -> Vec<ShellAc
                 // A script it ran isn't brought back in the next tab there, nor its kills for
                 // memory held against it (`memory_kills`).
                 crate::restart::forget(root, slot);
-                turu_frontend::memory_kills::clear(
-                    &turu_bot::paths::Paths {
-                        root: root.to_owned(),
-                    }
-                    .crash_dir(),
-                    slot,
-                );
+                let crash_dir = crash_dir(root);
+                turu_frontend::memory_kills::clear(&crash_dir, slot);
+                turu_frontend::init_failures::clear(&crash_dir, slot);
             }
             Action::Password(slot, password) => {
                 let key = crate::slots::password_key(slot);

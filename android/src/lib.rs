@@ -651,6 +651,9 @@ fn take_background_audio(
 /// runs, so `SlotService` terminates instead of hanging on "Starting tab…". Distinct from
 /// `EXIT_GPU_LOST` (86) and `EXIT_START_AGAIN` (87) so `CrashReports` records and uploads it.
 const EXIT_INIT_FAILED: i32 = 88;
+/// The same, when the failure couldn't be counted (`init_failures`): `SlotService` then goes by
+/// Android's record of this exit (`restartMayStartEngine`).
+const EXIT_INIT_UNCOUNTED: i32 = 90;
 
 fn fatal_slot_init(message: &str) -> ! {
     log::error!("{message}");
@@ -659,9 +662,21 @@ fn fatal_slot_init(message: &str) -> ! {
         let path = dir.join(format!("init-error-{}.txt", std::process::id()));
         let _ = std::fs::write(path, message);
     }
+    // Android starts the service again: not for good (`turu_frontend::init_failures`).
+    let counted = match (CRASH_DIR.get(), slots::slot()) {
+        (Some(dir), Some(slot)) => turu_frontend::init_failures::note(dir, slot, slots::now_ms())
+            .inspect_err(|e| log::warn!("Couldn't note the failed start: {e}"))
+            .is_ok(),
+        _ => false,
+    };
+    let status = if counted {
+        EXIT_INIT_FAILED
+    } else {
+        EXIT_INIT_UNCOUNTED
+    };
     // SAFETY: Terminate immediately without running C/C++/ART atexit handlers concurrently with
     // live Java, Binder, and background threads (same reason SlotService.onDestroy calls halt(0)).
-    unsafe { libc::_exit(EXIT_INIT_FAILED) }
+    unsafe { libc::_exit(status) }
 }
 
 /// The engine thread: sets the bot up from `turu-args.txt`, then runs the player, drawing while
