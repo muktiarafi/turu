@@ -1021,8 +1021,8 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
     `cacheStatic` (`cacheAsBitmap` on 52 map layers: 4.85 -> 4.81 ms).
   - M5's event watcher costs nothing measurable (`eventsOff`: frame 1.40 vs 1.49 ms).
   - ruffle-aqw now logs an uncaught AS3 error the first time its message and innermost frame
-    are seen and counts the repeats (`uncaught AS3 errors` line; `RUFFLE_ERRORS_EVERY_TIME` logs each). An
-    armour's frame scripts (`ShadedPlagisteGuise`, driven by the aura HUD) threw ~8 a second in
+    are seen and counts the repeats (`uncaught AS3 errors` line; `RUFFLE_ERRORS_EVERY_TIME` logs each). A
+    helm's frame scripts (`ShadedPlagisteGuise`, driven by the aura HUD) threw ~8 a second in
     one debug run whose player ticks were twice another's; the release runs here didn't get
     that stream, so its cost isn't measured.
   - Turu Mas (emulator, one tab, `--perf-log`): AIR holds 24 FPS, 41.7 ms between frames on
@@ -1897,6 +1897,13 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
 
 ## Things to know
 
+- **A clip whose frame script throws stops there** (ruffle-aqw, `run_local_frame_scripts`), as in
+  Flash Player: nothing after the error runs, the clip stays on that frame, its children play on, and
+  a goto the script asked for before the error still happens. Ruffle played on, so fableforest's Fae
+  ran through all her looks (her script asks for `map.strElement`, which nothing sets, before its
+  `stop()`). Gear or map art that stands still where it used to move may have such a script:
+  `RUST_LOG=ruffle_core::avm2=error` logs it. Recorded from AIR 51.5 in Ruffle's test
+  `avm2/framescript_error_stops_clip`.
 - **Type-checking the app for Windows from macOS:** `cargo check` (or `clippy`) with
   `--target x86_64-pc-windows-msvc` stops in C build scripts (rquickjs-sys, the app's icon
   resource) for want of MSVC's compiler and headers. `cargo check` links nothing, so a stand-in
