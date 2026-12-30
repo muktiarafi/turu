@@ -1977,6 +1977,16 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   ran (where TURU-DESKTOP-5 panicked), was skipped, and the next frame stopped drawing; the game
   went on (no panic, the debug log and title said so). Not seen on a real driver reset. Getting
   the picture back without a restart (superseded by process tabs): `docs/archive/GPU_RECOVERY_PROPOSAL.md`.
+- **"Could not lock adapter context" (Windows, OpenGL):** a panic on the main thread reported from
+  0.5.0-beta.5 (not in Sentry). The message guesses at a deadlock; it only means that another thread
+  kept the GL context for over a second. wgpu-hal kept it for a whole wait for the GPU, and the
+  present thread waits up to 2 s for an old frame, so a GPU that far behind was enough. ruffle-aqw's
+  `wait_in_slices` (`patches/wgpu-hal/src/gles/fence.rs`) now lets go of it every 2 ms, and on
+  Windows a thread waits 6 s for it (was 1, EGL's was 6 already), as a slow driver call (linking,
+  replaying, swapping buffers) keeps it too. Which call it was in the report isn't known. `fence.rs`
+  has tests with a made-up GPU, one with a real lock and two threads; not yet run on Windows, nor on
+  Android and Linux, whose long waits let go of the context too (not inside `AdapterContext::hold`,
+  off by default). A driver stuck for over 6 s still panics.
 - **Clippy** in CI lints `bot/`, `frontend/`, `egui_ui/`, `shell/`, `app/`, `api_types/`, `mcp/` and
   `protocol/`, with `host/` in the Host SWF job and `android/` in the Android one (the `ruffle/`
   crates are path dependencies outside the workspace). It passes with `--all-targets` and
