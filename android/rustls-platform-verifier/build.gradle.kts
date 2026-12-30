@@ -29,11 +29,11 @@ android {
     sourceSets {
         named("main") {
             manifest.srcFile(upstreamSources.resolve("AndroidManifest.xml"))
-            java.srcDir(upstreamSources.resolve("java"))
+            java.directories.add(upstreamSources.resolve("java").path)
             // AGP 9's built-in Kotlin compiles only `kotlin` folders (ruffle-android turns the
             // new DSL off, where `java` ones count too).
-            kotlin.srcDir(upstreamSources.resolve("java"))
-            res.srcDir(upstreamSources.resolve("res"))
+            kotlin.directories.add(upstreamSources.resolve("java").path)
+            res.directories.add(upstreamSources.resolve("res").path)
         }
     }
 
@@ -53,7 +53,7 @@ kotlin {
     }
 }
 
-val checkCargoLockVersion by tasks.registering {
+val checkCargoLockVersion = tasks.register("checkCargoLockVersion") {
     val crateName = "rustls-platform-verifier-android"
     // The workspace's lock file, two folders up.
     val lockFile = projectDir.resolve("../../Cargo.lock").normalize()
