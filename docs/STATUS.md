@@ -1148,6 +1148,12 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 - `RUFFLE_GL_AB=<lever>,<seconds>`: one lever flipped in every other window, each switch logged
   (`GL A/B: ...`): an A/B run in one session, in the same room (a new session lands in another).
 - `RUFFLE_GL_WARM_UP=0`: OpenGL's render pipelines not built ahead on a background thread (G5a).
+- `RUFFLE_NATIVE_BLENDS=1`: Overlay and HardLight drawn with the GPU's own blend equations, where
+  the driver has `GL_KHR_blend_equation_advanced_coherent` (a Mali-G68 with ARM's driver does; ANGLE
+  over Vulkan on a Galaxy S24 FE doesn't). Off by default, and not yet run on a phone. Without it each
+  one ends the render pass and copies what is under it: 1.1 to 1.5 ms of a Mali-G68 phone's CPU each,
+  84 to 110 a picture in busy rooms. The log says whether it took effect, and `native_blends` in the
+  performance log counts them.
 - `RUFFLE_TEST_GL_ERROR=1`: one invalid GL call at the start, to test that GL errors reach the
   debug log (each kind's first: "Graphics: OpenGL error ...").
 - Android's Render Thread is off by default. Enable it in Options > Application for the next
