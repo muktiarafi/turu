@@ -92,7 +92,11 @@ Script Loader's SCRIPT LOG (and `console.log` goes there too).
   `bot.flash.getMany({ gold: "world.myAvatar.objData.intGold", cell: "world.strFrame" })`.
 - **Chat and the guild**: `bot.send.chat("zone" | "party" | "guild", text)` and
   `bot.send.whisper(name, text)` say something as you would in the game (escaped, control
-  characters dropped, a long line split into 150-character packets 1 s apart, at most 4).
+  characters dropped, a long line split into 150-character packets, at most 4). Both wait until
+  the server would take the line: it drops chat that comes too fast (`bot/src/chat_pace.rs`: 0.9 s
+  between packets, at most 4 in 10.5 s), so a line after several others can take that long.
+  `bot.send.tryChat(channel, text)` never waits: it says one packet's text now, or returns false.
+  Use it in a fight.
   `bot.chat.end()` and `bot.chat.since(cursor)` read what the game's chat says to you, from the
   server's packets only (a client packet a script makes is never a line): take `end()`, then read
   `since` again and again from each answer's `cursor`. `bot.guild.roster`, `bot.guild.members`,

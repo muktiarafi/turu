@@ -13,6 +13,7 @@ pub mod by_hand;
 pub mod capture;
 pub mod cbo;
 pub mod chat;
+pub mod chat_pace;
 pub mod control;
 pub mod control_api;
 pub mod cosmetics;

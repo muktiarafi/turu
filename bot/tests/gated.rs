@@ -105,6 +105,7 @@ fn each_gated_tool_is_refused_until_its_switch_is_on() {
             "allowFlashCalls",
         ),
         ("send.chat", json!(["zone", "hi"]), "allowSendChat"),
+        ("send.tryChat", json!(["zone", "hi"]), "allowSendChat"),
         ("send.whisper", json!(["Moonfarer", "hi"]), "allowSendChat"),
     ];
     for (method, args, key) in &calls {

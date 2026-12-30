@@ -261,8 +261,8 @@ pub enum Switch {
     /// `GET /chat` and `/events?chat=1`: the game's chat, text anyone can write. A read: no
     /// lease, no budget, and `turu-mcp` asks no confirmation for it.
     Chat,
-    /// `send.chat` and `send.whisper`: saying something in the game, as this character, where
-    /// other players read it. Apart from [`Switch::Chat`], which only reads.
+    /// `send.chat`, `send.tryChat` and `send.whisper`: saying something in the game, as this
+    /// character, where other players read it. Apart from [`Switch::Chat`], which only reads.
     SendChat,
 }
 
@@ -309,6 +309,7 @@ pub const GATED_CALLS: &[(&str, Switch)] = &[
     ("flash.call", Switch::FlashCalls),
     ("flash.callGameFunction", Switch::FlashCalls),
     ("send.chat", Switch::SendChat),
+    ("send.tryChat", Switch::SendChat),
     ("send.whisper", Switch::SendChat),
 ];
 
@@ -560,7 +561,8 @@ pub struct AgentConfig {
     pub allow_run_goal: bool,
     /// Let the agent read the game's chat (`/chat`, `/events?chat=1`): text anyone can write.
     pub allow_chat: bool,
-    /// Let the agent say things in the game's chat and whisper (`send.chat`, `send.whisper`).
+    /// Let the agent say things in the game's chat and whisper (`send.chat`, `send.tryChat`,
+    /// `send.whisper`).
     pub allow_send_chat: bool,
 }
 

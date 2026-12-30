@@ -270,7 +270,7 @@ fn a_line_it_cannot_say_sends_nothing() {
     assert!(game.packets().is_empty());
 }
 
-/// A long line's pieces and the line after it are each a second apart, and a second line waits for
+/// A long line's pieces and the line after it keep the chat's pace, and a second line waits for
 /// nobody: it's refused while the first is on its way.
 #[test]
 fn the_agents_token_says_nothing() {
@@ -303,7 +303,7 @@ fn lines_keep_their_distance_and_do_not_mix() {
     assert!(sent[..3].iter().all(|(_, p)| p.ends_with("word-%zone%")));
     assert!(sent[3].1.ends_with("%now%party%"));
     for pair in sent.windows(2) {
-        assert!(pair[1].0 - pair[0].0 >= Duration::from_millis(990));
+        assert!(pair[1].0 - pair[0].0 >= turu_bot::chat_pace::GAP - Duration::from_millis(10));
     }
 }
 

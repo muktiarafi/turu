@@ -25,9 +25,12 @@ const AGENT: &str = "agent-token-agent-token-agent-tok";
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A logged-in game in room 42 that keeps the packets sent to the server.
+/// A logged-in game, in room 42 at first, that keeps the packets sent to the server.
 struct Game {
     sent: Mutex<Vec<String>>,
+    room: std::sync::atomic::AtomicU32,
+    /// Paused once the room is asked for.
+    pauses: Mutex<Option<Arc<turu_bot::control::ScriptControl>>>,
     player_packets: bool,
 }
 
@@ -35,6 +38,8 @@ impl Default for Game {
     fn default() -> Self {
         Self {
             sent: Mutex::default(),
+            room: 42.into(),
+            pauses: Mutex::default(),
             player_packets: true,
         }
     }
@@ -53,7 +58,14 @@ impl FlashHost for Game {
         };
         Ok(match (name, arg(0).as_str()) {
             ("isLoggedIn", _) => "true".into(),
-            ("getGameObject", "world.curRoom") => "42".into(),
+            ("getGameObject", "world.curRoom") => {
+                if let Some(control) = self.pauses.lock().take() {
+                    control.set_paused(true);
+                }
+                self.room
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .to_string()
+            }
             ("callGameFunction", "sfc.sendString") => {
                 self.sent.lock().push(arg(1));
                 "null".into()
@@ -496,11 +508,11 @@ fn chat_and_whispers_are_escaped_and_the_agent_needs_allow_send_chat() {
         &turu.bot,
         &json!({"allowChat": true, "actionsPerMinute": 1000}),
     );
-    for method in ["send.chat", "send.whisper"] {
-        let args = if method == "send.chat" {
-            json!(["zone", "hi"])
-        } else {
+    for method in ["send.chat", "send.tryChat", "send.whisper"] {
+        let args = if method == "send.whisper" {
             json!(["Moonfarer", "hi"])
+        } else {
+            json!(["zone", "hi"])
         };
         let (code, reply) = call(&turu, AGENT, method, args);
         assert_eq!(
@@ -537,15 +549,119 @@ fn a_long_lines_packets_are_spaced_on_the_bots_clock() {
         sent.iter()
             .all(|p| p.starts_with("%xt%zm%message%42%") && p.ends_with("-%zone%"))
     );
-    // Three gaps of a second, on the virtual clock: no real second went by.
+    // Three gaps, on the virtual clock: no real second went by.
     // (The game calls take a few virtual milliseconds of their own.)
     let took = bot.control.now().since(started);
-    let gaps = turu_bot::api::send::CHUNK_GAP * 3;
+    let gaps = turu_bot::chat_pace::GAP * 3;
     assert!(
         took >= gaps && took < gaps + Duration::from_millis(100),
         "{took:?}"
     );
     assert!(real.elapsed() < Duration::from_secs(1));
+}
+
+/// A bot whose clock is virtual, the test's thread on it.
+fn paced() -> (Arc<Bot>, Arc<Game>, turu_bot::control::Participant) {
+    crate::common::data_dir();
+    let game = Arc::new(Game::default());
+    let bot = Bot::new();
+    bot.set_host(Some(game.clone()));
+    bot.control.set_virtual();
+    let participant = bot.control.participate();
+    (bot, game, participant)
+}
+
+#[test]
+fn everything_said_shares_one_pace() {
+    use turu_bot::api::send::{self, Channel};
+    let (bot, game, _participant) = paced();
+    let started = bot.control.now();
+    let took = || bot.control.now().since(started);
+    let near = |ms: u64| {
+        let (took, want) = (took(), Duration::from_millis(ms));
+        assert!(
+            took >= want && took < want + Duration::from_millis(100),
+            "{took:?}, not {want:?}"
+        );
+    };
+    send::chat(&bot, Channel::Zone, "one").unwrap();
+    near(0);
+    send::whisper(&bot, "Moonfarer", "two").unwrap();
+    near(900);
+    let typed = turu_bot::chat::saying(Some("party"), None, "three").unwrap();
+    send::by_hand(&bot, &typed).unwrap();
+    near(1800);
+    // The fourth of the window, then the fifth waits it out.
+    send::chat(&bot, Channel::Guild, "four").unwrap();
+    near(2700);
+    send::chat(&bot, Channel::Zone, "five").unwrap();
+    near(10_500);
+    assert_eq!(game.sent.lock().len(), 5);
+}
+
+#[test]
+fn try_chat_says_a_line_now_or_not_at_all() {
+    use turu_bot::api::send::{self, Channel};
+    let (bot, game, _participant) = paced();
+    let started = bot.control.now();
+    assert!(send::try_chat(&bot, Channel::Zone, "taunt 1").unwrap());
+    assert!(!send::try_chat(&bot, Channel::Zone, "taunt 2").unwrap());
+    let took = bot.control.now().since(started);
+    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert_eq!(*game.sent.lock(), ["%xt%zm%message%42%taunt 1%zone%"]);
+    bot.control.sleep(turu_bot::chat_pace::GAP).unwrap();
+    assert!(send::try_chat(&bot, Channel::Zone, "taunt 3").unwrap());
+    // More than one packet's text is an error, whether or not there's a slot.
+    assert!(send::try_chat(&bot, Channel::Zone, &"a".repeat(151)).is_err());
+    assert_eq!(game.sent.lock().len(), 2);
+}
+
+/// Paused while its line is on its way, a script still sends it: others wait for that.
+#[test]
+fn a_script_paused_as_it_speaks_keeps_nobody_back() {
+    use turu_bot::api::send::{self, Channel};
+    crate::common::data_dir();
+    let game = Arc::new(Game::default());
+    let bot = Bot::new();
+    bot.set_host(Some(game.clone()));
+    *game.pauses.lock() = Some(bot.control.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let script = bot.clone();
+    std::thread::spawn(move || {
+        turu_bot::control::mark_script_thread(true);
+        let said = send::try_chat(&script, Channel::Zone, "taunt");
+        tx.send((said, turu_bot::control::is_script_thread()))
+    });
+    let (said, still_script) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the line goes out");
+    assert!(said.unwrap() && still_script && bot.control.is_paused());
+    let typed = turu_bot::chat::saying(Some("zone"), None, "hi").unwrap();
+    send::by_hand(&bot, &typed).unwrap();
+    assert_eq!(game.sent.lock().len(), 2);
+}
+
+/// A line that waited through a map change says the room it's sent in.
+#[test]
+fn a_line_that_waited_goes_to_the_room_of_then() {
+    use turu_bot::api::send::{self, Channel};
+    let (bot, game, _participant) = paced();
+    send::chat(&bot, Channel::Zone, "one").unwrap();
+    let joining = {
+        let (bot, game) = (bot.clone(), game.clone());
+        let place = bot.control.participate_for_new_thread();
+        std::thread::spawn(move || {
+            let _place = place.enter();
+            bot.control.sleep(Duration::from_millis(300)).unwrap();
+            game.room.store(43, std::sync::atomic::Ordering::Relaxed);
+        })
+    };
+    send::chat(&bot, Channel::Zone, "two").unwrap();
+    joining.join().unwrap();
+    assert_eq!(
+        *game.sent.lock(),
+        ["%xt%zm%message%42%one%zone%", "%xt%zm%message%43%two%zone%"]
+    );
 }
 
 /// A run's result, waiting up to 20 s for its end.
@@ -590,7 +706,8 @@ fn scripts_read_chat_and_the_roster_and_say_things() {
         const read = bot.chat.since(0);
         bot.send.chat("zone", "ready 100%");
         bot.send.whisper("Moonfarer", "<3");
-        [read.lines.length, read.lines[0].text, read.cursor === bot.chat.end(),
+        const late = bot.send.tryChat("zone", "too soon");
+        [late, read.lines.length, read.lines[0].text, read.cursor === bot.chat.end(),
          bot.guild.roster.guild, bot.guild.isMember(" moonFARER "), bot.guild.rankOf("Astra"),
          bot.guild.members.length]
         "#,
@@ -600,7 +717,7 @@ fn scripts_read_chat_and_the_roster_and_say_things() {
     assert_eq!(reply["outcome"], "finished", "{reply}");
     assert_eq!(
         reply["value"],
-        json!([1, "go", true, "Dawnwatch", true, null, 2])
+        json!([false, 1, "go", true, "Dawnwatch", true, null, 2])
     );
     assert_eq!(
         *turu.game.sent.lock(),

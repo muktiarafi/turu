@@ -1565,9 +1565,16 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
 - **`bot.send.whisper` escapes and splits its text** (2026-12-01, turu-guild's G0). VibeSkua puts
   the text in the packet as it is, so a `%` added packet fields and a long whisper was dropped by
   the server. Turu escapes `%`, `<`, `>` and `&` as the game client does (`#037:`...), drops
-  control characters, splits the text into 150-character packets 1 s apart (at most 4) and
+  control characters, splits the text into 150-character packets (at most 4) and
   refuses a name that can't be a player's (`bot/src/api/send.rs`). Text a script escaped itself
   is escaped twice: pass plain text.
+- **Chat waits its turn** (2026-12-30, `bot/src/chat_pace.rs`). VibeSkua sends chat at once; the
+  server drops a line less than about 750 ms after the last ("Please slow down") and the fifth in
+  8 to 10 s ("Please do not flood chat with messages."), both measured live in zone chat.
+  `bot.send.chat`, `bot.send.whisper`, `/call` and `/chat/send` share one pace a bot: 0.9 s between
+  packets, at most 4 in 10.5 s, all channels together (whether the server counts whispers, party
+  and guild apart isn't measured). `bot.send.tryChat` says a line now or not at all, for fights.
+  Raw `send.packet`s and lines typed in the game's own window aren't counted.
 - **Joins, jumps and gotos refuse text that isn't one packet field** (2026-11-30,
   `api::packet_field`, in `map::join`, `map::join_packet`, `map::jump` and `player::goto`):
   VibeSkua puts the map, cell, pad or name into the game's packet as it is. A `%` there adds

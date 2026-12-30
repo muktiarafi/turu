@@ -1005,17 +1005,27 @@ export class Send {
     clientModerator(message: string, sentBy = "Turu"): void { call("send.clientMessage", "moderator", message, sentBy); }
     clientWarning(message: string, sentBy = "Turu"): void { call("send.clientMessage", "warning", message, sentBy); }
     /**
-     * Whispers `message` to the player `name`. As `chat`, the text is escaped and split; a name
-     * that can't be a player's (blank, `%`, a control character) throws.
+     * Whispers `message` to the player `name`. As `chat`, the text is escaped and split, and it
+     * waits its turn; a name that can't be a player's (blank, `%`, a control character) throws.
      */
     whisper(name: string, message: string): void { call("send.whisper", name, message); }
     /**
      * Says `message` in zone, party or guild chat, as you typed it in the game. `%`, `<`, `>`
      * and `&` are escaped as the game client does, control characters dropped, and a long line
-     * split into packets of 150 characters, 1 s apart (at most 4: longer text throws). Needs a
-     * room (logged in).
+     * split into packets of 150 characters (at most 4: longer text throws). Needs a room
+     * (logged in).
+     *
+     * Waits until the server would take the line: it drops chat that comes too fast. Four packets
+     * go out 0.9 s apart, then no more than 4 in 10.5 s, counting whispers and what the control
+     * API or web monitor says too. In a fight use `tryChat`, which never waits.
      */
     chat(channel: "zone" | "party" | "guild", message: string): void { call("send.chat", channel, message); }
+    /**
+     * `chat` for a line that's no use late, as a call in a fight: says it now and returns true, or
+     * returns false without waiting when the server would drop it. Longer text than one packet's
+     * 150 characters throws.
+     */
+    tryChat(channel: "zone" | "party" | "guild", message: string): boolean { return call("send.tryChat", channel, message); }
 }
 
 /**

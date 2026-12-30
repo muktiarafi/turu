@@ -24,7 +24,6 @@
 //! escaping (never inside an escape), each piece of a split line ending in `-`. [`saying`] reads
 //! what a person wrote: a channel and text, or the shorthand `/p`, `/g` and `/w <name>`.
 
-use crate::control::ClockTime;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -359,9 +358,11 @@ struct Lines {
 #[derive(Default)]
 pub struct Chat {
     lines: Mutex<Lines>,
-    /// Held while `/chat/send` says something: when its last packet went out, so the next line
-    /// keeps the same distance as the pieces of one. Scripts' `bot.send` doesn't take it.
-    pub(crate) by_hand: Mutex<Option<ClockTime>>,
+    /// Held while `/chat/send` says something: one line at a time. Scripts' `bot.send` doesn't
+    /// take it.
+    pub(crate) by_hand: Mutex<()>,
+    /// When the next line may go, whoever says it.
+    pub(crate) pace: crate::chat_pace::Pace,
 }
 
 fn now_ms() -> u64 {

@@ -37,6 +37,20 @@ pub fn is_script_thread() -> bool {
     SCRIPT_THREAD.with(Cell::get)
 }
 
+/// Runs `f` to its end whatever Pause or Stop say: for a short step that holds something others
+/// wait for. Call [`ScriptControl::check`] before it.
+pub(crate) fn unbroken<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            mark_script_thread(self.0);
+        }
+    }
+    let _restore = Restore(is_script_thread());
+    mark_script_thread(false);
+    f()
+}
+
 /// What a wait can wake on: a set of topics, each fired by a packet or a turu.swf event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Topics(u32);
