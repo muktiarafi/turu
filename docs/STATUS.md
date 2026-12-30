@@ -202,18 +202,17 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   Found on the way: the memory limit's freeing, Free Memory Now and a nearly full graphics memory
   freed the renderer's spare textures in the window only; a tab's client never did (since M6,
   every AQW tab). They do now (`memory::trim_renderer`).
-  Safe Drawing is back (2026-11-19; removed 2026-11-17): Options > Application on Android (or
-  `--safe-drawing` in `turu-args.txt`), a `safe-drawing` file next to the program on a computer
-  (every process reads it, the shell's clients too), from each tab's next start. It turns
-  Mugetsu's drawing speed-ups off (`platform::SAFE_DRAWING`: the five old switches and all of
-  `DEFAULT_ON`'s but `lazy-shapes`, which only frees memory, as Mugetsu's `safe-drawing` does) and, Turu's own, ruffle-aqw's skipped OpenGL calls
-  (`RUFFLE_GL_LEVERS`, a suspect on phones drawing with OpenGL) and, since 2026-12-28, its merging
-  of Vulkan command buffers (`RUFFLE_VK_NO_MERGE`, a suspect with Vulkan) and Mugetsu's partial
-  redraws (`RUFFLE_NO_STILL`, which Mugetsu's `safe-drawing` leaves on). A speed-up's own file
-  (`lean-render`) brings it back under Safe Drawing; single `no-<switch>` files and `--env` lines
-  still turn one off. It only says whether a speed-up is at fault, and costs game time in crowds
-  (the lean walks are off, and the whole stage is drawn for every picture). Unit-tested; the log
-  lines checked on the Mac; not run on a phone.
+- **Graphics Compatibility** (Android, 2026-12-30) replaces the Safe Drawing switch under
+  Options > Application. **Normal** is the default. **Compatibility** adds only
+  `RUFFLE_NO_STILL=1`, drawing the full stage each frame while keeping the other speed-ups.
+  **Safe** retains Safe Drawing. Existing `safe-drawing.txt` markers still select Safe, and
+  `--safe-drawing` forces it. Each tab picks up the setting at its next start. Diagnostics show
+  both the startup mode and any pending change (docs/ANDROID.md, "Misdrawing").
+  The effect on the reported Mali-G52 OpenGL ES glitch still needs checking on the phone.
+  On desktop, a `safe-drawing` file next to the program still selects Safe Drawing for all clients.
+  Safe Drawing disables most Mugetsu speed-ups, skipped OpenGL calls, Vulkan command buffer
+  merging and partial redraws (`host::SAFE_DRAWING`). It keeps `lazy-shapes` for memory savings.
+  A speed-up's own file on desktop or an explicit `--env` on Android can override a switch.
   Fixed in those partial redraws (2026-12-28): a blend that draws nothing (Alpha or Erase with no
   layer above it) could leave what was drawn after it clipped to a few 16x16 tiles, with every
   graphics API. Seen in a test program on the Mac and the Android emulator,
@@ -1152,8 +1151,8 @@ Switches (on Android `--env NAME=value` in `turu-args.txt`):
 - `RUFFLE_TEST_GL_ERROR=1`: one invalid GL call at the start, to test that GL errors reach the
   debug log (each kind's first: "Graphics: OpenGL error ...").
 - Android's Render Thread is off by default. Enable it in Options > Application for the next
-  slot start. It needs shape uploads, which Safe Drawing disables. `RUFFLE_RENDER_THREAD=0`
-  overrides the saved switch. When enabled, a separate thread records pictures (with
+  slot start. It needs shape uploads. Safe disables them and Compatibility keeps them on.
+  `RUFFLE_RENDER_THREAD=0` overrides the saved switch. When enabled, a separate thread records pictures (with
   OpenGL ES it also replays them) and presents the game's frame. On a phone in a 10-player Battleon, enabling
   Render Thread raised the game from 19 to 30 fps, doubled the pictures drawn and nearly
   eliminated hitches (docs/GL_RENDERER_PROPOSAL.md, "Step 4").
@@ -1275,8 +1274,8 @@ Adreno), or with the GL memory budget (NVIDIA, AMD).
   default), with Performance Mode's and Frame Interpolation's rows saying "Lighter while the phone
   is hot" while it changes them.
   Vulkan misdrew on an Infinix Hot 30i (PowerVR): the debug log now names the
-  GPU and driver (docs/ANDROID.md, "Misdrawing"; Safe Drawing, untried there, turns Mugetsu's
-  speed-ups off: removed on 2026-11-17, back on 2026-11-19).
+  GPU and driver (docs/ANDROID.md, "Misdrawing"; Options > Application > Graphics Compatibility
+  offers Normal, Compatibility for full redraws, and Safe for plain drawing).
 - **Windowless mode logs in and farms** (2026-11-03: desktop `--headless` and Android, GoldFarm).
   It needed a fix in ruffle-aqw (`core/src/bitmap/operations.rs`): with AQW's default settings
   (no saved `AQWUserPref`, as on a new server or phone) the game draws the stage into a bitmap

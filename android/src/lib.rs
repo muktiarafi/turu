@@ -66,6 +66,7 @@ use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use turu_bot::Bot;
 use turu_frontend::engine::{self, EngineEvent, Executor, NoDialogs};
+use turu_frontend::host::GraphicsCompatibility;
 use turu_frontend::players::{Players, Slot};
 use turu_frontend::turu::{self, TabId};
 use url::Url;
@@ -674,8 +675,14 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     .filter(|(flag, _)| take_flag(&mut args, flag))
     .map(|(_, var)| var)
     .collect::<Vec<_>>();
-    // Safe Drawing: `--safe-drawing` in turu-args.txt, else Options > Application's switch.
-    let safe_drawing = take_flag(&mut args, "--safe-drawing") || saved_safe_drawing(root);
+    // --safe-drawing overrides the saved choice for this start only.
+    let safe_drawing_flag = take_flag(&mut args, "--safe-drawing");
+    let graphics_compatibility = if safe_drawing_flag {
+        GraphicsCompatibility::Safe
+    } else {
+        GraphicsCompatibility::load(root)
+    };
+    let _ = ACTIVE_GRAPHICS_COMPATIBILITY.set(graphics_compatibility);
     // Render Thread: off by default; `--render-thread` in turu-args.txt, else Options > Application's switch.
     let render_thread = take_flag(&mut args, "--render-thread") || saved_render_thread(root);
     let no_perf_hint = take_flag(&mut args, "--no-perf-hint");
@@ -695,9 +702,12 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
             args.len()
         );
     }
-    // Mugetsu's speed-ups (`DEFAULT_ON`), as on a computer; with Safe Drawing, Ruffle's
-    // plain ways of drawing instead (`SAFE_DRAWING`). `--env` below can still change one.
-    for (var, value) in turu_frontend::host::drawing_switches(|_| false, safe_drawing) {
+    // Mugetsu's speed-ups (`DEFAULT_ON`), as on a computer; Compatibility adds full redraws
+    // (`RUFFLE_NO_STILL=1`); Safe uses Ruffle's plain ways of drawing (`SAFE_DRAWING`). `--env`
+    // below still takes precedence over any switch set here.
+    for (var, value) in
+        turu_frontend::host::drawing_switches_for_mode(|_| false, graphics_compatibility)
+    {
         // SAFETY: no thread of Turu's exists yet (rayon's, tokio's and the bot's start below), and
         // the process's other threads (Java's) don't read Turu's environment.
         unsafe { std::env::set_var(var, value) };
@@ -729,8 +739,8 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
     // ruffle-aqw's render thread, off by default (Options > Application > Render Thread, or
     // `--render-thread` / `--env RUFFLE_RENDER_THREAD=1`): each picture's GPU commands, with
     // OpenGL ES its GL calls too, are made there while the engine thread runs the game. Never
-    // without the shape uploads it counts on (Safe Drawing turns those off), as a computer's
-    // `render-thread` file; `--env RUFFLE_RENDER_THREAD=0` overrides the saved switch.
+    // without the shape uploads it counts on (Safe mode turns those off), as a
+    // computer's `render-thread` file; `--env RUFFLE_RENDER_THREAD=0` overrides the saved switch.
     if render_thread
         && std::env::var_os("RUFFLE_RENDER_THREAD").is_none()
         && std::env::var_os("RUFFLE_SHAPE_UPLOADS").is_some()
@@ -854,13 +864,16 @@ fn engine(root: &Path, events: &std::sync::mpsc::Receiver<EngineEvent>) {
         fatal_slot_init("No graphics API worked; the game can't start");
     };
     gl_guard::started(graphics == Graphics::Auto && descriptors.backend == wgpu::Backend::Gl);
-    // In the debug log (Diagnostics > Logs) after the GPU's line, for a report of misdrawing.
-    if safe_drawing {
-        turu::bot()
-            .logs
-            .debug
-            .push("Safe Drawing: the drawing speed-ups are off");
-    }
+    // In the debug log (Diagnostics > Logs, pinned for diagnostic reports) after the GPU's line.
+    let source = if safe_drawing_flag {
+        " (--safe-drawing)"
+    } else {
+        ""
+    };
+    turu::bot().logs.debug.push(format!(
+        "Graphics Compatibility: {}{source}",
+        graphics_compatibility.label()
+    ));
     let off = turu_frontend::host::drawing_switches_off();
     if !off.is_empty() {
         tracing::info!("Drawing speed-ups switched off: {off:?}");
@@ -1071,19 +1084,8 @@ pub(crate) fn save_interpolation(on: bool) {
     save_switch(INTERPOLATION_FILE, on);
 }
 
-/// Safe Drawing (Options > Application; off by default) is on while this file is in the data
-/// folder: each slot reads it at its start (`turu_frontend::host::SAFE_DRAWING`).
-const SAFE_DRAWING_FILE: &str = "safe-drawing.txt";
-
-/// Whether Safe Drawing is saved on.
-pub(crate) fn saved_safe_drawing(root: &Path) -> bool {
-    root.join(SAFE_DRAWING_FILE).exists()
-}
-
-/// Saves Safe Drawing's switch (`platform.rs`).
-pub(crate) fn save_safe_drawing(on: bool) {
-    save_switch(SAFE_DRAWING_FILE, on);
-}
+/// Startup mode for diagnostics. Another tab can change the saved preference at any time.
+static ACTIVE_GRAPHICS_COMPATIBILITY: OnceLock<GraphicsCompatibility> = OnceLock::new();
 
 /// Render Thread (Options > Application; off by default) is on while this file is in the data
 /// folder: each slot reads it at its start (`RUFFLE_RENDER_THREAD`).

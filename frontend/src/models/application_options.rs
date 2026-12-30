@@ -1,13 +1,14 @@
 //! Options > Application (VibeSkua's `ApplicationOptionsView`): Turu's own settings in five
 //! sections, every one saved at once: `settings.json` (`AppSettings`); Relogin Try Delay and
 //! Relogin Watchdog, which are bot options, just those two fields of `options.json`; and what the
-//! frontend keeps (Frame Interpolation, Graphics, Safe Drawing, ..., `Host`). The egui window
+//! frontend keeps (Frame Interpolation, Graphics, Graphics Compatibility, ..., `Host`). The egui window
 //! (`gui/turu/application_options.rs`) lays out [`entries`]; a native shell reads [`view`] and
 //! sends [`set`] and [`act`]. Monitor & Control's links, phone QR code and keys are only in the full
 //! window ([`KindView::Elsewhere`]).
 
 use super::form::{KindView, OptionValue, OptionView, SectionView};
 use crate::cooling::{Lightens, Switch};
+use crate::host::GraphicsCompatibility;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -85,8 +86,8 @@ pub enum Field {
     Graphics,
     /// Background silent audio keep-alive on Android (`Host::background_audio_choices`).
     BackgroundAudio,
-    /// Safe Drawing, saved by the frontend for the next start (`Host::safe_drawing`).
-    SafeDrawing,
+    /// Graphics Compatibility, saved by the frontend for the next start (`Host::graphics_compatibility`).
+    GraphicsCompatibility,
     /// Render Thread, saved by the frontend for the next start (`Host::render_thread`).
     RenderThread,
     /// The FPS counter (`Host::show_fps`).
@@ -135,7 +136,8 @@ macro_rules! entry {
 /// Every setting, in VibeSkua's order, then Turu's own.
 pub fn entries() -> Vec<Entry> {
     let mut entries = vibeskua_entries();
-    if crate::host::host().uploads_crash_reports() {
+    let platform = crate::host::host();
+    if platform.uploads_crash_reports() {
         entries.insert(
             1,
             entry!(
@@ -146,7 +148,7 @@ pub fn entries() -> Vec<Entry> {
             ),
         );
     }
-    if crate::host::host().graphics_choices().is_some() {
+    if platform.graphics_choices().is_some() {
         entries.push(Entry {
             restart: true,
             ..entry!(
@@ -157,7 +159,7 @@ pub fn entries() -> Vec<Entry> {
             )
         });
     }
-    if crate::host::host().background_audio_choices().is_some() {
+    if platform.background_audio_choices().is_some() {
         entries.push(entry!(
             General,
             "Background Audio Keep-Alive",
@@ -165,30 +167,29 @@ pub fn entries() -> Vec<Entry> {
             Field::BackgroundAudio
         ));
     }
-    if crate::host::host().safe_drawing().is_some() {
+    if platform.graphics_compatibility().is_some() {
         entries.push(Entry {
             restart: true,
             ..entry!(
                 General,
-                "Safe Drawing",
-                "Turns off Turu's drawing speed-ups and draws the game the plain way. Try it if the game shows streaks, stripes or garbled colours, or parts of maps go missing. Slower, above all in crowded rooms, so leave it off when the game draws fine. Each tab takes it at its next start",
-                Field::SafeDrawing
+                "Graphics Compatibility",
+                "If parts of the game flicker or disappear, try Compatibility. If that doesn't help, try Safe (formerly Safe Drawing). Safe can slow the game. Restart each tab to apply",
+                Field::GraphicsCompatibility
             )
         });
     }
-    if crate::host::host().render_thread().is_some() {
+    if platform.render_thread().is_some() {
         entries.push(Entry {
             restart: true,
             ..entry!(
                 General,
                 "Render Thread",
-                "Draws pictures on a thread of their own while the game runs. Can make crowded rooms smoother on faster phones, but may add lag or crash graphics on some devices. Ignored while Safe Drawing is on. Each tab takes it at its next start",
+                "Draws pictures on a thread of their own while the game runs. Can make crowded rooms smoother on faster phones, but may add lag or crash graphics on some devices. Ignored while Graphics Compatibility is set to Safe. Each tab takes it at its next start",
                 Field::RenderThread
             )
         });
     }
     // The rest of the game's right-click menu in the window, where there's none (a process tab).
-    let platform = crate::host::host();
     if platform.show_fps().is_some() {
         entries.push(entry!(
             General,
@@ -298,7 +299,7 @@ pub fn entries() -> Vec<Entry> {
             Field::OpenLogFolder
         ));
     }
-    if crate::host::host().limits_tabs() {
+    if platform.limits_tabs() {
         entries.push(entry!(
             General,
             "Tab Limit",
@@ -614,6 +615,10 @@ fn choices(field: &Field) -> Option<Vec<(String, String)>> {
             .into_iter()
             .map(|(value, name)| (value.to_owned(), name.to_owned()))
             .collect(),
+        Field::GraphicsCompatibility => GraphicsCompatibility::ALL
+            .into_iter()
+            .map(|mode| (mode.key().to_owned(), mode.label().to_owned()))
+            .collect(),
         Field::FramePacing => pairs(&[(0, "V-sync"), (1, "Uncapped")]),
         Field::FpsLimit => {
             let limit = platform.frame_pacing().map_or(0, |(_, limit)| limit);
@@ -639,7 +644,6 @@ fn kind(field: &Field) -> KindView {
     match field {
         Field::Bool(_) | Field::ClientUpdates(_) | Field::OptionBool(_) => KindView::Switch,
         Field::FrameInterpolation
-        | Field::SafeDrawing
         | Field::RenderThread
         | Field::ShowFps
         | Field::FullScreen
@@ -659,6 +663,7 @@ fn kind(field: &Field) -> KindView {
         Field::Secret(_) => KindView::Secret,
         Field::Graphics
         | Field::BackgroundAudio
+        | Field::GraphicsCompatibility
         | Field::FramePacing
         | Field::FpsLimit
         | Field::Performance
@@ -687,7 +692,9 @@ fn value(field: &Field, settings: &AppSettings, options: &BotOptions) -> OptionV
         Field::OptionInt(access, _) => OptionValue::Number(i64::from(*access(&mut options))),
         Field::Text(access) | Field::Secret(access) => OptionValue::Text(access(&mut settings).clone()),
         Field::FrameInterpolation => OptionValue::Switch(platform.frame_interpolation()),
-        Field::SafeDrawing => OptionValue::Switch(platform.safe_drawing() == Some(true)),
+        Field::GraphicsCompatibility => {
+            OptionValue::Text(platform.graphics_compatibility().unwrap_or_default().key().to_owned())
+        }
         Field::RenderThread => OptionValue::Switch(platform.render_thread() == Some(true)),
         Field::ShowFps => OptionValue::Switch(platform.show_fps() == Some(true)),
         Field::FullScreen => OptionValue::Switch(platform.full_screen() == Some(true)),
@@ -846,7 +853,11 @@ pub fn set(bot: &Arc<Bot>, section: &str, label: &str, value: &Value) -> Result<
             settings_changed = true;
         }
         Field::FrameInterpolation => platform.set_frame_interpolation(value.as_bool().ok_or_else(wrong)?),
-        Field::SafeDrawing => platform.set_safe_drawing(value.as_bool().ok_or_else(wrong)?),
+        Field::GraphicsCompatibility => {
+            let choice = key()?;
+            let mode = GraphicsCompatibility::from_key(&choice).ok_or_else(wrong)?;
+            platform.set_graphics_compatibility(mode);
+        }
         Field::RenderThread => platform.set_render_thread(value.as_bool().ok_or_else(wrong)?),
         Field::ShowFps => platform.set_show_fps(value.as_bool().ok_or_else(wrong)?),
         Field::FullScreen => platform.set_full_screen(value.as_bool().ok_or_else(wrong)?),

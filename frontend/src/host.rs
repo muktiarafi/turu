@@ -303,14 +303,21 @@ pub trait Host: Send + Sync {
     /// Opens the folder of Turu's log in the file manager.
     fn open_log_folder(&self) {}
 
-    /// Whether Safe Drawing ([`SAFE_DRAWING`]) is saved on for the next start, or None where
-    /// Options doesn't offer it (a computer has a `safe-drawing` file next to the program).
-    fn safe_drawing(&self) -> Option<bool> {
+    /// Android's Graphics Compatibility mode saved for the next start, or None where Options
+    /// doesn't offer it (a computer has a `safe-drawing` file next to the program).
+    fn graphics_compatibility(&self) -> Option<GraphicsCompatibility> {
         None
     }
 
-    /// Saves Safe Drawing for the next start (the switches are read once, as they're first used).
-    fn set_safe_drawing(&self, _on: bool) {}
+    /// Saves Graphics Compatibility for the next start (the switches are read once at startup).
+    fn set_graphics_compatibility(&self, _mode: GraphicsCompatibility) {}
+
+    /// Graphics Compatibility mode active in this process right now (as opposed to
+    /// [`Host::graphics_compatibility`], which is the setting saved for the next start), or `None`
+    /// where unknown / not applicable.
+    fn graphics_compatibility_active(&self) -> Option<GraphicsCompatibility> {
+        None
+    }
 
     /// Whether the render thread (`RUFFLE_RENDER_THREAD`) is saved on for the next start, or None
     /// where Options doesn't offer it (a computer has a `render-thread` file next to the program).
@@ -318,7 +325,7 @@ pub trait Host: Send + Sync {
         None
     }
 
-    /// Saves Render Thread for the next start (read once at startup, ignored under Safe Drawing).
+    /// Saves Render Thread for the next start (read once at startup, ignored in Safe mode).
     fn set_render_thread(&self, _on: bool) {}
 
     /// Whether the render thread is active in this process right now (as opposed to
@@ -366,6 +373,71 @@ pub const DEFAULT_ON: [(&str, &str); 11] = [
 ];
 
 const LAZY_SHAPES: &str = "RUFFLE_LAZY_SHAPES";
+const NO_STILL: (&str, &str) = ("RUFFLE_NO_STILL", "1");
+
+/// Reuse the old marker. Older builds treat any contents as Safe Drawing.
+const DRAWING_FILE: &str = "safe-drawing.txt";
+
+/// Android's Graphics Compatibility choice (`Host::graphics_compatibility`), applied at each tab's
+/// start without changing the graphics backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphicsCompatibility {
+    /// Normal drawing speed-ups ([`DEFAULT_ON`]).
+    #[default]
+    Normal,
+    /// Normal speed-ups plus full redraws (`RUFFLE_NO_STILL=1`).
+    Compatibility,
+    /// Plain drawing ([`SAFE_DRAWING`], same as old Safe Drawing).
+    Safe,
+}
+
+impl GraphicsCompatibility {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Compatibility, Self::Safe];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Compatibility => "compatibility",
+            Self::Safe => "safe",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Compatibility => "Compatibility",
+            Self::Safe => "Safe",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
+    /// Old releases tested only for presence, including an empty marker.
+    pub fn load(root: &Path) -> Self {
+        let path = root.join(DRAWING_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) if text.trim() == Self::Compatibility.key() => Self::Compatibility,
+            Ok(_) => Self::Safe,
+            Err(_) if path.exists() => Self::Safe,
+            Err(_) => Self::Normal,
+        }
+    }
+
+    /// Keep Normal as the absence of a file, and the original marker for Safe.
+    pub fn save(self, root: &Path) -> std::io::Result<()> {
+        let path = root.join(DRAWING_FILE);
+        match self {
+            Self::Normal => match std::fs::remove_file(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+            Self::Compatibility => std::fs::write(path, self.key()),
+            Self::Safe => std::fs::write(path, "on\n"),
+        }
+    }
+}
 
 /// Safe Drawing: the switches (and their values) for Ruffle's plain ways of drawing, for
 /// graphics drivers that misdraw (streaks, garbled colours, parts of maps missing). With them
@@ -391,7 +463,7 @@ pub const SAFE_DRAWING: [(&str, &str); 9] = [
     // Turu: Mugetsu keeps what stands still as a finished picture and draws only the 16 x 16
     // tiles that change (`surface::still`), which its `safe-drawing` leaves on: a suspect where
     // the game's picture is garbled in such a grid, or parts of it are missing or flicker.
-    ("RUFFLE_NO_STILL", "1"),
+    NO_STILL,
 ];
 
 /// The switches to set (with their values) before Ruffle reads them. Without Safe Drawing
@@ -400,7 +472,26 @@ pub const SAFE_DRAWING: [(&str, &str); 9] = [
 /// (to find the one at fault). Never one already set from outside (`RUFFLE_LEAN_RENDER=every`,
 /// for tests).
 pub fn drawing_switches(flag: impl Fn(&str) -> bool, safe: bool) -> Vec<(&'static str, &'static str)> {
-    let safe_ones = SAFE_DRAWING.iter().copied().filter(|_| safe);
+    let mode = if safe {
+        GraphicsCompatibility::Safe
+    } else {
+        GraphicsCompatibility::Normal
+    };
+    drawing_switches_for_mode(flag, mode)
+}
+
+/// Compatibility keeps the normal speed-ups except for partial redraws. An explicit environment
+/// setting still wins, as it does with Safe Drawing.
+pub fn drawing_switches_for_mode(
+    flag: impl Fn(&str) -> bool,
+    mode: GraphicsCompatibility,
+) -> Vec<(&'static str, &'static str)> {
+    let safe = mode == GraphicsCompatibility::Safe;
+    let extra: &[(&'static str, &'static str)] = match mode {
+        GraphicsCompatibility::Normal => &[],
+        GraphicsCompatibility::Compatibility => &[NO_STILL],
+        GraphicsCompatibility::Safe => &SAFE_DRAWING,
+    };
     let default_on = DEFAULT_ON
         .iter()
         .filter(|(var, name)| {
@@ -409,7 +500,9 @@ pub fn drawing_switches(flag: impl Fn(&str) -> bool, safe: bool) -> Vec<(&'stati
             !flag(&format!("no-{name}")) && (!safe || *var == LAZY_SHAPES || flag(name))
         })
         .map(|(var, _)| (*var, "1"));
-    safe_ones
+    extra
+        .iter()
+        .copied()
         .chain(default_on)
         .filter(|(var, _)| std::env::var_os(var).is_none())
         .collect()
@@ -510,7 +603,9 @@ impl Host for NoHost {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_ON, SAFE_DRAWING, drawing_switches};
+    use super::{
+        DEFAULT_ON, DRAWING_FILE, GraphicsCompatibility, SAFE_DRAWING, drawing_switches, drawing_switches_for_mode,
+    };
 
     fn vars(files: &'static [&'static str], safe: bool) -> Vec<&'static str> {
         drawing_switches(|name| files.contains(&name), safe)
@@ -554,5 +649,31 @@ mod tests {
                 .iter()
                 .any(|(var, _)| *var == "RUFFLE_LEAN_RENDER")
         );
+    }
+
+    #[test]
+    fn compatibility_adds_only_full_redraws_to_normal() {
+        let normal = drawing_switches_for_mode(|_| false, GraphicsCompatibility::Normal);
+        let mut compat = drawing_switches_for_mode(|_| false, GraphicsCompatibility::Compatibility);
+        assert_eq!(compat.remove(0), ("RUFFLE_NO_STILL", "1"));
+        assert_eq!(compat, normal);
+        assert!(compat.contains(&("RUFFLE_SHAPE_UPLOADS", "1")));
+    }
+
+    #[test]
+    fn graphics_compatibility_preserves_legacy_markers_and_round_trips() {
+        use GraphicsCompatibility::{Compatibility, Normal, Safe};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(GraphicsCompatibility::load(root), Normal);
+        for marker in ["on\n", ""] {
+            std::fs::write(root.join(DRAWING_FILE), marker).unwrap();
+            assert_eq!(GraphicsCompatibility::load(root), Safe);
+        }
+        for mode in [Compatibility, Safe, Normal, Normal, Compatibility, Normal] {
+            mode.save(root).unwrap();
+            assert_eq!(GraphicsCompatibility::load(root), mode);
+        }
+        assert!(!root.join(DRAWING_FILE).exists());
     }
 }

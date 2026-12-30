@@ -2,7 +2,7 @@
 //! Turu's own settings in five sections. Changes are saved at once: `settings.json`
 //! (`AppSettings`), and for Relogin Try Delay and Relogin Watchdog, which are bot options,
 //! just those two fields of `options.json`. Frame Interpolation is Mugetsu's, saved by the
-//! frontend (`Host::set_frame_interpolation`), as is Safe Drawing where it's offered. Monitor & Control replaces VibeSkua's Skua Nexus webhook.
+//! frontend (`Host::set_frame_interpolation`), as is Graphics Compatibility where it's offered. Monitor & Control replaces VibeSkua's Skua Nexus webhook.
 
 use super::native_field;
 use super::theme::{DANGER, MUTED, SUCCESS, TEXT};
@@ -15,6 +15,7 @@ use crate::models::application_options::{
     Entry, Field, Section, description, entries, save_relogin_options, save_settings,
 };
 use turu_frontend::cooling::Switch;
+use turu_frontend::host::GraphicsCompatibility;
 
 pub struct ApplicationOptionsWindow {
     entries: Vec<Entry>,
@@ -252,12 +253,16 @@ impl ApplicationOptionsWindow {
                                             crate::host::host().set_frame_interpolation(on);
                                         }
                                     }
-                                    Field::SafeDrawing => {
+                                    Field::GraphicsCompatibility => {
                                         let platform = crate::host::host();
-                                        let mut on = platform.safe_drawing() == Some(true);
-                                        if widgets::switch(ui, &mut on).changed() {
-                                            platform.set_safe_drawing(on);
-                                        }
+                                        let current = platform.graphics_compatibility().unwrap_or_default();
+                                        ui.horizontal_wrapped(|ui| {
+                                            for mode in GraphicsCompatibility::ALL {
+                                                if widgets::chip(ui, mode.label(), current == mode) && current != mode {
+                                                    platform.set_graphics_compatibility(mode);
+                                                }
+                                            }
+                                        });
                                     }
                                     Field::RenderThread => {
                                         let platform = crate::host::host();
@@ -656,7 +661,6 @@ fn control_width(field: &Field) -> f32 {
         | Field::ClientUpdates(_)
         | Field::OptionBool(_)
         | Field::FrameInterpolation
-        | Field::SafeDrawing
         | Field::RenderThread
         | Field::ShowFps
         | Field::FullScreen
@@ -665,7 +669,7 @@ fn control_width(field: &Field) -> f32 {
         // Automatic, Vulkan, DirectX 12 (and OpenGL); Background Audio Keep-Alive.
         Field::Graphics | Field::BackgroundAudio => 330.0,
         Field::Performance => 230.0,
-        Field::FreezeAnimations => 290.0,
+        Field::GraphicsCompatibility | Field::FreezeAnimations => 290.0,
         Field::FramePacing => 190.0,
         Field::FpsLimit => 330.0,
         Field::MemoryLimit => 330.0,

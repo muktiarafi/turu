@@ -288,8 +288,9 @@ Options > Application > Graphics, saved as `graphics.txt`, from each tab's next 
 20 s after the start: "A lost GPU device" below), `--test-memory-kills` (every `SIGKILL` of a
 slot counts as a kill for memory, so `kill -9` tries "Tabs closed for memory" below), `--test-low-prompt` and `--test-performance-offer`
 (the graphics tips' Quality Low tip and Performance mode offer about 30 s after the game is drawn,
-every time: `RUFFLE_TEST_LOW_PROMPT`, `RUFFLE_TEST_PERFORMANCE_OFFER`), `--safe-drawing` (Options >
-Application > Safe Drawing: "Misdrawing" below) and `--perf-log <seconds>`
+every time: `RUFFLE_TEST_LOW_PROMPT`, `RUFFLE_TEST_PERFORMANCE_OFFER`), `--safe-drawing` (forces
+Safe for this start without changing the saved Graphics Compatibility choice, under
+"Misdrawing" below) and `--perf-log <seconds>`
 ("Watch it" below), and `--env NAME=value`, repeatable, for an environment variable the app can't be
 started with (Ruffle's switches, such as `RUFFLE_GL_STATS`, `RUFFLE_GL_LEVERS` and
 `RUFFLE_GL_AB`, which flips a lever every few seconds for an A/B run in one session:
@@ -297,10 +298,10 @@ docs/GL_RENDERER_PROPOSAL.md, G5). `--env NAME` alone unsets a variable such as 
 
 **Render Thread is off by default.** The switch in Options > Application applies at each slot's
 next start (`render-thread.txt`), and `--render-thread` in `turu-args.txt` turns it on for every
-slot. Either way it requires shape uploads, which Safe Drawing disables. To override the saved
-switch for a comparison, put `--env` and `RUFFLE_RENDER_THREAD=0` on separate lines. To tell what a
-running slot does, not what is saved: the debug log says `Render Thread: pictures are drawn on a
-render thread` when it's on, and a diagnostic report's "Drawing:" line has `renderThread=`, with the
+slot. Render Thread needs shape uploads. Safe disables them. Normal and Compatibility keep them
+enabled. To override the saved switch for a comparison, put `--env` and `RUFFLE_RENDER_THREAD=0`
+on separate lines. The debug log says `Render Thread: pictures are drawn on a render thread`
+when it's on, and a diagnostic report's "Drawing:" line has `renderThread=`, with the
 saved switch beside it when they differ. `--no-perf-hint` turns off the performance hints
 (docs/PERF_HINT_PROPOSAL.md).
 See [the graphics test matrix](ANDROID_RELIABILITY_HANDOVER.md#device-checks).
@@ -538,28 +539,39 @@ any of AQW's Quality settings). On PowerVR GPUs using OpenGL ES (such as OPPO A1
 30i, PowerVR Rogue GE8320), `base_vertex` draws and `RUFFLE_GL_LEVERS` automatically default off
 while `BufferArena` (per-slice sub-buffers) and Mugetsu's drawing speed-ups stay on and Render
 Thread can still be turned on; both can still be overridden for testing (`--env RUFFLE_BASE_VERTEX=1`,
-`--env RUFFLE_GL_LEVERS=...`). Safe Drawing (Options > Application, or `--safe-drawing` in
-`turu-args.txt`; each tab at its next start) turns Mugetsu's drawing speed-ups off, and ruffle-aqw's
-skipped OpenGL calls (`RUFFLE_GL_LEVERS`) and merged Vulkan command buffers (`RUFFLE_VK_NO_MERGE`),
-and draws the whole stage for every picture instead of the tiles that change (`RUFFLE_NO_STILL`),
-and the debug log says so after the GPU's line. If the
-game then draws right, a speed-up is at fault: `--env` lines find which (`--env RUFFLE_LEAN_RENDER=1`
-brings one back, `--env RUFFLE_NO_ATLAS=1` turns one off; two of Mugetsu 3.0.0's are off on
-Android, below), and it should then be turned off for that GPU alone.
+`--env RUFFLE_GL_LEVERS=...`).
+
+**Options > Application > Graphics Compatibility** replaces the Safe Drawing switch.
+Restart each tab to apply the choice. It leaves the graphics API and Performance Mode alone.
+
+* **Normal** is the default.
+* **Compatibility** draws the full game image every frame. This disables only partial redraws
+  (`RUFFLE_NO_STILL=1`) and keeps the other speed-ups, including support for Render Thread.
+* **Safe** is the previous Safe Drawing setting. It also turns off most of Mugetsu's speed-ups,
+  OpenGL call skipping (`RUFFLE_GL_LEVERS`) and Vulkan command buffer merging
+  (`RUFFLE_VK_NO_MERGE`). This can make movement choppy.
+
+If scenery flickers or disappears, try Compatibility first, then Safe if needed. Keep the same
+graphics API, Performance Mode and scene for each test. The debug log pins the startup choice
+after the GPU line. The diagnostic report shows the running tab's `graphicsCompatibility=`,
+adds `(saved=...)` if a different mode is saved, and lists the actual overrides in `switchesOff=`.
+
+The data folder's `safe-drawing.txt` holds `compatibility` for Compatibility. An old marker,
+even an empty one, still selects Safe. Choosing Normal removes the file. In `turu-args.txt`,
+`--safe-drawing` forces Safe without changing the file. Explicit `--env` overrides take precedence
+over any mode.
 
 **Open: Vulkan on a Mali-G57** (vivo V2157, driver r32p1, 0.5.0-beta.4, 2026-12-28): the game's
 picture, not Turu's own screens, showed garbage in a grid of 16 pixels, the size of Mali's tiles.
-Cause not found; ruffle-aqw's merged command buffers are one suspect, which Safe Drawing turns off
+Cause not found; ruffle-aqw's merged command buffers are one suspect, which Safe turns off
 (untried there).
 
 Ruffle also redraws the game in 16×16 tiles (`surface/still.rs`). Until 2026-12-28 a blend that
 draws nothing (Alpha or Erase with no layer above it) could leave what was drawn after it clipped to
 some of those tiles, on every graphics API: parts of the picture missing until a later picture drew
 them, which can look like flicker. That is fixed in ruffle-aqw. Whether it is what the Mali-G57 showed isn't known.
-To see whether partial redraws are at fault, add `--env=RUFFLE_NO_STILL=1` on its own line in
-`turu-args.txt` (Safe Drawing includes it), restart the slot and compare the same scene. Remove the
-line and restart afterwards. The [renderer handover](ANDROID_RENDERER_HANDOVER.md) has the emulator
-results and the checks still needed on phones.
+The [renderer handover](ANDROID_RENDERER_HANDOVER.md) has the emulator results and the checks
+still needed on phones.
 
 **Compute blur and piles** (Mugetsu 3.0.0; `android/src/lib.rs` turns both off). `--env
 RUFFLE_NO_BLUR_SUMS`, without a value, turns the first on (with OpenGL ES, `--env

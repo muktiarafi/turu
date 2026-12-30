@@ -33,7 +33,7 @@ const MAX_STARTUP_LINES: usize = 8;
 const STARTUP_DEBUG_PREFIXES: [&str; 4] = [
     "Graphics: ",
     "Device: ",
-    "Safe Drawing: ",
+    "Graphics Compatibility: ",
     "Render Thread: ",
 ];
 
@@ -320,7 +320,7 @@ mod tests {
         let debug = LogBuffer::new("debug", 3);
         debug.push("Graphics: gl on PowerVR Rogue GE8320");
         debug.push("Device: OpenGL ES 3.2");
-        debug.push("Safe Drawing: off");
+        debug.push("Graphics Compatibility: Compatibility");
         debug.push("Render Thread: pictures are drawn on a render thread");
         debug.push("Game client loaded");
         debug.push("You joined \"battleon\"");
@@ -340,7 +340,7 @@ mod tests {
             [
                 "Graphics: gl on PowerVR Rogue GE8320",
                 "Device: OpenGL ES 3.2",
-                "Safe Drawing: off",
+                "Graphics Compatibility: Compatibility",
                 "Render Thread: pictures are drawn on a render thread",
             ]
         );

@@ -16,7 +16,7 @@ use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jint, jobject};
 use std::path::Path;
 use turu_frontend::crash_reports::{SHARE_BYTES, shareable};
-use turu_frontend::host::{Alert, Answer, FileDialog, Host, Question};
+use turu_frontend::host::{Alert, Answer, FileDialog, GraphicsCompatibility, Host, Question};
 use turu_frontend::shell::ToShell;
 
 pub struct AndroidHost;
@@ -115,18 +115,21 @@ impl Host for AndroidHost {
         tracing::info!("Background audio keep-alive: {}", mode.arg());
     }
 
-    // Safe Drawing, from each slot's next start (`--safe-drawing` in turu-args.txt too).
-    fn safe_drawing(&self) -> Option<bool> {
+    // Graphics Compatibility, from each slot's next start (`--safe-drawing` in turu-args.txt forces Safe).
+    fn graphics_compatibility(&self) -> Option<GraphicsCompatibility> {
         let root = turu_bot::paths::Paths::new().root;
-        Some(crate::saved_safe_drawing(&root))
+        Some(GraphicsCompatibility::load(&root))
     }
 
-    fn set_safe_drawing(&self, on: bool) {
-        crate::save_safe_drawing(on);
-        tracing::info!(
-            "Safe Drawing turned {} from each tab's next start",
-            if on { "on" } else { "off" }
-        );
+    fn set_graphics_compatibility(&self, mode: GraphicsCompatibility) {
+        let root = turu_bot::paths::Paths::new().root;
+        if let Err(e) = mode.save(&root) {
+            tracing::warn!("Couldn't save Graphics Compatibility: {e}");
+        }
+    }
+
+    fn graphics_compatibility_active(&self) -> Option<GraphicsCompatibility> {
+        crate::ACTIVE_GRAPHICS_COMPATIBILITY.get().copied()
     }
 
     // Render Thread, off by default, from each slot's next start (`--render-thread` in turu-args.txt too).

@@ -162,7 +162,8 @@ pub fn diagnostics(bot: &Bot) -> DiagnosticReport {
             frame_interpolation: host.frame_interpolation(),
             render_thread_active: host.render_thread_active(),
             render_thread_saved: host.render_thread(),
-            safe_drawing_saved: host.safe_drawing(),
+            graphics_compatibility_active: host.graphics_compatibility_active(),
+            graphics_compatibility_saved: host.graphics_compatibility(),
             freeze_animations: bot.settings.read().freeze_animations,
             switches_off: &switches_off,
         });
@@ -208,7 +209,8 @@ struct DrawingSummary<'a> {
     frame_interpolation: bool,
     render_thread_active: Option<bool>,
     render_thread_saved: Option<bool>,
-    safe_drawing_saved: Option<bool>,
+    graphics_compatibility_active: Option<crate::host::GraphicsCompatibility>,
+    graphics_compatibility_saved: Option<crate::host::GraphicsCompatibility>,
     freeze_animations: turu_bot::settings::FreezeAnimations,
     switches_off: &'a [&'static str],
 }
@@ -269,10 +271,16 @@ fn format_drawing_summary(summary: &DrawingSummary<'_>) -> String {
         }
     };
 
-    let safe_drawing = match summary.safe_drawing_saved {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "n/a",
+    let graphics_compatibility = match (
+        summary.graphics_compatibility_active,
+        summary.graphics_compatibility_saved,
+    ) {
+        (Some(active), Some(saved)) if active != saved => {
+            format!("{} (saved={})", active.key(), saved.key())
+        }
+        (Some(active), _) => active.key().to_owned(),
+        (None, Some(saved)) => format!("unknown (saved={})", saved.key()),
+        (None, None) => "n/a".to_owned(),
     };
 
     let switches_off = if summary.switches_off.is_empty() {
@@ -282,7 +290,7 @@ fn format_drawing_summary(summary: &DrawingSummary<'_>) -> String {
     };
 
     format!(
-        "Drawing: performance={perf_str}, viewport={viewport}, frameInterpolation={interp}, renderThread={render_thread}, safeDrawingSaved={safe_drawing}, freezeAnimations={}, switchesOff={switches_off}",
+        "Drawing: performance={perf_str}, viewport={viewport}, frameInterpolation={interp}, renderThread={render_thread}, graphicsCompatibility={graphics_compatibility}, freezeAnimations={}, switchesOff={switches_off}",
         summary.freeze_animations.key()
     )
 }
@@ -726,6 +734,7 @@ mod tests {
     #[test]
     fn format_drawing_summary_covers_viewport_cooling_and_switches() {
         use crate::cooling::Lightens;
+        use crate::host::GraphicsCompatibility;
         use turu_bot::settings::FreezeAnimations;
 
         let floored = format_drawing_summary(&DrawingSummary {
@@ -736,13 +745,14 @@ mod tests {
             frame_interpolation: false,
             render_thread_active: Some(false),
             render_thread_saved: Some(true),
-            safe_drawing_saved: Some(false),
+            graphics_compatibility_active: Some(GraphicsCompatibility::Normal),
+            graphics_compatibility_saved: Some(GraphicsCompatibility::Normal),
             freeze_animations: FreezeAnimations::Others,
             switches_off: &[],
         });
         assert_eq!(
             floored,
-            "Drawing: performance=fast (70%), viewport=1054x550 in 1380x720 (76%), frameInterpolation=false, renderThread=false (saved=true), safeDrawingSaved=false, freezeAnimations=others, switchesOff=none"
+            "Drawing: performance=fast (70%), viewport=1054x550 in 1380x720 (76%), frameInterpolation=false, renderThread=false (saved=true), graphicsCompatibility=normal, freezeAnimations=others, switchesOff=none"
         );
 
         let cooling_saver = format_drawing_summary(&DrawingSummary {
@@ -757,16 +767,18 @@ mod tests {
             frame_interpolation: true,
             render_thread_active: Some(true),
             render_thread_saved: Some(true),
-            safe_drawing_saved: None,
+            graphics_compatibility_active: None,
+            graphics_compatibility_saved: None,
             freeze_animations: FreezeAnimations::All,
             switches_off: &["RUFFLE_NO_ATLAS", "lean-render"],
         });
         assert_eq!(
             cooling_saver,
-            "Drawing: performance=off (85%, cooling: battery_saver), viewport=not_drawn, frameInterpolation=true (held off by cooling), renderThread=true, safeDrawingSaved=n/a, freezeAnimations=all, switchesOff=[RUFFLE_NO_ATLAS, lean-render]"
+            "Drawing: performance=off (85%, cooling: battery_saver), viewport=not_drawn, frameInterpolation=true (held off by cooling), renderThread=true, graphicsCompatibility=n/a, freezeAnimations=all, switchesOff=[RUFFLE_NO_ATLAS, lean-render]"
         );
 
-        let cooling_hot = format_drawing_summary(&DrawingSummary {
+        // Changed from Compatibility to Safe before restart: active switches still reflect Compatibility.
+        let pending_restart = format_drawing_summary(&DrawingSummary {
             performance: Some(1),
             render_scale: 0.70,
             cooling: Lightens {
@@ -778,13 +790,14 @@ mod tests {
             frame_interpolation: false,
             render_thread_active: None,
             render_thread_saved: None,
-            safe_drawing_saved: Some(true),
+            graphics_compatibility_active: Some(GraphicsCompatibility::Compatibility),
+            graphics_compatibility_saved: Some(GraphicsCompatibility::Safe),
             freeze_animations: FreezeAnimations::Off,
-            switches_off: &[],
+            switches_off: &["RUFFLE_NO_STILL"],
         });
         assert_eq!(
-            cooling_hot,
-            "Drawing: performance=balanced (70%, cooling: hot), viewport=1920x1080 in 1920x1080 (100%), frameInterpolation=false, renderThread=unknown, safeDrawingSaved=true, freezeAnimations=off, switchesOff=none"
+            pending_restart,
+            "Drawing: performance=balanced (70%, cooling: hot), viewport=1920x1080 in 1920x1080 (100%), frameInterpolation=false, renderThread=unknown, graphicsCompatibility=compatibility (saved=safe), freezeAnimations=off, switchesOff=[RUFFLE_NO_STILL]"
         );
     }
 
@@ -794,6 +807,7 @@ mod tests {
         let report = diagnostics(&bot);
         assert!(report.text.contains("Drawing: performance="));
         assert!(report.text.contains("viewport="));
+        assert!(report.text.contains("graphicsCompatibility=n/a"));
         assert!(report.text.contains("freezeAnimations=off"));
         assert!(report.text.contains("switchesOff="));
     }

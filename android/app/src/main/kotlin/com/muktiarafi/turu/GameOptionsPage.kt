@@ -319,6 +319,8 @@ fun OptionRow(
 ) {
     val dim = !o.applies || o.unused || !enabled
     val live = enabled && !o.unused
+    // "Compatibility" is too long for the inline field, even at standard font size.
+    val wideChoice = (o.kind as? KindView.choice)?.takeIf { o.label == "Graphics Compatibility" }
     Column(
         Modifier
             .fillMaxWidth()
@@ -347,6 +349,9 @@ fun OptionRow(
                 if (o.restart) {
                     Text("Restart required", style = MaterialTheme.typography.labelSmall, color = Turu.Muted)
                 }
+                if (wideChoice != null) {
+                    ChoicePicker(o.value.string(), wideChoice, live, onSet)
+                }
                 val about = when {
                     o.kind is KindView.elsewhere -> "Available in Full window. ${o.description}".trim()
                     o.unused && o.kind is KindView.switch -> "Coming soon (not active yet)"
@@ -360,7 +365,7 @@ fun OptionRow(
             }
             val kind = o.kind
             // A gap between a long description and its control.
-            if (kind !is KindView.text && kind !is KindView.secret && kind !is KindView.server) Spacer(Modifier.width(12.dp))
+            if (wideChoice == null && kind !is KindView.text && kind !is KindView.secret && kind !is KindView.server) Spacer(Modifier.width(12.dp))
             when (kind) {
                 is KindView.switch -> Switch(checked = o.value.bool(), enabled = live, onCheckedChange = { onSet(it) })
                 is KindView.action -> OutlinedButton(
@@ -369,16 +374,8 @@ fun OptionRow(
                     modifier = Modifier.heightIn(min = 40.dp),
                 ) { Text(kind.label) }
                 is KindView.elsewhere -> TextButton(onClick = fullWindow, modifier = Modifier.heightIn(min = 40.dp)) { Text("Open") }
-                is KindView.choice -> Box(Modifier.width(150.dp)) {
-                    Picker(
-                        label = "",
-                        value = o.value.string(),
-                        options = kind.choices.map { it.first to it.second },
-                        loading = false,
-                        enabled = live,
-                        lines = 4,
-                        again = kind.again,
-                    ) { onSet(it) }
+                is KindView.choice -> if (wideChoice == null) Box(Modifier.width(150.dp)) {
+                    ChoicePicker(o.value.string(), kind, live, onSet)
                 }
                 is KindView.number -> NumberField(o.value.long(), kind.min.toLong(), kind.max?.toLong() ?: Long.MAX_VALUE, kind.unit, enabled = live) { onSet(it) }
                 is KindView.fps -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -395,6 +392,19 @@ fun OptionRow(
             else -> {}
         }
     }
+}
+
+@Composable
+private fun ChoicePicker(value: String, kind: KindView.choice, enabled: Boolean, onSet: (String) -> Unit) {
+    Picker(
+        label = "",
+        value = value,
+        options = kind.choices.map { it.first to it.second },
+        loading = false,
+        enabled = enabled,
+        lines = 4,
+        again = kind.again,
+    ) { onSet(it) }
 }
 
 /** A number, sent once it reads as one in range (`min`..`max`). */
