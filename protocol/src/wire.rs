@@ -80,9 +80,16 @@ pub fn login_msg(
 }
 
 /// Builds an AQW `%xt%zm%<cmd>%<room>%<args...>%` packet (without trailing NUL).
+///
+/// As in `SmartFoxClient.sendXtMessage`, `[]` ends at the room (`%1%`), while one empty argument
+/// is still an argument (`%1%%`).
 pub fn xt(cmd: &str, args: &[&str], room: i64) -> String {
-    let joined = args.join("%");
-    format!("%xt%zm%{cmd}%{room}%{joined}%")
+    let mut packet = format!("%xt%zm%{cmd}%{room}%");
+    for arg in args {
+        packet.push_str(arg);
+        packet.push('%');
+    }
+    packet
 }
 
 /// Parses a SmartFoxServer message (inflating AQW 5.0 `'Z'`-compressed frames via
@@ -295,7 +302,9 @@ mod tests {
         assert!(login_msg("user", "tok\0x", "5.01").is_err());
         assert!(matches!(parse("%xt%"), Packet::Bad { .. }));
         assert!(matches!(parse("%xt%%"), Packet::Bad { .. }));
-        assert_eq!(xt("firstJoin", &[], 1), "%xt%zm%firstJoin%1%%");
+        // Both as AQW's client sends them.
+        assert_eq!(xt("firstJoin", &[], 1), "%xt%zm%firstJoin%1%");
+        assert_eq!(xt("restRequest", &[""], 1), "%xt%zm%restRequest%1%%");
         assert_eq!(
             xt("moveToCell", &["r2", "Left"], 42),
             "%xt%zm%moveToCell%42%r2%Left%"

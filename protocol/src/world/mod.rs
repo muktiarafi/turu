@@ -133,6 +133,12 @@ pub struct WorldState {
     pub map_pads: BTreeMap<String, Vec<String>>,
     pub uo_tree: BTreeMap<String, Value>,
     pub avatars: BTreeMap<i64, Value>,
+    /// Whether you stand in the map's cell, so the players in it are asked about.
+    cell_ready: bool,
+    /// The players whose data was asked for since joining the map, you among them.
+    asked_players: BTreeSet<i64>,
+    /// When `World.rest` last asked to rest.
+    rested_at: Option<i64>,
     pub avatar_x: i64,
     pub avatar_y: i64,
 
@@ -173,6 +179,7 @@ pub struct WorldState {
     pub slow_down_ts: i64,
     pub base_haste: f64,
     pub mana_cost_multiplier: f64,
+    /// The `actID` of the next cast (`World.actionID`): from 0 to 250, then 0 again.
     pub action_id: i64,
     pub last_skill_slot: Option<usize>,
     pub last_skill_prev_ts: Option<i64>,
@@ -304,6 +311,9 @@ impl WorldState {
             map_pads: BTreeMap::new(),
             uo_tree: BTreeMap::new(),
             avatars: BTreeMap::new(),
+            cell_ready: false,
+            asked_players: BTreeSet::new(),
+            rested_at: None,
             avatar_x: 0,
             avatar_y: 0,
             my_obj_data: Map::new(),
@@ -438,6 +448,8 @@ impl WorldState {
         self.bank_loaded = false;
         self.uo_tree.clear();
         self.avatars.clear();
+        self.forget_asked_players();
+        self.rested_at = None;
         self.monsters.clear();
         self.mon_def.clear();
         self.mon_tree.clear();
@@ -696,6 +708,14 @@ impl WorldState {
                 self.link.answered("getMapItem", now_ms);
                 self.apply_item_grants(data);
             }
+            Some("forceAddItem") => self.apply_item_grants(data),
+            Some("powerGem") => self.on_power_gem(data),
+            Some("Wheel") => self.on_wheel(data),
+            Some(cmd @ ("buyBagSlots" | "buyBankSlots" | "buyHouseSlots" | "buyLoadoutSlots")) => {
+                self.on_buy_slots(cmd, data)
+            }
+            Some("getAdReward") => self.on_ad_reward(data),
+            Some("genderSwap") => self.on_gender_swap(data),
             Some("turnIn") => self.on_turn_in(data),
             Some("enhanceItemShop") | Some("enhanceItemLocal") => self.on_enhance_item(data),
             Some("buyItem") => self.on_buy_item(data, now_ms),
@@ -713,6 +733,7 @@ impl WorldState {
             Some("setAchievement") => self.on_set_achievement(data),
             Some("balance") => self.on_balance(data),
             Some("loadPrefs") => self.on_load_prefs(data),
+            Some("updateGuild") => self.on_update_guild(data),
             // `pi` (an invite), `ps` (a summon) and `pd` (declined) only ask or tell the player.
             Some("pa") => self.on_party_add(data),
             Some("pr") => self.on_party_remove(data),
@@ -734,6 +755,7 @@ impl WorldState {
             // A login that was reset before its inventory came may not have gone through
             // `on_disconnected`: nothing of that session's may carry over.
             self.uo_tree.clear();
+            self.forget_asked_players();
             self.player_auras.clear();
             self.player_hud_auras.clear();
             self.clear_skills();

@@ -4,6 +4,9 @@ use super::inv_cat::{is_truthy_flag, val_i64, val_str};
 use super::{WorldState, inv_cat, opt_i64, reply_ok};
 use serde_json::{Map, Value, json};
 
+/// What a bag, bank, house or loadout slot costs.
+const SLOT_PRICE_ACS: i64 = 200;
+
 impl WorldState {
     /// `loadFactions`.
     pub(super) fn on_load_factions(&mut self, data: &Value) {
@@ -400,21 +403,120 @@ impl WorldState {
         }
     }
 
-    pub(super) fn apply_item_grants(&mut self, data: &Value) {
-        let Some(items) = data.get("items").and_then(Value::as_object) else {
+    /// `buyBagSlots`, `buyBankSlots`, `buyHouseSlots` and `buyLoadoutSlots`: more room, for ACs.
+    pub(super) fn on_buy_slots(&mut self, cmd: &str, data: &Value) {
+        if val_i64(data.get("bitSuccess")) != 1 {
             return;
+        }
+        let counter = match cmd {
+            "buyBagSlots" => "iBagSlots",
+            "buyBankSlots" => "iBankSlots",
+            "buyHouseSlots" => "iHouseSlots",
+            _ => "iLoadoutSlots",
         };
-        for (key, item) in items {
-            if val_i64(item.get("ItemID")) > 0 {
-                self.apply_single_item_grant(item);
-            } else if let Ok(key_id) = key.parse::<i64>()
-                && key_id > 0
-                && let Some(obj) = item.as_object()
-            {
-                let mut patched = obj.clone();
-                patched.insert("ItemID".into(), json!(key_id));
-                self.apply_single_item_grant(&Value::Object(patched));
+        let bought = val_i64(data.get("iSlots"));
+        let held = val_i64(self.my_obj_data.get(counter));
+        self.my_obj_data
+            .insert(counter.into(), json!(held.saturating_add(bought)));
+        self.add_money(true, bought.saturating_mul(-SLOT_PRICE_ACS));
+    }
+
+    /// `getAdReward`: gold, and perhaps ACs, for a watched ad.
+    pub(super) fn on_ad_reward(&mut self, data: &Value) {
+        let watched = val_i64(self.my_obj_data.get("iDailyAds"));
+        self.my_obj_data
+            .insert("iDailyAds".into(), json!(watched.saturating_add(1)));
+        self.add_money(false, val_i64(data.get("iGold")));
+        self.add_money(true, val_i64(data.get("iCoins")));
+    }
+
+    /// `genderSwap`: your new gender and hair or another player's; yours costs ACs.
+    pub(super) fn on_gender_swap(&mut self, data: &Value) {
+        let uid = val_i64(data.get("uid"));
+        if val_i64(data.get("bitSuccess")) != 1 || uid <= 0 {
+            return;
+        }
+        let is_me = uid == self.uid;
+        if is_me {
+            self.add_money(true, -val_i64(data.get("intCoins")));
+        }
+        let avatar = self.avatars.get_mut(&uid).and_then(Value::as_object_mut);
+        for looks in avatar
+            .into_iter()
+            .chain(is_me.then_some(&mut self.my_obj_data))
+        {
+            for (field, from) in [
+                ("strGender", "gender"),
+                ("HairID", "HairID"),
+                ("strHairName", "strHairName"),
+                ("strHairFilename", "strHairFilename"),
+            ] {
+                if let Some(value) = data.get(from) {
+                    looks.insert(field.into(), value.clone());
+                }
             }
+        }
+    }
+
+    /// `Wheel`: a Wheel of Doom spin's two sure items and, often, its prize.
+    pub(super) fn on_wheel(&mut self, data: &Value) {
+        let sure = |id: &str| data.get("dropItems").and_then(|items| items.get(id));
+        let qty = data
+            .get("dropQty")
+            .filter(|qty| !qty.is_null())
+            .map_or(1, |qty| val_i64(Some(qty)));
+        for (item, char_item, qty) in [
+            (sure("18927"), "charItem1", qty),
+            (sure("19189"), "charItem2", 1),
+            (data.get("Item"), "CharItemID", 1),
+        ] {
+            let Some(mut item) = item.and_then(Value::as_object).cloned() else {
+                continue;
+            };
+            let is_prize = char_item == "CharItemID";
+            if is_prize || self.owned_item(val_i64(item.get("ItemID"))).is_none() {
+                item.insert("bBank".into(), json!(0));
+            }
+            if let Some(id) = data.get(char_item) {
+                item.insert("CharItemID".into(), id.clone());
+            }
+            item.insert("iQty".into(), json!(qty));
+            self.apply_single_item_grant(&Value::Object(item));
+        }
+        // The game's handler runs on into `powerGem`'s.
+        self.on_power_gem(data);
+    }
+
+    /// `powerGem`: items by ID. Of one you own, it only tells the quantity you got.
+    pub(super) fn on_power_gem(&mut self, data: &Value) {
+        for item in granted_items(data) {
+            let mut grant = item.clone();
+            if let Some((held, in_bank)) = self.owned_item(val_i64(item.get("ItemID"))) {
+                grant = held.clone();
+                if let Some(grant) = grant.as_object_mut() {
+                    grant.remove("iQtyNow");
+                    grant.insert("bBank".into(), json!(i64::from(in_bank)));
+                    grant.insert("iQty".into(), json!(val_i64(item.get("iQty"))));
+                }
+            }
+            self.apply_single_item_grant(&grant);
+        }
+    }
+
+    /// The item in your bags, house items or bank, and whether it's in the bank.
+    fn owned_item(&self, item_id: i64) -> Option<(&Value, bool)> {
+        [
+            (&self.items, false),
+            (&self.house_items, false),
+            (&self.bank_items, true),
+        ]
+        .into_iter()
+        .find_map(|(items, in_bank)| Some((inv_cat::owned(items, item_id)?, in_bank)))
+    }
+
+    pub(super) fn apply_item_grants(&mut self, data: &Value) {
+        for item in granted_items(data) {
+            self.apply_single_item_grant(&item);
         }
     }
 
@@ -575,6 +677,25 @@ impl WorldState {
             .iter()
             .find(|f| val_i64(f.get("FactionID")) == faction_id)
             .map_or(0, |f| val_i64(f.get("iRep")))
+    }
+}
+
+/// The items of a reply's `items`, a list or an object by item ID, each with its `ItemID`.
+fn granted_items(data: &Value) -> Vec<Value> {
+    match data.get("items") {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::Object(items)) => items
+            .iter()
+            .filter_map(|(key, item)| {
+                let mut item = item.as_object()?.clone();
+                if val_i64(item.get("ItemID")) <= 0 {
+                    let id = key.parse::<i64>().ok().filter(|&id| id > 0)?;
+                    item.insert("ItemID".into(), json!(id));
+                }
+                Some(Value::Object(item))
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

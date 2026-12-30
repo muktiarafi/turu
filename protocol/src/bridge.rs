@@ -473,13 +473,10 @@ impl ProtocolHost {
                 return "null".into();
             }
             "world.rest" => {
-                let pkt = {
-                    let mut w = self.world.write();
-                    let pkt = wire::xt("restRequest", &[], w.cur_room);
-                    w.on_outgoing(&pkt, now);
-                    pkt
-                };
-                self.sink.send_packet(pkt);
+                let packets = self.world.write().prepare_rest(now);
+                for pkt in packets.into_iter().flatten() {
+                    self.sink.send_packet(pkt);
+                }
                 return "null".into();
             }
             "world.cancelTarget" => {

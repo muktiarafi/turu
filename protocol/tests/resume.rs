@@ -69,7 +69,8 @@ impl Server {
         conn.send("<msg t='sys'><body action='apiOK' r='0'></body></msg>");
         assert!(conn.next().contains("action='login'"));
         conn.send("%xt%loginResponse%-1%true%77%Questwalker%");
-        assert_eq!(conn.next(), "%xt%zm%firstJoin%1%%");
+        assert_eq!(conn.next(), "%xt%zm%firstJoin%1%");
+        assert_eq!(conn.next(), "%xt%zm%cmd%1%ignoreList%$clearAll%");
         conn
     }
 }
@@ -249,13 +250,13 @@ fn a_dropped_connection_loses_and_repeats_nothing() {
         conn.send("%xt%server%-1%one%");
         assert_eq!(client.heard(), "one");
 
-        // login, firstJoin, then two shops; the capture keeps the third back.
+        // login, firstJoin, ignoreList, then two shops; the capture keeps the third back.
         client.session.send(shop(1)).unwrap();
         client.session.send("%xt%zm%message%1%DROP_ME%").unwrap();
         client.session.send(shop(2)).unwrap();
         assert_eq!(conn.next(), shop(1));
         assert_eq!(conn.next(), shop(2));
-        conn.send("~a3");
+        conn.send("~a4");
         // Half a message is lost with the connection: the server sends it whole again.
         conn.sock.write_all(b"%xt%server%-1%two").unwrap();
         drop(conn);
@@ -268,20 +269,20 @@ fn a_dropped_connection_loses_and_repeats_nothing() {
         assert_eq!(fields[0], format!("~r{TOKEN}"));
         assert_eq!((fields[1], fields[3]), ("5", "1"), "{ask}");
         // It has the first shop, not the second.
-        conn.send("~R3");
-        assert_eq!(conn.next(), "~s3");
+        conn.send("~R4");
+        assert_eq!(conn.next(), "~s4");
         assert_eq!(conn.next(), shop(2));
         assert_eq!(conn.next(), shop(3));
         conn.send("%xt%server%-1%two%");
         assert_eq!(client.heard(), "two");
 
         // Again, on the same session.
-        conn.send("~a5");
+        conn.send("~a6");
         drop(conn);
         let mut conn = server.accept();
-        assert_eq!(conn.next(), format!("~r{TOKEN},6,5,2"));
-        conn.send("~R5");
-        assert_eq!(conn.next(), "~s5");
+        assert_eq!(conn.next(), format!("~r{TOKEN},6,6,2"));
+        conn.send("~R6");
+        assert_eq!(conn.next(), "~s6");
         assert_eq!(client.link_up(), 0);
 
         client.session.send(shop(4)).unwrap();
@@ -589,8 +590,8 @@ fn the_world_stays_and_a_purchase_is_made_once() {
     let mut conn = server.accept();
     let ask = conn.next();
     assert!(ask.starts_with(&format!("~r{TOKEN},3,")), "{ask}");
-    conn.send("~R2");
-    assert_eq!(conn.next(), "~s2");
+    conn.send("~R3");
+    assert_eq!(conn.next(), "~s3");
     assert_eq!(conn.next(), "%xt%zm%buyItem%1%300%12%900%1%");
     until("up", &|| !host.world().read().link.is_down());
     buy();
@@ -604,7 +605,7 @@ fn the_world_stays_and_a_purchase_is_made_once() {
     )
     .unwrap();
     assert_eq!(conn.next(), shop(5));
-    conn.send("~a3");
+    conn.send("~a4");
     conn.send(r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"buyItem","bitSuccess":0}}}"#);
     conn.send("%xt%server%-1%after%");
     // Answered: the next one is a new purchase.

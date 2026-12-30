@@ -2010,7 +2010,7 @@ fn a_refused_cast_never_starts_the_next_potions_cooldown() {
         if slow_down {
             w.refund_last_skill(now);
         } else {
-            let act = w.action_id;
+            let act = w.action_id - 1;
             w.on_packet(
                 &json_packet(json!({ "cmd": "sars", "cInf": "p:42", "a": [],
                     "actID": act, "iRes": 0 })),
@@ -2458,4 +2458,145 @@ fn your_own_death_ends_a_skill_lock() {
     w.on_packet(&revive, 41_000);
     w.on_packet(&lock, 42_000);
     assert!(locked(&w));
+}
+
+#[test]
+fn a_cast_s_action_id_runs_from_0_to_250_and_starts_again() {
+    let mut w = in_game();
+    w.active_skills = vec![Value::Null, json!({ "ref": "a1", "tgt": "s", "cd": 0 })];
+    let mut cast = |now: i64| w.use_skill(1, now).expect("ready");
+    assert_eq!(cast(10_000), "%xt%zm%gar%1%0%a1>p:42%wvz%");
+    assert_eq!(cast(20_000), "%xt%zm%gar%1%1%a1>p:42%wvz%");
+    for n in 2..250 {
+        cast(10_000 * (n + 1));
+    }
+    assert_eq!(cast(3_000_000), "%xt%zm%gar%1%250%a1>p:42%wvz%");
+    assert_eq!(cast(3_010_000), "%xt%zm%gar%1%0%a1>p:42%wvz%");
+}
+
+#[test]
+fn a_rest_goes_to_room_1_with_its_emote_and_only_when_idle() {
+    let mut w = in_game();
+    let packets = ["%xt%zm%restRequest%1%%", "%xt%zm%emotea%1%rest%"].map(String::from);
+    assert_eq!(w.prepare_rest(10_000), Some(packets.clone()));
+    assert!(w.is_action_locked("rest", 10_500));
+    // The game's rest timer runs two seconds.
+    assert_eq!(w.prepare_rest(11_999), None);
+    assert_eq!(w.prepare_rest(12_000), Some(packets));
+    for state in [0, 2] {
+        w.uo_tree.get_mut("questwalker").unwrap()["intState"] = json!(state);
+        assert_eq!(w.prepare_rest(20_000), None, "intState {state}");
+    }
+}
+
+#[test]
+fn bought_slots_are_added_and_paid_for() {
+    let mut w = in_game();
+    for (key, value) in [
+        ("iBagSlots", 40),
+        ("iBankSlots", 10),
+        ("iHouseSlots", 20),
+        ("iLoadoutSlots", 1),
+        ("intCoins", 5_000),
+    ] {
+        w.my_obj_data.insert(key.into(), json!(value));
+    }
+    let mut reply = |cmd: &str, ok: i64, slots: Value| {
+        let packet = json_packet(json!({ "cmd": cmd, "bitSuccess": ok, "iSlots": slots }));
+        w.on_packet(&packet, 1_000);
+    };
+    reply("buyBagSlots", 1, json!(5));
+    reply("buyBankSlots", 1, json!("2"));
+    reply("buyHouseSlots", 1, json!(1));
+    reply("buyLoadoutSlots", 1, json!(1));
+    reply("buyBagSlots", 0, json!(5));
+    assert_eq!(w.my_obj_data["iBagSlots"], 45);
+    assert_eq!(w.my_obj_data["iBankSlots"], 12);
+    assert_eq!(w.my_obj_data["iHouseSlots"], 21);
+    assert_eq!(w.my_obj_data["iLoadoutSlots"], 2);
+    assert_eq!(w.my_obj_data["intCoins"], 5_000 - 9 * 200);
+}
+
+#[test]
+fn wheel_gem_and_forced_items_reach_your_bags() {
+    let mut w = in_game();
+    w.items = vec![json!({ "ItemID": 19189, "sName": "Treasure Potion", "iQty": 3, "iStk": 100 })];
+    w.bank_items = vec![json!({ "ItemID": 700, "sName": "Banked Gem", "iQty": 2, "bCoins": 1 })];
+    let qty =
+        |items: &[Value], id: i64| inv_cat::owned(items, id).map(|item| val_i64(item.get("iQty")));
+
+    // A spin: two sure items, one held already, and a prize. `bBank` counts for neither new one.
+    let spin = json_packet(json!({
+        "cmd": "Wheel", "charItem1": 901, "charItem2": 902, "CharItemID": 903, "dropQty": 4,
+        "dropItems": {
+            "18927": { "ItemID": 18927, "sName": "Spin Ticket", "bBank": 1, "iQty": 9 },
+            "19189": { "ItemID": 19189, "sName": "Treasure Potion", "iQty": 9 }
+        },
+        "Item": { "ItemID": 555, "sName": "Epic Prize", "bBank": 1, "iQty": 9 }
+    }));
+    w.on_packet(&spin, 1_000);
+    assert_eq!(qty(&w.items, 18927), Some(4));
+    assert_eq!(qty(&w.items, 19189), Some(4));
+    assert_eq!(qty(&w.items, 555), Some(1));
+    assert_eq!(inv_cat::owned(&w.items, 555).unwrap()["CharItemID"], 903);
+    // Nothing won, and no quantity told.
+    let spin = json_packet(json!({
+        "cmd": "Wheel", "dropQty": null, "Item": null,
+        "dropItems": { "18927": { "ItemID": 18927 }, "19189": { "ItemID": 19189 } }
+    }));
+    w.on_packet(&spin, 2_000);
+    assert_eq!(qty(&w.items, 18927), Some(5));
+    assert_eq!(w.items.len(), 3);
+
+    // Gems go where the item is.
+    let gems = json_packet(json!({ "cmd": "powerGem", "items": {
+        "700": { "iQty": 5 }, "701": { "sName": "New Gem", "iQty": 1 }
+    } }));
+    w.on_packet(&gems, 3_000);
+    assert_eq!(qty(&w.bank_items, 700), Some(7));
+    assert_eq!(qty(&w.items, 700), None);
+    assert_eq!(qty(&w.items, 701), Some(1));
+
+    for items in [
+        json!({ "701": { "ItemID": 701, "iQty": 2 } }),
+        json!([{ "ItemID": 701, "iQty": 2 }]),
+    ] {
+        let packet = json_packet(json!({ "cmd": "forceAddItem", "items": items }));
+        w.on_packet(&packet, 4_000);
+    }
+    assert_eq!(qty(&w.items, 701), Some(5));
+}
+
+#[test]
+fn an_ad_a_gender_swap_and_a_guild_change_your_data() {
+    let mut w = in_game();
+    w.my_obj_data.insert("intCoins".into(), json!(1_500));
+    w.my_obj_data.insert("intGold".into(), json!(10));
+    let ad = json_packet(json!({ "cmd": "getAdReward", "iGold": 500, "iCoins": 2 }));
+    w.on_packet(&ad, 1_000);
+    assert_eq!(w.my_obj_data["intGold"], 510);
+    assert_eq!(w.my_obj_data["iDailyAds"], 1);
+
+    let swap = |uid: i64| {
+        json_packet(
+            json!({ "cmd": "genderSwap", "bitSuccess": 1, "uid": uid, "gender": "F",
+            "intCoins": 1_000, "HairID": 7, "strHairName": "Braid" }),
+        )
+    };
+    w.avatars.insert(43, json!({ "strGender": "M" }));
+    w.on_packet(&swap(43), 2_000);
+    assert_eq!(w.avatars[&43]["strGender"], "F");
+    assert_eq!(w.my_obj_data["intCoins"], 1_502);
+    w.on_packet(&swap(42), 3_000);
+    assert_eq!(w.my_obj_data["strGender"], "F");
+    assert_eq!(w.my_obj_data["intCoins"], 502);
+
+    let guild = |guild: Value| json_packet(json!({ "cmd": "updateGuild", "guild": guild }));
+    w.on_packet(&guild(json!({ "Name": "Test Guild" })), 4_000);
+    assert_eq!(
+        path::resolve_path(&w, "world.myAvatar.objData.guild.Name"),
+        Some(json!("Test Guild"))
+    );
+    w.on_packet(&guild(Value::Null), 5_000);
+    assert!(!w.my_obj_data.contains_key("guild"));
 }

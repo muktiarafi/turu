@@ -184,7 +184,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%1%1%a1>m:1%wvz%")
+        Some("%xt%zm%gar%1%0%a1>m:1%wvz%")
     );
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
@@ -201,7 +201,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%1%2%i1>m:1%wvz%")
+        Some("%xt%zm%gar%1%1%i1>m:1%wvz%")
     );
 
     // Advance past Focus & Feeding duration (10 s + 2 s grace) -> Focus expires and re-applying
@@ -265,7 +265,7 @@ fn combat_skills_haste_cap_dual_auras_and_cooldown_refund() {
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%1%3%a1>p:42%wvz%")
+        Some("%xt%zm%gar%1%2%a1>p:42%wvz%")
     );
 
     // Negative haste clamps down to -1.0 (2.0x CD), not -0.5.
@@ -808,7 +808,7 @@ fn live_protocol_fixes_parity() {
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%1%1%a1>p:10,a1>p:11%wvz%")
+        Some("%xt%zm%gar%1%0%a1>p:10,a1>p:11%wvz%")
     );
 
     // 5. Auto-attack (slot 0) is exempt from GCD, while GCD itself scales by haste (750 ms at 50%).
@@ -902,7 +902,7 @@ fn live_protocol_fixes_parity() {
     assert_eq!(host.call("useSkill", vec![5.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%1%2%i1>m:1%1749%wvz%")
+        Some("%xt%zm%gar%1%1%i1>m:1%1749%wvz%")
     );
 
     // Friendly tgtMax == 1 with explicit target_player_uid must emit at most 1 target.
@@ -911,7 +911,7 @@ fn live_protocol_fixes_parity() {
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         sink.sent.lock().last().map(String::as_str),
-        Some("%xt%zm%gar%1%3%a1>p:11%wvz%")
+        Some("%xt%zm%gar%1%2%a1>p:11%wvz%")
     );
 
     // addFaction updates existing FactionID instead of duplicating.
@@ -1073,13 +1073,13 @@ fn live_protocol_fixes_parity() {
         "true"
     );
     let aa1 = host.world().write().tick_auto_attack(clock.now_ms());
-    assert_eq!(aa1.as_deref(), Some("%xt%zm%gar%1%4%aa>m:1%wvz%"));
+    assert_eq!(aa1.as_deref(), Some("%xt%zm%gar%1%3%aa>m:1%wvz%"));
     // Still on 1000 ms haste-scaled CD (2000 * 0.5).
     clock.advance(500);
     assert_eq!(host.world().write().tick_auto_attack(clock.now_ms()), None);
     clock.advance(600);
     let aa2 = host.world().write().tick_auto_attack(clock.now_ms());
-    assert_eq!(aa2.as_deref(), Some("%xt%zm%gar%1%5%aa>m:1%wvz%"));
+    assert_eq!(aa2.as_deref(), Some("%xt%zm%gar%1%4%aa>m:1%wvz%"));
     // world.cancelAutoAttack stops further auto-attacks until a hostile class skill resumes them.
     host.call("callGameFunction", vec!["world.cancelAutoAttack".into()])
         .unwrap();
@@ -3533,19 +3533,19 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
     ));
     host.call("attackMonsterID", vec![5.into()]).unwrap();
 
-    // Cast slot 1 (actID = 1): ts becomes 100_000, actID recorded on skill, cannot recast after 2s.
+    // Cast slot 1 (actID = 0): ts becomes 100_000, actID recorded on skill, cannot recast after 2s.
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     assert_eq!(
         host.call("getGameObject", vec!["world.actions.active.1.actID".into()])
             .unwrap(),
-        "1"
+        "0"
     );
     clock.advance(2_000);
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
     // Rejected `sars` for another player (`p:99999`) or wrong `actID` must NOT refund our slot 1.
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:99999", "a": [], "actID": 1, "iRes": 0}}})
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:99999", "a": [], "actID": 0, "iRes": 0}}})
             .to_string(),
     ));
     host.apply_packet(&wire::parse(
@@ -3554,9 +3554,9 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
     ));
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "false");
 
-    // Standalone `sars` with `iRes: 0` for `p:18416` and `actID: 1` restores previous `ts` (0).
+    // Standalone `sars` with `iRes: 0` for `p:18416` and `actID: 0` restores previous `ts` (0).
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 1, "iRes": 0}}})
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 0, "iRes": 0}}})
             .to_string(),
     ));
     assert_eq!(
@@ -3566,7 +3566,7 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
     );
     assert_eq!(host.call("canUseSkill", vec![1.into()]).unwrap(), "true");
 
-    // Cast slot 2 (`actID: 2`) and reject it inside `ct.sarsa` with `iRes: 0`.
+    // Cast slot 2 (`actID: 1`) and reject it inside `ct.sarsa` with `iRes: 0`.
     assert_eq!(host.call("useSkill", vec![2.into()]).unwrap(), "true");
     clock.advance(2_000);
     assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "false");
@@ -3577,7 +3577,7 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
                 "r": -1,
                 "o": {
                     "cmd": "ct",
-                    "sarsa": [{"cInf": "p:18416", "a": [], "actID": 2, "iRes": 0}]
+                    "sarsa": [{"cInf": "p:18416", "a": [], "actID": 1, "iRes": 0}]
                 }
             }
         })
@@ -3585,13 +3585,13 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
     ));
     assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "true");
 
-    // Auto-attack (`slot 0`, `actID: 3`) is NOT refunded on `sars` `iRes: 0`.
+    // Auto-attack (`slot 0`, `actID: 2`) is NOT refunded on `sars` `iRes: 0`.
     assert_eq!(host.call("useSkill", vec![0.into()]).unwrap(), "true");
     let aa_ts_before = host
         .call("getGameObject", vec!["world.actions.active.0.ts".into()])
         .unwrap();
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 3, "iRes": 0}}})
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 2, "iRes": 0}}})
             .to_string(),
     ));
     assert_eq!(
@@ -3604,12 +3604,12 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
     // later `iRes: 0` with the same `actID` nor an unrelated `refund_last_skill` can refund it.
     assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 4, "iRes": 1}}})
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 3, "iRes": 1}}})
             .to_string(),
     ));
     clock.advance(2_000);
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 4, "iRes": 0}}})
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 3, "iRes": 0}}})
             .to_string(),
     ));
     host.world().write().refund_last_skill(clock.now_ms());
@@ -3622,12 +3622,12 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
         .call("getGameObject", vec!["world.actions.active.1.ts".into()])
         .unwrap();
     assert_ne!(expected_prev_ts, "0");
-    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true"); // actID = 5
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true"); // actID = 4
     for malformed in [
-        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 5}),
-        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 5, "iRes": null}),
+        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 4}),
+        json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 4, "iRes": null}),
         json!({"cmd": "sars", "cInf": "p:18416", "a": [], "actID": null, "iRes": 0}),
-        json!({"cmd": "sars", "cInf": "m:5", "a": [], "actID": 5, "iRes": 0}),
+        json!({"cmd": "sars", "cInf": "m:5", "a": [], "actID": 4, "iRes": 0}),
     ] {
         host.apply_packet(&wire::parse(
             &json!({"t": "xt", "b": {"r": -1, "o": malformed}}).to_string(),
@@ -3644,7 +3644,7 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
                     "cmd": "sars",
                     "cInf": "p:18416",
                     "a": [{"cmd": "aura+", "tInf": "p:18416", "auras": [{"nam": "Focus", "dur": 10}]}],
-                    "actID": 5,
+                    "actID": 4,
                     "iRes": 0
                 }
             }
@@ -3662,27 +3662,28 @@ fn sars_and_ct_sarsa_refund_rejected_skill_cooldowns() {
         "true"
     );
 
-    // `action_id` wraparound (`250 -> 1`): unacknowledged slot 1 at `actID: 1` must not steal a
-    // rejection for slot 2 after wrapping back to `actID: 1`.
+    // `action_id` wraparound (`250 -> 0`): unacknowledged slot 1 at `actID: 250` must not steal a
+    // rejection for slot 2 once the IDs have come round to `actID: 250` again.
     clock.advance(15_000);
     host.world().write().action_id = 250;
-    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true"); // wraps to actID = 1
+    assert_eq!(host.call("useSkill", vec![1.into()]).unwrap(), "true");
+    assert_eq!(host.world().read().action_id, 0, "the IDs start again");
     let slot1_ts = host
         .call("getGameObject", vec!["world.actions.active.1.ts".into()])
         .unwrap();
     clock.advance(2_000);
     host.world().write().action_id = 250;
-    assert_eq!(host.call("useSkill", vec![2.into()]).unwrap(), "true"); // wraps to actID = 1
+    assert_eq!(host.call("useSkill", vec![2.into()]).unwrap(), "true");
     clock.advance(2_000);
     host.apply_packet(&wire::parse(
-        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 1, "iRes": 0}}})
+        &json!({"t": "xt", "b": {"r": -1, "o": {"cmd": "sars", "cInf": "p:18416", "a": [], "actID": 250, "iRes": 0}}})
             .to_string(),
     ));
     assert_eq!(
         host.call("getGameObject", vec!["world.actions.active.1.ts".into()])
             .unwrap(),
         slot1_ts,
-        "slot 1 must not be refunded when wrapped actID=1 belongs to slot 2"
+        "slot 1 must not be refunded when actID=250 now belongs to slot 2"
     );
     assert_eq!(host.call("canUseSkill", vec![2.into()]).unwrap(), "true");
 
@@ -4002,7 +4003,7 @@ fn the_monitors_controls_work_without_flash() {
     bot.options.write().attack_without_target = false;
     assert!(sent().is_empty());
     assert_eq!(post("/skills/use?index=2")["used"], true);
-    assert_eq!(sent(), ["%xt%zm%gar%1%1%a2>p:42%wvz%"]);
+    assert_eq!(sent(), ["%xt%zm%gar%1%0%a2>p:42%wvz%"]);
 
     // Map ID 1 is in another cell, though this cell's Slime has monster ID 1.
     assert_eq!(post("/combat/attack?monster=1")["reason"], "no_monster");
@@ -4015,7 +4016,7 @@ fn the_monitors_controls_work_without_flash() {
     assert_eq!(post("/skills/use?index=1")["reason"], "not_ready");
     clock.advance(2_000);
     assert_eq!(post("/skills/use?index=1")["used"], true);
-    assert_eq!(sent(), ["%xt%zm%gar%1%2%a1>m:2%wvz%"]);
+    assert_eq!(sent(), ["%xt%zm%gar%1%1%a1>m:2%wvz%"]);
     clock.advance(2_000);
     assert_eq!(post("/skills/use?index=3")["reason"], "no_mana");
     // The class halves its costs: 45 of the 50 there are.
@@ -4030,7 +4031,7 @@ fn the_monitors_controls_work_without_flash() {
     sent();
 
     assert_eq!(post("/player/rest")["cell"], "Enter");
-    assert_eq!(sent(), ["%xt%zm%restRequest%7%%"]);
+    assert_eq!(sent(), ["%xt%zm%restRequest%1%%", "%xt%zm%emotea%1%rest%"]);
     let there = json!({ "map": "battleon", "cell": "r2", "pad": "Left" });
     assert_eq!(post("/map/jump?cell=r2"), there);
     assert_eq!(sent(), ["%xt%zm%moveToCell%7%r2%Left%"]);

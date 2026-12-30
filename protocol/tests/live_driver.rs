@@ -1,7 +1,7 @@
 //! End-to-end M3 integration tests for [`ProtocolHost::live_with_config`], [`MapMetaLoader`],
 //! `mtcid`, `MapHookTable`, `FlashHost::loaded_swf`, and `Bot` lifecycle events.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -191,6 +191,15 @@ fn read_frame(stream: &mut std::net::TcpStream, buf: &mut Vec<u8>) -> Option<Str
     }
 }
 
+/// The answer to `retrieveUserData` for Questwalker.
+fn own_data(uid: i64) -> String {
+    json!({ "t": "xt", "b": { "r": -1, "o": {
+        "cmd": "initUserData", "uid": uid,
+        "data": { "strUsername": "Questwalker", "CharID": 10, "intGold": 5 }
+    } } })
+    .to_string()
+}
+
 fn send_frame(stream: &mut std::net::TcpStream, msg: &str) {
     stream.write_all(msg.as_bytes()).unwrap();
     stream.write_all(&[0]).unwrap();
@@ -297,6 +306,9 @@ fn live_driver_lifecycle_map_meta_mtcid_hooks_and_disconnect() {
         // item 999.
         while let Some(pkt) = read_frame(&mut stream, &mut buf) {
             assert!(!pkt.contains("%getMapItem%"), "asked too early: {pkt}");
+            if pkt.contains("%retrieveUserData%") {
+                send_frame(&mut stream, &own_data(777));
+            }
             if pkt.contains("%retrieveInventory%") {
                 break;
             }
@@ -692,10 +704,14 @@ fn reset_connection_invalidates_inflight_login_and_disconnects_session() {
 
 #[test]
 fn initial_area_join_bootstrap_completes_within_relogin_window() {
+    /// The slowest replies in the recorded logins (`merge_buy`).
+    const OWN_DATA_REPLY: Duration = Duration::from_millis(588);
+    const INVENTORY_REPLY: Duration = Duration::from_millis(957);
+
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
 
-    let (boot_tx, boot_rx) = std::sync::mpsc::channel::<(Vec<String>, Duration)>();
+    let (boot_tx, boot_rx) = std::sync::mpsc::channel::<(Vec<String>, Instant, Duration)>();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
 
     let server = thread::spawn(move || {
@@ -771,6 +787,7 @@ fn initial_area_join_bootstrap_completes_within_relogin_window() {
                             }
                         }
                     });
+                    thread::sleep(OWN_DATA_REPLY);
                     send_frame(&mut stream, &init_user.to_string());
                 } else if cmd == "retrieveInventory" {
                     let elapsed = join_sent.elapsed();
@@ -785,8 +802,9 @@ fn initial_area_join_bootstrap_completes_within_relogin_window() {
                             }
                         }
                     });
+                    let _ = boot_tx.send((seen, join_sent, elapsed));
+                    thread::sleep(INVENTORY_REPLY);
                     send_frame(&mut stream, &inv.to_string());
-                    let _ = boot_tx.send((seen, elapsed));
                     // Keep socket open until the test finishes checking `player::loaded`.
                     let _ = done_rx.recv_timeout(Duration::from_secs(5));
                     break;
@@ -822,40 +840,28 @@ fn initial_area_join_bootstrap_completes_within_relogin_window() {
         "true"
     );
 
-    let (seen, elapsed) = boot_rx
+    let (seen, join_sent, elapsed) = boot_rx
         .recv_timeout(Duration::from_secs(4))
         .expect("bootstrap should send retrieveInventory");
     assert_eq!(
         seen,
-        vec![
-            "moveToCell",
-            "retrieveUserDatas",
-            "retrieveUserData",
-            "retrieveInventory",
-        ],
+        vec!["moveToCell", "retrieveUserData", "retrieveInventory",],
         "initial bootstrap packet order"
     );
     assert!(
-        elapsed >= Duration::from_millis(400),
-        "retrieveInventory arrived too fast ({:?}); bootstrap packets must stay paced",
-        elapsed
-    );
-    assert!(
-        elapsed < Duration::from_millis(1200),
-        "retrieveInventory took {:?}; must stay well under CoreBots' 2 s player.loaded wait",
-        elapsed
+        elapsed >= OWN_DATA_REPLY + Duration::from_millis(100),
+        "retrieveInventory after {elapsed:?}: it must wait for your own data"
     );
 
-    let wait_loaded = Instant::now();
-    while !turu_bot::api::player::loaded(&bot).unwrap_or(false)
-        && wait_loaded.elapsed() < Duration::from_secs(2)
-    {
+    // `CoreBots.relogin()` waits 2 s from the join, then tries another server.
+    while !turu_bot::api::player::loaded(&bot).unwrap_or(false) {
+        assert!(
+            join_sent.elapsed() < Duration::from_secs(2),
+            "player.loaded came too late for CoreBots' relogin"
+        );
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(
-        turu_bot::api::player::loaded(&bot).unwrap_or(false),
-        "player.loaded must become true after bootstrap completes"
-    );
+    println!("loaded {:?} after moveToArea", join_sent.elapsed());
 
     let _ = done_tx.send(());
     server.join().unwrap();
@@ -1057,4 +1063,161 @@ fn hooks_follow_deaths_hp_and_kills_and_turn_quests_in() {
         ]
     );
     bot.set_host(None);
+}
+
+/// What the game itself sends around a join, in its order (as recorded in `core_story` and
+/// `merge_buy`): the players of your cell, one who comes in later, and yourself only once.
+#[test]
+fn a_join_asks_for_what_the_game_asks_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (host_tx, host_rx) = std::sync::mpsc::channel::<Arc<ProtocolHost>>();
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut next = |stream: &mut std::net::TcpStream| read_frame(stream, &mut buf).unwrap();
+        let send = |stream: &mut std::net::TcpStream, o: Value| {
+            send_frame(
+                stream,
+                &json!({ "t": "xt", "b": { "r": -1, "o": o } }).to_string(),
+            );
+        };
+        let player = |uid: i64, name: &str, cell: &str| {
+            json!({
+                "uoName": name.to_lowercase(), "strUsername": name, "entID": uid,
+                "strFrame": cell, "strPad": "Spawn", "intHP": 100, "intState": 1
+            })
+        };
+        let area = |id: i64, name: &str, players: Value| {
+            json!({
+                "cmd": "moveToArea", "areaId": id, "areaName": format!("{name}-1"),
+                "strMapName": name, "strMapFileName": "", "uoBranch": players
+            })
+        };
+
+        assert!(next(&mut stream).contains("verChk"));
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
+        );
+        assert!(next(&mut stream).contains("login"));
+        send_frame(&mut stream, "%xt%loginResponse%-1%true%777%Questwalker%");
+        assert_eq!(next(&mut stream), "%xt%zm%firstJoin%1%");
+        assert_eq!(next(&mut stream), "%xt%zm%cmd%1%ignoreList%$clearAll%");
+
+        send_frame(
+            &mut stream,
+            "<msg t='sys'><body action='joinOK' r='2'></body></msg>",
+        );
+        send(
+            &mut stream,
+            area(
+                2,
+                "battleon",
+                json!([
+                    player(20, "Moonfarer", "Enter"),
+                    player(21, "Duskwarden", "Enter2"),
+                    player(22, "Dawnrider", "Enter"),
+                    player(777, "Questwalker", "Enter")
+                ]),
+            ),
+        );
+        // The game asks for these before it knows the new room.
+        assert_eq!(next(&mut stream), "%xt%zm%loadWarVars%1%");
+        assert_eq!(next(&mut stream), "%xt%zm%moveToCell%2%Enter%Spawn%");
+        assert_eq!(next(&mut stream), "%xt%zm%retrieveUserData%2%777%");
+        assert_eq!(next(&mut stream), "%xt%zm%retrieveUserDatas%2%20%22%");
+        send_frame(&mut stream, &own_data(777));
+        assert_eq!(next(&mut stream), "%xt%zm%retrieveInventory%2%777%");
+        assert_eq!(next(&mut stream), "%xt%zm%cmd%1%guildrefresh%");
+        send(
+            &mut stream,
+            json!({ "cmd": "loadInventoryBig", "items": [{ "ItemID": 1, "iQty": 1 }] }),
+        );
+        assert_eq!(next(&mut stream), "%xt%zm%mailList%2%0%");
+
+        // One comes in, then walks about; another goes elsewhere.
+        send(
+            &mut stream,
+            json!({ "cmd": "uotls", "unm": "emberfall", "o": player(23, "Emberfall", "Enter") }),
+        );
+        assert_eq!(next(&mut stream), "%xt%zm%retrieveUserData%2%23%");
+        send_frame(
+            &mut stream,
+            "%xt%uotls%-1%emberfall%strFrame:Enter,strPad:Spawn,tx:5,ty:5%",
+        );
+        send(
+            &mut stream,
+            json!({ "cmd": "uotls", "unm": "nightvale", "o": player(24, "Nightvale", "r9") }),
+        );
+        send_frame(&mut stream, "%xt%server%-1%settled%");
+
+        // Another cell: who is there, once.
+        let host = host_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let start = Instant::now();
+        while !host.world().read().uo_tree.contains_key("nightvale") {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let jump = |cell: &str| {
+            host.call(
+                "callGameFunction",
+                vec!["world.moveToCell".into(), cell.into(), "Spawn".into()],
+            )
+            .unwrap();
+        };
+        jump("Enter2");
+        assert_eq!(next(&mut stream), "%xt%zm%moveToCell%2%Enter2%Spawn%");
+        assert_eq!(next(&mut stream), "%xt%zm%retrieveUserDatas%2%21%");
+        jump("Enter");
+        assert_eq!(next(&mut stream), "%xt%zm%moveToCell%2%Enter%Spawn%");
+
+        // The next map: its players, and nothing about yourself.
+        send(
+            &mut stream,
+            area(
+                9,
+                "yulgar",
+                json!([
+                    player(20, "Moonfarer", "Enter"),
+                    player(777, "Questwalker", "Enter")
+                ]),
+            ),
+        );
+        assert_eq!(next(&mut stream), "%xt%zm%moveToCell%9%Enter%Spawn%");
+        assert_eq!(next(&mut stream), "%xt%zm%retrieveUserDatas%9%20%");
+        // Your data is still there, with where you are now.
+        let world = host.world();
+        let world = world.read();
+        assert_eq!(world.avatars[&777]["intGold"], 5);
+        assert_eq!(world.avatars[&777]["strFrame"], "Enter");
+        assert_eq!(world.my_obj_data["intGold"], 5);
+    });
+
+    let cfg = LiveConfig {
+        auth_base_url: "http://127.0.0.1:1".into(),
+        maps_base_url: "http://127.0.0.1:1/maps/".into(),
+        swf_fetcher: Some(Arc::new(|_| Err("no map swf needed".into()))),
+        map_hooks: MapHookTable::default(),
+        data_dir: None,
+        vparam_override: Some("5.33".into()),
+        first_join_delay: Duration::from_millis(1),
+        proxy: None,
+    };
+    let bot = Bot::new();
+    let host =
+        ProtocolHost::live_with_config(Arc::clone(&bot), cfg, Arc::new(SystemClock)).unwrap();
+    host.world().write().set_login(
+        "Questwalker",
+        "secret",
+        json!({ "unm": "Questwalker", "sToken": "tok" }),
+        vec![json!({ "sName": "Twig", "sIP": addr.ip().to_string(), "iPort": addr.port() })],
+    );
+    host.call("clickServer", vec!["Twig".into()]).unwrap();
+    host_tx.send(Arc::clone(&host)).unwrap();
+    server.join().unwrap();
 }

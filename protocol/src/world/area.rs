@@ -5,6 +5,16 @@ use super::{WorldEvent, WorldState, opt_i64, parse_scalar};
 use crate::wire;
 use serde_json::{Value, json};
 
+/// How long `World.restTimer` runs after a rest.
+const REST_TIMER_MS: i64 = 2000;
+
+/// Who [`WorldState::take_players_to_ask_about`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayersToAskAbout {
+    pub me: Option<i64>,
+    pub others: Vec<i64>,
+}
+
 impl WorldState {
     /// `uotls` as text: one player's changed fields, `key:value,...`.
     pub(super) fn on_uotls_xt(&mut self, args: &[String], events: &mut Vec<WorldEvent>) {
@@ -134,11 +144,12 @@ impl WorldState {
             self.player_auras.remove(&key);
             self.player_hud_auras.remove(&key);
         }
-        if let Some(uid) = exited_uid
-            && self.target_player_uid == Some(uid)
-        {
-            self.target_player_uid = None;
-            self.auto_attacking = false;
+        if let Some(uid) = exited_uid {
+            self.asked_players.remove(&uid);
+            if self.target_player_uid == Some(uid) {
+                self.target_player_uid = None;
+                self.auto_attacking = false;
+            }
         }
     }
 
@@ -177,7 +188,10 @@ impl WorldState {
             .and_then(Value::as_object_mut)
             .and_then(|leaf| leaf.remove("sta"));
         self.uo_tree.clear();
+        // Your avatar stays too: the game asks for your data once, not on every map.
+        let my_avatar = self.avatars.remove(&self.uid);
         self.avatars.clear();
+        self.forget_asked_players();
         // Your raw auras stay with your leaf; the HUD's come from each player's `au`.
         let me = self.me_key();
         self.player_auras.retain(|name, _| *name == me);
@@ -200,6 +214,12 @@ impl WorldState {
                 .and_then(Value::as_object_mut)
         {
             leaf.entry("sta").or_insert(sta);
+        }
+        if let Some(Value::Object(mut mine)) = my_avatar {
+            if let Some(Value::Object(leaf)) = self.avatars.remove(&self.uid) {
+                mine.extend(leaf);
+            }
+            self.avatars.insert(self.uid, Value::Object(mine));
         }
         events.push(WorldEvent::MapLoaded {
             map: self.str_map_name.clone(),
@@ -295,6 +315,18 @@ impl WorldState {
         }
     }
 
+    /// `updateGuild`: your guild, `null` when you're in none.
+    pub(super) fn on_update_guild(&mut self, data: &Value) {
+        match data.get("guild") {
+            Some(guild) if !guild.is_null() => {
+                self.my_obj_data.insert("guild".into(), guild.clone());
+            }
+            _ => {
+                self.my_obj_data.remove("guild");
+            }
+        }
+    }
+
     /// `pa`: the party you joined, or who joined it.
     pub(super) fn on_party_add(&mut self, data: &Value) {
         if self.party_owner.is_empty() {
@@ -382,6 +414,50 @@ impl WorldState {
         None
     }
 
+    pub(super) fn forget_asked_players(&mut self) {
+        self.cell_ready = false;
+        self.asked_players.clear();
+    }
+
+    /// The map's cell is set up (`World.playerInit`): from now on
+    /// [`Self::take_players_to_ask_about`] has an answer.
+    pub(crate) fn set_cell_ready(&mut self) {
+        self.cell_ready = true;
+    }
+
+    /// The players in your cell whose data (`retrieveUserData`) hasn't been asked for, now counted
+    /// as asked. You are one until your inventory is loaded.
+    // Turu: the game asks again each time it draws a cell's players. A bot goes through cells much
+    // faster and draws nobody, so once per map is enough.
+    pub(crate) fn take_players_to_ask_about(&mut self) -> PlayersToAskAbout {
+        let mut ask = PlayersToAskAbout::default();
+        if !self.cell_ready {
+            return ask;
+        }
+        let me = self.me_key();
+        let my_uid = if self.uid > 0 {
+            self.uid
+        } else {
+            val_i64(self.uo_tree.get(&me).and_then(|leaf| leaf.get("entID")))
+        };
+        if my_uid > 0 && !self.inv_loaded && self.asked_players.insert(my_uid) {
+            ask.me = Some(my_uid);
+        }
+        for (name, leaf) in &self.uo_tree {
+            let uid = val_i64(leaf.get("entID"));
+            if uid > 0
+                && uid != my_uid
+                && *name != me
+                && val_str(leaf.get("strFrame")).eq_ignore_ascii_case(&self.str_frame)
+                && self.asked_players.insert(uid)
+            {
+                ask.others.push(uid);
+            }
+        }
+        ask.others.sort_unstable();
+        ask
+    }
+
     /// Puts you in `cell` as `World.moveToCell` does: it lets go of your target every time, also
     /// for the cell you are in.
     pub(crate) fn enter_cell(&mut self, cell: &str, pad: &str) {
@@ -441,6 +517,25 @@ impl WorldState {
         self.uo_tree
             .get(&self.me_key())
             .is_some_and(|leaf| val_i64(leaf.get("intState")) == 2)
+    }
+
+    /// The packets of `World.rest`, none in combat, dead or while its timer still runs.
+    pub fn prepare_rest(&mut self, now_ms: i64) -> Option<[String; 2]> {
+        let idle = self
+            .uo_tree
+            .get(&self.me_key())
+            .is_some_and(|leaf| val_i64(leaf.get("intState")) == 1);
+        let resting = self
+            .rested_at
+            .is_some_and(|at| (at..at + REST_TIMER_MS).contains(&now_ms));
+        if !idle || resting {
+            return None;
+        }
+        self.rested_at = Some(now_ms);
+        // Both go to room 1, whatever the map.
+        let ask = wire::xt("restRequest", &[""], 1);
+        self.on_outgoing(&ask, now_ms);
+        Some([ask, wire::xt("emotea", &["rest"], 1)])
     }
 
     /// Validates and builds a `%xt%zm%cmd%<room>%goto%<target>%` packet, enforcing AQW's

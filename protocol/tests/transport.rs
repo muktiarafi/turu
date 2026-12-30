@@ -90,7 +90,8 @@ fn handshake_compressed_packets_and_bot_on_socket() {
         write_frame(&mut sock, b"%xt%loginResponse%-1%true%4242%Questwalker%");
 
         let first_join = read_frame(&mut sock);
-        assert_eq!(first_join, "%xt%zm%firstJoin%1%%");
+        assert_eq!(first_join, "%xt%zm%firstJoin%1%");
+        assert_eq!(read_frame(&mut sock), "%xt%zm%cmd%1%ignoreList%$clearAll%");
 
         // Send AQW 5.0 'Z'-compressed moveToArea packet.
         let area_json = r#"{"t":"xt","b":{"r":9,"o":{"cmd":"moveToArea","strMapName":"battleon","areaName":"battleon-1"}}}"#;
@@ -168,6 +169,7 @@ fn capture_proxy_edits_and_drops_packets() {
         let _login = read_frame(&mut sock);
         write_frame(&mut sock, b"%xt%loginResponse%-1%true%1%Questwalker%");
         let _first_join = read_frame(&mut sock);
+        let _ignore_list = read_frame(&mut sock);
 
         // Send one packet that interceptor drops and one it keeps.
         write_frame(&mut sock, b"%xt%server%-1%DROP_ME%");
@@ -275,6 +277,7 @@ fn slow_down_afk_postpone_and_local_client_packet_injection() {
         let _ = read_frame(&mut sock);
         write_frame(&mut sock, b"%xt%loginResponse%-1%true%1%Questwalker%");
         let _ = read_frame(&mut sock); // firstJoin
+        let _ = read_frame(&mut sock); // ignoreList
 
         write_frame(
             &mut sock,
@@ -351,6 +354,7 @@ fn liveness_probe_disconnects_silent_server() {
         let _ = read_frame(&mut sock);
         write_frame(&mut sock, b"%xt%loginResponse%-1%true%77%Questwalker%");
         let _ = read_frame(&mut sock); // firstJoin
+        let _ = read_frame(&mut sock); // ignoreList
         let _ = read_frame(&mut sock); // loadShop (reply-expecting)
         let _ = load_shop_tx.send(());
         // Stay silent; expect retrieveUserData liveness probe.
@@ -466,6 +470,7 @@ fn split_and_coalesced_frames_aggro_timer_and_nul_validation() {
         let _ = read_frame(&mut sock);
         write_frame(&mut sock, b"%xt%loginResponse%-1%true%1%Questwalker%");
         let _ = read_frame(&mut sock); // firstJoin
+        let _ = read_frame(&mut sock); // ignoreList
 
         // Split one frame across two writes, then coalesce two frames into one write.
         sock.write_all(b"%xt%server%-1%SPLIT_").unwrap();
@@ -573,6 +578,7 @@ fn dynamic_aggro_provider_updates_across_cells_and_stops_when_disabled() {
         let _ = read_frame(&mut sock);
         write_frame(&mut sock, b"%xt%loginResponse%-1%true%42%Questwalker%");
         let _ = read_frame(&mut sock); // firstJoin
+        let _ = read_frame(&mut sock); // ignoreList
 
         let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
         let mut buf = Vec::new();

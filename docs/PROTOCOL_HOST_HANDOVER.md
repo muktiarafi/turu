@@ -74,7 +74,21 @@ server (`Twig`).
      `chute_quest`, `core_story`, `enhance_equipped`, `kill_farm`, `merge_buy`, `relogin`).
    - **False-positive trap — `%xt%zm%gar%1%...%` and `%xt%zm%cmd%1%...%`**: `Game*.swf` really does
      send hardcoded room `1` (not `curRoom`) in `gar`, `afk`, and `cmd` packets even when `curRoom`
-     is e.g. `106740`. Do **not** "fix" `useSkill`'s room ID `1` in `world/skills.rs`.
+     is e.g. `106740`. Do **not** "fix" `useSkill`'s room ID `1` in `world/skills.rs`. `World.rest`'s
+     `restRequest` and `emotea` go to room `1` too.
+   - **No argument isn't an empty argument**: `wire::xt` ends `[]` at the room (`%firstJoin%1%`) and
+     `[""]` with one more `%` (`%restRequest%1%%`), as the game's `sendXtMessage` does.
+   - **A cast's `actID` starts at 0**, goes up to 250, then starts at 0 again.
+   - **What a join asks for** (`driver.rs`; `Game.as`, `World.objectByIDArray`, and every tape's
+     start). The first map: `loadWarVars` to room `1`, `moveToCell`, then `retrieveUserData` for you
+     and `retrieveUserDatas` for the others **in your cell**. Your `initUserData` brings
+     `retrieveInventory`, and `guildrefresh` when it has no guild; `mailList` follows the inventory.
+     Later maps ask about the others only, so your own data (`my_obj_data`, `avatars[uid]`) must be
+     kept up from packets: no `initUserData` comes to repair a field that a handler forgot. Still unhandled:
+     the ACs of `buyGSlots` and `gRename` (a guild leader's), and the looks of `changeColor` and
+     `changeArmorColor`. The first join's own delays are half the game's: `CoreBots.relogin()` gives
+     `player.loaded` 2 s from `moveToArea`, and the two replies alone took up to 1.55 s. A player
+     who comes into your cell is asked about on their own (`retrieveUserData`).
    - **False-positive trap — `cmd: "aura+p"`**: In `Game4000r10.swf`, `aura+p` (class passives)
      writes to `leaf.passives`, never `leaf.auras` or `leaf.hudAuras`, and `Auras.as` ignores
      `passives`. `WorldState::apply_aura_event` intentionally ignores `aura+p`.

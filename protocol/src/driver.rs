@@ -35,7 +35,7 @@ pub struct LiveConfig {
     pub data_dir: Option<PathBuf>,
     /// Optional fixed `vParam` override (skips `gameversion` + `Game*.swf` discovery in tests).
     pub vparam_override: Option<String>,
-    /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%%` (default 700 ms).
+    /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%` (default 700 ms).
     pub first_join_delay: Duration,
     /// Optional outbound proxy URL (`socks5://`, `socks5h://`, or `http://`).
     /// Fails closed: never falls back to a direct connection.
@@ -104,14 +104,20 @@ impl Drop for LiveDriver {
     }
 }
 
-/// Spacing before `moveToCell` and between subsequent initial post-`moveToArea` bootstrap
-/// packets (`retrieveUserDatas`, `retrieveUserData`, `retrieveInventory`). Keeps total initial
-/// bootstrap well under `CoreBots.relogin()`'s 2 s `player.loaded` wait (Sentry TURU-ANDROID-1B)
-/// while avoiding an unpaced burst.
-const INITIAL_MOVE_DELAY: Duration = Duration::from_millis(100);
-const INITIAL_BOOTSTRAP_STEP_DELAY: Duration = Duration::from_millis(150);
-/// Delay between `moveToCell` and `retrieveUserData` on subsequent map joins.
-const SUBSEQUENT_USER_DATA_DELAY: Duration = Duration::from_millis(50);
+/// From the first `moveToArea` to its `moveToCell`.
+///
+/// Turu: this and [`FIRST_CELL_SETUP_DELAY`] are half the game's. `CoreBots.relogin()` gives
+/// `player.loaded` 2 s from `moveToArea` before it tries another server (Sentry TURU-ANDROID-1B),
+/// and your data and then your inventory took up to 0.6 s and 1 s to come in the recorded sessions.
+const INITIAL_MOVE_DELAY: Duration = Duration::from_millis(50);
+/// [`CELL_SETUP_DELAY`] on the session's first map.
+const FIRST_CELL_SETUP_DELAY: Duration = Duration::from_millis(100);
+/// From a join's `moveToCell` to asking about the players in the cell, which the game does once
+/// it has set the cell up (about 200 ms in the recorded sessions).
+const CELL_SETUP_DELAY: Duration = Duration::from_millis(200);
+/// From your inventory to `mailList`: the game first loads what you wear (350 to 650 ms in the
+/// recorded sessions).
+const MAIL_LIST_DELAY: Duration = Duration::from_millis(500);
 /// The cooldown of the game's own `getMapItem`.
 const MAP_ITEM_COOLDOWN_MS: i64 = 1000;
 
@@ -252,6 +258,8 @@ impl LiveDriverInner {
                 .map(|leaf| inv_cat::val_i64(leaf.get("intHP")))
                 .unwrap_or(1);
             let prev_room = w.cur_room;
+            let first_map = w.str_map_name.is_empty();
+            let had_inventory = w.inv_loaded;
             let before = if changes_monster_hp(pkt) {
                 monster_hp(&w)
             } else {
@@ -259,6 +267,8 @@ impl LiveDriverInner {
             };
             let events = w.on_packet(pkt, now);
             let mut side_effects = collect_packet_side_effects(&w, pkt, &prev_frame, prev_hp);
+            side_effects.ask_war_vars = first_map && side_effects.area_join.is_some();
+            side_effects.ask_mail = !had_inventory && w.inv_loaded;
             if !before.is_empty() && w.cur_room == prev_room {
                 let after = monster_hp(&w);
                 for (&mon_map_id, &(hp, max)) in before.iter().filter(|(_, (hp, _))| *hp > 0) {
@@ -289,6 +299,31 @@ impl LiveDriverInner {
             self.send_raw(&pkt);
         }
 
+        if events
+            .iter()
+            .any(|e| matches!(e, WorldEvent::CellChanged { .. }))
+        {
+            self.ask_about_players(AskFor::Cell);
+        } else if side_effects.player_changed {
+            self.ask_about_players(AskFor::Arrival);
+        }
+
+        // As `Game.as` answers your first `initUserData`.
+        if let Some(own) = side_effects.own_data {
+            let uid = own.uid.to_string();
+            self.send_raw(&wire::xt("retrieveInventory", &[&uid], own.room));
+            if !own.has_guild {
+                self.send_raw(&wire::xt("cmd", &["guildrefresh"], 1));
+            }
+        }
+        if side_effects.ask_mail {
+            self.schedule_mail_list();
+        }
+        // Room 1: the game asks before it notes the new map's.
+        if side_effects.ask_war_vars {
+            self.send_raw(&wire::xt("loadWarVars", &[], 1));
+        }
+
         if !events.is_empty() {
             self.emit_flash_events(&events);
         }
@@ -304,8 +339,8 @@ impl LiveDriverInner {
             *self.hook_state.lock() = HookState::default();
         }
 
-        // Complete AQW's post-`moveToArea` client bootstrap (`moveToCell` + `retrieveUserData(s)`
-        // + `retrieveInventory` on first join), matching `Game.as` / `World.as`.
+        // Complete AQW's post-`moveToArea` client bootstrap (`moveToCell`, then
+        // `retrieveUserData(s)`), matching `Game.as` / `World.as`.
         if let Some(join) = side_effects.area_join {
             self.schedule_area_join_bootstrap(join);
         }
@@ -406,66 +441,69 @@ impl LiveDriverInner {
                     && inner.world.read().cur_room == join.room
             };
 
-            if join.inv_loaded {
-                let (frame, pad) = {
-                    let w = inner.world.read();
-                    (w.str_frame.clone(), w.str_pad.clone())
-                };
-                if still_here(&inner) {
-                    let pkt = wire::xt("moveToCell", &[frame.as_str(), pad.as_str()], join.room);
-                    inner.send_raw(&pkt);
-                }
-                tokio::time::sleep(SUBSEQUENT_USER_DATA_DELAY).await;
-                if still_here(&inner) && join.uid > 0 {
-                    let uid_s = join.uid.to_string();
-                    inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
-                }
-            } else {
+            if join.first {
                 tokio::time::sleep(INITIAL_MOVE_DELAY).await;
-                if !still_here(&inner) {
-                    return;
-                }
-                let (frame, pad) = {
-                    let w = inner.world.read();
-                    (w.str_frame.clone(), w.str_pad.clone())
-                };
-                inner.send_raw(&wire::xt(
-                    "moveToCell",
-                    &[frame.as_str(), pad.as_str()],
-                    join.room,
-                ));
+            }
+            if !still_here(&inner) {
+                return;
+            }
+            let (frame, pad) = {
+                let w = inner.world.read();
+                (w.str_frame.clone(), w.str_pad.clone())
+            };
+            inner.send_raw(&wire::xt(
+                "moveToCell",
+                &[frame.as_str(), pad.as_str()],
+                join.room,
+            ));
 
-                if !join.uo_ids.is_empty() {
-                    tokio::time::sleep(INITIAL_BOOTSTRAP_STEP_DELAY).await;
-                    if !still_here(&inner) {
-                        return;
-                    }
-                    let id_strings: Vec<String> =
-                        join.uo_ids.iter().map(ToString::to_string).collect();
-                    let id_refs: Vec<&str> = id_strings.iter().map(String::as_str).collect();
-                    inner.send_raw(&wire::xt("retrieveUserDatas", &id_refs, join.room));
-                }
+            tokio::time::sleep(if join.first {
+                FIRST_CELL_SETUP_DELAY
+            } else {
+                CELL_SETUP_DELAY
+            })
+            .await;
+            if still_here(&inner) {
+                inner.world.write().set_cell_ready();
+                inner.ask_about_players(AskFor::Cell);
+            }
+        });
+    }
 
-                if join.uid > 0 {
-                    tokio::time::sleep(INITIAL_BOOTSTRAP_STEP_DELAY).await;
-                    if !still_here(&inner) {
-                        return;
-                    }
-                    let uid_s = join.uid.to_string();
-                    inner.send_raw(&wire::xt("retrieveUserData", &[uid_s.as_str()], join.room));
-
-                    tokio::time::sleep(INITIAL_BOOTSTRAP_STEP_DELAY).await;
-                    if !still_here(&inner) {
-                        return;
-                    }
-                    if !inner.world.read().inv_loaded {
-                        inner.send_raw(&wire::xt(
-                            "retrieveInventory",
-                            &[uid_s.as_str()],
-                            join.room,
-                        ));
-                    }
+    /// Asks for the data of the players in your cell the game would ask about now
+    /// (`World.objectByIDArray`, `objectByID`).
+    fn ask_about_players(&self, ask_for: AskFor) {
+        let (players, room) = {
+            let mut w = self.world.write();
+            (w.take_players_to_ask_about(), w.cur_room)
+        };
+        if let Some(me) = players.me {
+            self.send_raw(&wire::xt("retrieveUserData", &[&me.to_string()], room));
+        }
+        let ids: Vec<String> = players.others.iter().map(i64::to_string).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        match ask_for {
+            AskFor::Cell if !ids.is_empty() => {
+                self.send_raw(&wire::xt("retrieveUserDatas", &ids, room));
+            }
+            AskFor::Cell => {}
+            AskFor::Arrival => {
+                for id in ids {
+                    self.send_raw(&wire::xt("retrieveUserData", &[id], room));
                 }
+            }
+        }
+    }
+
+    /// Asks for the first page of your mail once the character is loaded (`Game.mailStart`).
+    fn schedule_mail_list(self: &Arc<Self>) {
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        let inner = Arc::clone(self);
+        self.rt_handle.spawn(async move {
+            tokio::time::sleep(MAIL_LIST_DELAY).await;
+            if inner.session_gen.load(Ordering::SeqCst) == generation {
+                let room = inner.world.read().cur_room;
+                inner.send_raw(&wire::xt("mailList", &["0"], room));
             }
         });
     }
@@ -610,6 +648,7 @@ impl LiveDriverInner {
             changed
         };
         if changed {
+            self.ask_about_players(AskFor::Cell);
             self.emit_flash_events(&[WorldEvent::CellChanged {
                 cell: cell.to_owned(),
             }]);
@@ -676,6 +715,7 @@ impl LiveDriverInner {
             let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
             self.world.write().on_outgoing(&pkt, now);
             self.send_raw(&pkt);
+            self.ask_about_players(AskFor::Cell);
         }
         true
     }
@@ -808,15 +848,34 @@ fn has_temp_item(w: &WorldState, item_id: i64) -> bool {
 
 struct AreaJoinBootstrap {
     room: i64,
+    /// Your inventory isn't loaded yet: the session's first map.
+    first: bool,
+}
+
+/// Your own data arrived and your inventory hasn't yet.
+struct OwnData {
+    room: i64,
     uid: i64,
-    inv_loaded: bool,
-    uo_ids: Vec<i64>,
+    has_guild: bool,
+}
+
+/// What makes the game ask about players: it does so for a whole cell at once
+/// (`retrieveUserDatas`), for one who comes in on their own (`retrieveUserData`).
+#[derive(Clone, Copy)]
+enum AskFor {
+    Cell,
+    Arrival,
 }
 
 #[derive(Default)]
 struct PacketSideEffects {
     load_map: Option<(String, String)>,
     area_join: Option<AreaJoinBootstrap>,
+    own_data: Option<OwnData>,
+    /// A `uotls`: someone may have come into your cell.
+    player_changed: bool,
+    ask_war_vars: bool,
+    ask_mail: bool,
     player_died: Option<(i64, i64)>,
     revive_move: Option<String>,
     load_bank: bool,
@@ -843,6 +902,11 @@ fn collect_packet_side_effects(
     let map_file = w.str_map_file_name.clone();
     let room = w.cur_room;
 
+    out.player_changed = matches!(
+        pkt,
+        Packet::Json { cmd: Some(cmd), .. } | Packet::Xt { cmd, .. } if cmd == "uotls"
+    );
+
     match pkt {
         Packet::Json {
             cmd: Some(cmd),
@@ -853,29 +917,9 @@ fn collect_packet_side_effects(
                 if !map_file.is_empty() {
                     out.load_map = Some((map_name.clone(), map_file));
                 }
-                let uo_ids: Vec<i64> = data
-                    .get("uoBranch")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|u| inv_cat::val_i64(u.get("entID")))
-                            .filter(|&id| id > 0)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let uid = if w.uid > 0 {
-                    w.uid
-                } else {
-                    w.uo_tree
-                        .get(&w.me_key())
-                        .map(|leaf| inv_cat::val_i64(leaf.get("entID")))
-                        .unwrap_or(0)
-                };
                 out.area_join = Some(AreaJoinBootstrap {
                     room,
-                    uid,
-                    inv_loaded: w.inv_loaded,
-                    uo_ids,
+                    first: !w.inv_loaded,
                 });
                 if !map_name.is_empty() && !w.str_frame.is_empty() {
                     out.hook_triggers.push((
@@ -885,6 +929,16 @@ fn collect_packet_side_effects(
                         },
                         room,
                     ));
+                }
+            }
+            "initUserData" => {
+                let uid = inv_cat::val_i64(data.get("uid"));
+                if uid > 0 && uid == w.uid && !w.inv_loaded {
+                    out.own_data = Some(OwnData {
+                        room,
+                        uid,
+                        has_guild: w.my_obj_data.get("guild").is_some_and(|g| !g.is_null()),
+                    });
                 }
             }
             "loadInventoryBig" => {
@@ -1049,6 +1103,9 @@ impl PacketSink for Arc<LiveDriver> {
             self.inner.fetch_bank_async(true);
         }
         self.inner.send_raw(&packet);
+        if wire::outbound_cmd(&packet) == Some("moveToCell") {
+            self.inner.ask_about_players(AskFor::Cell);
+        }
     }
 
     fn inject_client_packet(&self, packet: String) -> bool {

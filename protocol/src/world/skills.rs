@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 /// How long an equipped potion waits for its `seia` (`World.testAction`).
 const POTION_LOCK_MS: i64 = 5_000;
 
+/// The last `actID` before they start again at 0 (`World.actionIDLimit`).
+const ACTION_ID_LIMIT: i64 = 250;
+
 /// Skill range applied by `infiniteRange` / `modEnable("InfiniteRange")` (matches `Combat.as`).
 pub const INFINITE_RANGE: i64 = 20_000;
 
@@ -582,10 +585,11 @@ impl WorldState {
         if slot <= 4 && !matches!(tgt, "s" | "f") {
             self.auto_attacking = true;
         }
-        self.action_id = if self.action_id >= 250 {
-            1
+        let act_id = self.action_id;
+        self.action_id = if act_id >= ACTION_ID_LIMIT {
+            0
         } else {
-            self.action_id + 1
+            act_id + 1
         };
         let is_auto = Self::is_auto_skill(&self.active_skills[slot]);
         // With an `OldCD`, `ts` is the last potion's: this one has no earlier cast.
@@ -596,16 +600,16 @@ impl WorldState {
         };
         if let Some(obj) = self.active_skills[slot].as_object_mut() {
             obj.insert("ts".into(), json!(now_ms));
-            obj.insert("actID".into(), json!(self.action_id));
+            obj.insert("actID".into(), json!(act_id));
             obj.remove("OldCD");
         }
         if slot < 6 {
             for tracked in &mut self.skill_act_ids {
-                if *tracked == Some(self.action_id) {
+                if *tracked == Some(act_id) {
                     *tracked = None;
                 }
             }
-            self.skill_act_ids[slot] = Some(self.action_id);
+            self.skill_act_ids[slot] = Some(act_id);
             self.skill_prev_ts[slot] = prev_ts;
         }
         if !is_auto {
@@ -613,7 +617,7 @@ impl WorldState {
             self.last_skill_slot = Some(slot);
             self.last_skill_prev_ts = Some(prev_ts);
         }
-        let act_s = self.action_id.to_string();
+        let act_s = act_id.to_string();
         if skill_ref == "i1" {
             let s_arg1 = val_str(self.active_skills[slot].get("sArg1")).to_owned();
             if !s_arg1.is_empty() {

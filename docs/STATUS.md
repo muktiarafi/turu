@@ -1547,6 +1547,10 @@ is in "Known gaps" and `docs/PORTING_GAPS.md`.
   its own functions ask for). A login that drops fails at once instead of being resumed, because
   the relogin tries again anyway. When the server is gone, the relogin starts only after the time
   it gave for a resume (two minutes at most). Unverified in game: no recording has a resume.
+- **The Flashless client asks for a player's data once per map** (2026-12-30,
+  `take_players_to_ask_about` in `protocol/src/world/area.rs`): the game asks for the data of
+  everyone in a cell each time you enter it, because it draws them again. Turu draws nobody and a
+  script can go through many cells a second, so it asks when it first shares a cell with a player.
 - **Equipping a potion waits until it can be used** (2026-12-22, `api/inventory.rs`
   `equip_usable_item`): the game refuses a potion until the server has said what it does (about
   0.5 s in a recording), without telling the script. VibeSkua's `EquipUsableItem` returns at once,

@@ -63,7 +63,7 @@ pub struct SessionConfig {
     pub username: String,
     pub token: String,
     pub client_version: String,
-    /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%%` (default 700 ms).
+    /// Delay between `loginResponse` and `%xt%zm%firstJoin%1%` (default 700 ms).
     pub first_join_delay: Duration,
     /// Total timeout for TCP connect + `verChk` + SmartFox handshake up to `loginResponse`.
     pub connect_timeout: Duration,
@@ -1128,6 +1128,8 @@ async fn run_session(
                 state.first_join = None;
                 let now = state.clock.now_ms();
                 state.enqueue_outbound(wire::xt("firstJoin", &[], 1), now);
+                // The game sends its ignore list next, and this when nobody is on it.
+                state.enqueue_outbound(wire::xt("cmd", &["ignoreList", "$clearAll"], 1), now);
             }
             () = flush_sleep => {}
             cmd = cmd_rx.recv() => {

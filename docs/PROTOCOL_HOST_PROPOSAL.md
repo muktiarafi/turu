@@ -154,7 +154,8 @@ Non-goals:
      1. Send `<msg t='sys'><body action='verChk' r='0'><ver v='166' rs='1' /></body></msg>\0`.
      2. On `apiOK`, send `<msg t='sys'><body action='login' r='0'><login z='zone_master'><nick><![CDATA[SPIDER#0001~<user>~<vParam>]]></nick><pword><![CDATA[<sToken>]]></pword></login></body></msg>\0`.
      3. On `%xt%loginResponse%-1%true%<uid>%...`, wait ~700 ms (matching the game client) and send
-        `%xt%zm%firstJoin%1%%\0`.
+        `%xt%zm%firstJoin%1%\0`, then the empty ignore list,
+        `%xt%zm%cmd%1%ignoreList%$clearAll%\0`.
      4. On `logKO` or `loginResponse` with `false`, update synthetic modal/connection state
         (`mcConnDetail.txtDetail.text`, active modal message, `mcLogin.warning.visible` if kicked)
         so `bot/src/api/servers.rs` distinguishes server-full, invalid credentials, bans, and kicks
