@@ -83,7 +83,7 @@ server (`Twig`).
      start). The first map: `loadWarVars` to room `1`, `moveToCell`, then `retrieveUserData` for you
      and `retrieveUserDatas` for the others **in your cell**. Your `initUserData` brings
      `retrieveInventory`, and `guildrefresh` when it has no guild; `mailList` follows the inventory.
-     Later maps ask about the others only, so your own data (`my_obj_data`, `avatars[uid]`) must be
+     Later maps ask about the others only, so your own data (`my_obj_data`, which `WorldState::avatar` reads for you too) must be
      kept up from packets: no `initUserData` comes to repair a field that a handler forgot. Still unhandled:
      the ACs of `buyGSlots` and `gRename` (a guild leader's), and the looks of `changeColor` and
      `changeArmorColor`. The first join's own delays are half the game's: `CoreBots.relogin()` gives

@@ -115,6 +115,12 @@ const FIRST_CELL_SETUP_DELAY: Duration = Duration::from_millis(100);
 /// From a join's `moveToCell` to asking about the players in the cell, which the game does once
 /// it has set the cell up (about 200 ms in the recorded sessions).
 const CELL_SETUP_DELAY: Duration = Duration::from_millis(200);
+/// Your inventory has to be there before `CoreBots.relogin()` gives up, with the slowest replies
+/// in the recorded sessions (588 ms and 957 ms) and some time to spare.
+const _: () = assert!(
+    INITIAL_MOVE_DELAY.as_millis() + FIRST_CELL_SETUP_DELAY.as_millis() + 588 + 957 <= 1_700,
+    "the first join's delays leave too little of the 2 s for player.loaded"
+);
 /// From your inventory to `mailList`: the game first loads what you wear (350 to 650 ms in the
 /// recorded sessions).
 const MAIL_LIST_DELAY: Duration = Duration::from_millis(500);
@@ -221,6 +227,18 @@ impl LiveDriverInner {
         }
     }
 
+    /// Sends `packet` unless another session has taken the place of `generation`'s.
+    fn send_in_session(&self, generation: u64, packet: &str) {
+        let session = self.session.lock();
+        // Checked under the session's lock, which a new session takes to replace it.
+        if self.session_gen.load(Ordering::SeqCst) == generation
+            && let Some(session) = session.as_ref()
+            && let Err(e) = session.send(packet)
+        {
+            tracing::debug!("protocol: failed to send packet: {e}");
+        }
+    }
+
     async fn ensure_vparam(&self) -> String {
         if let Some(ref fixed) = self.vparam_override {
             return fixed.clone();
@@ -247,10 +265,14 @@ impl LiveDriverInner {
     /// Synchronous packet handler invoked on the `Session` actor thread **before**
     /// `Bot::on_socket`, guaranteeing `WorldState` is always up to date when `turu_bot` wakes
     /// scripts or `Work` handlers.
-    fn handle_inbound_packet(self: &Arc<Self>, pkt: &Packet) {
+    fn handle_inbound_packet(self: &Arc<Self>, generation: u64, pkt: &Packet) {
         let now = self.clock.now_ms();
         let (events, side_effects) = {
             let mut w = self.world.write();
+            // A new session resets the world under this lock: nothing of the last one's after it.
+            if self.session_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
             let prev_frame = w.str_frame.clone();
             let prev_hp = w
                 .uo_tree
@@ -296,32 +318,35 @@ impl LiveDriverInner {
         // Tell the server the cell a revive (`resTimed`) put us in, before a script woken by the
         // event can send its own move.
         if let Some(pkt) = side_effects.revive_move {
-            self.send_raw(&pkt);
+            self.send_in_session(generation, &pkt);
         }
 
         if events
             .iter()
             .any(|e| matches!(e, WorldEvent::CellChanged { .. }))
         {
-            self.ask_about_players(AskFor::Cell);
+            self.ask_about_players(generation, AskFor::Cell);
         } else if side_effects.player_changed {
-            self.ask_about_players(AskFor::Arrival);
+            self.ask_about_players(generation, AskFor::Arrival);
         }
 
         // As `Game.as` answers your first `initUserData`.
         if let Some(own) = side_effects.own_data {
             let uid = own.uid.to_string();
-            self.send_raw(&wire::xt("retrieveInventory", &[&uid], own.room));
+            self.send_in_session(
+                generation,
+                &wire::xt("retrieveInventory", &[&uid], own.room),
+            );
             if !own.has_guild {
-                self.send_raw(&wire::xt("cmd", &["guildrefresh"], 1));
+                self.send_in_session(generation, &wire::xt("cmd", &["guildrefresh"], 1));
             }
         }
         if side_effects.ask_mail {
-            self.schedule_mail_list();
+            self.schedule_mail_list(generation);
         }
         // Room 1: the game asks before it notes the new map's.
         if side_effects.ask_war_vars {
-            self.send_raw(&wire::xt("loadWarVars", &[], 1));
+            self.send_in_session(generation, &wire::xt("loadWarVars", &[], 1));
         }
 
         if !events.is_empty() {
@@ -342,7 +367,7 @@ impl LiveDriverInner {
         // Complete AQW's post-`moveToArea` client bootstrap (`moveToCell`, then
         // `retrieveUserData(s)`), matching `Game.as` / `World.as`.
         if let Some(join) = side_effects.area_join {
-            self.schedule_area_join_bootstrap(join);
+            self.schedule_area_join_bootstrap(generation, join);
         }
 
         // Schedule AQW's 10-second `resPlayerTimed` respawn when the player dies.
@@ -429,33 +454,29 @@ impl LiveDriverInner {
         }
     }
 
-    fn schedule_area_join_bootstrap(self: &Arc<Self>, join: AreaJoinBootstrap) {
+    fn schedule_area_join_bootstrap(self: &Arc<Self>, generation: u64, join: AreaJoinBootstrap) {
         self.respawn_gen.fetch_add(1, Ordering::SeqCst);
         let my_join_gen = self.area_join_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let generation = self.session_gen.load(Ordering::SeqCst);
         let inner = Arc::clone(self);
         self.rt_handle.spawn(async move {
-            let still_here = |inner: &LiveDriverInner| -> bool {
+            // Asked with the world locked: a new map changes it under the same lock.
+            let still_here = |w: &WorldState| -> bool {
                 inner.session_gen.load(Ordering::SeqCst) == generation
                     && inner.area_join_gen.load(Ordering::SeqCst) == my_join_gen
-                    && inner.world.read().cur_room == join.room
+                    && w.cur_room == join.room
             };
 
             if join.first {
                 tokio::time::sleep(INITIAL_MOVE_DELAY).await;
             }
-            if !still_here(&inner) {
-                return;
-            }
-            let (frame, pad) = {
+            let move_to_cell = {
                 let w = inner.world.read();
-                (w.str_frame.clone(), w.str_pad.clone())
+                if !still_here(&w) {
+                    return;
+                }
+                wire::xt("moveToCell", &[&w.str_frame, &w.str_pad], join.room)
             };
-            inner.send_raw(&wire::xt(
-                "moveToCell",
-                &[frame.as_str(), pad.as_str()],
-                join.room,
-            ));
+            inner.send_in_session(generation, &move_to_cell);
 
             tokio::time::sleep(if join.first {
                 FIRST_CELL_SETUP_DELAY
@@ -463,48 +484,60 @@ impl LiveDriverInner {
                 CELL_SETUP_DELAY
             })
             .await;
-            if still_here(&inner) {
-                inner.world.write().set_cell_ready();
-                inner.ask_about_players(AskFor::Cell);
+            {
+                let mut w = inner.world.write();
+                if !still_here(&w) {
+                    return;
+                }
+                w.set_cell_ready();
             }
+            inner.ask_about_players(generation, AskFor::Cell);
         });
+    }
+
+    /// [`Self::ask_about_players`] after a move of your own.
+    fn ask_about_cell(&self) {
+        self.ask_about_players(self.session_gen.load(Ordering::SeqCst), AskFor::Cell);
     }
 
     /// Asks for the data of the players in your cell the game would ask about now
     /// (`World.objectByIDArray`, `objectByID`).
-    fn ask_about_players(&self, ask_for: AskFor) {
+    fn ask_about_players(&self, generation: u64, ask_for: AskFor) {
         let (players, room) = {
             let mut w = self.world.write();
+            if self.session_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
             (w.take_players_to_ask_about(), w.cur_room)
         };
         if let Some(me) = players.me {
-            self.send_raw(&wire::xt("retrieveUserData", &[&me.to_string()], room));
+            self.send_in_session(
+                generation,
+                &wire::xt("retrieveUserData", &[&me.to_string()], room),
+            );
         }
         let ids: Vec<String> = players.others.iter().map(i64::to_string).collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         match ask_for {
             AskFor::Cell if !ids.is_empty() => {
-                self.send_raw(&wire::xt("retrieveUserDatas", &ids, room));
+                self.send_in_session(generation, &wire::xt("retrieveUserDatas", &ids, room));
             }
             AskFor::Cell => {}
             AskFor::Arrival => {
                 for id in ids {
-                    self.send_raw(&wire::xt("retrieveUserData", &[id], room));
+                    self.send_in_session(generation, &wire::xt("retrieveUserData", &[id], room));
                 }
             }
         }
     }
 
     /// Asks for the first page of your mail once the character is loaded (`Game.mailStart`).
-    fn schedule_mail_list(self: &Arc<Self>) {
-        let generation = self.session_gen.load(Ordering::SeqCst);
+    fn schedule_mail_list(self: &Arc<Self>, generation: u64) {
         let inner = Arc::clone(self);
         self.rt_handle.spawn(async move {
             tokio::time::sleep(MAIL_LIST_DELAY).await;
-            if inner.session_gen.load(Ordering::SeqCst) == generation {
-                let room = inner.world.read().cur_room;
-                inner.send_raw(&wire::xt("mailList", &["0"], room));
-            }
+            let room = inner.world.read().cur_room;
+            inner.send_in_session(generation, &wire::xt("mailList", &["0"], room));
         });
     }
 
@@ -607,7 +640,7 @@ impl LiveDriverInner {
                 let uid_s = uid.to_string();
                 let pkt = wire::xt("resPlayerTimed", &[uid_s.as_str()], cur_room);
                 tracing::debug!("protocol: sending respawn {pkt}");
-                inner.send_raw(&pkt);
+                inner.send_in_session(generation, &pkt);
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
         });
@@ -620,15 +653,15 @@ impl LiveDriverInner {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                if inner.session_gen.load(Ordering::SeqCst) != generation {
-                    break;
-                }
                 let pkt = {
                     let mut w = inner.world.write();
+                    if inner.session_gen.load(Ordering::SeqCst) != generation {
+                        break;
+                    }
                     w.tick_auto_attack(inner.clock.now_ms())
                 };
                 if let Some(pkt) = pkt {
-                    inner.send_raw(&pkt);
+                    inner.send_in_session(generation, &pkt);
                 }
             }
         });
@@ -648,7 +681,7 @@ impl LiveDriverInner {
             changed
         };
         if changed {
-            self.ask_about_players(AskFor::Cell);
+            self.ask_about_cell();
             self.emit_flash_events(&[WorldEvent::CellChanged {
                 cell: cell.to_owned(),
             }]);
@@ -715,7 +748,7 @@ impl LiveDriverInner {
             let pkt = wire::xt("moveToCell", &[cell.as_str(), pad.as_str()], room);
             self.world.write().on_outgoing(&pkt, now);
             self.send_raw(&pkt);
-            self.ask_about_players(AskFor::Cell);
+            self.ask_about_cell();
         }
         true
     }
@@ -763,14 +796,7 @@ impl LiveDriverInner {
             w.on_outgoing(&pkt, self.clock.now_ms());
             pkt
         };
-        // The session can have been replaced since: checked where it is.
-        let session = self.session.lock();
-        if self.session_gen.load(Ordering::SeqCst) == generation
-            && let Some(session) = session.as_ref()
-            && let Err(e) = session.send(&pkt)
-        {
-            tracing::debug!("protocol: failed to send packet: {e}");
-        }
+        self.send_in_session(generation, &pkt);
     }
 
     /// Increments `session_gen` and disconnects any existing session asynchronously so
@@ -1104,7 +1130,7 @@ impl PacketSink for Arc<LiveDriver> {
         }
         self.inner.send_raw(&packet);
         if wire::outbound_cmd(&packet) == Some("moveToCell") {
-            self.inner.ask_about_players(AskFor::Cell);
+            self.inner.ask_about_cell();
         }
     }
 
@@ -1132,6 +1158,8 @@ impl PacketSink for Arc<LiveDriver> {
             .iter()
             .any(|e| matches!(e, WorldEvent::CellChanged { .. }))
         {
+            // For a move that sends no `moveToCell`; after one, nobody is left to ask about.
+            self.inner.ask_about_cell();
             let (map_name, cell, room) = {
                 let w = self.inner.world.read();
                 (w.str_map_name.clone(), w.str_frame.clone(), w.cur_room)
@@ -1218,14 +1246,14 @@ impl PacketSink for Arc<LiveDriver> {
             let mut w = self.inner.world.write();
             // Reset per-session world state before opening a fresh TCP session so `moveToArea`
             // always runs the initial bootstrap (`retrieveInventory`) even when relogin replaces
-            // an active socket without waiting for its disconnect event.
-            if w.inv_loaded || w.connected {
-                let saved_detail_vis = w.conn_detail_visible;
-                let saved_detail_text = w.conn_detail_text.clone();
-                let _ = w.on_disconnected("");
-                w.conn_detail_visible = saved_detail_vis;
-                w.conn_detail_text = saved_detail_text;
-            }
+            // an active socket without waiting for its disconnect event. Always: a login given up
+            // before its inventory came (`resetConnectionState`) says it isn't connected, and
+            // leaves its map and your data.
+            let saved_detail_vis = w.conn_detail_visible;
+            let saved_detail_text = w.conn_detail_text.clone();
+            let _ = w.on_disconnected("");
+            w.conn_detail_visible = saved_detail_vis;
+            w.conn_detail_text = saved_detail_text;
         }
         let inner = Arc::clone(&self.inner);
         self.inner.rt_handle.spawn(async move {
@@ -1281,9 +1309,7 @@ impl PacketSink for Arc<LiveDriver> {
             // `WorldState` is always up to date when `turu_bot` wakes scripts or `Work` handlers.
             let hook_inner = Arc::clone(&inner);
             let on_packet: PacketHook = Arc::new(move |pkt, _source| {
-                if hook_inner.session_gen.load(Ordering::SeqCst) == generation {
-                    hook_inner.handle_inbound_packet(pkt);
-                }
+                hook_inner.handle_inbound_packet(generation, pkt);
             });
 
             let aggro_inner = Arc::clone(&inner);

@@ -5,9 +5,6 @@ use super::{WorldEvent, WorldState, opt_i64, parse_scalar};
 use crate::wire;
 use serde_json::{Value, json};
 
-/// How long `World.restTimer` runs after a rest.
-const REST_TIMER_MS: i64 = 2000;
-
 /// Who [`WorldState::take_players_to_ask_about`] found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PlayersToAskAbout {
@@ -188,8 +185,6 @@ impl WorldState {
             .and_then(Value::as_object_mut)
             .and_then(|leaf| leaf.remove("sta"));
         self.uo_tree.clear();
-        // Your avatar stays too: the game asks for your data once, not on every map.
-        let my_avatar = self.avatars.remove(&self.uid);
         self.avatars.clear();
         self.forget_asked_players();
         // Your raw auras stay with your leaf; the HUD's come from each player's `au`.
@@ -214,12 +209,6 @@ impl WorldState {
                 .and_then(Value::as_object_mut)
         {
             leaf.entry("sta").or_insert(sta);
-        }
-        if let Some(Value::Object(mut mine)) = my_avatar {
-            if let Some(Value::Object(leaf)) = self.avatars.remove(&self.uid) {
-                mine.extend(leaf);
-            }
-            self.avatars.insert(self.uid, Value::Object(mine));
         }
         events.push(WorldEvent::MapLoaded {
             map: self.str_map_name.clone(),
@@ -285,8 +274,17 @@ impl WorldState {
                 if !uname.is_empty() {
                     self.username = uname.to_owned();
                 }
+                // A guild told before your data did (`Game.pendingSelfGuild`).
+                let early_guild = (!self.art_loaded)
+                    .then(|| self.my_obj_data.remove("guild"))
+                    .flatten();
                 for (k, v) in obj {
                     self.my_obj_data.insert(k.clone(), v.clone());
+                }
+                if let Some(guild) = early_guild
+                    && self.my_obj_data.get("guild").is_none_or(Value::is_null)
+                {
+                    self.set_my_guild(Some(&guild));
                 }
                 if let Some(bc) = opt_i64(obj.get("iBankCount")) {
                     self.bank_count = bc.max(0);
@@ -315,16 +313,117 @@ impl WorldState {
         }
     }
 
-    /// `updateGuild`: your guild, `null` when you're in none.
-    pub(super) fn on_update_guild(&mut self, data: &Value) {
-        match data.get("guild") {
-            Some(guild) if !guild.is_null() => {
-                self.my_obj_data.insert("guild".into(), guild.clone());
-            }
-            _ => {
-                self.my_obj_data.remove("guild");
+    /// Your guild and your rank in it (`Avatar.updateGuild`); `None` or `null` when you're in none.
+    pub(super) fn set_my_guild(&mut self, guild: Option<&Value>) {
+        let Some(guild) = guild.filter(|guild| !guild.is_null()) else {
+            self.my_obj_data.remove("guild");
+            self.my_obj_data.insert("guildRank".into(), json!(0));
+            return;
+        };
+        let members = match guild.get("ul") {
+            Some(Value::Array(members)) => members.iter().collect(),
+            Some(Value::Object(members)) => members.values().collect(),
+            _ => Vec::new(),
+        };
+        let rank = members
+            .into_iter()
+            .find(|member| val_str(member.get("userName")).eq_ignore_ascii_case(&self.username))
+            .map(|me| val_i64(me.get("Rank")));
+        if let Some(rank) = rank {
+            self.my_obj_data.insert("guildRank".into(), json!(rank));
+        }
+        self.my_obj_data.insert("guild".into(), guild.clone());
+    }
+
+    /// `ga`: someone joined a guild, perhaps you or into yours.
+    pub(super) fn on_guild_add(&mut self, data: &Value) {
+        let guild = data.get("guild");
+        let name = |guild: Option<&Value>| {
+            guild
+                .and_then(|guild| guild.get("Name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let is_mine = name(guild).is_some_and(|it| Some(it) == name(self.my_obj_data.get("guild")));
+        let who = val_str(data.get("unm"));
+        if self.is_me(who) || is_mine {
+            self.set_my_guild(guild);
+        }
+        self.set_their_guild(who, guild);
+    }
+
+    /// `gr` and `guildDelete`: someone, perhaps you, is in no guild any more.
+    pub(super) fn on_guild_remove(&mut self, data: &Value) {
+        let who = val_str(data.get("unm"));
+        if self.is_me(who) {
+            self.set_my_guild(None);
+        }
+        self.set_their_guild(who, None);
+    }
+
+    /// `gc`: someone, perhaps you, founded a guild.
+    pub(super) fn on_guild_create(&mut self, data: &Value) {
+        let uid = val_i64(data.get("uid"));
+        let Some(guild) = data.get("guild").filter(|guild| !guild.is_null()) else {
+            return;
+        };
+        if uid > 0 && uid == self.uid {
+            self.set_my_guild(Some(guild));
+        }
+        if let Some(avatar) = self.avatars.get_mut(&uid).and_then(Value::as_object_mut) {
+            avatar.insert("guild".into(), guild.clone());
+        }
+    }
+
+    /// `gMOTD`: your guild's message.
+    pub(super) fn on_guild_motd(&mut self, motd: Option<Value>) {
+        if let Some(motd) = motd
+            && let Some(guild) = self
+                .my_obj_data
+                .get_mut("guild")
+                .and_then(Value::as_object_mut)
+        {
+            guild.insert("MOTD".into(), motd);
+        }
+    }
+
+    fn is_me(&self, who: &str) -> bool {
+        !who.is_empty() && who.to_lowercase() == self.me_key()
+    }
+
+    fn set_their_guild(&mut self, who: &str, guild: Option<&Value>) {
+        if who.is_empty() {
+            return;
+        }
+        if let Some(avatar) = self
+            .avatars
+            .values_mut()
+            .filter_map(Value::as_object_mut)
+            .find(|avatar| val_str(avatar.get("strUsername")).eq_ignore_ascii_case(who))
+        {
+            avatar.insert("guild".into(), guild.cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    /// `world.avatars[uid]`. Yours is what `world.myAvatar` holds, one object in the game, with
+    /// where you are and how you fare (`Game.userTreeWrite`) from your leaf.
+    #[must_use]
+    pub fn avatar(&self, uid: i64) -> Option<Value> {
+        if uid <= 0 || uid != self.uid || self.my_obj_data.is_empty() {
+            return self.avatars.get(&uid).cloned();
+        }
+        let mut mine = self.my_obj_data.clone();
+        let leaf = self.uo_tree.get(&self.me_key()).and_then(Value::as_object);
+        for (key, value) in leaf.into_iter().flatten() {
+            let live = key == "intState"
+                || ["intHP", "intMP", "intSP"]
+                    .iter()
+                    .any(|vital| key.starts_with(vital));
+            if live || !mine.contains_key(key) {
+                mine.insert(key.clone(), value.clone());
             }
         }
+        Some(Value::Object(mine))
     }
 
     /// `pa`: the party you joined, or who joined it.
@@ -525,13 +624,9 @@ impl WorldState {
             .uo_tree
             .get(&self.me_key())
             .is_some_and(|leaf| val_i64(leaf.get("intState")) == 1);
-        let resting = self
-            .rested_at
-            .is_some_and(|at| (at..at + REST_TIMER_MS).contains(&now_ms));
-        if !idle || resting {
+        if !idle || self.is_action_locked("rest", now_ms) {
             return None;
         }
-        self.rested_at = Some(now_ms);
         // Both go to room 1, whatever the map.
         let ask = wire::xt("restRequest", &[""], 1);
         self.on_outgoing(&ask, now_ms);

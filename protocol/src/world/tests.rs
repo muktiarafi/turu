@@ -2479,9 +2479,9 @@ fn a_rest_goes_to_room_1_with_its_emote_and_only_when_idle() {
     let mut w = in_game();
     let packets = ["%xt%zm%restRequest%1%%", "%xt%zm%emotea%1%rest%"].map(String::from);
     assert_eq!(w.prepare_rest(10_000), Some(packets.clone()));
-    assert!(w.is_action_locked("rest", 10_500));
-    // The game's rest timer runs two seconds.
+    // The game's rest timer runs two seconds. Scripts wait for the lock: it ends with it.
     assert_eq!(w.prepare_rest(11_999), None);
+    assert!(w.is_action_locked("rest", 11_999) && !w.is_action_locked("rest", 12_000));
     assert_eq!(w.prepare_rest(12_000), Some(packets));
     for state in [0, 2] {
         w.uo_tree.get_mut("questwalker").unwrap()["intState"] = json!(state);
@@ -2599,4 +2599,117 @@ fn an_ad_a_gender_swap_and_a_guild_change_your_data() {
     );
     w.on_packet(&guild(Value::Null), 5_000);
     assert!(!w.my_obj_data.contains_key("guild"));
+}
+
+#[test]
+fn your_guild_and_rank_follow_every_guild_message() {
+    let mut w = in_game();
+    let guild = |rank: i64| {
+        json!({ "Name": "Test Guild", "ul": [
+            { "userName": "Moonfarer", "Rank": 3 }, { "userName": "questwalker", "Rank": rank }
+        ] })
+    };
+    let mine = |w: &WorldState| {
+        (
+            path::resolve_path(w, "world.myAvatar.objData.guild.Name"),
+            val_i64(w.my_obj_data.get("guildRank")),
+        )
+    };
+    let named = Some(json!("Test Guild"));
+    // Told before your own data, which has none.
+    w.art_loaded = false;
+    w.my_obj_data.clear();
+    let tell = |w: &mut WorldState, message: Value| w.on_packet(&json_packet(message), 1_000);
+    tell(&mut w, json!({ "cmd": "updateGuild", "guild": guild(1) }));
+    let own = json!({ "cmd": "initUserData", "uid": 42,
+        "data": { "strUsername": "Questwalker", "guild": null, "guildRank": 0 } });
+    tell(&mut w, own.clone());
+    assert_eq!(mine(&w), (named.clone(), 1));
+    // Data asked for again is the server's last word.
+    tell(&mut w, own);
+    assert_eq!(mine(&w).0, None);
+
+    tell(
+        &mut w,
+        json!({ "cmd": "loadInventoryBig", "guild": guild(2) }),
+    );
+    assert_eq!(mine(&w), (named.clone(), 2));
+    // Someone joins your guild, then someone else another.
+    tell(
+        &mut w,
+        json!({ "cmd": "ga", "unm": "Dawnrider", "guild": guild(4) }),
+    );
+    assert_eq!(mine(&w), (named.clone(), 4));
+    let other = json!({ "Name": "Other Guild" });
+    tell(
+        &mut w,
+        json!({ "cmd": "ga", "unm": "Moonfarer", "guild": other.clone() }),
+    );
+    tell(&mut w, json!({ "cmd": "gr", "unm": "Moonfarer" }));
+    tell(&mut w, json!({ "cmd": "gMOTD", "MOTD": ["Hello"] }));
+    assert_eq!(mine(&w), (named.clone(), 4));
+    assert_eq!(w.my_obj_data["guild"]["MOTD"], "Hello");
+    w.on_packet(&wire::parse("%xt%gMOTD%-1%Hello again%"), 1_000);
+    assert_eq!(w.my_obj_data["guild"]["MOTD"], "Hello again");
+    // Nobody named: nobody's guild changes.
+    tell(&mut w, json!({ "cmd": "gr" }));
+    assert_eq!(mine(&w).0, named);
+    for cmd in ["gr", "guildDelete"] {
+        tell(
+            &mut w,
+            json!({ "cmd": "ga", "unm": "Questwalker", "guild": guild(1) }),
+        );
+        assert_eq!(mine(&w), (named.clone(), 1));
+        tell(&mut w, json!({ "cmd": cmd, "unm": "Questwalker" }));
+        assert_eq!(mine(&w), (None, 0), "{cmd}");
+    }
+    tell(&mut w, json!({ "cmd": "gc", "uid": 43, "guild": other }));
+    assert_eq!(mine(&w).0, None);
+    tell(&mut w, json!({ "cmd": "gc", "uid": 42, "guild": guild(0) }));
+    assert_eq!(mine(&w).0, named);
+}
+
+#[test]
+fn a_bank_grant_takes_what_you_hold_to_the_bank() {
+    let mut w = in_game();
+    w.items = vec![
+        json!({ "ItemID": 700, "sName": "Test Gem", "iQty": 3 }),
+        json!({ "ItemID": 800, "sName": "Test Class", "sES": "ar", "sType": "Class", "iQty": 1 }),
+    ];
+    w.bank_items.clear();
+    w.bank_count = 0;
+    let grant = |id: i64| {
+        json_packet(json!({ "cmd": "forceAddItem",
+            "items": { id.to_string(): { "ItemID": id, "iQty": 2, "bBank": 1 } } }))
+    };
+    w.on_packet(&grant(700), 1_000);
+    assert!(inv_cat::owned(&w.items, 700).is_none());
+    assert_eq!(w.bank_items.len(), 1);
+    assert_eq!(w.bank_items[0]["iQty"], 5);
+    assert_eq!(w.bank_count, 1);
+    // A class never does.
+    w.on_packet(&grant(800), 2_000);
+    assert_eq!(w.bank_items.len(), 1);
+    assert_eq!(inv_cat::owned(&w.items, 800).unwrap()["iQty"], 3);
+}
+
+#[test]
+fn your_avatar_is_your_data_with_how_you_fare_now() {
+    let mut w = in_game();
+    w.avatars.clear();
+    for (key, value) in [("intHPMax", 1_000), ("intState", 1), ("intGold", 5)] {
+        w.my_obj_data.insert(key.into(), json!(value));
+    }
+    let leaf = w.uo_tree.get_mut("questwalker").unwrap();
+    leaf["intHPMax"] = json!(2_500);
+    leaf["intState"] = json!(2);
+    w.my_obj_data.insert("intGold".into(), json!(6));
+    let read = |path: &str| path::resolve_path(&w, path);
+    for (field, value) in [("intHPMax", 2_500), ("intState", 2), ("intGold", 6)] {
+        assert_eq!(
+            read(&format!("world.avatars.42.{field}")),
+            Some(json!(value))
+        );
+    }
+    assert_eq!(read("world.avatars").unwrap()["42"]["intGold"], 6);
 }

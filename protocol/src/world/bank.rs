@@ -37,33 +37,37 @@ impl WorldState {
     /// `bankFromInv`: an item went from your bags to the bank.
     pub(super) fn on_bank_from_inv(&mut self, data: &Value) {
         if reply_ok(data) {
-            let item_id = val_i64(data.get("ItemID"));
-            if item_id > 0 {
-                let moved = if let Some(pos) = self
-                    .items
-                    .iter()
-                    .position(|it| val_i64(it.get("ItemID")) == item_id)
-                {
-                    self.rev_items += 1;
-                    Some(self.items.remove(pos))
-                } else if let Some(pos) = self
-                    .house_items
-                    .iter()
-                    .position(|it| val_i64(it.get("ItemID")) == item_id)
-                {
-                    self.rev_house += 1;
-                    Some(self.house_items.remove(pos))
-                } else {
-                    None
-                };
-                if let Some(item) = moved {
-                    let non_ac = !inv_cat::is_ac(&item);
-                    if push_or_merge_item(&mut self.bank_items, item) && non_ac {
-                        self.bank_count = self.bank_count.saturating_add(1);
-                    }
-                    self.rev_bank += 1;
-                    self.refresh_quest_statuses();
+            self.move_to_bank(val_i64(data.get("ItemID")));
+        }
+    }
+
+    /// Moves an item of your bags or house to the bank; nothing if it's in neither.
+    pub(super) fn move_to_bank(&mut self, item_id: i64) {
+        if item_id > 0 {
+            let moved = if let Some(pos) = self
+                .items
+                .iter()
+                .position(|it| val_i64(it.get("ItemID")) == item_id)
+            {
+                self.rev_items += 1;
+                Some(self.items.remove(pos))
+            } else if let Some(pos) = self
+                .house_items
+                .iter()
+                .position(|it| val_i64(it.get("ItemID")) == item_id)
+            {
+                self.rev_house += 1;
+                Some(self.house_items.remove(pos))
+            } else {
+                None
+            };
+            if let Some(item) = moved {
+                let non_ac = !inv_cat::is_ac(&item);
+                if push_or_merge_item(&mut self.bank_items, item) && non_ac {
+                    self.bank_count = self.bank_count.saturating_add(1);
                 }
+                self.rev_bank += 1;
+                self.refresh_quest_statuses();
             }
         }
     }

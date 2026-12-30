@@ -299,7 +299,19 @@ fn resolve_world(state: &WorldState, rest: &[&str]) -> Option<Value> {
         "myAvatar" => resolve_my_avatar(state, tail),
         "uoTree" => resolve_btree(&state.uo_tree, tail),
         "monTree" => resolve_i64_btree(&state.mon_tree, tail),
-        "avatars" => resolve_i64_btree(&state.avatars, tail),
+        "avatars" => match tail {
+            [] => {
+                let all: Map<String, Value> = state
+                    .avatars
+                    .keys()
+                    .copied()
+                    .chain([state.uid])
+                    .filter_map(|uid| Some((uid.to_string(), state.avatar(uid)?)))
+                    .collect();
+                Some(Value::Object(all))
+            }
+            [uid, sub @ ..] => walk_value(&state.avatar(uid.parse().ok()?)?, sub),
+        },
         "monsters" => resolve_world_monsters(state, tail),
         "players" => resolve_world_players(state, tail),
         "questTree" => resolve_btree(&state.quest_tree, tail),

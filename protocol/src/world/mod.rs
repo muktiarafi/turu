@@ -69,7 +69,9 @@ const DEFAULT_LOCKS: &[(&str, i64)] = &[
     ("tryQuestComplete", 1250),
     ("acceptQuest", 1000),
     ("doIA", 1000),
-    ("rest", 1900),
+    // Turu: the game's is 1900, set only when its 2 s `restTimer` ends, and `World.rest` does
+    // nothing meanwhile. One lock for both, so that whoever waits for it can rest again.
+    ("rest", 2000),
     ("who", 3000),
     ("tfer", 3000),
     ("wearItem", 1500),
@@ -137,8 +139,6 @@ pub struct WorldState {
     cell_ready: bool,
     /// The players whose data was asked for since joining the map, you among them.
     asked_players: BTreeSet<i64>,
-    /// When `World.rest` last asked to rest.
-    rested_at: Option<i64>,
     pub avatar_x: i64,
     pub avatar_y: i64,
 
@@ -313,7 +313,6 @@ impl WorldState {
             avatars: BTreeMap::new(),
             cell_ready: false,
             asked_players: BTreeSet::new(),
-            rested_at: None,
             avatar_x: 0,
             avatar_y: 0,
             my_obj_data: Map::new(),
@@ -449,7 +448,6 @@ impl WorldState {
         self.uo_tree.clear();
         self.avatars.clear();
         self.forget_asked_players();
-        self.rested_at = None;
         self.monsters.clear();
         self.mon_def.clear();
         self.mon_tree.clear();
@@ -642,6 +640,7 @@ impl WorldState {
                     "Your account has been logged in from another location.".into();
                 events.push(WorldEvent::Kicked { shown: true });
             }
+            "gMOTD" => self.on_guild_motd(args.first().map(|motd| json!(motd))),
             "server" | "warning" => {
                 let text = args.join(" ");
                 if wire::is_slow_down(&text) {
@@ -733,7 +732,11 @@ impl WorldState {
             Some("setAchievement") => self.on_set_achievement(data),
             Some("balance") => self.on_balance(data),
             Some("loadPrefs") => self.on_load_prefs(data),
-            Some("updateGuild") => self.on_update_guild(data),
+            Some("updateGuild") => self.set_my_guild(data.get("guild")),
+            Some("ga") => self.on_guild_add(data),
+            Some("gr" | "guildDelete") => self.on_guild_remove(data),
+            Some("gc") => self.on_guild_create(data),
+            Some("gMOTD") => self.on_guild_motd(data.pointer("/MOTD/0").cloned()),
             // `pi` (an invite), `ps` (a summon) and `pd` (declined) only ask or tell the player.
             Some("pa") => self.on_party_add(data),
             Some("pr") => self.on_party_remove(data),

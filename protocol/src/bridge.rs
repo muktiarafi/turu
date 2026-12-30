@@ -1232,9 +1232,8 @@ impl FlashHost for ProtocolHost {
                 let uid = arg_i64(&args, 0);
                 self.world
                     .read()
-                    .avatars
-                    .get(&uid)
-                    .map_or_else(|| "null".into(), Value::to_string)
+                    .avatar(uid)
+                    .map_or_else(|| "null".into(), |avatar| avatar.to_string())
             }
             "getActiveModalMessage" => self.world.read().active_modal_message.clone(),
             "questStates" => {

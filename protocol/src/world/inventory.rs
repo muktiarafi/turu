@@ -68,6 +68,9 @@ impl WorldState {
         if let Some(bc) = opt_i64(data.get("bankCount")) {
             self.bank_count = bc.max(0);
         }
+        if let Some(guild) = data.get("guild").filter(|guild| !guild.is_null()) {
+            self.set_my_guild(Some(guild));
+        }
         self.inv_loaded = true;
         if bags_changed {
             self.refresh_quest_statuses();
@@ -438,7 +441,7 @@ impl WorldState {
         }
         let is_me = uid == self.uid;
         if is_me {
-            self.add_money(true, -val_i64(data.get("intCoins")));
+            self.add_money(true, val_i64(data.get("intCoins")).saturating_neg());
         }
         let avatar = self.avatars.get_mut(&uid).and_then(Value::as_object_mut);
         for looks in avatar
@@ -537,7 +540,16 @@ impl WorldState {
                 .temp_items
                 .iter()
                 .any(|x| val_i64(x.get("ItemID")) == item_id);
-        let is_bank = !is_temp && val_i64(item.get("bBank")) == 1;
+        // As `Avatar.addItem`: classes stay in your bags, and what you hold goes to the bank first.
+        let is_bank = !is_temp
+            && val_i64(item.get("bBank")) == 1
+            && !inv_cat::is_class(item)
+            && !self
+                .owned_item(item_id)
+                .is_some_and(|(held, _)| inv_cat::is_class(held));
+        if is_bank {
+            self.move_to_bank(item_id);
+        }
         // A reply may name only the item's ID.
         let is_house = !is_temp
             && !is_bank
