@@ -88,8 +88,8 @@ fn heap_return_waits() -> bool {
 ///
 /// Turu: for every player of the process, which `players` hands to the function it's given
 /// (each holds its own libraries and renderer); the shapes and the heap's pages are the
-/// process's.
-pub(crate) fn free_memory(players: &mut EachPlayer<'_>, thorough: bool) -> Freed {
+/// process's. `drawn`: see `evict_shapes`.
+pub(crate) fn free_memory(players: &mut EachPlayer<'_>, drawn: bool, thorough: bool) -> Freed {
     let before = crate::mugetsu::process_memory_mb();
     // (A click only: every loaded SWF nothing uses any more goes now, not within the next
     // GC cycles: two whole cycles in one go, a pause the limit's own freeing must not make.)
@@ -102,7 +102,8 @@ pub(crate) fn free_memory(players: &mut EachPlayer<'_>, thorough: bool) -> Freed
         freed
     });
     let started = Instant::now();
-    let shapes = ruffle_core::evict_unused_shapes(30);
+    let mut shapes = 0;
+    players(&mut |player| shapes += evict_shapes(player, drawn, 30));
     let shapes_done = Instant::now();
     players(&mut |player| trim_renderer(player));
     let textures_done = Instant::now();
@@ -152,6 +153,45 @@ pub(crate) fn free_memory(players: &mut EachPlayer<'_>, thorough: bool) -> Freed
     }
 }
 
+/// Turu: frees the shapes not drawn for `unused_secs`, and says how many. Where the game isn't
+/// `drawn` (a hidden tab, a covered or minimized window, Headless Mode), what it showed last goes
+/// too, once that is as long ago: the clock shapes are stamped with only moves with a picture, so
+/// they would count as just drawn for as long as that lasts. (On screen that stays, however long
+/// the game stands still.) Its next picture tessellates them again.
+fn evict_shapes(player: &mut ruffle_core::Player, drawn: bool, unused_secs: u32) -> usize {
+    if drawn {
+        ruffle_core::evict_unused_shapes(unused_secs)
+    } else {
+        player.evict_shapes_while_hidden(unused_secs)
+    }
+}
+
+/// Turu: lets go of the buffers of freed shapes while no pictures are drawn, whose ends would do
+/// it, without waiting for the GPU: with `retire` those freed so far are set aside, and what was
+/// set aside goes once the GPU is done with it. False if the render thread is still busy.
+fn release_freed_shapes(player: &mut ruffle_core::Player, retire: bool) -> bool {
+    use ruffle_render_wgpu::render_thread::{idle, with_wgpu_backend};
+    fn release<T: ruffle_render_wgpu::target::RenderTarget + 'static>(
+        player: &mut ruffle_core::Player,
+        retire: bool,
+    ) -> Option<bool> {
+        if !idle::<T>(player.renderer()) {
+            return Some(false);
+        }
+        with_wgpu_backend::<T, _>(player.renderer_mut(), |renderer| {
+            if retire {
+                renderer.aqw_trim_memory_later();
+            }
+            renderer.aqw_finish_trim();
+            true
+        })
+    }
+    // (The window's renderer, or a tab's client's: see `trim_renderer`.)
+    release::<crate::gui::MovieView>(player, retire)
+        .or_else(|| release::<turu_frontend::movie_texture::MovieTexture>(player, retire))
+        .unwrap_or(true)
+}
+
 /// AQW build: frees the renderer's spare textures and lets the GPU release the memory.
 pub(crate) fn trim_renderer(player: &mut ruffle_core::Player) {
     let renderer = player.renderer_mut();
@@ -186,13 +226,16 @@ const LIMIT_WAIT_MAX_SECS: u64 = 300;
 
 ///
 /// Turu: of the active tab's player; a freeing for the memory limit is returned, for the
-/// caller to make over every tab (`free_memory`) once this player is let go of.
-pub(crate) fn memory_watch(player: &mut ruffle_core::Player) -> Option<LimitTrim> {
+/// caller to make over every tab (`free_memory`) once this player is let go of. `drawn`: see
+/// `evict_shapes`.
+pub(crate) fn memory_watch(player: &mut ruffle_core::Player, drawn: bool) -> Option<LimitTrim> {
     struct Watch {
         pressure: bool,
         low_since: Option<Instant>,
         last_log: Option<Instant>,
         last_sweep: Option<Instant>,
+        /// Turu: the buffers of freed shapes are to be let go of (`release_freed_shapes`).
+        release_due: bool,
         last_collect: Option<Instant>,
         /// When memory was last freed for the player's memory limit.
         last_limit_trim: Option<Instant>,
@@ -206,6 +249,7 @@ pub(crate) fn memory_watch(player: &mut ruffle_core::Player) -> Option<LimitTrim
         low_since: None,
         last_log: None,
         last_sweep: None,
+        release_due: false,
         last_collect: None,
         last_limit_trim: None,
         limit_wait_secs: LIMIT_WAIT_SECS,
@@ -246,7 +290,9 @@ pub(crate) fn memory_watch(player: &mut ruffle_core::Player) -> Option<LimitTrim
         } else {
             120
         };
-        let freed = ruffle_core::evict_unused_shapes(unused_secs);
+        let freed = evict_shapes(player, drawn, unused_secs);
+        // (Those the game itself let go of since the last sweep, too.)
+        watch.release_due = true;
         if freed > 0 {
             let now_mb = (ruffle_render_wgpu::perf_counters::live().1.max(0) as u64) >> 20;
             tracing::info!(
@@ -255,6 +301,10 @@ pub(crate) fn memory_watch(player: &mut ruffle_core::Player) -> Option<LimitTrim
                 unused_secs / 60
             );
         }
+    }
+    // Turu: while pictures are drawn, their ends let go of the freed shapes' buffers.
+    if drawn || release_freed_shapes(player, watch.release_due) {
+        watch.release_due = false;
     }
     // AQW build: the player's own memory limit (see `mugetsu::memory_limit_mb`): over it,
     // everything that can be freed is, at most every 20 seconds (what is freed and needed
@@ -305,7 +355,7 @@ pub(crate) fn memory_watch(player: &mut ruffle_core::Player) -> Option<LimitTrim
         // integrated GPUs under DX12: Sentry TURU-DESKTOP-6), evict down to 30 seconds
         // (matching `free_memory`).
         let unused_secs = if usage > budget / 100 * 95 { 30 } else { 120 };
-        let shapes = ruffle_core::evict_unused_shapes(unused_secs);
+        let shapes = evict_shapes(player, drawn, unused_secs);
         trim_renderer(player);
         ruffle_render_wgpu::set_memory_pressure(true);
         let was = std::mem::replace(&mut watch.pressure, true);

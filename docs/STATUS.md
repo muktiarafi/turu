@@ -345,6 +345,15 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   (`release_free_memory`; `TURU_MI_COLLECT=0` turns it off). macOS's footprint barely moved
   (~260 -> ~254 MB): it already left out those pages. Not measured on Linux or Windows, where
   RSS / the working set is what counts. Android uses its own allocator (scudo), not mimalloc.
+  A tab that isn't drawn (hidden, its window covered or minimized, or in Headless Mode) frees the
+  shapes it showed last too, on the desktop and Android (2026-12-31): they are stamped by a clock
+  that only moves when a picture is drawn, so the sweep, the memory limit and Free Memory Now took
+  them for just drawn for as long as that lasted. The desktop's sweep takes them after 10 minutes (3
+  or 2 with a full store), a freeing for the limit after 30 s. Checked on the Mac at the login
+  screen with a limit no tab can keep: a hidden and a covered tab went from 154 shapes to 0, where
+  they had stayed. Shown again they are tessellated anew, as after any sweep: in recorded scenes
+  1-7 % of the drawn pixels then differed, by 1-2 of 255 on average. Not checked on Windows, Linux
+  or in a crowded room.
   Sounds piled up headless too (2026-11-17, measured in a Mac probe; the VPS grew the same way):
   `--headless`, and a client that can't open an audio device, build the player with Ruffle's null
   audio backend, which reported every sound as playing forever, so AQW's mixer

@@ -782,6 +782,7 @@ impl MainWindow {
                             f(&mut player);
                         }
                     },
+                    self.shows_game(),
                     true,
                 );
                 tracing::info!(target: "ruffle_aqw_perf", "free memory now: {freed}");
@@ -911,6 +912,14 @@ impl MainWindow {
         }
     }
 
+    /// Turu: whether the game's pictures are drawn: not while the window isn't seen, nor in
+    /// Headless Mode.
+    fn shows_game(&self) -> bool {
+        !self.minimized
+            && !self.occluded
+            && !(crate::mugetsu::plays_aqw() && crate::turu::headless_mode())
+    }
+
     /// Turu: gives the player the room under the nav bar.
     fn set_viewports(&self, size: PhysicalSize<u32>) {
         let scale_factor = self.gui.window().scale_factor();
@@ -970,15 +979,11 @@ impl MainWindow {
             let dt = FloatDuration::from_std(new_time.duration_since(self.time));
             if dt.as_millis() > 0.0 {
                 self.time = new_time;
+                let drawn = self.shows_game();
                 let perf = &mut self.perf;
                 let frame_since_render = &mut self.frame_since_render;
                 let pacing = &mut self.pacing;
                 let garbage_ms = &mut self.garbage_ms;
-                // Turu: with no picture to wait for (Headless Mode, or the window not seen), the
-                // garbage goes at once, as before.
-                let no_pictures = self.minimized
-                    || self.occluded
-                    || crate::mugetsu::plays_aqw() && crate::turu::headless_mode();
                 let mut tick_took = None; // Turu: counted in the tab's bot's stats.
                 let mut limit_trim = None; // Turu: made over every tab below.
                 self.next_frame_time = self.player.get().map(|mut player| {
@@ -986,7 +991,8 @@ impl MainWindow {
                     let timers_before = ruffle_render_wgpu::perf_counters::timers::snapshot();
                     let tick_started = Instant::now();
                     player.tick(dt);
-                    if no_pictures {
+                    // Turu: with no picture to wait for, the garbage goes at once, as before.
+                    if !drawn {
                         player.collect_postponed_garbage();
                     }
                     tick_took = Some(tick_started.elapsed());
@@ -1012,7 +1018,7 @@ impl MainWindow {
                         );
                     }
                     if perf.maybe_log(new_time) {
-                        limit_trim = crate::memory::memory_watch(&mut player);
+                        limit_trim = crate::memory::memory_watch(&mut player, drawn);
                         perf.log_object_counts(&mut player);
                     }
                     new_time + player.time_til_next_frame()
@@ -1027,6 +1033,7 @@ impl MainWindow {
                                 f(&mut player);
                             }
                         },
+                        drawn,
                         false,
                     );
                     tracing::info!(

@@ -617,6 +617,11 @@ fn exit_now(code: i32) -> ! {
 /// The client's exit code after losing the GPU device (`gpu_check`).
 const EXIT_GPU_LOST: i32 = 86;
 
+/// Whether the game's pictures are drawn (`ClientScreen::shows_game`).
+fn shows_game() -> bool {
+    SCREEN.with_borrow(|screen| screen.as_ref().is_some_and(ClientScreen::shows_game))
+}
+
 /// Every 5 s: the memory watch (`memory::memory_watch`: shapes not drawn for a while, the
 /// graphics memory nearly full, the memory limit, for this client's one player), and once a
 /// minute what mimalloc keeps free goes back to the system, as the window and `--headless` do.
@@ -632,8 +637,9 @@ fn memory_tick(player: &mut ruffle_core::Player) {
         return;
     }
     LAST.set(Some(now));
-    if let Some(trim) = crate::memory::memory_watch(player) {
-        let freed = crate::memory::free_memory(&mut |f| f(player), false);
+    let drawn = shows_game();
+    if let Some(trim) = crate::memory::memory_watch(player, drawn) {
+        let freed = crate::memory::free_memory(&mut |f| f(player), drawn, false);
         tracing::info!(
             target: "ruffle_aqw_perf",
             "memory limit {} MB: {freed}{}; the next freeing in {} s at the soonest",
@@ -1089,7 +1095,7 @@ impl Host for ClientHost {
         // On the engine thread, which has the player (Options runs there too, inside a draw).
         if let Some(engine) = ENGINE.get() {
             let _ = engine.send(EngineEvent::Run(Box::new(|player| {
-                let freed = crate::memory::free_memory(&mut |f| f(player), true);
+                let freed = crate::memory::free_memory(&mut |f| f(player), shows_game(), true);
                 tracing::info!(target: "ruffle_aqw_perf", "free memory now: {freed}");
                 crate::memory_split::log_after_free();
             })));

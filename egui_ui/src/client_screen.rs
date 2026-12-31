@@ -667,6 +667,12 @@ impl ClientScreen {
         self.shown.is_some()
     }
 
+    /// Whether the game's pictures are drawn when it changes: not in a hidden or covered tab, nor
+    /// in Headless Mode.
+    pub fn shows_game(&self) -> bool {
+        self.shown.is_some() && !self.covered && !turu::headless_mode()
+    }
+
     /// A 5-second window of the game's pictures that has ended, for the graphics tips
     /// (`graphics_tips::PictureCount::take`).
     pub fn take_picture_window(&mut self) -> Option<Option<f64>> {
@@ -1074,7 +1080,7 @@ impl ClientScreen {
         }
         // The game frame's garbage, now that its picture is on its way; at once where none is drawn
         // (a hidden or covered tab, Headless Mode), as before.
-        let shows_game = self.shown.is_some() && !self.covered && !turu::headless_mode();
+        let shows_game = self.shows_game();
         if (std::mem::take(&mut self.drew_picture) || !shows_game)
             && let Some(took) = player.collect_postponed_garbage()
         {
