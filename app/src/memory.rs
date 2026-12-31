@@ -155,14 +155,25 @@ pub(crate) fn free_memory(players: &mut EachPlayer<'_>, drawn: bool, thorough: b
 
 /// Turu: frees the shapes not drawn for `unused_secs`, and says how many. Where the game isn't
 /// `drawn` (a hidden tab, a covered or minimized window, Headless Mode), what it showed last goes
-/// too, once that is as long ago: the clock shapes are stamped with only moves with a picture, so
-/// they would count as just drawn for as long as that lasts. (On screen that stays, however long
-/// the game stands still.) Its next picture tessellates them again.
+/// too, once that is as long ago: its shapes (the clock they are stamped with only moves with a
+/// picture, so they would count as just drawn for as long as that lasts) and the pictures kept of
+/// its cached objects, whose textures a trim gives back. (On screen that stays, however long the
+/// game stands still.) Its next picture makes them again.
 fn evict_shapes(player: &mut ruffle_core::Player, drawn: bool, unused_secs: u32) -> usize {
     if drawn {
         ruffle_core::evict_unused_shapes(unused_secs)
     } else {
-        player.evict_shapes_while_hidden(unused_secs)
+        let freed = player.free_while_hidden(unused_secs);
+        if freed.pictures > 0 {
+            tracing::info!(
+                target: "ruffle_aqw_perf",
+                "freed {} cached pictures ({} MB) of the game, which isn't drawn; {} are left on objects off the stage",
+                freed.pictures,
+                freed.picture_bytes >> 20,
+                ruffle_render_wgpu::perf_counters::live_cab().0
+            );
+        }
+        freed.shapes
     }
 }
 

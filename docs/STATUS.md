@@ -354,6 +354,10 @@ something lands or a gap closes. Read `AGENTS.md` and `docs/ARCHITECTURE.md` fir
   they had stayed. Shown again they are tessellated anew, as after any sweep: in recorded scenes
   1-7 % of the drawn pixels then differed, by 1-2 of 255 on average. Not checked on Windows, Linux
   or in a crowded room.
+  The pictures kept of its cached objects (`cacheAsBitmap`, filters) go with the shapes
+  (`Player::free_while_hidden`), as does what holds both, the recording of the last picture. The first
+  picture afterwards waits for its shapes as long as one of a room just entered (up to 0.1 s): with
+  Android's 12 ms alone, what isn't ready would be missing from it.
   Sounds piled up headless too (2026-11-17, measured in a Mac probe; the VPS grew the same way):
   `--headless`, and a client that can't open an audio device, build the player with Ruffle's null
   audio backend, which reported every sound as playing forever, so AQW's mixer

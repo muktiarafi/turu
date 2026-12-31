@@ -634,8 +634,11 @@ works from the phone's memory:
   A tab hidden for 5 minutes, or in Headless Mode, frees the shapes it showed last too (2 minutes
   and 30 s for the trims below) and lets go of their buffers, which else waits for a picture. Until
   2026-12-31 it kept them for as long as it was hidden: shapes are stamped by a clock that only moves
-  when a picture is drawn. Shown again, its first picture tessellates them anew (14-42 ms for test
-  scenes on a Mac; not measured on a phone).
+  when a picture is drawn. The pictures kept of its cached objects go with them (a hidden
+  tab in a crowded room on a Galaxy S24 FE held 97 MB of them, with OpenGL ES); the log says how many,
+  and how many are left on objects off the stage, which aren't looked for. Shown again, its first picture makes both
+  anew and waits up to 0.1 s for its shapes, as on entering a room (3-17 ms in all for test scenes on
+  a Mac). Neither what this gives back nor what it costs is measured on a phone yet.
 * Spare textures and the shapes not drawn for 2 minutes are freed when the window goes away,
   when Android calls `onTrimMemory` at `RUNNING_LOW` or above (the service passes it on), and
   every 30 s while `/proc/meminfo`'s `MemAvailable` is under 15% of the phone's memory.

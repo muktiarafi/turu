@@ -8,8 +8,8 @@
 //!   ([`init`]), as if the GPU were always nearly full;
 //! * every minute, the geometry of shapes not drawn for 5 minutes is freed (other maps, the gear
 //!   of players who left; AQW keeps every SWF it loaded, so it otherwise grows all session). A
-//!   tab hidden for 5 minutes (or in Headless Mode) frees what it showed last too, and
-//!   tessellates it again when shown;
+//!   tab hidden for 5 minutes (or in Headless Mode) frees what it showed last too, with the
+//!   pictures kept of its cached objects, and makes them again when shown;
 //! * when Turu itself grows past its budget ([`process_memory::over_budget_for_slots`]: RSS over
 //!   the larger of 1 GB and 20% of the phone's memory for a single tab, or 35% of the phone's
 //!   memory divided across active Ruffle slots with a 450 MB floor, or 30 000 mappings), it trims
@@ -511,13 +511,24 @@ fn game_drawn() -> bool {
 }
 
 /// Frees the shapes not drawn for `unused_secs`. Where the game isn't drawn, what it showed last
-/// too, once that is as long ago. (On screen that stays, however long the game stands still.) How
-/// many.
+/// too, once that is as long ago: its shapes, and the pictures kept of its cached objects (a hidden
+/// tab in a crowded room held ~97 MB of them), whose textures a trim gives back. (On screen that
+/// stays, however long the game stands still.) How many shapes.
 fn evict_shapes(player: &mut Player, unused_secs: u32) -> usize {
     if game_drawn() {
         ruffle_core::evict_unused_shapes(unused_secs)
     } else {
-        player.evict_shapes_while_hidden(unused_secs)
+        let freed = player.free_while_hidden(unused_secs);
+        if freed.pictures > 0 {
+            tracing::info!(
+                target: "ruffle_aqw_perf",
+                "freed {} cached pictures ({} MB) of the hidden game; {} are left on objects off the stage",
+                freed.pictures,
+                freed.picture_bytes >> 20,
+                ruffle_render_wgpu::perf_counters::live_cab().0
+            );
+        }
+        freed.shapes
     }
 }
 
