@@ -7,7 +7,9 @@
 //! * idle pooled textures are capped at Mugetsu's low-memory budget (64 MB) from the start
 //!   ([`init`]), as if the GPU were always nearly full;
 //! * every minute, the geometry of shapes not drawn for 5 minutes is freed (other maps, the gear
-//!   of players who left; AQW keeps every SWF it loaded, so it otherwise grows all session);
+//!   of players who left; AQW keeps every SWF it loaded, so it otherwise grows all session). A
+//!   tab hidden for 5 minutes (or in Headless Mode) frees what it showed last too, and
+//!   tessellates it again when shown;
 //! * when Turu itself grows past its budget ([`process_memory::over_budget_for_slots`]: RSS over
 //!   the larger of 1 GB and 20% of the phone's memory for a single tab, or 35% of the phone's
 //!   memory divided across active Ruffle slots with a 450 MB floor, or 30 000 mappings), it trims
@@ -102,6 +104,9 @@ pub(crate) struct Watch {
     /// render thread is idle ([`do_due`]).
     trim_due: Option<String>,
     finish_due: bool,
+    /// The freed shapes' buffers are to be let go of, the game not being drawn: once the render
+    /// thread is idle ([`do_due`]).
+    release_due: bool,
     /// The GPU device was lost, and that was reported ([`gpu_lost`]).
     gpu_lost: bool,
     log: MemoryLog,
@@ -132,6 +137,7 @@ impl Watch {
             last_limit_trim: None,
             trim_due: None,
             finish_due: false,
+            release_due: false,
             gpu_lost: false,
             log: MemoryLog {
                 started: Instant::now(),
@@ -213,8 +219,11 @@ pub fn tick(player: &mut Player) {
         }
         if now.duration_since(watch.last_sweep) >= SWEEP_EVERY {
             watch.last_sweep = now;
+            // The buffers of what is freed, here or by the game since the last sweep, are only let
+            // go of by the next pictures or a trim, and there may be no picture.
+            watch.release_due = !game_drawn();
             let before_mb = shape_geometry().1;
-            let freed = ruffle_core::evict_unused_shapes(SWEEP_UNUSED_SECS);
+            let freed = evict_shapes(player, SWEEP_UNUSED_SECS);
             if freed > 0 {
                 tracing::info!(
                     target: "ruffle_aqw_perf",
@@ -270,20 +279,27 @@ fn record_urgent_trim(watch: &mut Watch, now: Instant) {
     watch.last_trim = Some(now);
     watch.last_own_trim = Some(now);
     watch.last_limit_trim = Some(now);
-    // It frees all that this would.
+    // It frees all that these would.
     watch.trim_due = None;
+    watch.release_due = false;
 }
 
 /// Does what waited for the render thread to be idle, if it is: the engine thread also reads the
 /// game's sockets, and never stops here for a picture that is slow, or stuck, in the driver.
 fn do_due(watch: &mut Watch, player: &mut Player) {
-    if (watch.trim_due.is_none() && !watch.finish_due)
+    if (watch.trim_due.is_none() && !watch.finish_due && !watch.release_due)
         || !ruffle_render_wgpu::render_thread::idle::<MovieTexture>(player.renderer_mut())
     {
         return;
     }
     if let Some(why) = watch.trim_due.take() {
         trim_with(player, TrimUrgency::Normal, &why);
+    }
+    if std::mem::take(&mut watch.release_due) && !game_drawn() {
+        ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
+            player.renderer_mut(),
+            |renderer| renderer.aqw_trim_memory_later(),
+        );
     }
     if std::mem::take(&mut watch.finish_due) {
         release_finished_gpu_work(player);
@@ -488,10 +504,27 @@ pub fn trim(player: &mut Player, why: &str) {
     });
 }
 
+/// Whether pictures of the game are drawn when it changes: not in a hidden tab, nor behind
+/// Headless Mode's screen (`Screen::draw`).
+fn game_drawn() -> bool {
+    turu::tab_shown() && !turu::headless_mode()
+}
+
+/// Frees the shapes not drawn for `unused_secs`. Where the game isn't drawn, what it showed last
+/// too, once that is as long ago. (On screen that stays, however long the game stands still.) How
+/// many.
+fn evict_shapes(player: &mut Player, unused_secs: u32) -> usize {
+    if game_drawn() {
+        ruffle_core::evict_unused_shapes(unused_secs)
+    } else {
+        player.evict_shapes_while_hidden(unused_secs)
+    }
+}
+
 fn trim_with(player: &mut Player, urgency: TrimUrgency, why: &str) {
     let before_mb = shape_geometry().1;
     let unused_secs = urgency.unused_secs();
-    let shapes = ruffle_core::evict_unused_shapes(unused_secs);
+    let shapes = evict_shapes(player, unused_secs);
     let started = Instant::now();
     ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
         player.renderer_mut(),
@@ -526,12 +559,15 @@ fn shape_geometry() -> (u64, u64) {
 pub fn free_now(player: &mut Player) {
     let before = Reading::now().map_or(0, |reading| reading.rss >> 20);
     let (libraries, took_ms) = player.free_unused_libraries_now();
-    let shapes = ruffle_core::evict_unused_shapes(30);
+    let shapes = evict_shapes(player, 30);
     ruffle_render_wgpu::render_thread::with_wgpu_backend::<MovieTexture, _>(
         player.renderer_mut(),
         |renderer| renderer.aqw_trim_memory(),
     );
-    with_watch(|watch| watch.trim_due = None);
+    with_watch(|watch| {
+        watch.trim_due = None;
+        watch.release_due = false;
+    });
     let after = Reading::now().map_or(0, |reading| reading.rss >> 20);
     tracing::info!(
         target: "ruffle_aqw_perf",
@@ -698,8 +734,11 @@ fn trim_asked(level: jni::sys::jint) {
             TrimUrgency::Normal => trim(player, &why),
             urgency @ TrimUrgency::Urgent => {
                 trim_with(player, urgency, &why);
-                // It freed all that this would.
-                with_watch(|watch| watch.trim_due = None);
+                // It freed all that these would.
+                with_watch(|watch| {
+                    watch.trim_due = None;
+                    watch.release_due = false;
+                });
             }
         }
     });

@@ -631,6 +631,11 @@ works from the phone's memory:
   don't shorten as the store fills. Each reading in `memory-<pid>.log` gives the shapes'
   geometry ("shape geometry N MB (M meshes)"), and each sweep and trim logs it before and after,
   to tell from a phone's run whether shapes are a large part of its memory.
+  A tab hidden for 5 minutes, or in Headless Mode, frees the shapes it showed last too (2 minutes
+  and 30 s for the trims below) and lets go of their buffers, which else waits for a picture. Until
+  2026-12-31 it kept them for as long as it was hidden: shapes are stamped by a clock that only moves
+  when a picture is drawn. Shown again, its first picture tessellates them anew (14-42 ms for test
+  scenes on a Mac; not measured on a phone).
 * Spare textures and the shapes not drawn for 2 minutes are freed when the window goes away,
   when Android calls `onTrimMemory` at `RUNNING_LOW` or above (the service passes it on), and
   every 30 s while `/proc/meminfo`'s `MemAvailable` is under 15% of the phone's memory.
